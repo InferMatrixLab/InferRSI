@@ -131,7 +131,9 @@ def diffusion_parallel_dimensions(od_config: Any) -> dict[str, int]:
     return dimensions
 
 
-def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[str, int]:
+def validate_diffusion_topology(
+    od_config: Any, expected_num_gpus: int, *, hsdp_admitted: bool = False
+) -> dict[str, int]:
     """Refuse topologies outside single-stage single-replica scope; return the factors."""
     parallel = getattr(od_config, "parallel_config", None)
     if parallel is None:
@@ -142,10 +144,8 @@ def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[
             )
         return diffusion_parallel_dimensions(od_config)
     if bool(getattr(parallel, "use_hsdp", False)):
-        raise BoxError(
-            "restart_required",
-            "HSDP shards weights across ranks, so the eager patch pilot cannot assume "
-            "full weights on every rank",
+        return _validate_hsdp_topology(
+            od_config, parallel, expected_num_gpus, hsdp_admitted=hsdp_admitted
         )
     dimensions = diffusion_parallel_dimensions(od_config)
     non_dp = 1
@@ -172,6 +172,89 @@ def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[
     return dimensions
 
 
+def _validate_hsdp_topology(
+    od_config: Any, parallel: Any, expected_num_gpus: int, *, hsdp_admitted: bool
+) -> dict[str, int]:
+    """Admit HSDP only as a single replica whose resolved world size equals ``num_gpus``.
+
+    The pinned upstream revision resolves ``world_size`` in
+    ``DiffusionParallelConfig.__post_init__`` and replaces the ``-1`` auto-calculate sentinel in
+    place, so Box reads the resolved value instead of re-multiplying the configured shard and
+    replicate factors. An unresolved value is refused rather than inferred.
+    """
+    if not hsdp_admitted:
+        raise BoxError(
+            "restart_required",
+            "HSDP shards weights across ranks, so the eager patch pilot cannot assume "
+            "full weights on every rank",
+        )
+    dimensions = diffusion_parallel_dimensions(od_config)
+    if dimensions["data_parallel_size"] != 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP is admitted only with data_parallel_size 1; multi-DP stays outside the "
+            "single-replica routing and witness policy",
+        )
+    if dimensions["cfg_parallel_size"] != 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP is admitted only with cfg_parallel_size 1: two CFG branches exceed the "
+            "single-replica routing and witness policy",
+        )
+    world_size = getattr(parallel, "world_size", None)
+    if type(world_size) is not int or world_size < 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP needs the resolved parallel world_size on the pinned vLLM-Omni revision; "
+            "an unresolved factor is refused rather than inferred",
+        )
+    if world_size != expected_num_gpus:
+        raise BoxError(
+            "restart_required",
+            f"HSDP world size {world_size} does not match num_gpus {expected_num_gpus}",
+        )
+    return dimensions
+
+
+def hsdp_rank_groups(parallel: Any, rank: int) -> tuple[int, int]:
+    """Return ``(shard group, replicate group)`` for ``rank`` in the frozen HSDP mesh.
+
+    Pinned to vLLM-Omni ``06a28821`` (``vllm_omni/diffusion/distributed/parallel_state.py``):
+    the mesh is ``arange(world_size).reshape(replicate, shard)``, so each consecutive run of
+    ``hsdp_shard_size`` ranks forms one fully sharded group and each column across the rows forms
+    one replicate group. A rank therefore belongs to shard group ``rank // shard`` and replicate
+    group ``rank % shard``.
+    """
+    if not bool(getattr(parallel, "use_hsdp", False)):
+        raise BoxError("invalid_request", "rank grouping is defined only for an HSDP topology")
+    shard = _parallel_dimension(parallel, "hsdp_shard_size")
+    world_size = getattr(parallel, "world_size", None)
+    if type(world_size) is not int or world_size < 1:
+        raise BoxError("restart_required", "HSDP rank grouping needs the resolved world_size")
+    if world_size % shard:
+        raise BoxError(
+            "restart_required",
+            f"HSDP world size {world_size} is not divisible by shard size {shard}",
+        )
+    if type(rank) is not int or not 0 <= rank < world_size:
+        raise BoxError("invalid_request", f"rank {rank!r} is outside world size {world_size}")
+    return rank // shard, rank % shard
+
+
+def verify_hsdp_rank_groups(parallel: Any, rank: int, reported: tuple[int, int]) -> None:
+    """Refuse a rank whose reported HSDP groups differ from the frozen mapping.
+
+    PR-2 receipts carry this binding per rank so that "all ranks agree" cannot be satisfied by
+    each rank agreeing only with itself.
+    """
+    expected = hsdp_rank_groups(parallel, rank)
+    if tuple(reported) != expected:
+        raise BoxError(
+            "binding_mismatch",
+            f"rank {rank} reported HSDP groups {tuple(reported)}; the frozen mapping is {expected}",
+        )
+
+
 def validate_eager_diffusion_worker(
     worker: Any,
     *,
@@ -179,6 +262,7 @@ def validate_eager_diffusion_worker(
     expected_num_gpus: int = 1,
     visible_device_count: int | None = None,
     expected_device_prefix: str = "npu",
+    hsdp_admitted: bool = False,
 ) -> None:
     """Fail closed with ``restart_required`` unless worker matches eager pilot scope."""
     od_config = getattr(worker, "od_config", None)
@@ -199,7 +283,9 @@ def validate_eager_diffusion_worker(
             f"diffusion worker num_gpus {num_gpus} differs from expected {expected_num_gpus}",
         )
 
-    validate_diffusion_topology(od_config, expected_num_gpus)
+    validate_diffusion_topology(
+        od_config, expected_num_gpus, hsdp_admitted=hsdp_admitted
+    )
 
     device = getattr(worker, "device", None)
     device_type = getattr(device, "type", None) or str(device).split(":", 1)[0]

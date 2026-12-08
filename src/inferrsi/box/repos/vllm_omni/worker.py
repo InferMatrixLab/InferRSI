@@ -26,7 +26,7 @@ from ...protocol import (
     receipt,
     source_hash,
 )
-from .backend import AscendDiffusionBackend
+from .backend import resolve_diffusion_backend
 from .config import WORKLOADS, VllmOmniConfig, parse_omni_workload, parse_qualified_target
 
 
@@ -653,12 +653,18 @@ class DiffusionWorkerExtension:
 
 
 class AscendDiffusionWorkerExtension(DiffusionWorkerExtension):
-    box_backend = AscendDiffusionBackend()
+    box_backend = resolve_diffusion_backend("npu")
+    box_config_cls = VllmOmniConfig
+
+
+class CudaDiffusionWorkerExtension(DiffusionWorkerExtension):
+    box_backend = resolve_diffusion_backend("cuda")
     box_config_cls = VllmOmniConfig
 
 
 __all__ = [
     "AscendDiffusionWorkerExtension",
+    "CudaDiffusionWorkerExtension",
     "DiffusionWorkerExtension",
     "DiffusionWorkerService",
     "MUTATIONS",

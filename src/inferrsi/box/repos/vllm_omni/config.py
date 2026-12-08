@@ -12,6 +12,18 @@ from typing import Any
 from ...protocol import BoxError, Command, fields, identifier
 
 WORKER_EXTENSION_CLS = "inferrsi.box.repos.vllm_omni.worker.AscendDiffusionWorkerExtension"
+
+
+def extension_for_device_prefix(device_prefix: str) -> str:
+    """Resolve the worker extension a backend publishes for one device prefix.
+
+    The backend registry is imported here so this module stays a leaf for ``backend.py``.
+    """
+    from .backend import resolve_diffusion_backend
+
+    return resolve_diffusion_backend(device_prefix).extension_cls
+
+
 DEFAULT_MODULE_PREFIXES = ("vllm_omni.", "vllm_ascend.", "vllm.")
 DEFAULT_DISTRIBUTIONS = ("vllm-omni", "vllm", "vllm-ascend", "torch", "torch-npu", "mindiesd")
 WORKLOADS = ("video_sync", "models")
@@ -131,14 +143,22 @@ class VllmOmniConfig:
         for name, value in normalized.items():
             object.__setattr__(self, name, value)
 
-    def effective_engine_args(self) -> dict[str, Any]:
-        """Merge caller overrides over eager diffusion defaults."""
+    def effective_engine_args(self, device_prefix: str | None = None) -> dict[str, Any]:
+        """Merge caller overrides over eager diffusion defaults.
+
+        ``device_prefix`` is resolved by the worker process, which is the only place the device is
+        known; ``WORKER_EXTENSION_CLS`` stays the module-level Ascend default.
+        """
         merged: dict[str, Any] = {
             "model": self.model,
             "enforce_eager": True,
             "num_gpus": 1,
             "distributed_executor_backend": "mp",
-            "worker_extension_cls": WORKER_EXTENSION_CLS,
+            "worker_extension_cls": (
+                extension_for_device_prefix(device_prefix)
+                if device_prefix is not None
+                else WORKER_EXTENSION_CLS
+            ),
             "diffusion_use_graph": False,
         }
         merged.update(self.engine_args)
