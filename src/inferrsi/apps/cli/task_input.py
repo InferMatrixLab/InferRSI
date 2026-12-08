@@ -380,6 +380,19 @@ def _load_document(path: str | os.PathLike) -> tuple[object, list[dict[str, str]
     return data, errors, raw
 
 
+def yaml_parser():
+    """Load the PyYAML API used here, rejecting unrelated yaml namespace packages."""
+    import yaml
+
+    if not all(callable(getattr(yaml, name, None)) for name in ("compose", "safe_load")):
+        raise ImportError("PyYAML parsing functions are unavailable")
+    if not all(isinstance(getattr(yaml, name, None), type) for name in (
+        "SafeLoader", "SequenceNode", "MappingNode", "ScalarNode", "YAMLError",
+    )) or not issubclass(yaml.YAMLError, Exception):
+        raise ImportError("PyYAML parser types are unavailable")
+    return yaml
+
+
 def _parse(raw: bytes) -> tuple[object, list[dict[str, str]]]:
     """Parse the bytes of one YAML task document; return (data, document errors)."""
     if len(raw) > MAX_BYTES:
@@ -389,7 +402,7 @@ def _parse(raw: bytes) -> tuple[object, list[dict[str, str]]]:
     except UnicodeDecodeError:
         return None, [_error(DOCUMENT, "the task file must be UTF-8 text")]
     try:
-        import yaml
+        yaml = yaml_parser()
     except ImportError:
         return None, [_error(
             DOCUMENT, "reading a task file requires PyYAML, a core InferRSI dependency; "
