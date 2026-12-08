@@ -15,6 +15,7 @@ import pytest
 
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
 from tests.fixtures.campaign_intake import approved_start
+from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_dsh_plugin import build_bundle
 from tools.plugin_bundle import PROJECT, _io_path
@@ -25,6 +26,19 @@ def require_node_in_ci():
     """CI must exercise the native form, bridge and real SSH transport checks."""
     if os.environ.get("CI") and shutil.which("node") is None:
         pytest.fail("Node.js is required for DSH form, bridge and SSH checks in CI")
+
+
+def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path):
+    archive = tmp_path / "inferrsi-dsh.tgz"
+    build_bundle(archive)
+    installed = _io_path(tmp_path / "extracted")
+    with tarfile.open(archive) as bundle:
+        bundle.extractall(installed)
+    package = installed / "package"
+    assert_preview_contract(
+        package / "assets/inferrsi/scripts/inferrsi.py",
+        package / "runtime/manifest.json", tmp_path / "workspace with spaces",
+    )
 
 
 def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # noqa: F811

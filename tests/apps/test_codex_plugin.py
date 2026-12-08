@@ -21,6 +21,7 @@ from inferrsi.knowledge.catalog import _split_skill_metadata
 from tests.apps import test_project_optimization
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_codex_plugin import build_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
@@ -56,6 +57,13 @@ def invoke(distribution, cwd, *args):
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
         env=dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
                  TEMP=str(cache_base), TMP=str(cache_base)),
+    )
+
+
+def test_bundle_file_and_stdin_preview_match_the_public_cli(distribution, tmp_path):
+    assert_preview_contract(
+        distribution / "skills/inferrsi/scripts/inferrsi.py",
+        distribution / "runtime/manifest.json", tmp_path / "workspace with spaces",
     )
 
 
