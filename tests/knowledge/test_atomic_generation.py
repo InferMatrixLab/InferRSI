@@ -400,7 +400,10 @@ def test_same_source_builds_byte_identical_catalog_skills_and_pinned_reader(auth
                                     revision=entry["revision"])
 
 
-def test_release_artifacts_include_every_file_from_the_sealed_generation(author_root, tmp_path):
+@pytest.mark.parametrize("codex_compact", [False, True], ids=["expanded", "compact"])
+def test_release_artifacts_include_every_file_from_the_sealed_generation(
+    author_root, tmp_path, codex_compact,
+):
     source = tmp_path / "src" / "inferrsi"
     source.mkdir(parents=True)
     staged = source / "_atomic"
@@ -426,12 +429,18 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
             for name, data in payload.items():
                 output.writestr(prefix + name, data)
 
+    def write_plugin_zip(archive, payload, *, compact=True):
+        if compact:
+            inner = io.BytesIO()
+            write_zip(inner, "inferrsi/", payload)
+            write_zip(archive, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+        else:
+            write_zip(archive, "inferrsi/runtime/inferrsi/", payload)
+
     payload = {"_atomic/" + name: data for name, data in files.items()}
     write_zip(wheel, "inferrsi/", payload)
-    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(codex, payload, compact=codex_compact)
+    write_plugin_zip(workswarm, payload)
     artifacts = (sdist, wheel, codex, workswarm)
     assert check_generation(staged, *artifacts) == expected
     with pytest.raises(ValueError, match="Release Intake pin differs"):
@@ -465,15 +474,11 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
     write_zip(wheel, "inferrsi/", payload)
     with pytest.raises(ValueError, match="Codex ZIP differs"):
         check_generation(staged, *artifacts, expected_generation=expected)
-    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload | {RELEASE_INTAKE_PIN: b"incorrect\n"})
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(codex, payload, compact=codex_compact)
+    write_plugin_zip(workswarm, payload | {RELEASE_INTAKE_PIN: b"incorrect\n"})
     with pytest.raises(ValueError, match="WorkSwarm ZIP differs"):
         check_generation(staged, *artifacts, expected_generation=expected)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(workswarm, payload)
     assert check_generation(staged, *artifacts, expected_generation=expected) == expected
     check_installed_generation(staged, expected)
     (source / RELEASE_INTAKE_PIN).unlink()
@@ -508,15 +513,14 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
         check_generation(source / "absent", sdist, wheel, codex, workswarm)
 
     asset = "skills/analysis-example/assets/example.bin"
-    write_zip(codex, "inferrsi/runtime/inferrsi/_atomic/", files | {asset: b"xyz"})
+    payload = {"_atomic/" + name: data for name, data in files.items()}
+    write_plugin_zip(codex, payload | {f"_atomic/{asset}": b"xyz"}, compact=codex_compact)
     with pytest.raises(ValueError, match="Codex ZIP differs"):
         check_generation(staged, sdist, wheel, codex, workswarm)
-    write_zip(codex, "inferrsi/runtime/inferrsi/_atomic/", files)
+    write_plugin_zip(codex, payload, compact=codex_compact)
 
-    inner = io.BytesIO()
-    incomplete = {name: data for name, data in files.items() if name != asset}
-    write_zip(inner, "inferrsi/_atomic/", incomplete)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    payload.pop(f"_atomic/{asset}")
+    write_plugin_zip(workswarm, payload)
     with pytest.raises(ValueError, match="WorkSwarm ZIP differs"):
         check_generation(staged, sdist, wheel, codex, workswarm)
 

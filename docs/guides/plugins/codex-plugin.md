@@ -26,7 +26,8 @@ inferrsi/
   skills/inferrsi-grilling/references/brief-template.md
   skills/inferrsi-grilling/references/grilling-LICENSE
   runtime/manifest.json
-  runtime/inferrsi/
+  runtime/launcher.py
+  runtime/payload.zip
   LICENSE
   README.md
 ```
@@ -37,6 +38,8 @@ on its original white background.
 
 The downloaded archive bundles the same-version InferRSI runtime and knowledge;
 installation requires no source checkout, package build or separate pip install.
+The runtime payload is one ZIP entry in the installation package, keeping the
+outer archive within the [Codex submission limit](https://developers.openai.com/plugins/deploy/submission-errors#archive-errors).
 There is no marketplace catalog, registration step or distribution branch.
 
 If your Codex client offers **Plugins → Add → Upload plugin archive**, use it
@@ -93,6 +96,13 @@ The bundled runtime serves `skills enter <task-id>`, `knowledge`, packaged
 interpreter. Commands that parse skill frontmatter, including direct reads of
 checkout skills, require PyYAML in the selected interpreter.
 Image validators and target engines retain their own optional dependencies.
+
+On first use, the launcher verifies the payload and expands it into a per-bundle
+cache in the system temporary directory. Later invocations verify and reuse
+that directory as long as it exists.
+If the launcher reports a runtime cache verification failure, stop InferRSI
+invocations and remove the named cache entry. The next invocation recreates it
+from the installed plugin.
 
 ## Optional Grilling interview
 
@@ -335,7 +345,8 @@ carry forward an old runtime by hand.
 For older installations managed through Plugin Creator, file updates overlay
 existing files. Compare the old and new runtime manifests and explicitly remove
 obsolete runtime files and resources while retaining the same plugin identity
-and audience. Files omitted from that update archive remain installed. Verify
+and audience, including the previous `runtime/inferrsi/` tree when switching to
+the compact payload. Files omitted from that update archive remain installed. Verify
 how native ZIP replacement behaves on your target client.
 
 Disable InferRSI in the desktop plugin UI when you want to retain its installation
@@ -351,6 +362,7 @@ registers no MCP server, hooks, daemon or scheduled task.
 
 | Observation | Next step |
 | --- | --- |
+| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/build_codex_plugin.py` from the updated source. |
 | Python cannot be found or is too old | Select/install Python 3.10+ and use its executable consistently |
 | Incomplete bundle or version mismatch | Rebuild/reinstall the distribution; do not substitute an unrelated installed runtime |
 | PyYAML is missing | Use `skills enter <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |

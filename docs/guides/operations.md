@@ -29,6 +29,7 @@ body. Open any supporting file you need by its resource path and revision.
 
 In a managed project or benchmark, run `find "<question>" --session <dir>`
 when the frozen plan permits knowledge. A manual campaign uses the same command.
+For a fixed local query, hosts can also [delegate Indexer preparation](../../examples/delegated_indexer/README.md).
 The result includes the campaign-relative path of its search receipt. Follow the emitted scoped `read` command to
 receive the selected body and retain its delivery. Append `--resource PATH`
 to those same read arguments to open one supporting file. Each requested file
