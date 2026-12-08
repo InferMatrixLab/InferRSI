@@ -206,6 +206,8 @@ def build_bundle(
         )
         if compact_runtime:
             manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))
+            if metadata_file == "plugin.json":
+                manifest["host"] = "codex"
             # The host must never copy the deep canonical tree during import/install.
             # Only the bootstrap expands it, using extended paths on Windows.
             payload = runtime / "payload.zip"

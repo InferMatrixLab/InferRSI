@@ -12,6 +12,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -68,10 +69,26 @@ def _plain(path: Path, attributes=None) -> None:
         raise ValueError("Runtime cache must not contain links or reparse points")
 
 
+def _publish_cache(staging: Path, root: Path) -> bool:
+    for delay in (0.05, 0.2, 0.5, 1.0, 2.0, None):
+        try:
+            staging.rename(root)
+        except OSError as error:
+            # A concurrent invocation may have published this key first.
+            if root.is_dir():
+                return False
+            # A Windows scanner can briefly hold open a newly written file.
+            if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(delay)
+        else:
+            return True
+
+
 def cache_runtime(
     manifest_bytes: bytes, launcher: bytes, content: dict[str, bytes], *, codex: bool,
 ) -> Path:
-    """Publish a private content-addressed cache, then verify it before every invocation."""
+    """Publish verified files privately and verify existing caches before reuse."""
     if codex:
         # Codex workspace-write permits the temporary directory on each platform.
         base = Path(tempfile.gettempdir())
@@ -99,9 +116,10 @@ def cache_runtime(
                 raise ValueError("Runtime cache must be owned by this user and not shared writable")
     identity = hashlib.sha256(manifest_bytes + launcher).hexdigest()
     root = cache_parent / identity
+    entrypoint = "skills/inferrsi/scripts/inferrsi.py"
     expected = {"runtime/" + name: data for name, data in content.items()}
     expected["runtime/manifest.json"] = manifest_bytes
-    expected["skills/inferrsi/scripts/inferrsi.py"] = launcher
+    expected[entrypoint] = launcher
     if not root.exists():
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=cache_parent))
         try:
@@ -112,12 +130,10 @@ def cache_runtime(
             for name, data in expected.items():
                 path = staging / name
                 path.write_bytes(data)
-            try:
-                staging.rename(root)
-            except OSError:
-                # Another first invocation can atomically publish the same key.
-                if not root.is_dir():
-                    raise
+            if _publish_cache(staging, root):
+                # This invocation wrote the already verified bytes to private staging.
+                _plain(root)
+                return root / entrypoint
         finally:
             if staging.exists():
                 _plain(staging)
@@ -153,7 +169,7 @@ def cache_runtime(
                     raise mismatch("cache contains a special file")
     if actual != set(expected):
         raise mismatch("cached files are missing")
-    return root / "skills/inferrsi/scripts/inferrsi.py"
+    return root / entrypoint
 
 
 def main() -> int:
@@ -173,7 +189,7 @@ def main() -> int:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             content = verified_files(archive, manifest)
         entry = cache_runtime(
-            manifest_bytes, launcher, content, codex=(root / "plugin.json").is_file(),
+            manifest_bytes, launcher, content, codex=manifest.get("host") == "codex",
         )
         # No wrapper subprocess: the host still owns the foreground CLI process.
         try:

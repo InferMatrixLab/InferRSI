@@ -505,6 +505,7 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
     assert info.returncode == 0, info.stderr
     assert len(list((tmp_path / "runtime-cache").glob("inferrsi-codex-runtime*"))) == 1
     manifest = json.loads((output / "runtime/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["host"] == "codex"
     assert json.loads(info.stdout)["content_sha256"] == manifest["content_sha256"]
 
 

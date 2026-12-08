@@ -404,7 +404,8 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
         actual = {name[len(prefix):] for name in names
                   if name.startswith(prefix) and name != prefix + "manifest.json"
                   and not name.endswith("/")}
-        if host == "workswarm" or "payload.zip" in actual:
+        compact = host == "workswarm" or "payload.zip" in actual
+        if compact:
             if actual != {"payload.zip", "launcher.py"}:
                 raise ValueError("Unexpected file outside the bundled runtime package")
             payload_bytes = archive.read(prefix + "payload.zip")
@@ -446,12 +447,14 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             env = dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
                        TEMP=str(cache_base), TMP=str(cache_base))
             env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
+            # A sealed compact package can materialize thousands of files on its first launch.
+            timeout = 120 if compact and os.name == "nt" else 45
 
             def invoke(*args):
                 try:
                     result = subprocess.run(command + list(args), cwd=staging, check=True,
                                             capture_output=True, text=True, encoding="utf-8",
-                                            timeout=45, env=env)
+                                            timeout=timeout, env=env)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                     raise ValueError(
                         f"Extracted {host} plugin failed isolated validation"

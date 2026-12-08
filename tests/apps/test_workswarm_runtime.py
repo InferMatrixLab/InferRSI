@@ -84,6 +84,24 @@ def test_cache_is_persistent_and_concurrent_first_use_is_atomic(cached_runtime):
     assert not list(root.parent.glob(".staging-*"))
 
 
+def test_cache_retries_a_windows_sharing_violation(cached_runtime, monkeypatch):
+    rename = Path.rename
+    attempts = 0
+
+    def rename_busy_once(path, target):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            error = PermissionError("the file is briefly in use")
+            error.winerror = 32
+            raise error
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", rename_busy_once)
+    assert cached_runtime().is_file()
+    assert attempts == 2
+
+
 def test_cache_supports_long_absolute_base(cached_runtime, tmp_path, monkeypatch):
     base = tmp_path / "cache with spaces" / "\u4e2d\u6587"
     while len(str(base)) < 310:
