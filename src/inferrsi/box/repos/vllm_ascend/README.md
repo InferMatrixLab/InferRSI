@@ -7,10 +7,26 @@ and on-demand dynamic module registration.
 ## Native vLLM serving
 
 Use `inferrsi.box.repos.vllm_common.NativeVllmServeLab(config, lease_id, launch)`
-with a `VllmAscendConfig` and the same owned process launcher used by
+(full `core_hook_strict` control plane) or
+`inferrsi.box.repos.vllm_common.NativeHttpVllmLab(config, lease_id, launch)`
+(lightweight `native_http` control plane for offline single-tenant worker-only
+screening) with a `VllmAscendConfig` and the same owned process launcher used by
 `VllmAscendLab`. Pass the Lab to `inferrsi.box.control.Box`. After Box starts,
 the Lab exposes the native HTTP endpoint as `lab.base_url`. Use `box.close()`
 to stop the owned process group and verify cleanup.
+
+In `NativeHttpVllmLab` (or `native_serve.control_plane = "native_http"` in
+Harness `ad_hoc_local_search_only`), Box avoids `EngineCoreProc` hooks,
+`sitecustomize`, private Unix sockets, and custom ASGI admission middleware.
+Instead it binds `vllm serve` strictly to `127.0.0.1` with
+`VLLM_SERVER_DEV_MODE=1` and drives quiescence and worker 2PC exclusively
+through vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false`
+(escalating to `mode=abort` on wait timeout, failing closed to `in_doubt` if
+abort fails), `GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
+(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
+`POST /resume`. This path supports `role="worker"` and `DP=1` only; `role="core"`,
+`drain="step_gap"`, and server-side HTTP response-header stage ledgers continue
+to use `NativeVllmServeLab`.
 
 Native vLLM handles completions, chat completions, tokenization, health, and
 metrics. Box management uses an owner-only Unix socket. The default

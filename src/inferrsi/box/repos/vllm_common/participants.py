@@ -144,6 +144,14 @@ class Participants:
             prefix_cache_enabled=config.prefix_caching_enabled,
         )
 
+    @classmethod
+    def from_workers(cls, workers):
+        """Build a worker-only participant coordinator without an EngineCore hook."""
+        instance = cls.__new__(cls)
+        instance.workers = workers
+        instance.local = None
+        return instance
+
     def _call_local(self, action, command, *args):
         """Invoke the in-process core participant directly with a typed Command."""
         error = None
@@ -182,7 +190,7 @@ class Participants:
             if role != "core"
             else {}
         )
-        if role != "worker":
+        if role != "worker" and self.local is not None:
             frames["core"] = self._call_local(action, command, *args)
         remaining(command.deadline)
         return frames
@@ -506,6 +514,7 @@ class Participants:
         witnesses = {
             module_key(role, target): proof
             for role, observations in roles.items()
+            if observations
             for target, proof in _merge_witnesses(observations, policy).items()
         }
         details = {

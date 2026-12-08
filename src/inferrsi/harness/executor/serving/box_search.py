@@ -42,6 +42,7 @@ ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
 ENROLLMENT_QUALIFIED_RESULT = "qualified_profile"
 _LOCAL_ADAPTERS = frozenset({"attached_serving", "native_vllm_serve"})
 _NATIVE_BACKENDS = frozenset({"vllm", "vllm_ascend"})
+_CONTROL_PLANES = frozenset({"core_hook_strict", "native_http"})
 _ALLOWED_REBUILD = frozenset({"recapture"})
 
 
@@ -239,6 +240,17 @@ class LocalBoxSearchSpec:
             or self.worker_check_evidence is not False
         ):
             raise ValueError("compound settings require compound enrollment")
+        if isinstance(self.native_serve, dict):
+            control_plane = self.native_serve.get("control_plane", "core_hook_strict")
+            if control_plane not in _CONTROL_PLANES:
+                raise ValueError("control_plane must be core_hook_strict or native_http")
+            if control_plane == "native_http":
+                if self.native_serve.get("drain", "quiesce") == "step_gap":
+                    raise ValueError("native_http control_plane does not support drain='step_gap'")
+                if any(mod.role != "worker" for mod in self.runtime_modules):
+                    raise ValueError(
+                        "native_http control_plane only supports worker role modules"
+                    )
 
     @property
     def enrollment_mode(self) -> str:
@@ -376,7 +388,7 @@ def _parse_native_serve(raw: object) -> dict | None:
     if not isinstance(raw, dict):
         return None
     allowed = {
-        "backend", "model", "executable", "drain",
+        "backend", "model", "executable", "drain", "control_plane",
         "engine_args", "serve_args", "env", "default_sampling_params",
         "workspace_on_pythonpath",
     }
@@ -386,6 +398,7 @@ def _parse_native_serve(raw: object) -> dict | None:
     model = raw.get("model")
     executable = raw.get("executable", "vllm")
     drain = raw.get("drain", "quiesce")
+    control_plane = raw.get("control_plane", "core_hook_strict")
     engine_args = raw.get("engine_args", {})
     serve_args = raw.get("serve_args", [])
     env = raw.get("env", {})
@@ -396,6 +409,8 @@ def _parse_native_serve(raw: object) -> dict | None:
         or not _nonempty_str(model)
         or not _nonempty_str(executable)
         or drain not in {"quiesce", "step_gap"}
+        or control_plane not in _CONTROL_PLANES
+        or (control_plane == "native_http" and drain == "step_gap")
         or not isinstance(engine_args, dict)
         or not isinstance(serve_args, list)
         or any(not isinstance(item, str) for item in serve_args)
@@ -417,6 +432,8 @@ def _parse_native_serve(raw: object) -> dict | None:
     }
     if not workspace_on_pythonpath:
         parsed["workspace_on_pythonpath"] = False
+    if control_plane != "core_hook_strict":
+        parsed["control_plane"] = control_plane
     return parsed
 
 
@@ -1113,9 +1130,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._lab = None
         self._stage_identity = None
 
+    def _is_native_http(self) -> bool:
+        return (getattr(self.profile, "native_serve", None) or {}).get(
+            "control_plane"
+        ) == "native_http"
+
     def _build_lab(self, workspace, environment, expected, on_launch_rejected):
         from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
-        from inferrsi.box.repos.vllm_common import NativeVllmServeLab, VllmConfig
+        from inferrsi.box.repos.vllm_common import (
+            NativeHttpVllmLab,
+            NativeVllmServeLab,
+            VllmConfig,
+        )
 
         native = self.profile.native_serve
         cfg_cls = VllmAscendConfig if native["backend"] == "vllm_ascend" else VllmConfig
@@ -1192,6 +1218,14 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         except TimeoutExpired:
                             pass
 
+        if self._is_native_http():
+            return NativeHttpVllmLab(
+                config,
+                self.start_identity.lease_id,
+                launch,
+                executable=native["executable"],
+                serve_args=tuple(native["serve_args"]),
+            )
         return NativeVllmServeLab(
             config,
             self.start_identity.lease_id,
@@ -1202,6 +1236,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
     def _assert_admission_open(self):
+        if self._is_native_http():
+            if self._lab is None or self._lab.isolated:
+                raise BoxSearchError("native HTTP Box control plane is unavailable or isolated")
+            return
         if self._lab is None or self._lab._socket is None:
             raise BoxSearchError("native Box admission channel is unavailable")
         if (self._lab._socket.parent / "gate.isolated").exists():
@@ -1241,14 +1279,24 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             install_kwargs["release_old"] = True
         self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
         self._stage_identity = self.box.identity
-        evidence["drain_window_verification"] = {
-            "mode": "native_admission_stage_ledger",
-            "window_header": "x-inferrsi-box-window",
-            "check_transaction_id": evidence["check"]["transaction_id"],
-            "activation_id": self._stage_identity.activation_id,
-            "verified": False,
-            "stages": [],
-        }
+        if self._is_native_http():
+            evidence["drain_window_verification"] = {
+                "mode": "native_vllm_pause",
+                "control_plane": "native_http",
+                "check_transaction_id": evidence["check"]["transaction_id"],
+                "activation_id": self._stage_identity.activation_id,
+                "verified": False,
+                "stages": [],
+            }
+        else:
+            evidence["drain_window_verification"] = {
+                "mode": "native_admission_stage_ledger",
+                "window_header": "x-inferrsi-box-window",
+                "check_transaction_id": evidence["check"]["transaction_id"],
+                "activation_id": self._stage_identity.activation_id,
+                "verified": False,
+                "stages": [],
+            }
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
 
@@ -1274,6 +1322,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
         stage_id = uuid4().hex
+        if self._is_native_http():
+            check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
+            try:
+                if self._lab.is_paused(check_deadline) is not False:
+                    raise BoxSearchError(
+                        "native HTTP Box engine is unexpectedly paused before stage"
+                    )
+                metrics_before = self._lab.request_success_total(check_deadline)
+            except (BoxError, OSError, TimeoutError) as error:
+                raise BoxSearchError(
+                    f"native HTTP Box control check failed before stage: {error}"
+                ) from error
+            return stage_id, name, required, metrics_before
         remaining_seconds = max(0.0, min(deadline, self.end) - time.monotonic())
         self._stage_admission().begin_stage(
             stage_id=stage_id,
@@ -1288,6 +1349,69 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
     def finish_stage(self, scope, document, deadline, definition):
         if scope is None:
             self.require_owner()
+            return
+        if self._is_native_http():
+            stage_id, stage_name, required, metrics_before = scope
+            self.require_owner()
+            self._assert_admission_open()
+            if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
+                raise BoxSearchError(
+                    "native HTTP Box control plane was isolated or activation drifted"
+                )
+            check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
+            try:
+                if self._lab.is_paused(check_deadline) is not False:
+                    raise BoxSearchError(
+                        "native HTTP Box engine was unexpectedly paused during stage"
+                    )
+            except (BoxError, OSError, TimeoutError) as error:
+                raise BoxSearchError(
+                    f"native HTTP Box control check failed after stage: {error}"
+                ) from error
+            expected_activation = self._stage_identity.activation_id
+            doc_status = document.get("status") if isinstance(document, dict) else None
+            if doc_status != "completed":
+                audit = {
+                    "stage": stage_name,
+                    "stage_id": stage_id,
+                    "activation_id": expected_activation,
+                    "mode": "native_vllm_pause",
+                    "control_plane": "native_http",
+                    "stage_status": doc_status,
+                    "verified": False,
+                }
+                definition["box_request_audit"] = audit
+                if self._current_evidence is not None:
+                    self._current_evidence["drain_window_verification"]["stages"].append(audit)
+                return
+            metrics_delta = None
+            if metrics_before is not None:
+                try:
+                    metrics_after = self._lab.request_success_total(check_deadline)
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box metrics check failed after stage: {error}"
+                    ) from error
+                if metrics_after is None or (metrics_after - metrics_before) < required:
+                    raise BoxSearchError(
+                        "incomplete native HTTP Box stage request count on /metrics"
+                    )
+                metrics_delta = metrics_after - metrics_before
+            audit = {
+                "stage": stage_name,
+                "stage_id": stage_id,
+                "activation_id": expected_activation,
+                "mode": "native_vllm_pause",
+                "control_plane": "native_http",
+                "requests_required": required,
+                "metrics_delta": metrics_delta,
+                "verified": True,
+            }
+            definition["box_request_audit"] = audit
+            if self._current_evidence is not None:
+                dwv = self._current_evidence["drain_window_verification"]
+                dwv["stages"].append(audit)
+                dwv["verified"] = True
             return
         stage_id, stage_name, required = scope
         wait_seconds = min(2.0, max(0.0, min(deadline, self.end) - time.monotonic()))
