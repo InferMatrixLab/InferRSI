@@ -194,21 +194,30 @@ def structural_helper(value, choices=STRUCTURAL_TABLE):
         assert box.close()
 
 
-def test_partial_rank_instance_repairs_reverse_in_the_worker(tmp_path):
+@pytest.mark.parametrize("non_tail", [False, True])
+def test_partial_rank_instance_repairs_reverse_in_the_worker(tmp_path, non_tail):
     lab, box = _launch(tmp_path, "Cuda", drain="step_gap", ranks=2, structural=True)
     try:
 
         def repair(name):
             worker = _patch(box, name)
             base = _assert_ok(box.source(MODULE))["source"]
-            source = base.replace(
-                "self.base_offset = 0", "self.base_offset = 0\n        self.extra = 5"
-            ).replace(
+            fields = ["self.base_offset = 0", "self.extra = 5"]
+            if non_tail:
+                fields.reverse()
+            source = base.replace("self.base_offset = 0", "\n        ".join(fields)).replace(
                 "return token + self.base_offset", "return token + self.base_offset + self.extra"
             )
             return replace(worker, source=source, targets=(), repairs={"TokenLayer": {}})
 
         before = _assert_ok(box.source(MODULE))["structure_hash"]
+        if non_tail:
+            refused = box.install(repair("dependent"), operation_id="dependent-store")
+            assert refused["code"] == "restart_required", refused
+            assert set(refused["details"]["participants"]) == {"workers/rank1"}
+            assert _assert_ok(box.source(MODULE))["structure_hash"] == before
+            _visible(lab, [1, 2])
+            # Each retry requires the inserted field to be absent on every rank.
         fault = box.install(repair("commit-fault"))
         assert fault["code"] == "rolled_back", fault
         assert _assert_ok(box.source(MODULE))["structure_hash"] == before

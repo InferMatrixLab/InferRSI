@@ -80,10 +80,23 @@ A structural edit can opt a class into constructor migration with
 unconditional new assignments such as `self.enabled = False`,
 `self.scratch = []` and `self.shards = frozenset()` in a direct Python
 `__init__`. It creates a fresh default for each existing instance missing
-the field and preserves existing values. Append these assignments after the
-complete original initialization so reads through existing aliases see the
-same fields on hot and newly constructed instances. A return that can skip the
-assignments requires restart. Appended expressions must preserve local bindings.
+the field and preserves existing values for tail additions. A literal field can
+also be inserted before other unconditional ordinary field stores. Box checks
+their order, rejects collisions on live objects, and inserts the new key in its
+cold-construction position. A helper call, an opaque setter, a dependency on
+the new field, or an early return that could bypass it requires restart.
+Non-tail edits also require a provable literal identity. Box refuses a default
+when creating it separately could break sharing with a compiler constant.
+
+An existing immutable scalar or empty immutable default can be replaced when the
+participant has tracked that field since construction. An adapter with authoritative
+write history supplies a read-only `Endpoint(pristine_field=...)` predicate. Its
+`(instance, field_name)` result must be exactly `True` only if the original binding
+has never been written again. Box also checks the exact type and serialized value
+at prepare and commit. Missing history, including on native adapters without a
+history provider, requires restart for existing instances. On uninstall, Box restores
+the original binding on existing objects and the parent default on objects born
+under the patch. Mutable old defaults require restart.
 
 A new optional keyword-only argument is supported when the original constructor
 only stores its arguments or literals into plain fields, with an ordinary

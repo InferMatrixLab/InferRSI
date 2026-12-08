@@ -1346,7 +1346,9 @@ class ManagedModule:
             "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
         }
 
-    def prepare(self, patch: PatchSpec, *, enrolled=(), repair_root=None) -> SourcePlan:
+    def prepare(
+        self, patch: PatchSpec, *, enrolled=(), repair_root=None, pristine_field=None
+    ) -> SourcePlan:
         creating = patch.action == "create"
         if not creating:
             self.verify()
@@ -1535,8 +1537,8 @@ class ManagedModule:
                     repair_root,
                     code=_code(compiled, _node(new, target)),
                     declared=plan.exports,
+                    pristine_field=pristine_field,
                 )
-                repair.resolve()
                 binding = _Binding.from_function(target, function, function.__code__, value, None)
                 plan.repairs[target] = (repair, binding)
             elif member in _FORBIDDEN_METHOD_NAMES and top not in plan.classes:
@@ -1629,7 +1631,13 @@ class ManagedModule:
                 syntax.reject("a surviving binding depends on a removed module global")
 
         if python:
-            for repair, _ in plan.repairs.values():
+            for target, (repair, _) in plan.repairs.items():
+                owner = target.partition(".")[0]
+                if any(
+                    (unit := names.get(f"{owner}.{field}")) and (unit[0] is None or unit[1] is None)
+                    for field in repair.layout_names
+                ):
+                    syntax.reject("candidate edits a member used by the constructor repair")
                 repair.instrument()
             paths = {target: entry[0] for target, entry in python.items()}
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
@@ -1637,7 +1645,17 @@ class ManagedModule:
                 replacement = live[target]
                 previous = self.bindings.get(target)
                 if target in plan.repairs:
-                    previous = plan.repairs[target][1]
+                    repair, previous = plan.repairs[target]
+                    if repair.numeric_literals:
+                        if (
+                            len(changes) != 1
+                            or len(names) != 1
+                            or len(plan.units) != 1
+                            or syntax.shape(before.args) != syntax.shape(path[-1].args)
+                        ):
+                            syntax.reject("shared numeric literals require an isolated body edit")
+                        repair.bind_numbers(_compile(old, filename), replacement)
+                    repair.resolve()
                 original = previous.live_code if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}
                 new_signatures = _nested_signatures(path[-1])

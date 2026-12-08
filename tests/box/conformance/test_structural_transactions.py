@@ -1651,7 +1651,7 @@ def test_successful_construction_that_changes_a_live_object_requires_respawn(set
     assert result["code"] == "in_doubt" and box.isolated
 
 
-@pytest.mark.parametrize("conflict", [None, "before", "after", "replaced_dict"])
+@pytest.mark.parametrize("conflict", [None, "before", "after", "replaced_dict", "reordered"])
 def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
     module, _, _, box = setup
 
@@ -1661,6 +1661,7 @@ def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
     module.opaque = opaque = Opaque()
     first, intermediate, final = [], [], []
     opaque.value = first
+    opaque.tail = None
     original_apply = ManagedModule.apply
 
     def apply(self, plan, source, journal, run):
@@ -1673,6 +1674,8 @@ def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
             opaque.value = []  # Equal by value, but not the journal's final object.
         if conflict == "replaced_dict":
             opaque.__dict__ = vars(opaque).copy()
+        if conflict == "reordered":
+            opaque.value = vars(opaque).pop("value")
 
     monkeypatch.setattr(ManagedModule, "apply", apply)
     result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = 1\n"))

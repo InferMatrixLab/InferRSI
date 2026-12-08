@@ -40,6 +40,7 @@ class Endpoint:
         allowed_target=None,
         allowed_import=None,
         repair_root=None,
+        pristine_field: Callable[[object, str], bool] | None = None,
         observe_check: Callable[[Command, dict], dict] | None = None,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
@@ -55,6 +56,7 @@ class Endpoint:
             allowed_target=allowed_target,
             allowed_import=allowed_import,
             repair_root=repair_root,
+            pristine_field=pristine_field,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
