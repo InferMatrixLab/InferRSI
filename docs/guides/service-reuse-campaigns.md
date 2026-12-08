@@ -60,6 +60,18 @@ finite and nonnegative. Threshold types are `relative_percent`, `absolute`,
 and `percentage_point`; the last uses percent values and unit `%`. Use absolute
 thresholds for negative-valued domains.
 
+An objective may also set `final_min_improvement_pct` to a finite nonnegative
+percentage. For example, set it on each latency scenario when every workload
+must improve. If a gain or regression check fails before target evaluation,
+the final performance receipt records that failure and omits `final_targets`.
+Otherwise, each objective with a minimum must improve by at least that
+percentage over its final reference, in its declared direction. The receipt
+records each configured minimum and its outcome in `final_targets`.
+
+A primary Intake target, when configured, must also pass. Without a primary
+target, the per-objective minima are the only additional performance targets.
+Search rounds continue to use their existing gain and regression limits.
+
 For quality, `absolute` requires `threshold`. `baseline_comparison` requires
 nonnegative `tolerance` and compares with the compatible retained baseline score.
 The approved `quality.unit` is the scale for the threshold and the additive
@@ -90,6 +102,22 @@ declared finite metric, exact unit and attempt binding. It runs against the
 frozen A workspace, outside the candidate service. Baseline and refresh retain
 an anchor for later probes. Missing probe evidence or excessive drift blocks
 comparison before launching the candidate service.
+
+### Candidate gain and the final performance target
+
+Review each stage’s candidate gates and the independent final target before
+approving the executable brief.
+
+| Gate | Input | Reference and stage |
+| --- | --- | --- |
+| Per-round gain | `objectives[].gain_threshold` in `--evaluation-config` | Each designated gain objective compares the candidate with the current `comparison_parent`. For a `relative_percent` initial primary objective, set intake’s `acceptance.min_improvement_pct` to its per-round percentage. |
+| Additional candidate prefilter | For a non-percent initial primary objective, intake freezes `acceptance.min_improvement_pct` as `candidate_min_improvement_pct`. | Before quality evaluation, the first ranked metric of the active stage must also improve by this percentage. A single-protocol plan compares with `initial_reference`. A staged plan using the final-baseline refresh policy compares with the current `comparison_parent`. |
+| Campaign target | Intake’s `protocol.target_kind` and `protocol.target_value`, frozen as `performance_target` | The independent final retest evaluates the first ranked objective under the final protocol. An absolute target uses that objective’s unit and direction. A relative target uses the frozen `initial_reference` in a single-protocol plan or the baseline remeasured for the final retest under the stage refresh policy. |
+
+A candidate that clears the round’s performance gates can proceed to quality
+while it is still short of the final target. If quality passes and it outranks
+the incumbent, it becomes the next comparison parent. Existing frozen
+plans use their recorded gates and reference policy on replay.
 
 ## Service and result interfaces
 
@@ -147,7 +175,7 @@ quality-command and sampling flags. Mixing both parameter sets is an error.
 Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
 
 ```text
-inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> ...
+inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> --target-review <review.json> ...
 inferrsi session baseline --session <campaign>
 inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
 inferrsi find "<question>" --session <campaign>
@@ -188,16 +216,23 @@ before search when zero-capable metrics need those transitions.
 
 ## Managed candidate search
 
-Supply at least two committed checkouts in screening order. Candidate screening
+Supply one or more committed checkouts in screening order. Candidate screening
 uses the campaign search budget and records diagnostics under `search/`.
 
 ```text
-inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> --candidate <second-checkout>
+inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> [--candidate <second-checkout> ...]
 ```
 
-The default runs independent service attempts. A host can supply a registry
-of qualified Box search profiles and a shared host-local device lease to the
-typed session operation. The frozen evaluation settings identify the enrollment
+The default runs independent service attempts. A host can supply enrolled Box
+search profiles and a shared host-local device lease either via CLI
+(`--box-profile <profile.json>` with an absolute `INFERRSI_BOX_LEASE_DIR` set,
+plus an optional matching `--box-lease-dir <dir>`) or directly to the typed
+session operation. CLI Box search fails closed when `INFERRSI_BOX_LEASE_DIR` is
+unset; when `INFERRSI_BOX_LEASE_DIR` is set, it must be an absolute path so
+callers in different working directories cannot split the namespace, and both
+CLI and typed session callers share that lock and quarantine namespace while
+rejecting any mismatched lease directory.
+The frozen evaluation settings identify the enrollment
 through `box_search_profile`. Admission matches the enrolled conditions,
 launcher and collectors, and the frozen sequential comparison and attempt
 lifetime. Candidates at the parent revision run independently. Each hot
@@ -277,7 +312,29 @@ retry is inferred. `resume --reason <text>` records an advisory-pause or explici
 abandonment decision; it does not make an incomplete attempt pass or satisfy an
 exact-round policy.
 
-If conditions change, use `refresh-references --conditions <json> --reason <text>`.
+A new service campaign requires the [performance target review](optimization-workflow-unification.md#performance-target-review).
+Use `context.conditions` for the complete effective conditions and `context.baseline_revision`
+for the baseline Git commit. Copy the protocol’s full scenario list into `context.scenarios` so
+a reused scenario ID cannot substitute another workload or request count. Include the
+matching `protocol_id`, `commands`, `sampling` and `quality` in the calibration context.
+Record the interpreter used for `{python}` as `context.python` and the evaluation prefix as
+an argument list in `context.evaluation_prefix` (use `[]` for an unprefixed command).
+Both must match the execution settings at freeze and when refreshing with new calibration.
+At calibration time, save a separate copy of the protocol directory beside the calibration
+JSON, appending `.protocol` to its full filename (for example, `calibration.json.protocol/`).
+Freeze and reference refresh compare its relative filenames, executable bits and file bytes
+to the retained measurement protocol. Key each gain objective by its ID in both files and include
+its scenario, aggregate, metric key, unit, direction and threshold type in calibration.
+The target declaration carries its exact gain threshold.
+Baseline samples and the attainable value use the metric's units and domain. The review
+uses the configured mean or median and the same relative-percent, absolute or percentage-point
+change as the evaluator. It records every decision. At least one gain objective must be
+supported, matching the service's any-gain rule. All runtime regression guards still apply.
+
+If conditions change, supply a new review with
+`refresh-references --conditions <json> --target-review <review.json> --reason <text>`.
+Supply the target stage's review when switching with `--next-stage` or `--stage-config`.
+An explicit retry reuses the failed attempt's review.
 To refresh stale or drifted references under unchanged conditions, use
 `refresh-references --drift --reason <text>`. `resume` and `round --retry-of`
 cannot bypass stale references. Retry is available for an unavailable probe

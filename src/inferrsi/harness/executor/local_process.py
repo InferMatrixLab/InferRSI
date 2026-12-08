@@ -1,3 +1,4 @@
+import math
 import os
 import signal
 import subprocess
@@ -137,9 +138,10 @@ class _WindowsJob:
             return None
         return info.ActiveProcesses
 
-    def _drain(self) -> bool | None:
+    def _drain(self, drain_seconds: float | None = None) -> bool | None:
         """Terminate remaining members until the Job holds none; None when unobservable."""
-        deadline = time.monotonic() + _DRAIN_SECONDS
+        bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+        deadline = time.monotonic() + bound
         while True:
             active = self._active_processes()
             if active is None:
@@ -154,17 +156,23 @@ class _WindowsJob:
                 return None
             time.sleep(_POLL_SECONDS)
 
-    def close(self) -> None:
+    def close(self, *, drain_seconds: float | None = None) -> None:
         if self.handle:
-            self.emptied = self._drain()
+            self.emptied = self._drain(drain_seconds)
             self.kernel.CloseHandle(self.handle)
             self.handle = None
 
 
-def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None) -> None:
+def _stop_tree(
+    process: subprocess.Popen,
+    windows_job: _WindowsJob | None = None,
+    *,
+    drain_seconds: float | None = None,
+) -> None:
     """Best-effort tree stop. A leader still alive after the drain bound does not raise."""
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
     if windows_job is not None:
-        windows_job.close()
+        windows_job.close(drain_seconds=bound)
     elif os.name != "nt":
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -173,18 +181,19 @@ def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None
     try:
         if process.poll() is None:
             process.kill()
-        process.wait(timeout=_DRAIN_SECONDS)
+        process.wait(timeout=bound)
     except (ProcessLookupError, subprocess.TimeoutExpired):
         # The caller records domain_empty from the Job or process group, not by exception.
         return
 
 
-def _group_empty(group: int) -> bool | None:
+def _group_empty(group: int, *, drain_seconds: float | None = None) -> bool | None:
     """Confirm a POSIX process group has no member left; None when unobservable."""
     killpg = getattr(os, "killpg", None)
     if killpg is None:
         return None
-    deadline = time.monotonic() + _DRAIN_SECONDS
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+    deadline = time.monotonic() + bound
     while True:
         try:
             killpg(group, 0)
@@ -214,9 +223,35 @@ def _wait(process: subprocess.Popen, deadline: float, cancellation) -> None:
                 raise
 
 
+def _normalize_drain_seconds(drain_seconds: float | None) -> float | None:
+    if drain_seconds is None:
+        return None
+    if isinstance(drain_seconds, bool) or not isinstance(drain_seconds, (int, float)):
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    try:
+        bound = float(drain_seconds)
+    except OverflowError as exc:
+        raise ValueError(
+            f"drain_seconds must be a finite positive number, got {drain_seconds!r}"
+        ) from exc
+    if not math.isfinite(bound) or bound <= 0:
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    return bound
+
+
 @contextmanager
-def supervised_service(argv, cwd, environment, directory, owner, *, on_launch_rejected=None):
+def supervised_service(
+    argv,
+    cwd,
+    environment,
+    directory,
+    owner,
+    *,
+    on_launch_rejected=None,
+    drain_seconds: float | None = None,
+):
     """Own a foreground service and retain positive proof when its exec is rejected."""
+    bound = _normalize_drain_seconds(drain_seconds)
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
@@ -249,11 +284,16 @@ def supervised_service(argv, cwd, environment, directory, owner, *, on_launch_re
             yield process, receipt
     finally:
         if process is not None:
-            _stop_tree(process, job)
-            receipt.update(returncode=process.poll(), ended_at=_utc_now(),
-                           domain_empty=job.emptied if job else _group_empty(process.pid))
+            _stop_tree(process, job, drain_seconds=bound)
+            receipt.update(
+                returncode=process.poll(),
+                ended_at=_utc_now(),
+                domain_empty=(
+                    job.emptied if job else _group_empty(process.pid, drain_seconds=bound)
+                ),
+            )
         elif job is not None:
-            job.close()
+            job.close(drain_seconds=bound)
         if launch_rejected:
             receipt.update(launch_status="not_spawned", ended_at=_utc_now(), domain_empty=True)
         atomic_write_json(path, receipt)

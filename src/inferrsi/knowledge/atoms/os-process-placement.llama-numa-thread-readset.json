@@ -93,7 +93,7 @@
   },
   "content": {
     "llama-numa-thread-readset.md": {
-      "path": "platforms/os-process-placement/references/llama-numa-thread-readset.md"
+      "source_span": true
     }
   }
 }

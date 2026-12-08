@@ -182,7 +182,7 @@
   },
   "content": {
     "dispatch-and-measurement.md": {
-      "path": "engines/vllm-metal/sub-skills-qualification-references-dispatch-and-measurement.md"
+      "source_span": true
     }
   }
 }

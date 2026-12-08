@@ -227,7 +227,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "frameworks/pytorch/license.txt"
+      "source_span": true
     }
   }
 }

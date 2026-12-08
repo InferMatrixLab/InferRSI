@@ -205,10 +205,12 @@ def test_h01_3_new_process_reads_the_fixed_record_hash_and_version(tmp_path: Pat
     "scenario",
     [
         "crash-claim",
+        "crash-after-registration",
         "side-effect",
         "crash-temp",
         "crash-object",
         "crash-record",
+        "crash-after-append",
         "running-then-crash",
         "lost-response",
     ],
@@ -229,10 +231,12 @@ def test_h01_4_crash_points_issue_no_fake_ref(tmp_path: Path, scenario: str) -> 
             assert isinstance(claim, Claim)
         return
     assert _rows(store, "SELECT COUNT(*) FROM attempts") == [(1,)]
-    if scenario == "lost-response":
+    if scenario in {"crash-after-append", "lost-response"}:
         # Committed but the response was lost: the same key replays the original record.
+        original = store.committed(attempt_id)
         replay = store.claim(attempt, digest)
         assert isinstance(replay, CommittedRecord)
+        assert replay.record_ref == original.record_ref
         assert replay.payload_bytes == json_v1.encode(
             make_payload(attempt, digest, 1, "finished")
         )
@@ -255,6 +259,8 @@ def test_h01_4_crash_points_issue_no_fake_ref(tmp_path: Path, scenario: str) -> 
     orphan = store.root / "objects" / sha[:2] / sha
     if scenario == "side-effect":
         assert (tmp_path / "side-effect.txt").read_text(encoding="utf-8") == "external side effect"
+    elif scenario == "crash-after-registration":
+        assert not orphan.exists()
     elif scenario == "crash-temp":
         assert not orphan.exists()
         assert len(list((store.root / "tmp").iterdir())) == 1

@@ -63,7 +63,7 @@
   },
   "content": {
     "case.json": {
-      "path": "casebooks/qwen-b300-rejected-directions.json"
+      "source_span": true
     }
   },
   "parts": {

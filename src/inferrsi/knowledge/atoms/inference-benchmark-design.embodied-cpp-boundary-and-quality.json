@@ -171,7 +171,7 @@
   },
   "content": {
     "embodied-cpp-boundary-and-quality.md": {
-      "path": "playbooks/inference-benchmark-design/references/embodied-cpp-boundary-and-quality.md"
+      "source_span": true
     }
   }
 }

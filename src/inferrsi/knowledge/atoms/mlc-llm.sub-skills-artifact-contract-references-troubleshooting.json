@@ -177,7 +177,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/mlc-llm/sub-skills-artifact-contract-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

@@ -9,6 +9,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -41,13 +42,8 @@ def installed_budget(tmp_path_factory):
     assert bindings.keys() == RELEASE["required_resources"].keys()
     for logical, node in bindings.items():
         descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-        shutil.copyfile(descriptor, author / "atoms" / descriptor.name)
-        (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-        raw = (ATOMS / resource["path"]).read_bytes()
+        raw = stage_library_atom(descriptor, author, release)
         assert digest(raw) == RELEASE["required_resources"][logical]
-        for dest in (author / "atoms" / resource["path"], release / (LIBRARY + logical)):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(raw)
     # Keep the deepest published resource above the legacy Windows path limit on a short drive.
     target = root / ("installed-" + "nested-" * 12) / ("tenant-" * 8) / "release"
     generation = build_generation(author, target, permits=allow,

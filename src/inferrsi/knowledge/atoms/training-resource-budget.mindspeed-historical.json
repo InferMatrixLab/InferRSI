@@ -69,7 +69,7 @@
   },
   "content": {
     "mindspeed-historical.md": {
-      "path": "playbooks/training-resource-budget/references/mindspeed-historical.md"
+      "source_span": true
     }
   }
 }

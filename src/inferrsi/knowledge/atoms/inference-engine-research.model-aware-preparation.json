@@ -58,7 +58,7 @@
   },
   "content": {
     "model-aware-preparation.md": {
-      "path": "workflows/inference-engine-research/references/model-aware-preparation.md"
+      "source_span": true
     }
   }
 }

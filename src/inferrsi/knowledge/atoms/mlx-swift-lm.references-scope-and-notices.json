@@ -175,7 +175,7 @@
   },
   "content": {
     "scope-and-notices.md": {
-      "path": "engines/mlx-swift-lm/references-scope-and-notices.md"
+      "source_span": true
     }
   }
 }

@@ -184,7 +184,7 @@
   },
   "content": {
     "tvm-notice.md": {
-      "path": "engines/mlc-llm/references-tvm-notice.md"
+      "source_span": true
     }
   }
 }

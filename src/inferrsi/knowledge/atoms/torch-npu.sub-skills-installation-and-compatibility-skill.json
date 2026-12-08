@@ -203,7 +203,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/torch-npu/sub-skills-installation-and-compatibility-skill.md"
+      "source_span": true
     }
   }
 }

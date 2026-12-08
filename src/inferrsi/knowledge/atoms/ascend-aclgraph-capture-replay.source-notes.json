@@ -60,7 +60,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "platforms/ascend-aclgraph-capture-replay/references/source-notes.md"
+      "source_span": true
     }
   }
 }

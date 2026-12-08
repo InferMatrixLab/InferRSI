@@ -3,19 +3,22 @@
 import importlib
 import linecache
 import sys
+import zipfile
 from contextlib import closing
 from pathlib import Path
 from time import monotonic
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
-from inferrsi.box.kernel.swap import ManagedModule, discover_targets
+from inferrsi.box.kernel.jit import JitSnapshot, record_registrations
+from inferrsi.box.kernel.journal import Journal
+from inferrsi.box.kernel.swap import CompiledCode, ManagedModule, discover_targets
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity, decode
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from tests.box.vllm_common.fake_jit import FakeJit, FakeTuner
 
 
@@ -168,12 +171,8 @@ def test_signature_docstring_and_super_use_live_class(setup):
         'def value(x=1):\n    """before"""\n    return x + G',
         'def value(x=2, *extra, bias=G, **kw):\n    """after"""\n'
         "    buf = [0]\n    buf[0] = sum(extra)\n"
-        "    return (lambda: buf[0])() + x + bias",
+        "    return (lambda data: data[0])(buf) + x + bias",
     )
-    # The new lambda closes over a variable; retain the outer closure layout in the accepted edit.
-    bad = patch(box, module.__name__, updated)
-    assert box.install(bad)["code"] == "restart_required"
-    updated = updated.replace("(lambda: buf[0])()", "(lambda data: data[0])(buf)")
     updated = updated.replace(
         "def measure(self, scale=DEFAULT):",
         "def measure(self, scale=DEFAULT, *items, bias=DEFAULT, **more):",
@@ -1616,6 +1615,14 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
                 reads.append(name)
             return super().__getattribute__(name)
 
+        def __eq__(cls, other):
+            reads.append("__eq__")
+            return super().__eq__(other)
+
+        def __hash__(cls):
+            reads.append("__hash__")
+            return super().__hash__()
+
     class Config(metaclass=Recording):
         def __init__(self):
             self.size = 1
@@ -1624,6 +1631,75 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
     reads.clear()
     result = box.install(patch(box, module.__name__, BASE + "\nUNRELATED = 7\n"))
     assert result["code"] == "ok" and module.UNRELATED == 7 and reads == []
+
+
+def test_successful_construction_that_changes_a_live_object_requires_respawn(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def mutate():
+        opaque.value = 42
+        return 1
+
+    module.mutate = mutate
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n"))
+    assert result["code"] == "in_doubt" and box.isolated
+
+
+@pytest.mark.parametrize("conflict", [None, "before", "after", "replaced_dict", "reordered"])
+def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
+    module, _, _, box = setup
+
+    class Opaque:
+        pass
+
+    module.opaque = opaque = Opaque()
+    first, intermediate, final = [], [], []
+    opaque.value = first
+    opaque.tail = None
+    original_apply = ManagedModule.apply
+
+    def apply(self, plan, source, journal, run):
+        original_apply(self, plan, source, journal, run)
+        if conflict == "before":
+            opaque.value = []
+        journal.attr(opaque, "value", intermediate)
+        journal.mapping(vars(opaque), "value", final)
+        if conflict == "after":
+            opaque.value = []  # Equal by value, but not the journal's final object.
+        if conflict == "replaced_dict":
+            opaque.__dict__ = vars(opaque).copy()
+        if conflict == "reordered":
+            opaque.value = vars(opaque).pop("value")
+
+    monkeypatch.setattr(ManagedModule, "apply", apply)
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = 1\n"))
+    if conflict is None:
+        assert result["code"] == "ok" and not box.isolated and opaque.value is final
+    else:
+        assert result["code"] == "in_doubt" and box.isolated
+
+
+def test_verify_live_retains_the_jit_snapshot_exemption():
+    class Opaque:
+        pass
+
+    owned, ordinary = Opaque(), Opaque()
+    owned.value = ordinary.value = 0
+    instances = [(obj, vars(obj), vars(obj).copy()) for obj in (owned, ordinary)]
+    snapshot = JitSnapshot(owned, None, (), ((owned, vars(owned).copy()),), ())
+    journal = Journal()
+    journal.change(lambda: snapshot, lambda _: None, lambda: setattr(owned, "value", 1))
+    journal.verify_live((), instances, JitSnapshot)
+
+    ordinary.value = 1
+    with pytest.raises(BoxError, match="live object attributes"):
+        journal.verify_live((), instances, JitSnapshot)
 
 
 def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
@@ -1832,3 +1908,579 @@ def test_uninstall_checks_closure_held_through_a_declaration_container(setup, fa
         assert result["code"] == "ok" and "CALLBACKS" not in vars(module)
         if kept is not None:
             assert kept[0]() == 7
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_construction_time_closures_migrate_validate_and_isolate_on_escape(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.created_closures" if creating else module.__name__
+    prefix = "" if creating else BASE + "\n"
+    p1_src = (
+        prefix
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "def outer(a):\n"
+        + "    def mid(b):\n"
+        + "        def leaf(c=1):\n"
+        + "            return a + b + c\n"
+        + "        return leaf\n"
+        + "    return mid\n\n"
+        + "CALLBACK = factory(3)\n"
+        + "HANDLERS = [factory(4)]\n"
+        + "def run_default(cb=factory(5)):\n"
+        + "    return cb()\n"
+        + "MID = outer(10)\n"
+        + "LEAF = MID(20)\n"
+    )
+    assert box.install(patch(box, target_name, p1_src, name="p1", create=creating))["code"] == "ok"
+
+    p2_src = p1_src.replace("return base * scale", "return base * scale + 1").replace(
+        "return a + b + c", "return a + b + c + 1000"
+    )
+    assert box.install(patch(box, target_name, p2_src, name="p2"))["code"] == "ok"
+
+    target_mod = sys.modules[target_name]
+    assert target_mod.CALLBACK() == 7 and target_mod.factory(3)() == 7
+    assert target_mod.HANDLERS[0]() == 9 and target_mod.run_default() == 11
+    assert target_mod.LEAF() == 1031 and target_mod.MID(20)() == 1031
+
+    bad_inner = p2_src.replace("inner(scale=2)", "inner(scale=3)")
+    assert box.install(patch(box, target_name, bad_inner, name="bad-inner"))["code"] == (
+        "restart_required"
+    )
+    bad_leaf = p2_src.replace("leaf(c=1)", "leaf(c=2)")
+    assert box.install(patch(box, target_name, bad_leaf, name="bad-leaf"))["code"] == (
+        "restart_required"
+    )
+
+    del target_mod
+    assert box.uninstall("p1")["code"] == "ok" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert {"CALLBACK", "HANDLERS", "LEAF"}.isdisjoint(vars(module))
+
+    assert (
+        box.install(patch(box, target_name, p1_src, name="p1-esc", create=creating))["code"] == "ok"
+    )
+    escaped = sys.modules[target_name].CALLBACK
+    assert box.uninstall("p1-esc")["code"] == "in_doubt" and box.isolated
+    assert escaped() == 6
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_construction_time_closures_partial_uninstall_restores_previous_patch(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.partial_closures" if creating else module.__name__
+    prefix = "" if creating else BASE + "\n"
+    p1_src = (
+        prefix
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "def outer(a):\n"
+        + "    def mid(b):\n"
+        + "        def leaf(c=1):\n"
+        + "            return a + b + c\n"
+        + "        return leaf\n"
+        + "    return mid\n\n"
+        + "CALLBACK = factory(3)\n"
+        + "HANDLERS = [factory(4)]\n"
+        + "def run_default(cb=factory(5)):\n"
+        + "    return cb()\n"
+        + "MID = outer(10)\n"
+        + "LEAF = MID(20)\n"
+    )
+    assert box.install(patch(box, target_name, p1_src, name="p1", create=creating))["code"] == "ok"
+    target_mod = sys.modules[target_name]
+    cb_id = id(target_mod.CALLBACK)
+    handler_id = id(target_mod.HANDLERS[0])
+    leaf_id = id(target_mod.LEAF)
+    assert target_mod.CALLBACK() == 6 and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10 and target_mod.LEAF() == 31
+
+    p2_src = p1_src.replace("return base * scale", "return base * scale + 1").replace(
+        "return a + b + c", "return a + b + c + 1000"
+    )
+    assert box.install(patch(box, target_name, p2_src, name="p2"))["code"] == "ok"
+    assert target_mod.CALLBACK() == 7 and target_mod.HANDLERS[0]() == 9
+    assert target_mod.run_default() == 11 and target_mod.LEAF() == 1031
+
+    partial = box.uninstall("p2")
+    assert partial["code"] == "ok" and partial["details"]["patch_stack"] == ["p1"]
+    assert not box.isolated
+    assert id(target_mod.CALLBACK) == cb_id and target_mod.CALLBACK() == 6
+    assert id(target_mod.HANDLERS[0]) == handler_id and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10
+    assert id(target_mod.LEAF) == leaf_id and target_mod.LEAF() == 31
+    assert target_mod.factory(3)() == 6 and target_mod.factory(5)() == 10
+    assert target_mod.MID(20)() == 31 and target_mod.outer(10)(20)() == 31
+
+    del target_mod
+    assert box.uninstall("p1")["code"] == "ok" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert {"CALLBACK", "HANDLERS", "LEAF"}.isdisjoint(vars(module))
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_failed_construction_leaking_new_closure_isolates(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.failing_closures" if creating else module.__name__
+    leaked = []
+    module.sink = leaked.append
+
+    header = "from .model import sink\n" if creating else BASE + "\n"
+    body = (
+        header
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "CALLBACK = factory(3)\n"
+    )
+    clean_fail = patch(
+        box, target_name, body + "BOOM = 1 / 0\n", name="clean-fail", create=creating
+    )
+    assert box.install(clean_fail)["code"] == "rolled_back" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert "CALLBACK" not in vars(module)
+
+    leak_fail = patch(
+        box,
+        target_name,
+        body + "LEAKED = sink(CALLBACK)\nBOOM = 1 / 0\n",
+        name="leak-fail",
+        create=creating,
+    )
+    assert box.install(leak_fail)["code"] == "in_doubt" and box.isolated and len(leaked) == 1
+
+
+def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_path, monkeypatch):
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    pkg = f"allowed_pkg_{suffix}"
+    ns_pkg = f"ns_pkg_{suffix}"
+    zip_pkg = f"zip_pkg_{suffix}"
+    rel_pkg = f"{module.__package__}.rel_sub"
+    marker = tmp_path / "import_executed.txt"
+    touch_marker = (
+        f"from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+    )
+
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text(touch_marker + "PUBLIC = 7\n", encoding="utf-8")
+    (pkg_dir / "forbidden.py").write_text(touch_marker + "SECRET = 99\n", encoding="utf-8")
+    sub_dir = pkg_dir / "sub"
+    sub_dir.mkdir()
+    (sub_dir / "__init__.py").write_text(touch_marker + "SUB_PUBLIC = 11\n", encoding="utf-8")
+    (sub_dir / "forbidden.py").write_text(touch_marker + "SUB_SECRET = 88\n", encoding="utf-8")
+    ns_sub_dir = pkg_dir / "ns_sub"
+    ns_sub_dir.mkdir()
+    (ns_sub_dir / "forbidden.py").write_text(
+        touch_marker + "NS_SUB_SECRET = 77\n", encoding="utf-8"
+    )
+
+    ns_dir = tmp_path / ns_pkg
+    ns_dir.mkdir()
+    (ns_dir / "forbidden.py").write_text(touch_marker + "NS_SECRET = 66\n", encoding="utf-8")
+    (ns_dir / "allowed_mod.py").write_text("NS_PUBLIC = 17\n", encoding="utf-8")
+
+    archive = tmp_path / f"{zip_pkg}.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr(f"{zip_pkg}/__init__.py", touch_marker + "ZIP_PUBLIC = 19\n")
+        bundle.writestr(f"{zip_pkg}/forbidden.py", touch_marker + "ZIP_SECRET = 44\n")
+
+    rel_dir = Path(module.__file__).parent / "rel_sub"
+    rel_dir.mkdir()
+    (rel_dir / "__init__.py").write_text(touch_marker + "REL_PUBLIC = 13\n", encoding="utf-8")
+    (rel_dir / "forbidden.py").write_text(touch_marker + "REL_SECRET = 55\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    endpoint.log.allowed_import = {
+        pkg,
+        f"{pkg}.sub",
+        f"{pkg}.ns_sub",
+        ns_pkg,
+        f"{ns_pkg}.allowed_mod",
+        zip_pkg,
+        rel_pkg,
+    }.__contains__
+
+    try:
+        before_cache = dict(sys.path_importer_cache)
+        denied_cases = [
+            (f"from {pkg} import forbidden\n", (pkg, f"{pkg}.forbidden")),
+            (f"from {pkg}.sub import forbidden\n", (pkg, f"{pkg}.sub", f"{pkg}.sub.forbidden")),
+            (
+                f"from {pkg}.ns_sub import forbidden\n",
+                (pkg, f"{pkg}.ns_sub", f"{pkg}.ns_sub.forbidden"),
+            ),
+            (f"from {ns_pkg} import forbidden\n", (ns_pkg, f"{ns_pkg}.forbidden")),
+            (f"from {zip_pkg} import forbidden\n", (zip_pkg, f"{zip_pkg}.forbidden")),
+            ("from .rel_sub import forbidden\n", (rel_pkg, f"{rel_pkg}.forbidden")),
+        ]
+        for index, (stmt, unloaded) in enumerate(denied_cases):
+            candidate = patch(box, module.__name__, stmt + BASE, name=f"deny-{index}")
+            assert box.install(candidate)["code"] == "restart_required"
+            assert all(mod_name not in sys.modules for mod_name in unloaded)
+            assert not marker.exists()
+        assert sys.path_importer_cache == before_cache
+
+        ok_top = patch(
+            box,
+            module.__name__,
+            f"from {pkg} import PUBLIC\n" + BASE.replace("return x + G", "return x + PUBLIC"),
+            name="allow-top",
+        )
+        assert box.install(ok_top)["code"] == "ok" and module.value(1) == 8
+        assert marker.exists()
+        assert box.uninstall()["code"] == "ok" and pkg not in sys.modules
+
+        ok_sub = patch(
+            box,
+            module.__name__,
+            f"from {pkg}.sub import SUB_PUBLIC\n"
+            + BASE.replace("return x + G", "return x + SUB_PUBLIC"),
+            name="allow-sub",
+        )
+        assert box.install(ok_sub)["code"] == "ok" and module.value(1) == 12
+        assert box.uninstall()["code"] == "ok" and f"{pkg}.sub" not in sys.modules
+
+        ok_ns = patch(
+            box,
+            module.__name__,
+            f"from {ns_pkg} import allowed_mod\n"
+            + BASE.replace("return x + G", "return x + allowed_mod.NS_PUBLIC"),
+            name="allow-ns",
+        )
+        assert box.install(ok_ns)["code"] == "ok" and module.value(1) == 18
+        assert (
+            box.uninstall()["code"] == "ok"
+            and ns_pkg not in sys.modules
+            and f"{ns_pkg}.allowed_mod" not in sys.modules
+        )
+
+        ok_zip = patch(
+            box,
+            module.__name__,
+            f"from {zip_pkg} import ZIP_PUBLIC\n"
+            + BASE.replace("return x + G", "return x + ZIP_PUBLIC"),
+            name="allow-zip",
+        )
+        assert box.install(ok_zip)["code"] == "ok" and module.value(1) == 20
+        assert box.uninstall()["code"] == "ok" and zip_pkg not in sys.modules
+
+        std_pkg, std_sub = next(
+            pair
+            for pair in (("wsgiref", "headers"), ("xmlrpc", "client"), ("pydoc_data", "topics"))
+            if pair[0] not in sys.modules
+        )
+        ok_std = patch(
+            box,
+            module.__name__,
+            f"from {std_pkg} import {std_sub}\n"
+            + BASE.replace("return x + G", f"return x + int({std_sub} is not None)"),
+            name="allow-stdlib",
+        )
+        assert box.install(ok_std)["code"] == "ok" and module.value(1) == 2
+        assert (
+            box.uninstall()["code"] == "ok"
+            and std_pkg not in sys.modules
+            and f"{std_pkg}.{std_sub}" not in sys.modules
+        )
+    finally:
+        for key in list(sys.modules):
+            if (
+                key == pkg
+                or key.startswith(f"{pkg}.")
+                or key == ns_pkg
+                or key.startswith(f"{ns_pkg}.")
+                or key == zip_pkg
+                or key.startswith(f"{zip_pkg}.")
+                or key == rel_pkg
+                or key.startswith(f"{rel_pkg}.")
+            ):
+                sys.modules.pop(key, None)
+        sys.path_importer_cache.pop(str(archive), None)
+        sys.path_importer_cache.pop(str(tmp_path), None)
+        importlib.invalidate_caches()
+
+
+def _make_imported_module_box(tmp_path, monkeypatch, source):
+    name = "structural_import_" + uuid4().hex[:8]
+    package = tmp_path / name
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "model.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module(name + ".model")
+    state = State()
+    managed = ManagedModule(tmp_path, module, discover_targets(tmp_path, module))
+    endpoint = Endpoint(
+        Identity("cpu", "lease", "local", 0, "start"),
+        {module.__name__: managed},
+        {"value": module.value},
+        state,
+        create_module_policy=lambda key: package.joinpath(*key.split(".")[1:]).with_suffix(".py"),
+    )
+    box = Box(LocalLab(endpoint), timeout=4)
+
+    def cleanup():
+        box.close()
+        for key in tuple(sys.modules):
+            if key == name or key.startswith(name + "."):
+                del sys.modules[key]
+        for filename in list(linecache.cache):
+            if Path(filename).is_relative_to(package):
+                linecache.cache.pop(filename)
+
+    return module, managed, box, cleanup
+
+
+def test_added_definitions_calling_imported_module_attrs_enroll_and_rollback(
+    tmp_path, monkeypatch
+):
+    base = """\
+from functools import wraps
+import math
+
+
+def preserve(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs) + 1.0
+
+    return wrapper
+
+
+def drop(_fn):
+    def replacement(*_args, **_kwargs):
+        return -1.0
+
+    return replacement
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+
+
+class Model:
+    def measure(self, x):
+        return math.sqrt(x)
+"""
+    module, managed, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        baseline = box.source(module.__name__)["details"]
+        assert module.value(9.0) == 3.0
+
+        added = (
+            base.replace(
+                "    return math.sqrt(x)\n\n\nclass Model:",
+                "    return (\n"
+                "        scaled_root(x)\n"
+                "        + wrapped_root(x)\n"
+                "        + Model().norm_root((x, 4.0))\n"
+                "        + NewHelper().eval(x)\n"
+                "    )\n\n\n"
+                "def scaled_root(x):\n"
+                "    return math.sqrt(x) * 2.0\n\n\n"
+                "@preserve\n"
+                "def wrapped_root(x):\n"
+                "    return math.sqrt(x)\n\n\n"
+                "class NewHelper:\n"
+                "    def eval(self, x):\n"
+                "        return math.sqrt(x) + 0.5\n\n\n"
+                "class Model:",
+            )
+            + "\n    def norm_root(self, xs):\n"
+            "        if all(math.isfinite(v) for v in xs):\n"
+            "            return math.sqrt(xs[0]) + math.sqrt(xs[1])\n"
+            "        return 0.0\n"
+        )
+        assert box.install(patch(box, module.__name__, added, name="add-all"))["code"] == "ok"
+        proof = box.check("value", 9.0)["details"]
+        # scaled_root(9)=6, wrapped_root(9)=4, norm_root((9,4))=5, NewHelper().eval(9)=3.5
+        assert proof["output"] == 18.5
+        witnesses = proof["witnesses"]
+        for target in ("value", "scaled_root", "wrapped_root", "Model.norm_root", "NewHelper.eval"):
+            assert witnesses[f"{module.__name__}:{target}"]["calls"] >= 1
+
+        # Follow-up edit on newly added top-level function and class method
+        edited = added.replace("return math.sqrt(x) * 2.0", "return math.sqrt(x) * 3.0").replace(
+            "return math.sqrt(xs[0]) + math.sqrt(xs[1])",
+            "return math.sqrt(xs[0]) + math.sqrt(xs[1]) + 1.0",
+        )
+        assert box.install(patch(box, module.__name__, edited, name="edit-added"))["code"] == "ok"
+        assert box.check("value", 9.0)["details"]["output"] == 22.5
+
+        # A decorator that drops its source function must still fail closed.
+        dropped = edited + "\n@drop\ndef broken_drop(x):\n    return math.sqrt(x)\n"
+        rejected = box.install(patch(box, module.__name__, dropped, name="drop-fail"))
+        assert rejected["code"] == "rolled_back"
+        assert not box.isolated and "broken_drop" not in vars(module)
+        assert box.check("value", 9.0)["details"]["output"] == 22.5
+
+        assert box.uninstall("add-all")["code"] == "ok"
+        assert (
+            box.source(module.__name__)["details"]["structure_hash"] == baseline["structure_hash"]
+        )
+        assert "scaled_root" not in vars(module)
+        assert "wrapped_root" not in vars(module)
+        assert "NewHelper" not in vars(module)
+        assert "norm_root" not in vars(module.Model)
+        assert module.value(9.0) == 3.0
+        assert "scaled_root" not in managed.bindings
+    finally:
+        cleanup()
+
+
+def test_added_jit_kernel_calling_imported_module_attr_records_and_restores_registry(
+    tmp_path, monkeypatch
+):
+    base = """\
+import math
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+"""
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        registry = {}
+        runtime = ModuleType("triton.runtime.jit")
+        runtime._triton_jit_function_registry = registry
+        monkeypatch.setitem(sys.modules, runtime.__name__, runtime)
+
+        def construct(*, debug):
+            assert debug
+
+            def decorator(fn):
+                assert "__inferrsi_box_hit__" not in fn.__code__.co_names
+                kernel = FakeJit(fn)
+                registry[f"{fn.__module__}:{fn.__qualname__}"] = kernel
+                return FakeTuner(kernel)
+
+            return decorator
+
+        def abort(_):
+            raise RuntimeError("outer decorator failed")
+
+        module.construct = construct
+        module.abort = abort
+
+        definition = "\n@construct(debug=True)\ndef fast_root(x):\n    return math.sqrt(x) + 1.0\n"
+        caller = base.replace("return math.sqrt(x)", "return fast_root.run(x)")
+        partial = definition.replace("@construct", "@abort\n@construct")
+        assert box.install(patch(box, module.__name__, caller + partial))["code"] == "rolled_back"
+        assert not box.isolated and not registry and "fast_root" not in vars(module)
+
+        failed = patch(box, module.__name__, caller + definition + "\nBROKEN = 1 / 0\n")
+        assert box.install(failed)["code"] == "rolled_back"
+        assert not box.isolated and not registry and "fast_root" not in vars(module)
+
+        assert box.install(patch(box, module.__name__, caller + definition))["code"] == "ok"
+        key = f"{module.__name__}:fast_root"
+        assert registry[key] is module.fast_root.fn
+        proof = box.check("value", 9.0)["details"]
+        assert proof["output"] == 4.0 and proof["witnesses"][key]["triton_launches"] == 1
+
+        assert box.uninstall()["code"] == "ok"
+        assert not registry and "fast_root" not in vars(module) and module.value(9.0) == 3.0
+    finally:
+        cleanup()
+
+
+def test_enroll_and_jit_record_registrations_use_constructed_code_over_canonical(
+    tmp_path, monkeypatch
+):
+    """Version-independent check (Python 3.10/3.11/3.12) that constructed != canonical works."""
+    base = """\
+import math
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+"""
+    module, managed, _, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        added_src = (
+            base.replace("return math.sqrt(x)", "return added(x)")
+            + "\ndef added(x):\n    return math.sqrt(x) + 2.0\n"
+        )
+        spec = PatchSpec(
+            "check-constructed",
+            module.__name__,
+            "cpu",
+            0,
+            source_hash(base),
+            (),
+            added_src,
+        )
+        plan = managed.prepare(spec)
+        assert plan.codes["value"].constructed is None
+        assert plan.additions["added"].constructed is not None
+
+        # Synthetic divergence where constructed != canonical on every Python version.
+        namespace = vars(module)
+        exec("def synth(x):\n    return x + 1\n", namespace)
+        exec("def other(x):\n    return x + 2\n", namespace)
+        exec("def live_fn(x):\n    return x + 3\n", namespace)
+        synth_fn = namespace["synth"]
+        other_code = namespace["other"].__code__
+        live_code = namespace["live_fn"].__code__
+        actual_code = synth_fn.__code__
+        assert actual_code != other_code
+
+        compiled = CompiledCode(
+            canonical=other_code,
+            live=live_code,
+            constructed=actual_code,
+        )
+        journal = Journal()
+        managed._enroll("synth", compiled, journal)
+        assert synth_fn.__code__ is live_code
+        assert managed.bindings["synth"].canonical_code is other_code
+        assert managed.bindings["synth"].live_code is live_code
+        journal.undo_to(0)
+        assert synth_fn.__code__ is actual_code
+        assert "synth" not in managed.bindings
+
+        # Mismatched code still fails closed with restart_required.
+        namespace["unrelated"] = namespace["other"]
+        with pytest.raises(BoxError) as exc_info:
+            managed._enroll("unrelated", compiled, Journal())
+        assert exc_info.value.code == "restart_required"
+        assert "decorator did not retain its source function" in str(exc_info.value)
+
+        # jit.record_registrations journals rollback entries matching constructed != canonical.
+        kernel = SimpleNamespace(fn=synth_fn)
+        stray_kernel = SimpleNamespace(fn=namespace["other"])
+        key = f"{module.__name__}:synth"
+        stray_key = f"{module.__name__}:unrelated"
+        registry = {key: kernel, stray_key: stray_kernel}
+        jit_journal = Journal()
+        record_registrations(
+            jit_journal,
+            registry,
+            {},
+            namespace,
+            {"synth": compiled, "unrelated": compiled},
+        )
+        jit_journal.undo_to(0)
+        assert key not in registry
+        assert registry[stray_key] is stray_kernel
+    finally:
+        cleanup()

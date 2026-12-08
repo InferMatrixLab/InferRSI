@@ -68,7 +68,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/assess-split-backward-schedule/references/source-notes.md"
+      "source_span": true
     }
   }
 }

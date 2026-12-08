@@ -308,7 +308,7 @@
   },
   "content": {
     "source-inventory.json": {
-      "path": "platforms/reason-hopper-kernels/references/source-inventory.json"
+      "source_span": true
     }
   }
 }

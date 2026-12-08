@@ -38,6 +38,10 @@ def prepare(args):
         generation=profile["generation"], media_contract=profile["media_contract"],
         provenance=profile["provenance"],
     )
+    if getattr(args, "risk_pct", None) is not None:
+        from ...benchmark.validators.vbench_sequential import configure
+
+        configure(plan, upstream, risk_pct=args.risk_pct, batch_size=args.batch_size)
     plan.update(device=profile["device"], worker_timeout_seconds=profile["worker_timeout_seconds"])
     scorer_python = shutil.which(str(args.scorer_python))
     if scorer_python is None:
@@ -96,7 +100,10 @@ def prepare(args):
             "quality_command": ('"{python}" "{protocol}/quality.py" --candidate "{candidate}" '
                                 '--baseline "{baseline}" --cache "{session}/quality-cache" '
                                 '--phase "{evaluation_phase}" --attempt "{attempt_dir}" '
-                                '--side "{side}" --result "{result}"'),
+                                '--side "{side}" --result "{result}"'
+                                + (' --risk-ledger "{session}/quality-risk.json"'
+                                   if "sequential" in plan else '')),
+            "sequential": plan.get("sequential"),
             "statistical_risk": plan["statistical_risk"]}
 
 
@@ -106,6 +113,9 @@ def _arguments(parser):
     parser.add_argument("--phase", choices=("search", "final"), required=True)
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--side", choices=("baseline", "candidate"), required=True)
+    parser.add_argument("--risk-ledger", type=Path)
+    parser.add_argument("--full-target", action="store_true",
+                        help="Generate complete results for exact assessment and offline replay")
 
 
 def run(args, protocol):
@@ -121,6 +131,19 @@ def run(args, protocol):
     # Receipt paths are unique to the enclosing session attempt. Baseline reuse
     # has its own namespace; a search candidate is never looked up in this cache.
     try:
+        allocate = None
+        if "sequential" in plan and not getattr(args, "full_target", False):
+            from ...harness.evaluator.quality_risk import allocate as allocate_quality_risk
+
+            ledger = getattr(args, "risk_ledger", None)
+            if ledger is None:
+                raise ValueError("Sequential quality requires --risk-ledger shared by the session")
+
+            def allocate(binding, execution_token):
+                return allocate_quality_risk(
+                    ledger.resolve(), binding, plan["sequential"]["risk_pct"],
+                    execution_token=execution_token, read=vbench.read, digest=vbench.digest)
+
         with file_lock(args.cache / ".quality.lock"):
             result = evaluate(
                 protocol, args.candidate.resolve(), args.baseline.resolve(),
@@ -129,6 +152,8 @@ def run(args, protocol):
                 attempt=args.attempt, launch=execute_trial,
                 deadline=time.monotonic() + plan["worker_timeout_seconds"],
                 python=sys.executable,
+                allocate_risk=allocate,
+                force_full=getattr(args, "full_target", False),
             )
     except (OSError, ValueError, KeyError, TypeError) as error:
         result = {"verdict": "INCONCLUSIVE", "quality_passed": None,
@@ -166,20 +191,29 @@ def register(commands):
     freeze.add_argument("--first-seed", type=int, default=0)
     freeze.add_argument("--selection-seed", type=int, required=True)
     freeze.add_argument("--max-loss-pct", type=float, required=True)
+    freeze.add_argument("--risk-pct", type=float,
+                        help="Enable sequential quality with an explicit whole-session error risk")
+    freeze.add_argument("--batch-size", type=int, default=16,
+                        help="Requests per scoring batch; applies only with --risk-pct")
     execute = actions.add_parser("run", help="Run the frozen quality protocol under Harness")
     execute.add_argument("--protocol", type=Path, required=True)
     _arguments(execute)
-    assess = actions.add_parser("assess", help="Read retained full-target evidence offline")
-    for name in ("protocol", "baseline", "candidate", "baseline-run", "candidate-run"):
-        assess.add_argument("--" + name, type=Path, required=True)
-    assess.add_argument("--phase", choices=("search", "final"), required=True)
-    assess.add_argument("--attempt", required=True)
+    for action in ("assess", "replay"):
+        assess = actions.add_parser(action, help="Read retained quality evidence offline")
+        for name in ("protocol", "baseline", "candidate", "baseline-run", "candidate-run"):
+            assess.add_argument("--" + name, type=Path, required=True)
+        assess.add_argument("--phase", choices=("search", "final"), required=True)
+        assess.add_argument("--attempt", required=True)
+        if action == "replay":
+            assess.add_argument("--repetitions", type=int, required=True)
+            assess.add_argument("--order-seed", type=int, required=True)
+            assess.add_argument("--alpha", type=float, required=True)
 
 
 def command(args):
     if args.video_quality_action == "prepare":
         return prepare(args)
-    if args.video_quality_action == "assess":
+    if args.video_quality_action in ("assess", "replay"):
         from ...benchmark.validators import vbench
         from ...benchmark.video_quality import identity
 
@@ -187,6 +221,12 @@ def command(args):
         baseline = identity(plan, args.baseline, phase="baseline_cache",
                             attempt="immutable_baseline")
         candidate = identity(plan, args.candidate, phase=args.phase, attempt=args.attempt)
+        if args.video_quality_action == "replay":
+            from ...benchmark.validators.vbench_sequential import replay
+
+            return replay(plan, args.baseline_run, args.candidate_run, baseline, candidate,
+                          repetitions=args.repetitions, order_seed=args.order_seed,
+                          alpha=args.alpha)
         return vbench.assess(plan, args.baseline_run, args.candidate_run, baseline, candidate)
     # Model outputs and their process descendants remain managed by Harness.
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")

@@ -63,7 +63,7 @@
   },
   "content": {
     "capability-boundaries.md": {
-      "path": "engines/vllm/sub-skills/architecture-search-space/references/capability-boundaries.md"
+      "source_span": true
     }
   }
 }

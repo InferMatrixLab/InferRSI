@@ -103,7 +103,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/deepinfer/bound-windowed-attention-replay/source-notes.md"
+      "source_span": true
     }
   }
 }

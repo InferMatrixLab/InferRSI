@@ -1,8 +1,13 @@
-"""Locate JSON members in the exact UTF-8 source used to build an atom."""
+"""Stable Knowledge JSON encoding and byte spans in original JSON sources."""
 
 import json
 import re
 from dataclasses import dataclass
+
+
+def stable_json(value: object) -> bytes:
+    """Encode existing Knowledge identities and selection budgets consistently."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 @dataclass(frozen=True)

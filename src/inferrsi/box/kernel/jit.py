@@ -407,11 +407,12 @@ def record_registrations(journal, registered, before, namespace, additions):
         value = registered.get(key, MISSING)
         old = before.get(key, MISSING)
         function = getattr(value, "fn", None)
+        expected = compiled.constructed if compiled.constructed is not None else compiled.canonical
         if (
             value is not old
             and isinstance(function, FunctionType)
             and function.__globals__ is namespace
-            and function.__code__ == compiled.canonical
+            and function.__code__ == expected
         ):
             journal.record_mapping(registered, key, old)
 

@@ -180,13 +180,7 @@ def receipt(command, current, code, *, phase="rejected", details=None) -> dict:
     }
 
 
-def validate_receipt(
-    command: Command,
-    data: bytes,
-    patches: Mapping[str, PatchHistory | tuple[str, ...]],
-    known_modules: Mapping[str, tuple[str, dict]],
-    expected_reset: tuple[str, ...],
-) -> tuple[dict, Identity]:
+def validate_receipt_header(command: Command, data: bytes) -> tuple[dict, Identity]:
     value = decode(data)
     expected = command.expected
     baseline = receipt(command, expected, "ok")
@@ -225,10 +219,21 @@ def validate_receipt(
         or (current.activation_id != expected.activation_id) != advances
     ):
         raise BoxError("conflict", "receipt has an invalid phase or activation transition")
-    if code in {"ok", "rolled_back"}:
+    return value, current
+
+
+def validate_receipt(
+    command: Command,
+    data: bytes,
+    patches: Mapping[str, PatchHistory | tuple[str, ...]],
+    known_modules: Mapping[str, tuple[str, dict]],
+    expected_reset: tuple[str, ...],
+) -> tuple[dict, Identity]:
+    value, current = validate_receipt_header(command, data)
+    if value["code"] in {"ok", "rolled_back"}:
         _validate_proof(
             command,
-            code,
+            value["code"],
             value["details"],
             patches,
             known_modules,
@@ -242,12 +247,28 @@ def _require(verified: bool) -> None:
         raise BoxError("conflict", "receipt does not prove the requested result")
 
 
-def _hash(value: object) -> bool:
+def is_sha256(value: object) -> bool:
     return (
         isinstance(value, str)
         and len(value) == 64
         and all(character in "0123456789abcdef" for character in value)
     )
+
+
+def runtime_manifest_digest(module_hashes: Mapping[str, str]) -> str:
+    """Hash the canonical JSON mapping of runtime module names to source hashes."""
+    if not isinstance(module_hashes, Mapping):
+        raise BoxError("invalid_request", "runtime manifest requires at least one module")
+    modules = dict(module_hashes)
+    if not modules or not all(
+        isinstance(name, str) and name and is_sha256(digest)
+        for name, digest in modules.items()
+    ):
+        raise BoxError("invalid_request", "runtime manifest contains an invalid module digest")
+    return hashlib.sha256(encode(modules)).hexdigest()
+
+
+_hash = is_sha256
 
 
 def _valid_bindings(value: object) -> bool:

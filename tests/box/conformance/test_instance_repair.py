@@ -58,7 +58,12 @@ CANDIDATE = (
 
 
 @pytest.fixture
-def lab(tmp_path, monkeypatch, request):
+def pristine_fields():
+    return set()
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch, request, pristine_fields):
     triton = ModuleType("triton")
     triton.jit = FakeJit
     monkeypatch.setitem(sys.modules, "triton", triton)
@@ -76,6 +81,11 @@ def lab(tmp_path, monkeypatch, request):
         {"run": lambda x: root["layers"][0].run(x)},
         state,
         repair_root=root,
+        pristine_field=(
+            (lambda obj, name: (obj, name) in pristine_fields)
+            if pristine_fields is not None
+            else None
+        ),
     )
     controller = Box(LocalLab(endpoint))
     try:
@@ -599,7 +609,316 @@ def test_field_cannot_turn_an_original_global_into_a_local(lab, suffix):
     assert all(obj.route == 8 and not hasattr(obj, "flag") for obj in root["layers"])
 
 
-def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
+LITERAL_BASE = """\
+class Layer:
+    def __init__(self, config):
+        self.config = config
+        self.limit = 1234567
+        self.tail = None
+
+    def run(self, x):
+        return self.limit + x
+"""
+LITERAL_EDIT = LITERAL_BASE.replace(
+    "self.limit = 1234567",
+    "self.enabled = True\n        self.cache = {}\n        self.limit = 2",
+)
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+def test_insert_and_replace_match_independently_constructed_candidate(lab, pristine_fields):
+    box, _, mod, root, state = lab
+    first, second = root["layers"]
+    constructor = mod.Layer.__init__
+    original_code, original_limit = constructor.__code__, first.limit
+    pristine_fields.update((obj, "limit") for obj in root["layers"])
+    cold = {}
+    exec(LITERAL_EDIT, cold)
+    expected = cold["Layer"](root["config"])
+
+    def spec():
+        return replace(
+            patch(box, mod.__name__, LITERAL_EDIT),
+            repairs={"Layer": {"enabled": {"value": True}}},
+        )
+
+    state.fail = True
+    assert box.install(spec())["code"] == "rolled_back"
+    assert original_code is constructor.__code__
+    for obj in (first, second):
+        assert list(vars(obj)) == ["config", "limit", "tail"]
+        assert obj.limit is original_limit
+    installed = box.install(spec())
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["instance_repairs"][mod.__name__ + ":Layer.__init__"] == {
+        "instances": 2,
+        "field_writes": 6,
+    }
+    born = mod.Layer(root["config"])
+
+    def public_items(obj):
+        return [(k, v) for k, v in vars(obj).items() if not k.startswith("__inferrsi_box_repair_")]
+
+    for obj in (first, second, born):
+        assert public_items(obj) == list(vars(expected).items())
+        assert obj.config is expected.config and obj.run(3) == expected.run(3)
+    assert len({id(obj.cache) for obj in (first, second, born, expected)}) == 4
+    for obj in (first, second, born):
+        obj.later = 7
+    installed_order = [tuple(vars(obj)) for obj in (first, second, born)]
+    state.fail = True
+    assert box.uninstall()["code"] == "rolled_back"
+    assert [tuple(vars(obj)) for obj in (first, second, born)] == installed_order
+    for obj in (first, second, born):
+        assert public_items(obj) == [*vars(expected).items(), ("later", 7)]
+    assert box.uninstall()["code"] == "ok"
+    assert mod.Layer.__init__ is constructor and constructor.__code__ is original_code
+    for obj in (first, second, born):
+        assert list(vars(obj)) == ["config", "limit", "tail", "later"]
+        assert obj.limit is original_limit
+
+
+@pytest.mark.parametrize(
+    "lab",
+    [
+        LITERAL_BASE.replace(
+            "self.limit = 1234567", "self.setup()\n        self.limit = frozenset()"
+        )
+        + "\n    def setup(self):\n        self.limit = 99\n"
+    ],
+    indirect=True,
+)
+def test_replacement_restores_final_parent_store_after_constructor_rerun(lab, pristine_fields):
+    box, _, mod, root, _ = lab
+    first, second = root["layers"]
+    original = first.limit, second.limit
+    pristine_fields.update((obj, "limit") for obj in (first, second))
+    source = box.source(mod.__name__)["details"]["source"].replace(
+        "self.limit = frozenset()", "self.limit = 2"
+    )
+    spec = replace(patch(box, mod.__name__, source), repairs={"Layer": {}})
+    assert box.install(spec)["code"] == "ok"
+    born = mod.Layer(root["config"])
+    other = mod.Layer(root["config"])
+    for obj in (first, born):
+        obj.__init__(root["config"])
+    assert all(obj.limit == 2 for obj in (first, second, born, other))
+
+    assert box.uninstall()["code"] == "ok"
+    assert first.limit is original[0] and second.limit is original[1]
+    assert born.limit == other.limit == frozenset()
+    assert len({id(obj.limit) for obj in (first, second, born, other)}) == 4
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("pristine_fields", [None])
+def test_matching_default_without_a_write_history_refuses_replacement(lab):
+    box, _, mod, root, _ = lab
+    original_code = mod.Layer.__init__.__code__
+    spec = replace(patch(box, mod.__name__, LITERAL_EDIT), repairs={"Layer": {}})
+    assert box.install(spec)["code"] == "restart_required"
+    assert mod.Layer.__init__.__code__ is original_code
+    assert all(list(vars(obj)) == ["config", "limit", "tail"] for obj in root["layers"])
+
+
+@pytest.mark.parametrize("when", ["prepare", "commit"])
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+def test_write_then_restore_old_value_invalidates_history(lab, pristine_fields, when):
+    box, endpoint, mod, root, _ = lab
+    first, second = root["layers"]
+    pristine_fields.update((obj, "limit") for obj in (first, second))
+    spec = replace(patch(box, mod.__name__, LITERAL_EDIT), repairs={"Layer": {}})
+    cmd = command(box, "install", spec.payload())
+    if when == "commit":
+        prepared = endpoint.preflight_mutation(cmd)
+    original_code, previous = mod.Layer.__init__.__code__, second.limit
+    second.limit = 7
+    pristine_fields.discard((second, "limit"))
+    second.limit = previous
+    result = (
+        box.install(spec) if when == "prepare" else decode(endpoint.apply_prepared(cmd, prepared))
+    )
+    assert result["code"] == "restart_required", result
+    assert mod.Layer.__init__.__code__ is original_code
+    for obj in first, second:
+        assert obj.limit is previous and list(vars(obj)) == ["config", "limit", "tail"]
+
+
+@pytest.mark.parametrize(
+    ("lab", "current"),
+    [
+        (LITERAL_BASE.replace("1234567", "1"), True),
+        (LITERAL_BASE.replace("1234567", "-0.0"), 0.0),
+        (LITERAL_BASE.replace("1234567", "set()"), set()),
+    ],
+    indirect=["lab"],
+)
+def test_replacement_checks_exact_prior_state_and_rejects_mutable_defaults(
+    lab, pristine_fields, current
+):
+    box, _, mod, root, _ = lab
+    first, second = root["layers"]
+    pristine_fields.update((obj, "limit") for obj in (first, second))
+    previous = first.limit
+    assert current == second.limit
+    second.limit = current
+    spec = replace(patch(box, mod.__name__, LITERAL_EDIT), repairs={"Layer": {}})
+    assert box.install(spec)["code"] == "restart_required"
+    assert first.limit is previous and second.limit is current
+    assert all(list(vars(obj)) == ["config", "limit", "tail"] for obj in (first, second))
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("created", [True, False])
+def test_uninstall_preserves_dirty_replacement_and_isolates(lab, pristine_fields, created):
+    box, _, mod, root, _ = lab
+    pristine_fields.update((obj, "limit") for obj in root["layers"])
+    spec = replace(patch(box, mod.__name__, LITERAL_EDIT), repairs={"Layer": {}})
+    assert box.install(spec)["code"] == "ok"
+    obj = mod.Layer(root["config"]) if created else root["layers"][0]
+    obj.limit = 23
+    assert box.uninstall()["code"] == "in_doubt" and box.isolated
+    assert obj.limit == 23
+
+
+@pytest.mark.parametrize(
+    "lab",
+    [
+        LITERAL_BASE.replace("self.tail = None", "self.tail = self.finish()")
+        + "\n    def finish(self):\n        return getattr(self, 'enabled', False)\n",
+        LITERAL_BASE.replace("self.tail = None", "self.tail = self.limit"),
+    ],
+    indirect=True,
+)
+def test_downstream_observation_refuses_insert_or_replace(lab, pristine_fields):
+    box, _, mod, root, _ = lab
+    before = box.source(mod.__name__)["details"]["source"]
+    if "self.finish()" in before:
+        edit = before.replace("self.tail = ", "self.enabled = True\n        self.tail = ")
+    else:
+        edit = before.replace("self.limit = 1234567", "self.limit = 2")
+    pristine_fields.update((obj, "limit") for obj in root["layers"])
+    states = [list(vars(obj).items()) for obj in root["layers"]]
+    original = mod.Layer.__init__.__code__
+    result = box.install(replace(patch(box, mod.__name__, edit), repairs={"Layer": {}}))
+    assert result["code"] == "restart_required", result
+    assert original is mod.Layer.__init__.__code__
+    assert states == [list(vars(obj).items()) for obj in root["layers"]]
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("case", ["occupied", "mismatched_rule", "reorder", "delete"])
+def test_non_tail_edits_refuse_uncertain_layout_or_migration_value(lab, case):
+    box, _, mod, root, _ = lab
+    original = mod.Layer.__init__.__code__
+    edit = LITERAL_BASE.replace("self.tail = None", "self.enabled = True\n        self.tail = None")
+    rules = {}
+    if case == "occupied":
+        root["layers"][1].enabled = False
+    elif case == "mismatched_rule":
+        rules = {"enabled": {"value": 1}}
+    elif case == "reorder":
+        edit = edit.replace("self.config = config", "self.tail = None", 1)
+        edit = edit.replace("self.enabled = True\n        self.tail = None", "self.config = config")
+    else:
+        edit = edit.replace("        self.limit = 1234567\n", "")
+    states = [list(vars(obj).items()) for obj in root["layers"]]
+    result = box.install(replace(patch(box, mod.__name__, edit), repairs={"Layer": rules}))
+    assert result["code"] == "restart_required", result
+    assert original is mod.Layer.__init__.__code__
+    assert states == [list(vars(obj).items()) for obj in root["layers"]]
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("replace_tail", [False, True])
+def test_rejects_unprovable_shared_compiler_constant(lab, pristine_fields, replace_tail):
+    box, _, mod, root, _ = lab
+    field = "tail" if replace_tail else "new_limit"
+    edit = LITERAL_BASE.replace(
+        "self.tail = None",
+        f"self.{field} = 1234567" + ("" if replace_tail else "\n        self.tail = None"),
+    )
+    cold = {}
+    exec(edit, cold)
+    expected = cold["Layer"](root["config"])
+    assert getattr(expected, field) is expected.limit
+    pristine_fields.update((obj, field) for obj in root["layers"])
+    result = box.install(replace(patch(box, mod.__name__, edit), repairs={"Layer": {}}))
+    assert result["code"] == "restart_required", result
+    assert all(obj.tail is None and "new_limit" not in vars(obj) for obj in root["layers"])
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("number", [-0.125, 7654321])
+def test_independent_numeric_literal_uses_installed_constructor_constant(lab, number):
+    box, _, mod, root, _ = lab
+    edit = LITERAL_BASE.replace(
+        "self.tail = None", f"self.scale = {number!r}\n        self.tail = None"
+    )
+    spec = replace(patch(box, mod.__name__, edit), repairs={"Layer": {"scale": {"value": number}}})
+    result = box.install(spec)
+    assert result["code"] == "ok", result
+    born = mod.Layer(root["config"])
+    assert born.scale == number and all(obj.scale is born.scale for obj in root["layers"])
+    assert box.uninstall()["code"] == "ok"
+    assert all("scale" not in vars(obj) for obj in [born, *root["layers"]])
+
+
+@pytest.mark.parametrize(
+    "lab", [LITERAL_BASE + "\ndef defaults():\n    return (0.125, 7654321)\n"], indirect=True
+)
+def test_numeric_literal_shared_with_parent_nested_code_is_refused(lab):
+    box, _, mod, root, _ = lab
+    original = box.source(mod.__name__)["details"]["source"]
+    edit = original.replace("self.tail = None", "self.scale = 0.125\n        self.tail = None")
+    result = box.install(replace(patch(box, mod.__name__, edit), repairs={"Layer": {}}))
+    assert result["code"] == "restart_required", result
+    assert all("scale" not in vars(obj) for obj in root["layers"])
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+@pytest.mark.parametrize("shadow", ["candidate_import", "live_global", "after_prepare"])
+def test_non_tail_field_factory_requires_unchanged_builtin(lab, monkeypatch, shadow):
+    box, endpoint, mod, root, _ = lab
+    edit = LITERAL_BASE.replace("self.tail = None", "self.cache = set()\n        self.tail = None")
+    if shadow == "candidate_import":
+        edit = "from builtins import tuple as set\n" + edit
+    if shadow == "live_global":
+        monkeypatch.setattr(mod, "set", tuple, raising=False)
+    spec = replace(patch(box, mod.__name__, edit), repairs={"Layer": {}})
+    if shadow == "after_prepare":
+        cmd = command(box, "install", spec.payload())
+        prepared = endpoint.preflight_mutation(cmd)
+        monkeypatch.setattr(mod, "set", tuple, raising=False)
+        result = decode(endpoint.apply_prepared(cmd, prepared))
+    else:
+        result = box.install(spec)
+    assert result["code"] == "restart_required", result
+    assert all("cache" not in vars(obj) for obj in root["layers"])
+
+
+@pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
+def test_commit_rechecks_downstream_storage(lab, monkeypatch):
+    box, endpoint, mod, root, _ = lab
+    edit = LITERAL_BASE.replace("self.tail = None", "self.fast = True\n        self.tail = None")
+    spec = replace(patch(box, mod.__name__, edit), repairs={"Layer": {}})
+    cmd = command(box, "install", spec.payload())
+    prepared = endpoint.preflight_mutation(cmd)
+    monkeypatch.setattr(mod.Layer, "tail", property(lambda obj: obj.fast), raising=False)
+    assert decode(endpoint.apply_prepared(cmd, prepared))["code"] == "restart_required"
+    assert all("fast" not in vars(obj) for obj in root["layers"])
+
+
+CERTIFIED_SUBCLASS_BASE = (
+    BASE
+    + "\n\nclass CertifiedDerived(Layer):\n"
+    + "    def run(self, x):\n"
+    + "        return super().run(x)\n"
+)
+
+
+@pytest.mark.parametrize("lab", [CERTIFIED_SUBCLASS_BASE], indirect=True)
+def test_uncertified_derived_instance_is_rejected_before_rhs_while_certified_subclass_passes(lab):
     box, _, mod, root, _ = lab
     rhs_calls = []
     config = root["config"]
@@ -610,6 +929,9 @@ def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
             "self.config = config\n",
             "self.config = config\n        self.extra = compute_extra(config)\n",
         )
+        + "\n\nclass CertifiedDerived(Layer):\n"
+        + "    def run(self, x):\n"
+        + "        return super().run(x)\n"
         + '\ndef compute_extra(cfg):\n    cfg["rhs_calls"].append(cfg)\n    return 9\n'
     )
     spec = candidate(box, mod, source=source)
@@ -653,18 +975,39 @@ def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
     )
 
     fresh = mod.Layer(config, max_decode_tokens=8)
-    assert rhs_calls == [config]
+    certified = mod.CertifiedDerived(config, max_decode_tokens=8)
+    assert rhs_calls == [config, config]
     assert fresh.extra == 9 and fresh.run(5) == 13
+    assert certified.extra == 9 and certified.run(5) == 13
     assert box.uninstall()["code"] == "ok" and not box.isolated
     assert vars(fresh) == {"config": config}
+    assert vars(certified) == {"config": config}
 
 
-def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab, monkeypatch):
+@pytest.mark.parametrize("lab", [CERTIFIED_SUBCLASS_BASE], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fresh_guarded",
+        "existing_sibling",
+        "existing_detached_guarded",
+        "existing_other_certified",
+    ],
+)
+def test_repaired_instance_reassigned_class_isolates_without_touching_hooks_or_dict(
+    lab, monkeypatch, case,
+):
     from inferrsi.box.kernel import repair as repair_kernel
 
     box, _, mod, root, _ = lab
     config = root["config"]
-    assert box.install(candidate(box, mod))["code"] == "ok"
+    source = (
+        CANDIDATE
+        + "\n\nclass CertifiedDerived(Layer):\n"
+        + "    def run(self, x):\n"
+        + "        return super().run(x)\n"
+    )
+    assert box.install(candidate(box, mod, source=source))["code"] == "ok"
 
     attr_hooks = []
 
@@ -681,9 +1024,34 @@ def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab
             attr_hooks.append(("del", name))
             object.__delattr__(self, name)
 
-    fresh = mod.Layer(config)
-    before_dict = dict(vars(fresh))
-    fresh.__class__ = GuardedDerived
+    class SiblingWithCustomSetattr:
+        def __getattribute__(self, name):
+            attr_hooks.append(("get", name))
+            return object.__getattribute__(self, name)
+
+        def __setattr__(self, name, value):
+            attr_hooks.append(("set", name))
+            object.__setattr__(self, name, value)
+
+        def __delattr__(self, name):
+            attr_hooks.append(("del", name))
+            object.__delattr__(self, name)
+
+    if case == "fresh_guarded":
+        target = mod.Layer(config)
+        new_cls = GuardedDerived
+    elif case == "existing_sibling":
+        target = root["layers"][0]
+        new_cls = SiblingWithCustomSetattr
+    elif case == "existing_detached_guarded":
+        target = root["layers"].pop(0)
+        new_cls = GuardedDerived
+    else:
+        target = root["layers"][0]
+        new_cls = mod.CertifiedDerived
+
+    before_dict = dict(vars(target))
+    target.__class__ = new_cls
 
     dict_reads = []
     real_instance_dict = repair_kernel._instance_dict
@@ -697,5 +1065,5 @@ def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab
     result = box.uninstall()
     assert result["code"] == "in_doubt" and box.isolated
     assert attr_hooks == []
-    assert all(obj is not fresh for obj in dict_reads)
-    assert object.__getattribute__(fresh, "__dict__") == before_dict
+    assert all(obj is not target for obj in dict_reads)
+    assert object.__getattribute__(target, "__dict__") == before_dict

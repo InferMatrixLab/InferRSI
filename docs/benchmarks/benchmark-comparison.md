@@ -15,6 +15,17 @@ of a prewritten candidate. Repeated `--task` replaces the default task set.
 Each execution Agent chooses changes from feedback, completes the exact round
 budget, and independently retests its selected code with `session final`.
 
+To compare two frozen Indexer ranking policies instead (`candidate` vs
+`baseline`, with Knowledge enabled in both arms), pass `--focus indexer` with
+`--candidate-ranking-policy` or `--candidate-ranking-policy-file`, optional
+`--baseline-ranking-policy` / `--baseline-ranking-policy-file` (default
+`default`), and optional `--evolution-report` to record Evolver search overhead
+separately. Every selected task must declare `knowledge_delivery` in its
+manifest (for packaged tasks, pass `--task qwen21-denoise-npu`;
+`moe-forward-npu` and `qwen3-tts-npu` are refused at `prepare`). See the
+[Indexer evolution guide](../guides/indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer)
+for schemas, CLI examples, and integrity checks.
+
 ## Resolve and freeze configuration
 
 CLI values override `.inferrsi/benchmarks.json` in the current workspace, then
@@ -202,6 +213,14 @@ The report leads with [Benchmark metrics](benchmark-metrics.md): each arm's
 independent final speedup, accepted/assessed steps and token coverage, followed
 by paired performance benefit and token consumption ratios. This versioned
 summary preserves the existing comparison conclusion and old factor directions.
+
+**Campaign window overlap** shows whether the two selected attempts for each
+task and repeat have overlapping recorded campaign windows. The report uses the
+campaign start and settlement times. Touching windows are disjoint with zero
+overlap. Missing or invalid times are unknown. In the JSON report,
+`assessment.pairs[].campaign_overlap` records the status and overlap seconds.
+Use this observation when interpreting campaign wall times. Measuring contention
+requires separate device evidence.
 
 **Attempts and wall time** lists every retained attempt of each arm: the
 attempt count, failed attempts with their statuses, the successful campaign wall

@@ -154,7 +154,7 @@
   },
   "content": {
     "warmup-inventory.md": {
-      "path": "engines/mistral-rs/sub-skills-qualification-references-warmup-inventory.md"
+      "source_span": true
     }
   }
 }

@@ -161,7 +161,7 @@
   },
   "content": {
     "apache-component-license.md": {
-      "path": "engines/mistral-rs/references-apache-component-license.md"
+      "source_span": true
     }
   }
 }

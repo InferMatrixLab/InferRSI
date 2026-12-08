@@ -49,7 +49,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/husky/directory-guide.md"
+      "source_span": true
     }
   }
 }

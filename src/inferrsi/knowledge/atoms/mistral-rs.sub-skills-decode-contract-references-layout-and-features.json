@@ -154,7 +154,7 @@
   },
   "content": {
     "layout-and-features.md": {
-      "path": "engines/mistral-rs/sub-skills-decode-contract-references-layout-and-features.md"
+      "source_span": true
     }
   }
 }

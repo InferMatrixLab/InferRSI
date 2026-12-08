@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from .. import catalog
-from ..decision_cards import project_decision_card
-from ..knowledge_operations import KnowledgeReader, _hash, _json
+from . import source_catalog as catalog
 from .composition import AtomPin
+from .decision_cards import project_decision_card
+from .knowledge_operations import KnowledgeReader, _hash, _json
 from .package_projection import FrozenPackageCaller
 from .reader import atom_material
 

@@ -198,7 +198,7 @@ def check_generation(
     *, expected_generation: str | None = None,
 ) -> str | None:
     """Check the sealed Knowledge files and the opted-in Intake pin in every artifact."""
-    from inferrsi.knowledge.atomic_generation import (
+    from inferrsi.knowledge.atomic.generation import (
         RELEASE_INTAKE_PIN,
         SEAL,
         InstalledGeneration,
@@ -249,7 +249,7 @@ def check_generation(
 
 
 def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
-    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN, owned_path
+    from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN, owned_path
 
     marker = owned_path(package, RELEASE_INTAKE_PIN)
     if expected is None:
@@ -264,7 +264,7 @@ def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
 
 def check_installed_generation(source: Path, expected: str | None) -> None:
     """Open the installed wheel's Knowledge with the same generation pin as its archives."""
-    from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
+    from inferrsi.knowledge.atomic.generation import InstalledGeneration, filesystem_root
 
     root = filesystem_root(source)
     if root.is_symlink() or root.resolve() != root:
@@ -306,6 +306,41 @@ def _standalone_entries(archive: zipfile.ZipFile) -> list[str]:
     if roots != {"inferrsi"}:
         raise ValueError("Plugin ZIP must contain one standalone inferrsi plugin")
     return names
+
+
+def _check_comparison_reads(invoke, generation: str | None) -> None:
+    """Exercise the navigation and pinned criteria reads in the host guides."""
+    criteria = "references/acceptance-criteria.md"
+    if generation is None:
+        if not invoke("knowledge", "list", "--limit", "1", "--json"):
+            raise ValueError("Source plugin inventory is empty")
+        body = invoke("read", "inferrsi.common.skills.performance_ceiling_analysis", "--material")
+        attachment = invoke("read", body["ref"], "--revision", body["revision"],
+                            "--material", "--resource", criteria)
+        if (not body.get("content") or not attachment.get("content")
+                or attachment.get("revision") != body["revision"]):
+            raise ValueError("Source plugin did not deliver the pinned comparison criteria")
+        return
+
+    navigation = invoke("knowledge", "navigation")
+    if navigation.get("knowledge_generation") != generation:
+        raise ValueError("Plugin navigation and Collect used different generations")
+    ref = "checkout:performance-ceiling-analysis"
+    entry = next((item for group in navigation["materials"] for item in group["items"]
+                  if item["ref"] == ref), None)
+    if entry is None:
+        raise ValueError("Plugin navigation is missing the comparison playbook")
+    revision = entry["revision"]
+    read = ("read", ref, "--revision", revision)
+    body = invoke(*read, "--layer", "L2")
+    resource = f"playbooks/measurement/performance-ceiling-analysis/{criteria}"
+    attachment = invoke(*read, "--layer", "L3", "--resource", resource)
+    if any(result.get("status") != "delivered" or result.get("revision") != revision
+           or result.get("knowledge_generation") != generation for result in (body, attachment)):
+        raise ValueError("Plugin comparison reads lost their navigation pin")
+    if (not body.get("bodies") or attachment.get("content_resource") != resource
+            or not attachment.get("content")):
+        raise ValueError("Plugin did not deliver the comparison playbook and criteria")
 
 
 def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
@@ -432,6 +467,7 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 material = invoke(*read, "--material")
             if material["revision"] != item["revision"]:
                 raise ValueError("Plugin knowledge read lost its revision identity")
+            _check_comparison_reads(invoke, generation)
 
 
 def main() -> None:

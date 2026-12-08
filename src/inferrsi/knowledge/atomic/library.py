@@ -9,26 +9,28 @@ import sys
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 
-from ..catalog import _skill_search_source
-from ..decision_cards import DecisionSource
-from ..knowledge_find import (
-    Corpus,
-    Document,
-    _flatten,
-    _skill_header,
-    find,
-    launcher,
-)
-from ..knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
-from ..retrieval import observation
 from .composition import select_routes
+from .decision_cards import DecisionSource
+from .delivery import observation
 from .findings import InstalledFindings
 from .generation import GENERATION_SELECTOR, InstalledGeneration
+from .knowledge_find import (
+    Corpus,
+    Document,
+    FindSource,
+    _flatten,
+    _skill_header,
+    launcher,
+    pinned_find_source,
+    require_find_kinds,
+)
+from .knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
 from .legacy_package import RECORD, InstalledLegacyPackage
+from .read_contract import PinnedRead
 from .reader import AtomicReader, GroupDelivery, _refused, _selected
 from .records import InstalledRecords
-from .request import PinnedRead
 from .skills import InstalledSkills
+from .source_catalog import _skill_search_source
 
 _SKILL_LIBRARY_SOURCE = "src/inferrsi/knowledge/data/skill_library/"
 _MATERIAL_GROUPS = ("systems", "playbooks", "workflows", "casebooks", "records")
@@ -289,8 +291,17 @@ class InstalledKnowledge:
 
     def find_scoped(self, query, *, kinds, backend, repo, tier, scenario, revisions,
                     limit, explain, ranking_policy):
-        if not kinds or set(kinds) - {"case", "skill", "record"}:
-            raise ValueError("--kinds takes a subset of case,skill,record")
+        source = self.find_source(
+            query, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
+            revisions=revisions, limit=limit, explain=explain, ranking_policy=ranking_policy,
+        )
+        tokens, expanded, ranked = source.rank()
+        return source.project(tokens, expanded, len(ranked), ranked[:limit])
+
+    def find_source(self, query, *, kinds, backend, repo, tier, scenario, revisions,
+                    limit, explain, ranking_policy) -> FindSource:
+        """Prepare the generation-scoped corpus and project its pinned revisions."""
+        require_find_kinds(kinds)
         if any((repo, tier, scenario, revisions)):
             raise ValueError("Sealed session Find accepts --kinds, --backend and --limit")
 
@@ -303,8 +314,10 @@ class InstalledKnowledge:
                 "material_read_args": ["read", ref, "--revision", revision],
             }
 
-        return find(query, self.corpus(kinds, backend=backend), limit=limit, explain=explain,
-                    pin_material=True, ranking_policy=ranking_policy, render=render)
+        return pinned_find_source(
+            query, self.corpus(kinds, backend=backend), limit=limit, explain=explain,
+            ranking_policy=ranking_policy, render=render,
+        )
 
     def retaining_reader(self) -> AtomicReader:
         # Manager calls this only after checking the exact Find hit and current session.
@@ -563,7 +576,7 @@ class InstalledKnowledge:
             size = len(encoded_fields.encode("utf-8"))
         if budget < size:
             refusal = _legacy_refusal(identity, selection, "over_budget", required_bytes=size)
-            if request.compact:
+            if layer == "L1":
                 missing = fields.pop("card")["missing_fields"]
                 return {**fields, **refusal, "max_bytes": budget, "missing_fields": missing}
             return refusal

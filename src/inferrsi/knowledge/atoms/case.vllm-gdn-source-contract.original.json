@@ -75,7 +75,7 @@
   },
   "content": {
     "case.json": {
-      "path": "playbooks/kernel-writing-guide/cases/vllm-gdn-source-contract.json"
+      "source_span": true
     }
   },
   "parts": {

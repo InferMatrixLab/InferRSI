@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -12,6 +13,23 @@ def _round_provider(plan: dict):
     from ..integrations.external_channels import round_provider
 
     return round_provider(plan)
+
+
+def _aligned_box_search_lease(box_search_profiles, box_search_lease):
+    from ...harness.executor.device_lease import (
+        BOX_LEASE_DIR_ENV,
+        DeviceLease,
+        resolve_box_lease_dir,
+    )
+
+    if os.environ.get(BOX_LEASE_DIR_ENV) is None:
+        return box_search_lease
+    if box_search_lease is not None:
+        resolve_box_lease_dir(box_search_lease.directory, require_env=True)
+        return box_search_lease
+    if box_search_profiles:
+        return DeviceLease(resolve_box_lease_dir(None, require_env=True))
+    return None
 
 
 def run(
@@ -35,7 +53,7 @@ def run(
 
     from ...harness.executor import assess_packaged_task
     from ...harness.manager import run_session
-    from ...knowledge.ranking_policy import managed_ranking_policy
+    from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
     task_source = None
     report_metadata = None
@@ -54,12 +72,14 @@ def run(
         external_project = freeze_project(request.repo if isinstance(request, StartProjectSession)
                                           else None)
 
+    aligned_lease = _aligned_box_search_lease(box_search_profiles, box_search_lease)
+
     return run_session(
         request, task_source=task_source, assess_packaged=assess_packaged_task,
         ranking_policy_for=managed_ranking_policy,
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,
         report_metadata=report_metadata, complete_project=complete_project,
-        box_search_profiles=box_search_profiles, box_search_lease=box_search_lease,
+        box_search_profiles=box_search_profiles, box_search_lease=aligned_lease,
         cancellation=cancellation,
     )

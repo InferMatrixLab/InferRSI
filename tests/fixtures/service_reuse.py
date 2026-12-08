@@ -14,6 +14,7 @@ from inferrsi.harness.records import artifact_primitives, evidence, knowledge_ca
 from inferrsi.knowledge import knowledge_find, knowledge_operations
 from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.target_review import service_review
 
 
 @pytest.fixture(autouse=True)
@@ -176,6 +177,34 @@ def campaign(tmp_path, capsys):
 
 
 def call(campaign, action, *extra, expected=0):
+    if (action == "refresh-references" and "--retry-of" not in extra
+            and "--target-review" not in extra and "--drift" not in extra):
+        root = campaign["root"]
+        plan = json.loads((root / "plan.json").read_text())
+        state = json.loads((root / "state.json").read_text())
+        config = plan["evaluation_settings"]
+        if "--conditions" in extra:
+            if protocol := state.get("stage_protocol"):
+                config = json.loads((root / protocol).read_text())
+            conditions = json.loads(Path(extra[extra.index("--conditions") + 1]).read_text())
+        else:
+            if "--next-stage" in extra:
+                targets = state.get("stage_transitions", [])[state.get("stage_index", 0):]
+                if targets:
+                    config = targets[0]["settings"]
+            elif "--stage-config" in extra:
+                descriptor = json.loads(Path(extra[extra.index("--stage-config") + 1]).read_text())
+                stage = root / "frozen/protocol" / descriptor["evaluation_config"]
+                if stage.is_file():
+                    config = json.loads(stage.read_text())
+            conditions = config["conditions"]
+        protocol = ("frozen/protocol" if "--next-stage" in extra or "--stage-config" in extra
+                    else state["protocol_path"])
+        review = service_review(
+            root, conditions, plan["baseline_revision"], config, root / protocol,
+            python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
+        )
+        extra = (*extra, "--target-review", review)
     args = (
         approved_start(campaign["start"])
         if action == "start"

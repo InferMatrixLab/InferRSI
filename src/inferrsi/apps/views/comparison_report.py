@@ -109,6 +109,18 @@ _ACCOUNTING_REASONS = (("success_wall_seconds", "successful campaign wall"),
                        ("total_wall_seconds", "total wall"), ("tokens", "tokens"))
 
 
+def _campaign_overlap_rows(pairs):
+    rows = []
+    for pair in pairs:
+        stored = pair.get("campaign_overlap")
+        overlap = stored if isinstance(stored, dict) else {}
+        status, seconds = overlap.get("status"), overlap.get("seconds")
+        if status not in ("overlap", "disjoint"):
+            status, seconds = "unknown", None
+        rows.append((pair["task"], pair["repeat"], status.capitalize(), seconds))
+    return rows
+
+
 def _attempt_rows(trials):
     """One row per arm; older snapshots without accounting render as unknown."""
     rows = []
@@ -392,6 +404,13 @@ def _documents(report, json_digest):
             counts["eligible_trials"], f"{counts['eligible_pairs']} / {counts['planned_pairs']}",
             *(counts["statuses"][state] for state in ("running", "pending", "failed", "blocked")),
             counts["missing_trials"])])
+    overlap_rows = _campaign_overlap_rows(assessment.get("pairs", []))
+    if overlap_rows:
+        heading("Campaign window overlap", 3)
+        table(("Task", "Repeat", "Recorded windows", "Overlap (s)"), overlap_rows)
+        paragraph("The recorded start and settlement times of the selected attempts show when "
+                  "the paired campaigns overlapped. Device contention requires separate "
+                  "measurements.")
     heading("Attempts and wall time", 3)
     table(("Task", "Arm", "Repeat", "Attempts", "Failed attempts", "Attempt statuses",
            "Successful campaign wall (s)", "Total wall from first attempt start (s)",

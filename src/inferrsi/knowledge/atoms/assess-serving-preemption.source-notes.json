@@ -68,7 +68,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/assess-serving-preemption/references/source-notes.md"
+      "source_span": true
     }
   }
 }

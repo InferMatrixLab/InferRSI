@@ -11,7 +11,7 @@ from uuid import uuid4
 from .kernel.swap import ManagedModule
 from .kernel.transaction import RequestState, TransactionLog
 from .kernel.witness import observe
-from .patch import PatchSpec, install_specs, install_summary
+from .patch import PatchSpec, install_specs, install_summary, uninstall_rebuild
 from .protocol import (
     MUTATIONS,
     SCHEMA_VERSION,
@@ -40,6 +40,7 @@ class Endpoint:
         allowed_target=None,
         allowed_import=None,
         repair_root=None,
+        pristine_field: Callable[[object, str], bool] | None = None,
         observe_check: Callable[[Command, dict], dict] | None = None,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
@@ -55,6 +56,7 @@ class Endpoint:
             allowed_target=allowed_target,
             allowed_import=allowed_import,
             repair_root=repair_root,
+            pristine_field=pristine_field,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
@@ -216,7 +218,7 @@ class Endpoint:
         if operation == "install":
             patch_id, edits = install_specs(payload)
             if role is None:
-                if {"rebuild", "sizes"} & payload.keys() or any(
+                if {"rebuild", "sizes", "release_old"} & payload.keys() or any(
                     edit.role != "worker" for edit in edits
                 ):
                     raise BoxError("restart_required", "role patches require a native serving Lab")
@@ -230,7 +232,10 @@ class Endpoint:
             ]
             return self.log.install_group(patch_id, selected, install_summary(payload))
         if operation == "uninstall":
-            patch_id = fields(payload, {"patch_id"})["patch_id"]
+            uninstall_rebuild(payload)
+            if role is None and {"rebuild", "sizes"} & payload.keys():
+                raise BoxError("restart_required", "graph recapture requires a native serving Lab")
+            patch_id = payload["patch_id"]
             return self.log.uninstall(identifier(patch_id) if patch_id is not None else None)
         fields(payload, set())
         return [], self.log.stack, {}

@@ -12,15 +12,15 @@ from pathlib import Path
 
 from inferrsi.harness import executor, indexer, manager
 from inferrsi.harness.records import atomic_capture, campaign_records, knowledge_capture
-from inferrsi.knowledge._skill_selection import validate_relevance_method
-from inferrsi.knowledge.atomic_reader import AtomicReader, PinnedSource
-from inferrsi.knowledge.catalog import BACKENDS
-from inferrsi.knowledge.context_projection import (
+from inferrsi.knowledge.atomic._skill_selection import validate_relevance_method
+from inferrsi.knowledge.atomic.delivery import (
     PROVENANCE_FIELDS,
     assemble_context_text,
     context_item,
 )
-from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+from inferrsi.knowledge.atomic.ranking_policy import managed_ranking_policy
+from inferrsi.knowledge.atomic.reader import AtomicReader, PinnedSource
+from inferrsi.knowledge.atomic.source_catalog import BACKENDS
 
 from .knowledge import capture_contexts, prepare_retrieval
 

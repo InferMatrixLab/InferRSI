@@ -45,7 +45,7 @@
   },
   "content": {
     "library-guide.md": {
-      "path": "library-snapshot/v0.3.4-library-guide.md"
+      "source_span": true
     }
   }
 }

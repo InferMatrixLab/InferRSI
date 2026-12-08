@@ -236,7 +236,7 @@
   },
   "content": {
     "communication-config.md": {
-      "path": "engines/vllm-ascend/references-communication-config.md"
+      "source_span": true
     }
   }
 }

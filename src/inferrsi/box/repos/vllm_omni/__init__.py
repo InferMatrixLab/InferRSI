@@ -10,7 +10,12 @@ from .config import (
     VllmOmniConfig,
     parse_omni_workload,
 )
-from .graphs import detect_diffusion_graph_mode, validate_eager_diffusion_worker
+from .graphs import (
+    detect_diffusion_graph_mode,
+    diffusion_parallel_dimensions,
+    validate_diffusion_topology,
+    validate_eager_diffusion_worker,
+)
 from .server_lab import NativeOmniServeLab, encode_multipart_form
 from .worker import (
     AscendDiffusionWorkerExtension,
@@ -31,7 +36,9 @@ __all__ = [
     "WORKER_EXTENSION_CLS",
     "WORKLOADS",
     "detect_diffusion_graph_mode",
+    "diffusion_parallel_dimensions",
     "encode_multipart_form",
     "parse_omni_workload",
+    "validate_diffusion_topology",
     "validate_eager_diffusion_worker",
 ]

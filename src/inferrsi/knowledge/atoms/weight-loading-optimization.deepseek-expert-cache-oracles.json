@@ -124,7 +124,7 @@
   },
   "content": {
     "deepseek-expert-cache-oracles.md": {
-      "path": "playbooks/weight-loading-optimization/references/deepseek-expert-cache-oracles.md"
+      "source_span": true
     }
   }
 }

@@ -236,7 +236,7 @@
   },
   "content": {
     "fused-operators.md": {
-      "path": "engines/vllm-ascend/references-fused-operators.md"
+      "source_span": true
     }
   }
 }

@@ -159,7 +159,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/dwarfstar/license.txt"
+      "source_span": true
     }
   }
 }

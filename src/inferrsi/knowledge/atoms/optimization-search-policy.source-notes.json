@@ -84,7 +84,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/optimization-search-policy/references/papers-20261015/references/source-notes.md"
+      "source_span": true
     }
   }
 }

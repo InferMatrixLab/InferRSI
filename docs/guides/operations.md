@@ -4,10 +4,11 @@ Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
 For lossy video candidates, [fixed-target video quality](video-quality.md)
-connects `video-quality prepare|run|assess` to the existing project session,
+connects `video-quality prepare|run|assess|replay` to the existing project session,
 including optional performance-first evaluation and independent final execution.
 `prepare` and `run` are experiment-executing: they launch managed scoring-context
-probes; `run` also generates and scores media. `assess` is read-only and offline.
+probes; `run` also generates and scores media, optionally stopping between batches.
+`assess` and full-result `replay` are read-only and offline.
 
 Effect classes used below:
 
@@ -15,6 +16,10 @@ Effect classes used below:
 - **Candidate-writing** — writes only inside one explicitly authorized local store.
 - **Report-generating** — writes an HTML report into the caller-selected run directory.
 - **Experiment-executing** — runs caller-supplied commands under the experiment contract.
+
+Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
+retained diagnostic evidence and can produce a draft for `session diagnose`.
+See the [profiler contract](profiler.md).
 
 ## Intent map
 
@@ -32,8 +37,12 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
-automatically. Record any passage that influenced the candidate in its
+project or benchmark. A `service_reuse` round also accepts a local Read receipt
+from the same session and the current reference epoch. The citation is stored
+on that attempt and listed by `session status`; each retry records its own.
+Find receipts, receipts from other sessions and stale receipts are refused
+before the round launches. A successful reference refresh or stage switch
+starts a new epoch. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
 It reads the verified observation for completed round N.
@@ -45,9 +54,9 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
-| Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies` | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
-| Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution` | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
+| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [Indexer guide](indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
+| Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
 | Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Reuse one project service across multi-scenario checks | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See [service reuse](service-reuse-campaigns.md) |
@@ -100,6 +109,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Import a MindIE read | CLI `evidence import-mindie`; [Codex workflow](plugins/codex-plugin.md#mindie-knowledge) | Local evidence-writing | Retains caller-supplied query/explain bytes and hashes, exports delivered graded bodies and a trace context fragment; no activation, model call, transcript capture or automatic caller review |
 | Associate runs with a local campaign | CLI `evidence init` / `evidence record` / `evidence decide`; [offline dashboard](../dashboard.md) | Local evidence-writing | Legacy manual records reference existing artifacts and never start an agent; record/decide cannot mutate a managed optimization campaign |
 | Adapt existing Flare delivery evidence | [Offline qualification adapter](../benchmarks/flare-qualification.md), `python -m inferrsi.benchmark.validators.flare` | Read-only | Existing raw packets and a separate receipt; one HTTP delivery metric, no model/server/device execution |
+| Check a PD trace with the veriserve descriptor observer | [Offline descriptor adapter](../benchmarks/veriserve-qualification.md), `python -m inferrsi.benchmark.validators.veriserve` | Local evidence-writing | Runs the pinned CPU observer in a bounded subprocess and writes a separate receipt; no GPU, RDMA, model, or candidate-code execution |
 | Evaluate selected skill revisions | [Bounded skill-evaluation driver](skill-evaluation/README.md) | Experiment-executing | Explicitly authorized real Codex calls, independent task verdicts and private evidence; separate from numeric engine-performance scoring |
 | Compare skill additions or updates | [Configured skill comparison](skill-evaluation/skill-eval-comparison.md), `python -m tools.skill_eval_compare` | Read-only preparation / experiment-executing / report-generating | Fixed Git snapshots and one shared exam; explicit plan authorization for execution; JSON + Markdown regeneration makes no model calls |
 | Export a cloud-generated parser pair | [Generation-only protocol](skill-evaluation/skill-eval-generation-only.md), `python -m tools.skill_eval_cloud_export` | Local evidence-writing; no execution or publication | Validates frozen inputs and retained sources; writes one bounded inert JSON bundle, never executes parser source |
@@ -365,8 +375,11 @@ to regenerate the index, then retry.
 #### External channels are not installed with this package
 
 `find` can also query separately enabled read-only channels. A fresh install
-searches the packaged corpus. See [fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
-for the explicit per-checkout grant and source access requirements.
+searches the packaged corpus. See
+[fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
+and [verification steps](knowledge/external-channels.md#verify-the-installation)
+for the explicit per-checkout grant, recovery guidance and source access
+requirements.
 
 Ordinary Find can query CANNBot and MindIE together. MindIE requires a separate
 checkout grant with `mindie enable --domain operators --default-find --backend ascend`.
@@ -375,9 +388,11 @@ before enabling default queries in a project. Existing grants still support
 `find --external-source mindie-agent --backend ascend` for explicit MindIE navigation.
 
 - **Inputs:** `--backend <name>` declares the task backend; **without it and
-  without an approved grant, no channel is searched** and each one reports
-  its gate status. Conflicting grant backends require an explicit `--backend`.
-  `--no-external` skips all channels for CI and offline runs.
+  without an approved grant, no channel is searched**; `cannbot-knowledge`
+  reports `not_enabled` with setup guidance, while a channel without a more
+  specific availability hint reports `backend_unknown`. Conflicting grant
+  backends require an explicit `--backend`. `--no-external` skips all channels
+  and setup suggestions for CI and offline runs.
   `--external-limit <N>` overrides the per-channel cap (`cannbot-knowledge` 100,
   `mindie-agent` 5). `--external-timeout <S>` bounds discovery and search
   under one deadline (8s default). `--platform` overrides the CANNBot grant's platform.

@@ -63,7 +63,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/strata/directory-guide.md"
+      "source_span": true
     }
   }
 }

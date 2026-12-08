@@ -1,0 +1,121 @@
+"""Validate the diagnostic contract independently of the formal sampling policy."""
+
+from dataclasses import dataclass
+
+from ..records.profile_evidence import DecoderVersion, raw_limit
+from ..records.service_io import positive_number
+
+
+@dataclass(frozen=True)
+class ProfilerPlan:
+    driver: str
+    backend: str
+    decoder: DecoderVersion
+    workload: str
+    window: dict
+    scopes: tuple
+    timeout: float
+    limit: int
+    options: dict
+    metric: str
+    unit: str
+
+    @classmethod
+    def parse(cls, spec, settings):
+        required = {
+            "version",
+            "backend",
+            "driver",
+            "decoder_version",
+            "workload",
+            "window",
+            "scopes",
+            "timeout_seconds",
+            "max_raw_bytes",
+        }
+        optional = {"activities", "record_shapes", "with_stack", "metric", "unit"}
+        if (
+            not isinstance(spec, dict)
+            or not required <= spec.keys()
+            or spec.keys() - required - optional
+            or type(spec["version"]) is not int
+            or spec["version"] != 1
+            or "profile" in settings["commands"]
+        ):
+            raise ValueError("invalid profiler plan or conflicting commands.profile")
+        decoder = DecoderVersion(spec["decoder_version"])
+        driver = spec["driver"]
+        if driver not in ("script", "http", "wrap"):
+            raise ValueError("unsupported service capture driver")
+        if driver == "wrap" and decoder not in (DecoderVersion.NSYS, DecoderVersion.MSPROF):
+            raise ValueError("unsupported wrap decoder")
+        if driver == "http" and decoder not in (
+            DecoderVersion.KINETO_DIRECTORY,
+            DecoderVersion.KINETO_SUMMARY,
+            DecoderVersion.TORCH_NPU,
+        ):
+            raise ValueError("unsupported HTTP decoder")
+        window = spec["window"]
+        if (
+            not isinstance(window, dict)
+            or window.keys() - {"kind", "wait", "warmup", "active"}
+            or window.get("kind") not in ("steps", "requests", "seconds")
+            or type(window.get("active")) is not int
+            or window["active"] < 1
+            or any(
+                type(window.get(k, 0)) is not int or window.get(k, 0) < 0
+                for k in ("wait", "warmup")
+            )
+        ):
+            raise ValueError("invalid diagnostic window")
+        names = [
+            spec["backend"],
+            spec["workload"],
+            spec.get("metric", "duration"),
+            spec.get("unit", "us"),
+        ]
+        scopes = spec["scopes"]
+        if (
+            not isinstance(scopes, list)
+            or len(scopes) > 128
+            or not all(isinstance(n, str) and 0 < len(n.strip()) <= 256 for n in names + scopes)
+            or len(set(scopes)) != len(scopes)
+        ):
+            raise ValueError("invalid profiler names or scopes")
+        if any(
+            spec["workload"] in (s.get("workload"), s.get("id"))
+            for s in settings.get("scenarios", [])
+            if isinstance(s, dict)
+        ):
+            raise ValueError("profile workload must be separate from formal scenarios")
+        limit = spec["max_raw_bytes"]
+        if (
+            type(limit) is not int
+            or not 0 < limit <= raw_limit(decoder)
+            or not positive_number(spec["timeout_seconds"])
+        ):
+            raise ValueError("invalid profiler timeout or decoder byte limit")
+        options = {k: spec[k] for k in ("record_shapes", "with_stack", "activities") if k in spec}
+        if any(
+            type(options[k]) is not bool for k in ("record_shapes", "with_stack") if k in options
+        ):
+            raise ValueError("profiler shape and stack settings must be boolean")
+        if "activities" in options and (
+            not isinstance(options["activities"], list)
+            or not options["activities"]
+            or any(a not in ("cpu", "device") for a in options["activities"])
+        ):
+            raise ValueError("invalid profiler activities")
+        return cls(
+            driver,
+            names[0],
+            decoder,
+            names[1],
+            window,
+            tuple(scopes),
+            spec["timeout_seconds"],
+            limit,
+            options,
+            names[2],
+            names[3],
+        )

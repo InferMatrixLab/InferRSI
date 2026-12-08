@@ -27,9 +27,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/roofline-contract.md",
-        "sha256": "419ec4bcaec45ac579a133bce083d4f48779f26e664d7a86f720fa65f343b1d1"
+        "sha256": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb"
       }
     ],
     "id": "performance-ceiling-analysis.roofline-contract",
@@ -49,15 +49,15 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/roofline-contract.md",
         "byte_range": [
           0,
-          7091
+          9172
         ],
-        "sha256": "419ec4bcaec45ac579a133bce083d4f48779f26e664d7a86f720fa65f343b1d1"
+        "sha256": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb"
       }
     }
   },
   "content": {
     "roofline-contract.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/roofline-contract.md"
+      "source_span": true
     }
   }
 }

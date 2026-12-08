@@ -57,7 +57,7 @@ def probe_source_hashes() -> dict[str, str]:
         "evaluator/_l1_gate.py", "evaluator/_device_probes.py", "evaluator/_device_runtime.py",
         "evaluator/_tensor_entry.py", "evaluator/_qwen2_replay.py", "evaluator/_native_probe.py",
         "evaluator/_diagnostics.py", "evaluator/_act_base/l0_gatekeeper.py",
-        "executor/candidates.py", "executor/cxx_syntax.py",
+        "executor/candidates.py", "executor/cxx_syntax.py", "profiler/inproc.py",
     )}
 
 
@@ -89,6 +89,8 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "graph_and_trace_attribution"
     if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
         return "scope_attribution"
+    # Numeric reference checks do not establish sampling or exception fallback behavior.
+    # These, request contracts, and metric timing remain unmapped until matching probes exist.
     return None
 
 
@@ -116,6 +118,22 @@ def _valid_candidate_files(raw: object) -> set[str] | None:
     ):
         return None
     return set(raw)
+
+
+def _complexity_spike_files(
+    raw: object, candidate_files: set[str] | None
+) -> list[str] | None:
+    if candidate_files is None or not isinstance(raw, dict) or not raw:
+        return None
+    if not all(
+        _diagnostics.validate_rel_candidate_path(path)
+        and path in candidate_files
+        and type(delta) is int
+        and delta > 0
+        for path, delta in raw.items()
+    ):
+        return None
+    return sorted(raw)
 
 
 def plan_l1(handoff: dict) -> dict:
@@ -157,16 +175,33 @@ def plan_l1(handoff: dict) -> dict:
     complexity_spike = False
     unmapped_warns: list[str] = []
     warn_probes: list[str] = []
+    spike_files = _complexity_spike_files(
+        handoff.get("production_complexity_increases"),
+        _valid_candidate_files(handoff.get("candidate_files")),
+    )
 
     for finding in findings:
         rule_id = finding["rule_id"]
         probe = _map_warn_rule_to_probe(rule_id)
-        finding_probe_map.append({
-            "file": finding.get("file"),
-            "line": finding.get("line"),
-            "rule_id": rule_id,
-            "probe": probe,
-        })
+        if (
+            rule_id == "COMPLEXITY_SPIKE"
+            and finding.get("file") == "<diff_summary>"
+            and spike_files is not None
+        ):
+            for spike_file in spike_files:
+                finding_probe_map.append({
+                    "file": spike_file,
+                    "line": finding.get("line"),
+                    "rule_id": rule_id,
+                    "probe": probe,
+                })
+        else:
+            finding_probe_map.append({
+                "file": finding.get("file"),
+                "line": finding.get("line"),
+                "rule_id": rule_id,
+                "probe": probe,
+            })
         if probe is None:
             unmapped_warns.append(rule_id)
             continue
@@ -414,7 +449,7 @@ def sample_op_shapes(
     l0_clues: list | tuple = (),
     complexity_spike: bool = False,
 ) -> dict:
-    """Sample 30-50 legal shapes with 40%/40%/20% real/non-aligned/clue ratios."""
+    """Sample 30-50 shapes with 40%/40%/20% ratios; over-quota clues draw from real down to 50%."""
     if type(target_count) is not int or not 30 <= target_count <= 50:
         raise ValueError("L1-A shape sample count must be between 30 and 50")
     real_pool = list(corpus.get("real") or ())
@@ -431,6 +466,11 @@ def sample_op_shapes(
     )
     # Keep the denser non-aligned sweep and the clue quota within the 50-shape budget.
     real_target = min(real_target, 50 - non_aligned_target - clue_target)
+    if len(clue_pool) > clue_target:
+        min_real = max(1, real_target // 2)
+        extra = min(len(clue_pool) - clue_target, real_target - min_real)
+        clue_target += extra
+        real_target -= extra
 
     real_selected = real_pool[:real_target]
     non_aligned_selected = non_aligned_pool[:non_aligned_target]

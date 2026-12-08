@@ -20,7 +20,12 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
+from ...knowledge.atomic.source_catalog import (
+    BACKENDS,
+    KNOWLEDGE_REPOS,
+    KNOWLEDGE_SCOPES,
+    REPO_TYPES,
+)
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -208,9 +213,12 @@ def _optimization_start(start, *, project):
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
         start.add_argument("--instructions", type=Path, required=True)
+        start.add_argument("--target-review", type=Path,
+                           help="JSON evidence for baseline noise and attainable gains")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)
+        start.add_argument("--device-scope", help="One-shot calibration device model and topology")
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
@@ -232,7 +240,7 @@ def _optimization_start(start, *, project):
         start.add_argument("--round-mode", choices=("exact", "up_to"), default="up_to")
         start.add_argument(
             "--allow-final-continuation", action="store_true",
-            help="Allow one explicit continuation after a failed up-to-budget service final",
+            help="Allow one explicit continuation after a failed up-to-budget project final",
         )
     else:
         start.add_argument("task")
@@ -261,7 +269,7 @@ def _optimization_start(start, *, project):
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
     start.add_argument("--knowledge", choices=("on", "off"), default="on")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     ranking = start.add_mutually_exclusive_group()
     ranking.add_argument("--ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -312,6 +320,15 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "screen-candidates":
             stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
                                required=True, help="Committed checkout to screen (repeatable)")
+            stage.add_argument(
+                "--box-profile", dest="box_profiles", type=Path, action="append",
+                help="JSON file describing an enrolled BoxSearchProfile (repeatable)",
+            )
+            stage.add_argument(
+                "--box-lease-dir", type=Path,
+                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                     "(must match INFERRSI_BOX_LEASE_DIR when set)",
+            )
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)
             stage.add_argument("--hypothesis", required=True)
@@ -321,14 +338,17 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                     "benchmark or AB/BA campaign)")
             stage.add_argument("--selection-reason",
                                help="Why this candidate was chosen to try (benchmark or AB/BA)")
-            stage.add_argument("--knowledge-ref", action="append",
-                               help="Cite a read receipt in a benchmark or AB/BA campaign round "
-                               "(path, path#item-ref, or CANNBot receipt; repeatable)")
+            stage.add_argument(
+                "--knowledge-ref", action="append", metavar="RECEIPT",
+                help="Cite a delivered receipt for this round (repeatable). A one-shot "
+                     "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
+                     "read receipt; a service-reuse round accepts only a local Read "
+                     "receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:
                 stage.add_argument("--continue-after-final", metavar="ATTEMPT_ID",
-                                   help="Reopen a service campaign after this failed final")
+                                   help="Reopen a project campaign after this failed final")
                 stage.add_argument("--continuation-reason",
                                    help="Why search should continue after the failed final")
         if name == "final":
@@ -336,6 +356,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 stage.add_argument("--end-search", action="store_true",
                                    help="Close a blocked or unqualified sequential search "
                                         "as INCONCLUSIVE")
+                stage.add_argument(
+                    "--retry-of", help="Explicitly rerun this failed attempt in full"
+                )
+                stage.add_argument(
+                    "--repair-reason", help="Investigation and repair before a new attempt"
+                )
             stage.add_argument("--reason", help="Why the caller stopped an up-to-budget search")
         if name == "recover":
             stage.add_argument("--cancel-static-check", metavar="REASON",
@@ -363,6 +389,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--stage-config", type=Path)
             target.add_argument("--drift", action="store_true",
                                 help="Renew stale references without changing conditions")
+            stage.add_argument("--target-review", type=Path,
+                               help="Calibration for the new conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)
@@ -576,7 +604,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
     from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
+    from .profile import add_parser as add_profile_parser
 
+    add_profile_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)
@@ -678,7 +708,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
         "--focus", choices=("knowledge", "indexer"), default="knowledge",

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from fake_jit import FakeJit
 
-from inferrsi.box.protocol import Command, encode, receipt
+from inferrsi.box.protocol import BoxError, Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
@@ -73,7 +73,7 @@ class FakeCudaBackend:
     def graph_recapture(self, worker, config):
         if config.effective_engine_args()["enforce_eager"]:
             return None
-        worker.graph_engine = FakeGraphEngine(self, worker)
+        worker.graph_engine = FakeGraphEngine(self, worker, config)
         return Recapture(worker.graph_engine)
 
     @property
@@ -115,9 +115,10 @@ class FakeManager:
 
 
 class FakeGraphEngine(AscendGraphEngine):
-    def __init__(self, backend, worker):
+    def __init__(self, backend, worker, config=None):
         self.backend = backend
         self.worker = worker
+        self.config = config
         self.manager = FakeManager()
         self.descriptors = frozenset(self.manager.graphs)
         self.params = SimpleNamespace(
@@ -130,6 +131,7 @@ class FakeGraphEngine(AscendGraphEngine):
         self.pool = self.manager.pool
         self.none_mode = "NONE"
         self.failure = None
+        self.stream_stuck = False
 
     def verify(self):
         assert self.manager.pool is self.pool
@@ -149,7 +151,8 @@ class FakeGraphEngine(AscendGraphEngine):
         return True
 
     def synchronize(self):
-        pass
+        if self.stream_stuck:
+            raise BoxError("in_doubt", "ACLGraph stream is still capturing")
 
     def memory(self):
         return {"allocated": len(self.manager.graphs)}
@@ -172,12 +175,38 @@ class TokenLayer:
         return token + self.base_offset
 
 
+class InheritedTokenLayer(TokenLayer):
+    def adjust(self, token):
+        return super().adjust(token)
+
+
+# The dependent subtype exists in the repaired hierarchy only on the rank serving it.
+DependentBase = (
+    TokenLayer
+    if mp.current_process().name == "fixture-worker-1"
+    and os.environ.get("BOX_FIXTURE_DERIVED_LAYER") == "dependent"
+    else object
+)
+
+
+class DependentTokenLayer(DependentBase):
+    def __init__(self):
+        super().__init__()
+        self.cached_offset = getattr(self, "extra", 0)
+
+
 class FakeWorker:
     def __init__(self, caching, rank):
         self.rank = rank
         self.use_jit = os.environ.get("BOX_FIXTURE_USE_JIT") == "1"
         self.device = FakeDevice(self.box_backend.device_prefix, rank)
-        self.model_runner = SimpleNamespace(execute_model_state=None, layer=TokenLayer())
+        layer_type = TokenLayer
+        if rank == 1:
+            layer_type = {
+                "inherited": InheritedTokenLayer,
+                "dependent": DependentTokenLayer,
+            }.get(os.environ.get("BOX_FIXTURE_DERIVED_LAYER"), TokenLayer)
+        self.model_runner = SimpleNamespace(execute_model_state=None, layer=layer_type())
         self.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(enable_prefix_caching=caching)
         )
@@ -221,6 +250,9 @@ class FakeWorker:
                 patch_id = Command.parse(data).payload.get("patch_id")
                 if patch_id == "graph-fault" and self.rank == 2:
                     self.graph_engine.failure = RuntimeError("capture failed")
+                if patch_id == "graph-stream-stuck" and self.rank == 2:
+                    self.graph_engine.failure = RuntimeError("capture failed")
+                    self.graph_engine.stream_stuck = True
                 if patch_id == "graph-timeout" and self.rank == 3:
                     self.graph_engine.failure = TimeoutError("capture timed out")
                 try:
@@ -234,6 +266,16 @@ class FakeWorker:
 
             def prepare_fault(data, *, grouped=False):
                 command = Command.parse(data)
+                if command.operation_id == "dependent-store":
+                    # On this rank the downstream assignment can run application code.
+                    TokenLayer.base_offset = property(
+                        lambda obj: vars(obj)["base_offset"],
+                        lambda obj, value: vars(obj).update(base_offset=value + obj.extra),
+                    )
+                    try:
+                        return prepare(data, grouped=grouped)
+                    finally:
+                        del TokenLayer.base_offset
                 if command.operation_id == "preflight-no":
                     return {
                         "rejection": encode(
@@ -245,7 +287,11 @@ class FakeWorker:
                             )
                         )
                     }
-                return prepare(data, grouped=grouped)
+                result = prepare(data, grouped=grouped)
+                if command.operation_id == "release-old-mismatch" and "authorized" in result:
+                    result = dict(result)
+                    result["release_old"] = not bool(result.get("release_old", False))
+                return result
 
             self.box_service.prepare = prepare_fault
         return reply
@@ -304,7 +350,11 @@ class EngineCoreProc:
         for rank in range(ranks):
             parent, child = ctx.Pipe()
             self.pipes.append(parent)
-            process = ctx.Process(target=worker_main, args=(child, extension, caching, rank))
+            process = ctx.Process(
+                name=f"fixture-worker-{rank}",
+                target=worker_main,
+                args=(child, extension, caching, rank),
+            )
             self.workers.append(process)
             os.environ["PYTHONHASHSEED"] = str((0, 1, 42, 99999)[rank % 4])
             process.start()

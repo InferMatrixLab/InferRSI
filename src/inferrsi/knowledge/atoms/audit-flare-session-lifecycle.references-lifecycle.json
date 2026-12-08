@@ -124,7 +124,7 @@
   },
   "content": {
     "lifecycle.md": {
-      "path": "engines/audit-flare-session-lifecycle/references-lifecycle.md"
+      "source_span": true
     }
   }
 }

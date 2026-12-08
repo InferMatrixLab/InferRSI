@@ -27,7 +27,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/READSET.md",
         "sha256": "66459ce393858b2b2160f1e2973373bfc4b9902a12644631934b4ebe3140296a"
       }
@@ -57,7 +57,7 @@
   },
   "content": {
     "READSET.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/READSET.md"
+      "source_span": true
     }
   }
 }

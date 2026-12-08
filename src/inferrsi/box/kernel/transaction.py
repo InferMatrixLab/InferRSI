@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.machinery import all_suffixes
+from importlib.machinery import PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
 from time import monotonic
@@ -18,15 +19,105 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, instance_dict, same_mapping, walk_containers
+from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
 
 
-def _verify_contents(snapshots):
-    for value, before in snapshots:
-        identities = tuple if type(value) is list else frozenset
-        if identities(map(id, value)) != identities(map(id, before)):
-            raise BoxError("in_doubt", "native effects changed a live container")
+def _path_finder(entry: str, finder_cache: dict[str, object]):
+    if entry in finder_cache:
+        return finder_cache[entry]
+    finder = None
+    for hook in sys.path_hooks:
+        try:
+            finder = hook(entry)
+            break
+        except ImportError:
+            continue
+    finder_cache[entry] = finder
+    return finder
+
+
+def _find_spec_in_paths(
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
+) -> tuple[bool, tuple[str, ...] | None]:
+    namespace_path: list[str] = []
+    entries = sys.path if locations is None else locations
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        if entry == "":
+            try:
+                entry = os.getcwd()
+            except OSError:
+                continue
+        finder = _path_finder(entry, finder_cache)
+        if finder is None or not hasattr(finder, "find_spec"):
+            continue
+        spec = finder.find_spec(fullname)
+        if spec is None:
+            continue
+        if spec.loader is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+        if spec.submodule_search_locations:
+            namespace_path.extend(spec.submodule_search_locations)
+    if namespace_path:
+        return True, tuple(namespace_path)
+    return False, None
+
+
+def _static_find_spec(
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
+) -> tuple[bool, tuple[str, ...] | None]:
+    search = None if locations is None else list(locations)
+    for finder in sys.meta_path:
+        if finder is PathFinder:
+            found, sub_locs = _find_spec_in_paths(fullname, locations, finder_cache)
+            if found:
+                return True, sub_locs
+            continue
+        if not hasattr(finder, "find_spec"):
+            continue
+        try:
+            spec = finder.find_spec(fullname, search)
+        except ImportError:
+            return False, None
+        if spec is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+    return False, None
+
+
+def _package_search_locations(name: str, finder_cache: dict[str, object]) -> tuple[str, ...] | None:
+    locations: tuple[str, ...] | None = None
+    prefix = ""
+    for part in name.split("."):
+        prefix = f"{prefix}.{part}" if prefix else part
+        if prefix in sys.modules:
+            existing = sys.modules[prefix]
+            if not isinstance(existing, ModuleType):
+                return None
+            namespace = syntax.raw_namespace(existing)
+            if "__path__" not in namespace:
+                return None
+            paths = namespace["__path__"]
+            is_ns_path = (
+                type(paths).__module__ == "_frozen_importlib_external"
+                and type(paths).__name__ == "_NamespacePath"
+            )
+            if not syntax.exact_type(paths, list, tuple) and not is_ns_path:
+                syntax.reject("parent import paths cannot be inspected statically")
+            items = tuple(paths)
+            if not all(isinstance(item, str) for item in items):
+                syntax.reject("parent import paths cannot be inspected statically")
+            locations = items
+            continue
+        _, locations = _static_find_spec(prefix, locations, finder_cache)
+        if locations is None:
+            return None
+        if not all(isinstance(item, str) for item in locations):
+            syntax.reject("parent import paths cannot be inspected statically")
+    return locations
 
 
 class RequestState(Protocol):
@@ -84,13 +175,16 @@ class TransactionLog:
         allowed_target=None,
         allowed_import=None,
         repair_root=None,
+        pristine_field=None,
     ):
         self.repair_root = repair_root
+        self.pristine_field = pristine_field
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
+        self.allowed_created_target = allowed_target
         self.allowed_import = allowed_import or (lambda _: False)
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
@@ -169,14 +263,15 @@ class TransactionLog:
                 package=package,
                 allow_target=(
                     None
-                    if self.allowed_target is None
-                    else lambda target, name=name: self.allowed_target(name, target)
+                    if self.allowed_created_target is None
+                    else lambda target, name=name: self.allowed_created_target(name, target)
                 ),
             )
         return created
 
     def _order_changes(self, changes, created):
         order = TopologicalSorter()
+        finder_cache: dict[str, object] = {}
 
         def allowed(name):
             return (
@@ -193,12 +288,22 @@ class TransactionLog:
                 loaded = sys.modules.get(source)
                 namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
                 exports = changes[source].plan.exports if source in changes else ()
+                locations = None
+                if loaded is None and source not in created and members and allowed(source):
+                    locations = _package_search_locations(source, finder_cache)
                 for member in members:
                     child = f"{source}.{member}"
-                    if child in changes or (
-                        "__path__" in namespace
-                        and member not in namespace
-                        and member not in exports
+                    if (
+                        child in changes
+                        or (
+                            "__path__" in namespace
+                            and member not in namespace
+                            and member not in exports
+                        )
+                        or (
+                            locations is not None
+                            and _static_find_spec(child, locations, finder_cache)[0]
+                        )
                     ):
                         names.add(child)
             if any(not allowed(item) for item in names):
@@ -236,7 +341,12 @@ class TransactionLog:
                 name: Change(
                     module,
                     edits[name].source,
-                    module.prepare(edits[name], enrolled=enrolled, repair_root=self.repair_root),
+                    module.prepare(
+                        edits[name],
+                        enrolled=enrolled,
+                        repair_root=self.repair_root,
+                        pristine_field=self.pristine_field,
+                    ),
                     creates=name in created,
                     structural=not edits[name].targets,
                 )
@@ -244,12 +354,45 @@ class TransactionLog:
             },
             created,
         )
+        if any(change.plan.guarded for change in changes) and any(
+            change.creates
+            or change.plan.removals
+            or change.plan.repairs
+            or change.plan.deleted
+            or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
+            or any(edit.stub is not None for edit in change.plan.codes.values())
+            for change in changes
+        ):
+            syntax.reject("a guarded body edit requires a body-only transaction")
         prospective = {name: (module, None, module.source) for name, module in self.modules.items()}
         prospective.update(
             (change.module.module.__name__, (change.module, change.plan, change.source))
             for change in changes
         )
         validate_method_removals(tuple(prospective.values()))
+        # No repair may certify a constructor path that another edit is about to change.
+        repairs = [
+            repair
+            for change in chain(changes, *(entry.changes for entry in self.stack))
+            for repair, _ in change.plan.repairs.values()
+        ]
+        if repairs:
+            for change in changes:
+                plan = change.plan
+                globals_changed = plan.deleted | plan.imports.keys() | plan.classes.keys()
+                globals_changed.update(
+                    name for key, _ in plan.units if key[0] == "constant" for name in key[1]
+                )
+                globals_changed.update(n for n in (*plan.additions, *plan.removals) if "." not in n)
+                if any(r.uses_class_bindings(change.module, globals_changed) for r in repairs):
+                    syntax.reject("constructor proof requires stable module bindings")
+                for target in (*plan.codes, *plan.additions, *plan.removals):
+                    top, dot, member = target.partition(".")
+                    if dot and top not in plan.classes:
+                        cls = _resolve(change.module.module, top)
+                        own = plan.repairs.get(target, (None,))[0]
+                        if any(r is not own and r.protects(cls, member) for r in repairs):
+                            syntax.reject("overlapping edits to a repaired constructor path")
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
 
@@ -279,14 +422,42 @@ class TransactionLog:
             if not module.ephemeral or module.module.__name__ in self.modules:
                 module.verify(quiescent=quiescent)
 
+    def _verify_branches(self, changes):
+        for change in changes:
+            branch = change.plan.branch
+            if branch is not None:
+                if change.module.branch is not branch:
+                    raise BoxError("binding_mismatch", "prepared guard evidence changed")
+                branch.verify(change.module.module)
+
     def verify_plan(self, changes, stack):
         try:
             self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_branches(changes)
+            undo = len(stack) < len(self.stack)
+            for change in changes:
+                for repair, _ in change.plan.repairs.values():
+                    if undo:
+                        repair.verify_uninstall()
+                    else:
+                        repair.resolve()
+                for capture in change.plan.captures.values():
+                    capture.verify(undo=undo)
+                if not undo:
+                    for target, expected in change.plan.guarded.items():
+                        binding = change.module.bindings[target]
+                        if binding.source_identity() != expected:
+                            raise BoxError(
+                                "binding_mismatch", "prepared guarded definition changed"
+                            )
         except BoxError as exc:
             if (
                 exc.code == "binding_mismatch"
                 and len(stack) < len(self.stack)
-                and any(change.structural for change in changes)
+                and any(
+                    change.structural or change.plan.guarded or change.plan.captures
+                    for change in changes
+                )
             ):
                 raise BoxError("in_doubt", "uninstall could not prove its live bindings") from exc
             raise
@@ -309,14 +480,9 @@ class TransactionLog:
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
             containers, instances = (), []
             if any(change.structural for change in changes):
-                visible = (
-                    value
-                    for space in namespaces
-                    for key, value in space.items()
-                    if key != "__builtins__"
-                )
+                visible = (v for s in namespaces for k, v in s.items() if k != "__builtins__")
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
-                # Failed construction must also leave live objects' attribute dicts intact.
+                # Sample live attribute dicts too: commit and reversal must both leave them intact.
                 containers = tuple(
                     value
                     for value, _ in walk_containers(chain(visible, retained), instances=instances)
@@ -335,25 +501,51 @@ class TransactionLog:
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
-    def _restore_closures(self, closures, checkpoint, journal):
-        @cache
-        def owners():
-            return checkpoint.journal.owned_references(
-                chain.from_iterable(entry.undo for entry in self.stack),
-                (*checkpoint.mappings, *checkpoint.container_mappings),
-                (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
-            )
+    def _owned_references(self, checkpoint):
+        return checkpoint.journal.owned_references(
+            chain.from_iterable(entry.undo for entry in self.stack),
+            (*checkpoint.mappings, *checkpoint.container_mappings),
+            (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
+        )
 
+    def _verify_constructor_ownership(self, change, checkpoint):
+        for target, (repair, _) in change.plan.repairs.items():
+            if not repair.adding_init:
+                continue
+            function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
+            if function is MISSING:
+                continue
+            # The class slot is journaled. A completed enrollment also holds value and function.
+            binding = change.module.bindings.get(target)
+            internal = 2  # This local and the getrefcount argument.
+            if binding is not None:
+                internal += (binding.value is function) + (binding.function is function)
+            owners = self._owned_references(checkpoint)
+            if owners.escaped(id(function), sys.getrefcount(function) - internal):
+                raise BoxError("in_doubt", "added constructor escaped")
+
+    def _restore_closures(self, closures, checkpoint, journal):
+        owners = cache(lambda: self._owned_references(checkpoint))
         for closure in closures:
             closure.restore(journal, owners)
 
     def _restore(self, checkpoint):
+        mutated = bool(checkpoint.journal.mark())
         try:
+            if checkpoint.installed_repairs:
+                for change in checkpoint.changes:
+                    self._verify_constructor_ownership(change, checkpoint)
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
+            if mutated and checkpoint.closures:
+                for change in checkpoint.changes:
+                    for capture in change.plan.captures.values():
+                        capture.verify(undo=True)
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
+        if mutated:
+            self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
@@ -364,10 +556,7 @@ class TransactionLog:
             or jit.registry() is not checkpoint.registry
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
-        _verify_contents(checkpoint.containers)
-        instances = checkpoint.instances  # Re-read: a replaced __dict__ is not a restore.
-        if not all(instance_dict(o) is d and same_mapping(d, b) for o, d, b in instances):
-            raise BoxError("in_doubt", "native effects changed live object attributes")
+        checkpoint.journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -501,6 +690,7 @@ class TransactionLog:
                     retired, exports = set(), set()
                     for change in entry.changes:
                         module = change.module.module
+                        self._verify_constructor_ownership(change, checkpoint)
                         definitions = {
                             id(_resolve(module, name))
                             for name in (*change.plan.additions, *change.plan.classes)
@@ -527,11 +717,12 @@ class TransactionLog:
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
             journal.verify_mappings(checkpoint.container_mappings, ordered=True)
-            _verify_contents(checkpoint.containers)
+            journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
             self.verify(quiescent=True)
+            self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)
             if sys.modules is not checkpoint.mappings[0][0]:

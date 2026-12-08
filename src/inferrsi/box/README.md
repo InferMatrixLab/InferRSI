@@ -42,9 +42,16 @@ restores escaped nested functions when a compatible earlier version exists.
 An unverifiable reversal isolates the participant until verified respawn.
 
 - A nonempty `targets` list keeps the original body-only admission, including
-  unchanged signatures, defaults, decorators, closures, and module bindings.
+  unchanged signatures, defaults, decorators, captured free variables and module bindings.
+  An existing Python body can add or remove a local captured by its nested code
+  when the worker can enumerate live closures and suspended frames at the safe point.
+  A frozen heap requires a restart for these edits.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
+- The Ascend worker can update existing functions on the active side of
+  `if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT` in a body-only transaction.
+  It checks the loaded configuration and source binding again at commit. The
+  predicate, inactive branch and active branch's declarations stay fixed.
 - Structural edits support compatible function signatures and defaults,
   declared constants, added functions and methods, and new auxiliary classes.
   New imports may use loaded modules, the standard library, same-patch created
@@ -73,10 +80,23 @@ A structural edit can opt a class into constructor migration with
 unconditional new assignments such as `self.enabled = False`,
 `self.scratch = []` and `self.shards = frozenset()` in a direct Python
 `__init__`. It creates a fresh default for each existing instance missing
-the field and preserves existing values. Append these assignments after the
-complete original initialization so reads through existing aliases see the
-same fields on hot and newly constructed instances. A return that can skip the
-assignments requires restart. Appended expressions must preserve local bindings.
+the field and preserves existing values for tail additions. A literal field can
+also be inserted before other unconditional ordinary field stores. Box checks
+their order, rejects collisions on live objects, and inserts the new key in its
+cold-construction position. A helper call, an opaque setter, a dependency on
+the new field, or an early return that could bypass it requires restart.
+Non-tail edits also require a provable literal identity. Box refuses a default
+when creating it separately could break sharing with a compiler constant.
+
+An existing immutable scalar or empty immutable default can be replaced when the
+participant has tracked that field since construction. An adapter with authoritative
+write history supplies a read-only `Endpoint(pristine_field=...)` predicate. Its
+`(instance, field_name)` result must be exactly `True` only if the original binding
+has never been written again. Box also checks the exact type and serialized value
+at prepare and commit. Missing history, including on native adapters without a
+history provider, requires restart for existing instances. On uninstall, Box restores
+the original binding on existing objects and the parent default on objects born
+under the patch. Mutable old defaults require restart.
 
 A new optional keyword-only argument is supported when the original constructor
 only stores its arguments or literals into plain fields, with an ordinary
@@ -126,10 +146,31 @@ metadata on reversal and checks its identity along with the field bindings.
 Replacing a managed binding or keeping new data in an automatic default makes reversal
 indeterminate. The initial profile supports weak-referenceable instances with
 ordinary attribute dictionaries, including plain fields on `torch.nn.Module`.
-Descriptors, live subclasses, custom field accessors, parameter/buffer/submodule
-registration, adding an inherited constructor, and overlapping edits to an
-already migrated constructor require restart. Tensor storage, graph capture
-and distributed communication need their own device validation.
+At prepare and commit, Box checks the identity, source and method resolution
+order of every existing subclass, including classes without live instances.
+If a subclass is defined after commit, calling the patched initializer on it
+requires restart. A source method with a lexical `__class__` cell can
+attest to its class. For a class without such a method, the participant can
+pass `class_witnesses={"Layer": original_layer}` to `ManagedModule`, using the
+class object retained when the module was imported. Each overriding initializer
+must unconditionally call the next initializer and use ordinary independent
+field stores. Box verifies
+the selected branch for conditionally defined classes and checks active parent
+and derived constructor frames before changing or removing a patch.
+
+A class that inherits a source-backed Python initializer can add a thin
+`__init__` that forwards the original arguments to `super().__init__` and then
+assigns new fields. The inherited initializer must return only `None` on normal
+exits, and `super()` in the thin initializer must reach the same verified parent
+function for every enrolled subclass. Uninstall removes the method, restores
+inherited dispatch, and removes the new fields on both preexisting and newly
+constructed instances.
+A retained reference to the added constructor makes reversal indeterminate on
+uninstall, failed installation and multi-rank rollback.
+Unverified classes, ambiguous forwarding, overlapping constructor edits, custom
+field accessors and parameter/buffer/submodule registration require restart.
+Tensor storage, graph capture and distributed communication need their own
+device validation.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
 quiescence. During native construction and journal reversal, Box checks existing containers

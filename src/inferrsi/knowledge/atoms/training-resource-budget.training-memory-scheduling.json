@@ -69,7 +69,7 @@
   },
   "content": {
     "training-memory-scheduling.md": {
-      "path": "playbooks/training-resource-budget/references/papers-20261015/notes/training-memory-scheduling.md"
+      "source_span": true
     }
   }
 }

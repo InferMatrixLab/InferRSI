@@ -93,6 +93,10 @@ def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
             relative.parts[:2] == ("benchmark", "tasks")
             and (path.suffix in (".json", ".md", ".jsonl") or path.name == "LICENSE")
         )
+        package_data = package_data or (
+            relative.parts[:3] == ("benchmark", "validators", "veriserve_observer")
+            and path.name in ("LICENSE", "upstream-NOTICE")
+        )
         template = relative.parent.parts == ("apps", "views") and path.suffix == ".html"
         template = template or (
             relative.parent.parts == ("apps", "cli", "task-input", "v1")

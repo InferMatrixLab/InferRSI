@@ -3,11 +3,12 @@
 import hashlib
 import json
 import math
+import shutil
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -22,7 +23,7 @@ from ..executor._ordinary import validate_frozen_files
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
-from ..records.evidence import bounded_record_bytes, sanitized_text
+from ..records.evidence import bounded_record_bytes
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
@@ -120,6 +121,8 @@ def _control(root):
                 or manifest.get("protocol_id") != plan["evaluation_settings"]["protocol_id"]
                 or (not state.get("stage_index") and
                     state.get("protocol_id") != manifest["protocol_id"])
+                or manifest.get("profiler") != plan.get("profiler")
+                or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
@@ -188,9 +191,10 @@ def _load(root, *, read_only=False):
             _check_context_diagnosis(plan, diagnoses, context, retained)
             indexer.check_context_ranking(plan, retained)
         contexts[context["path"]] = context
-    for record in [*state["rounds"], *state.get("unrun_attempts", ()),
-                   *state.get("final_attempts", ()),
-                   *([state["final"]] if state["final"] else [])]:
+    finals = list(state.get("final_attempts", ()))
+    if state["final"] is not None and state["final"] not in finals:
+        finals.append(state["final"])
+    for record in [*state["rounds"], *state.get("unrun_attempts", ()), *finals]:
         directory = root / record["path"]
         raw = (directory / "observation.json").read_bytes()
         if hashlib.sha256(raw).hexdigest() != record["observation_sha256"]:
@@ -198,7 +202,8 @@ def _load(root, *, read_only=False):
         observation = json.loads(raw)
         if any(observation.get(key) != record.get(key)
                for key in ("candidate_id", "hypothesis", "strategy", "alternatives",
-                           "selection_reason", "static_check", "pre_check")):
+                           "selection_reason", "static_check", "pre_check",
+                           "continuation", "selected_at_final")):
             raise ValueError("Round submission differs from the retained observation")
         if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
@@ -343,16 +348,18 @@ def _ordinary_status(root, plan, state):
         plan["round_mode"] == "up_to" or len(state["rounds"]) == plan["round_limit"]
     )
     if len(state["rounds"]) == plan["round_limit"] or (
-        state.get("final_attempts") and final_eligible
+        final_eligible and any(record["assessment"]["status"] == "interrupted"
+                               for record in state.get("final_attempts", ()))
     ):
         next_action = "independently_retest_selected_candidate_with_final"
-    remaining = state["deadline"] - time.time()
-    search_remaining = remaining - plan["final_reserve_seconds"]
-    if search_remaining <= 0 and state["final"] is None:
+    now = time.time()
+    remaining = state["deadline"] - now
+    search_remaining = state["deadline"] - plan["final_reserve_seconds"] - now
+    if search_remaining <= 0 and state["state"] == "active":
         next_action = ("independently_retest_selected_candidate_with_final"
                        if final_eligible
                        else "search_budget_exhausted_incomplete_session")
-    if remaining <= 0 and state["final"] is None:
+    if remaining <= 0 and state["state"] == "active":
         next_action = "deadline_exhausted_incomplete_session"
     if state["pending"] is not None:
         next_action = static_round.recovery_action(state["pending"])
@@ -361,6 +368,15 @@ def _ordinary_status(root, plan, state):
     gate = state.get("cleanup_unconfirmed")
     if gate is not None:
         next_action = "confirm_interrupted_process_cleanup"
+    project_continuation = {}
+    if plan.get("task_source") == "project":
+        block = _ordinary_continuation_block_reason(root, plan, state, search_remaining)
+        project_continuation = {"can_continue": block is None, "continuation_block_reason": block}
+        if block is None:
+            next_action = "continue_search_after_failed_final"
+    history = _ordinary_final_history(state) if plan.get("allow_final_continuation") else (
+        {"final_attempts": state["final_attempts"]} if state.get("final_attempts") else {}
+    )
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
         **_execution_plan_view(plan),
@@ -375,7 +391,7 @@ def _ordinary_status(root, plan, state):
         "best": state["best"], "pending": static_round.public(state["pending"]),
         **({"cleanup_unconfirmed": gate, "recovery_command": "recover --confirm-domain-empty"}
            if gate is not None else {}),
-        **({"final_attempts": state["final_attempts"]} if state.get("final_attempts") else {}),
+        **project_continuation, **history,
         **({"external_knowledge": plan["external_knowledge"]} if "external_knowledge" in plan
            else {}),
         "latest_observation": static_round.latest(state, "rounds"),
@@ -389,6 +405,58 @@ def _active(state, *, reserve=0):
         raise ValueError("Session is complete, blocked or has an unresolved attempt")
     if time.time() >= state["deadline"] - reserve:
         raise ValueError("Optimization deadline exhausted, final evaluation is incomplete")
+
+
+def _ordinary_continuation_block_reason(root, plan, state, search_remaining):
+    if (plan.get("task_source") != "project" or plan.get("allow_final_continuation") is not True
+            or plan["round_mode"] != "up_to"):
+        return "continuation_not_enabled"
+    if state["pending"] is not None or state.get("cleanup_unconfirmed") is not None:
+        return "unresolved_attempt_or_pause"
+    if any(record.get("continuation")
+           for records in (state["rounds"], state.get("unrun_attempts", ()))
+           for record in records):
+        return "continuation_already_used"
+    final = state["final"]
+    if (state["state"] != "completed" or final is None or final["kind"] != "final"
+            or final["assessment"]["status"] != "completed"
+            or final["assessment"]["verdict"] != "FAIL"):
+        return "completed_failed_final_required"
+    if len(state["rounds"]) >= plan["round_limit"]:
+        return "round_budget_exhausted"
+    if search_remaining <= 0:
+        return "search_time_exhausted"
+    observation = root / final["path"] / "observation.json"
+    if json.loads(observation.read_bytes()) != {
+        key: value for key, value in final.items() if key != "observation_sha256"
+    }:
+        return "failed_final_observation_mismatch"
+    execution = final["execution"]
+    steps = {f"launch-{step['id']}": step for step in execution["steps"]}
+    launches = attempt_recovery.scan(root, final["path"], receipt_present=True)
+    if (not steps or {launch["stage"] for launch in launches} != steps.keys()
+            or any(launch["observation"] != "recorded_empty"
+                   or launch["record"]["pid"] != steps[launch["stage"]].get("pid")
+                   or launch["record"].get("argv_sha256") != digest(steps[launch["stage"]]["argv"])
+                   for launch in launches)):
+        return "failed_final_cleanup_unverified"
+    return None
+
+
+def _ordinary_final_history(state):
+    final = state["final"]
+    current = (Path(final["path"]).name
+               if final and final["assessment"]["verdict"] in ("PASS", "FAIL") else None)
+    return {
+        "current_final_attempt_id": current,
+        "final_attempts": [
+            {"attempt_id": Path(record["path"]).name, "candidate_id": record["candidate_id"],
+             "candidate_sha256": record["candidate_sha256"],
+             "verdict": record["assessment"]["verdict"], "reason": record["assessment"]["reason"],
+             "observation": record["path"] + "/observation.json"}
+            for record in state.get("final_attempts", ())
+        ],
+    }
 
 
 def _diagnosis(state):
@@ -510,17 +578,6 @@ def _knowledge_time(plan, state):
     return state["deadline"] - time.time() - plan["final_reserve_seconds"]
 
 
-# Only portable Find data goes in an immutable capture. The installed launcher and
-# session directory belong to this invocation, not the material's identity.
-_HIT = (
-    "material_ref", "revision", "body_resource", "material_read_args", "id", "authority", "kind",
-    "path", "title", "summary", "state", "score", "source", "source_location", "applicability",
-    "limitations", "limitations_withheld", "findings", "findings_withheld",
-    "next_read_content_bytes", "matched", "unreadable",
-    "repo", "backend", "scenario", "tier", "sources", "locally_verified",
-)
-
-
 def _prepare_scoped_knowledge(
     campaign, step, *, context_id, action, request, items, display,
     assemble_context, contexts=(),
@@ -591,152 +648,6 @@ def _open_knowledge_search(root, campaign, state, step, location):
     return search
 
 
-def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
-                 assemble_context, external_provider_for, context_id, retained_source, sealed):
-    query = options["query"]
-    backend = options["backend"] or campaign.get("backend")
-    settings = plan.get("external_knowledge")
-    external_enabled = (
-        settings and not options["no_external"]
-        and (backend is None or backend == settings["backend"])
-    )
-    if external_enabled:
-        if step[0] is None:
-            raise ValueError("Round budget consumed, run independent final evaluation")
-        query = sanitized_text(query, "", limit=None)
-    find_options = dict(
-        kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
-        backend=backend, repo=options["repo"], tier=options["tier"], scenario=options["scenario"],
-        revisions=options["revisions"],
-        limit=options["limit"], explain=options["explain"], ranking_policy=policy,
-    )
-    if sealed is None:
-        result = reader.find(query, **find_options, retained_source=retained_source,
-                             pin_material=True)
-    else:
-        result = sealed.find_scoped(query, **find_options)
-    indexer.check_find_return(plan, result, query=query, limit=options["limit"])
-    request = {
-        "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
-        "ranking_policy": result["ranking_policy"], "backend": backend,
-        "scenario": options["scenario"], "limit": options["limit"], "kinds": options["kinds"],
-        "repo": options["repo"], "tier": options["tier"], "sources": result["sources"],
-    }
-    if options["no_external"]:
-        request["external_source"] = "none"
-    if options["revisions"]:
-        request["revisions"] = options["revisions"]
-    if sealed is not None:
-        request["knowledge_generation"] = sealed.generation
-        result["knowledge_generation"] = sealed.generation
-    items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
-    for item in items:
-        item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
-        argv = list(item.get("material_read_args", ()))
-        for flag in ("--skill-root", "--store"):
-            if flag in argv:
-                argv[argv.index(flag) + 1] = flag[2:].upper().replace("-", "_")
-        if argv:
-            item["material_read_args"] = argv
-    external = None
-    if external_enabled:
-        remaining = _knowledge_time(plan, state)
-        external = (external_provider_for(plan).search(
-            query, settings=settings, limit=options["limit"], timeout=remaining,
-        ) if remaining > 0 else {"state": "timeout", "items": [], "count": 0})
-        result["no_match"] = (
-            False if result["matched"] or external["items"]
-            else (True if external["state"] == "ok" else None)
-        )
-    display = {key: value for key, value in result.items()
-               if key not in ("items", "external", "searchspace_source")}
-    display["context_bytes_used"] = 0
-    delivery = _prepare_scoped_knowledge(
-        campaign, step, context_id=context_id, action="find", request=request,
-        items=items, display=display, assemble_context=assemble_context,
-    )
-    return delivery, ({**external, **settings} if external is not None else None)
-
-
-def _read_scoped(root, reader, campaign, plan, state, step, options, *,
-                 assemble_context, context_id, sealed_source_for):
-    location = options["search_ref"]
-    search = _open_knowledge_search(root, campaign, state, step, location)
-    hit = next((row for row in search["items"] if row.get("material_ref") == options["ref"]), None)
-    if not hit or not hit.get("revision") or hit["revision"] != options["revision"]:
-        raise ValueError("Read requires a hit and revision returned by this Find")
-    material_args = hit["material_read_args"]
-    for flag in ("--skill-root", "--store", "--installed-library"):
-        if (flag in material_args) != (flag in options["source_flags"]):
-            raise ValueError("Use the source arguments returned by the original Find")
-    generation = search["request"].get("knowledge_generation")
-    if generation is not None:
-        sealed = sealed_source_for() if sealed_source_for is not None else None
-        if sealed is None or sealed.generation != generation:
-            raise ValueError("Use the original Find generation for this session Read")
-        if (options["byte_range"] is not None or options.get("material")
-                or options.get("omit_resources")):
-            raise ValueError(
-                "Sealed session Read accepts --layer, --resource, --finding and --max-bytes"
-            )
-        resource = options["resource"]
-        layer = options.get("layer") or ("L3" if resource is not None else "L0")
-        budget = options.get("max_bytes")
-        if budget is None:
-            budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
-        return indexer.pinned_delivery(
-            root, plan, context_id=context_id, binding=step[1] if step else None,
-            reader=sealed.retaining_reader(), assemble_text=assemble_context,
-            reference=hit["ref"], revision=hit["revision"], layer=layer, resource=resource,
-            finding=options.get("finding"), max_bytes=budget, context={}, search_ref=location,
-            knowledge_generation=generation,
-        )
-    if any(options.get(key) is not None for key in ("layer", "finding", "max_bytes")):
-        raise ValueError("Session Find supports a pinned body or --resource read")
-    retained_source = None
-    if campaign.get("evaluation_mode") == "service_reuse":
-        snapshot = f"knowledge/sources/{search['context_id']}"
-        if search.get("source_snapshot") != snapshot:
-            raise ValueError("This Find has no retained source bytes; run Find again "
-                             "before reading")
-        retained_source = service_io.safe_path(root, snapshot + "/" + hit["id"])
-    resource = options.get("resource")
-    byte_range = options.get("byte_range")
-    view, context = reader.read_hit(
-        hit, resource=resource, byte_range=byte_range, retained_source=retained_source,
-    )
-    delivered, = context["resources"]
-    if (context["ref"] != hit["ref"] or context["revision"] != hit["revision"]
-            or delivered["path"] != view["content_resource"]
-            or delivered["content"] != view["content"]
-            or context["content_bytes"] != len(delivered["content"].encode("utf-8"))):
-        raise ValueError("Read did not deliver the pinned resource bytes")
-    request = {**search["request"], "search_ref": location, "resource": view["content_resource"]}
-    if byte_range is not None:
-        request["byte_range"] = byte_range
-    request.pop("context_bytes", None)  # An earlier manual Find may carry a packing budget.
-    indexer.check_context_ranking(plan, {"request": request})
-    display = {key: value for key, value in view.items() if key in (
-        "id", "ref", "revision", "kind", "title", "entrypoint", "content_resource",
-        "body_resource", "content_view", "content_range", "next_byte_range",
-        "sources", "limitations", "applicability",
-    )}
-    if "next_byte_range" in view:
-        argv = list(material_args)
-        if resource is not None:
-            argv.extend(("--resource", resource))
-        display["next_read_args"] = [
-            *argv, "--session", ".", "--search-ref", location,
-            "--byte-range", *map(str, view["next_byte_range"]),
-        ]
-    item = {key: hit[key] for key in ("ref", "revision", "title", "kind") if key in hit}
-    return _prepare_scoped_knowledge(
-        campaign, step, context_id=context_id,
-        action="read", request=request, items=[item], display=display,
-        contexts=[context], assemble_context=assemble_context,
-    )
-
-
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
                         external_provider_for, sealed_source_for=None) -> dict:
@@ -751,6 +662,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
         _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         plan, state, step, policy = {}, None, None, default_policy
+        ticket = None
         retained_source = None
         sealed = None
         if campaign.get("managed_optimization"):
@@ -777,18 +689,40 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 )) / context_id
             if not service and action == "find" and sealed_source_for is not None:
                 sealed = sealed_source_for()
+        if ticket is None:
+            ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
         external = None
         if action == "find":
-            delivery, external = _find_scoped(
-                reader, campaign, plan, state, step, policy, options, context_id=context_id,
-                assemble_context=assemble_context, external_provider_for=external_provider_for,
+            delivery, external = indexer.prepare_find(
+                ticket, options, options["query"], reader=reader,
+                campaign_backend=campaign.get("backend"), plan=plan, policy=policy,
+                prepare_delivery=partial(
+                    _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                    action="find", assemble_context=assemble_context,
+                ),
+                external_provider_for=external_provider_for,
+                remaining_time=lambda: _knowledge_time(plan, state),
                 retained_source=retained_source, sealed=sealed,
             )
         else:
-            delivery = _read_scoped(
-                root, reader, campaign, plan, state, step, options,
-                assemble_context=assemble_context, context_id=context_id,
-                sealed_source_for=sealed_source_for,
+            registered_find = _open_knowledge_search(
+                root, campaign, state, step, options["search_ref"],
+            )
+            retained_source_for = (
+                (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
+                if campaign.get("evaluation_mode") == "service_reuse" else None
+            )
+            delivery, = indexer.prepare_read(
+                ticket, registered_find, options, reader=reader, plan=plan,
+                prepare_delivery=partial(
+                    _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                    action="read", assemble_context=assemble_context,
+                ),
+                prepare_pinned=partial(
+                    indexer.pinned_delivery, root, plan, context_id=ticket.context_id,
+                    binding=ticket.binding, assemble_text=assemble_context,
+                ),
+                retained_source_for=retained_source_for, sealed_source_for=sealed_source_for,
             )
         if state is None:
             knowledge_capture.store_capture(root, delivery["context"])
@@ -851,9 +785,12 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
     if (context.get("retrieval", {}).get("entrypoint") == "read"
             or (request.get("mode") == "pinned_selection" and "search_ref" in request)):
         retained["search_ref"] = request["search_ref"]
+    service_mode = plan.get("evaluation_mode") == "service_reuse"
     if "stage_id" in state:
         retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
-    service_mode = plan.get("evaluation_mode") == "service_reuse"
+    elif service_mode:
+        # Prove a later round citation against the epoch that delivered the material.
+        retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)
         path = service_io.safe_path(root, reference["path"])
@@ -953,28 +890,25 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
 
 
 def _validate_knowledge_refs(root, contexts, refs):
-    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
-        raise ValueError("Knowledge references must be a list of delivered references")
-    if len(set(refs)) != len(refs):
-        raise ValueError("Cite unique delivered knowledge references")
-    delivered = {entry["path"]: entry for entry in contexts
-                 if entry["kind"] in ("delivered_context", "external_read")}
-    for ref in refs:
-        path, separator, item = ref.partition("#")
-        reference = delivered.get(path)
-        if reference is None or (separator and reference["kind"] != "delivered_context"):
-            raise ValueError("Cite a delivered context or CANNBot read receipt from this session")
-        if reference["kind"] == "delivered_context":
-            capture = knowledge_capture.read_retained(root, reference)
-            if not any(not separator or entry["ref"] == item
-                       for entry in knowledge_capture.delivered_contexts(capture)):
-                raise ValueError("Cite an item with delivered resources from this context")
-            if (
-                capture.get("retrieval", {}).get("entrypoint") != "read"
-                or not reference.get("search_ref")
-                or capture["request"].get("search_ref") != reference["search_ref"]
-            ):
-                raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+    indexer.verify_knowledge_refs(
+        contexts, refs, read_retained=partial(knowledge_capture.read_retained, root),
+    )
+
+
+def _validate_service_round_refs(root, state, refs):
+    """Accept only local Read receipts of this session and reference epoch.
+
+    The registered context path is the whole same-session check: another
+    session's receipt, an unknown path or a traversal attempt never resolves.
+    """
+    stage = {"stage_id": state["stage_id"]} if "stage_id" in state else {}
+    return indexer.verify_service_round_refs(
+        state["contexts"],
+        refs,
+        reference_epoch=state.get("reference_epoch"),
+        read_capture=lambda path: service_io.read(service_io.safe_path(root, path)),
+        **stage,
+    )
 
 
 def _usage_record(source, *, fingerprint=True):
@@ -1027,15 +961,17 @@ def _summary(root, plan, state):
         return _service_summary(root, plan, state)
     rounds = state["rounds"]
     final = state["final"]
+    selected = final.get("selected_at_final", state["best"]) if final else state["best"]
     return {
         "schema_version": 1, "task": plan["task"], "condition": plan["condition"],
         "state": state["state"], "planned_rounds": plan["round_limit"],
-        "completed_rounds": len(rounds), "selected_candidate": state["best"],
+        "completed_rounds": len(rounds), "selected_candidate": selected,
         "final_assessment": final["assessment"] if final else None,
+        **(_ordinary_final_history(state) if plan.get("allow_final_continuation") else {}),
         "optimization_speedup": (
             1.0 if final and final["assessment"]["status"] == "completed"
             and final["assessment"].get("score") is not None
-            and state["best"]["kind"] == "baseline"
+            and selected["kind"] == "baseline"
             else (final["assessment"].get("speedup")
                   if final["assessment"].get("speedup") is not None
                   else (final["assessment"]["score"] if plan["selection"]["metric"] == "speedup"
@@ -1150,7 +1086,11 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
         record["best_after"] = dict(state["best"])
         state["rounds"].append(record)
     else:
-        state["final"] = record
+        if plan.get("allow_final_continuation"):
+            state.setdefault("final_attempts", []).append(record)
+        if (not plan.get("allow_final_continuation") or state["final"] is None
+                or assessment["verdict"] in ("PASS", "FAIL")):
+            state["final"] = record
         state["state"] = "completed" if assessment["status"] == "completed" else "blocked"
     if assessment["status"] == "infrastructure_failure":
         state["state"] = "blocked"
@@ -1850,10 +1790,27 @@ def _wait_for_static_deadline(root, relative, deadline, lock_deadline, assess):
 def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
                    usage: Path | None, execute, assess, final=False, reason=None,
                    strategy=None, knowledge_refs=None, alternatives=None, selection_reason=None,
-                   mechanism: dict | None = None) -> dict:
+                   mechanism: dict | None = None, continue_after_final: str | None = None,
+                   continuation_reason: str | None = None) -> dict:
     with _locked(root):
         plan, state = _load(root)
-        _active(state, reserve=0 if final else plan["final_reserve_seconds"])
+        reserve = 0 if final else plan["final_reserve_seconds"]
+        deadline = state["deadline"] - reserve
+        continuation = None
+        if continue_after_final is not None or continuation_reason is not None:
+            if (final or not isinstance(continue_after_final, str) or not continue_after_final
+                    or not isinstance(continuation_reason, str) or not continuation_reason.strip()):
+                raise ValueError("Continuation requires a failed final ID and a separate reason")
+            block = _ordinary_continuation_block_reason(root, plan, state, deadline - time.time())
+            if block is not None:
+                raise ValueError(f"Cannot continue campaign ({block})")
+            if continue_after_final != Path(state["final"]["path"]).name:
+                raise ValueError("Continuation must name the current failed final")
+            continuation = {
+                "after_final": continue_after_final, "reason": continuation_reason.strip(),
+            }
+        else:
+            _active(state, reserve=reserve)
         count = len(state["rounds"])
         if final and (not count or (plan["round_mode"] == "exact"
                                    and count != plan["round_limit"])):
@@ -1914,13 +1871,22 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             pending["alternatives"] = list(alternatives)
         if selection_reason is not None:
             pending["selection_reason"] = selection_reason
-        deadline = state["deadline"] - (0 if final else plan["final_reserve_seconds"])
         if not final and static_round.enabled(plan):
             pending["attempt_id"] = attempt_id
         static_round.begin(root, plan, pending, deadline)
+        if continuation is not None:
+            if time.time() >= deadline:
+                shutil.rmtree(directory)
+                raise ValueError("Cannot continue campaign (search_time_exhausted)")
+            pending["continuation"] = continuation
+            state["state"] = "active"
+            state.pop("settled_at", None)
+            state.pop("stop_reason", None)
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"
+            if plan.get("allow_final_continuation"):
+                pending["selected_at_final"] = dict(state["best"])
         diagnosis_trace.save_state(root, state, durable_write_json)
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
@@ -2205,6 +2171,7 @@ def _service_initialize(root, plan):
             "managed_optimization": True,
             "evaluation_mode": "service_reuse",
             "protocol_id": state["protocol_id"],
+            **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
             **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
@@ -2288,6 +2255,15 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             raise ValueError("Retained attempt and control record disagree")
         if attempt["kind"] == "round":
             _check_activity_diagnosis(plan, diagnoses, attempt)
+        if attempt.get("knowledge_refs"):
+            submitted = {ref["path"]: ref for ref in attempt.get("contexts", ())}
+            known = {context["path"]: context for context in state["contexts"]}
+            for citation in attempt["knowledge_refs"]:
+                path = citation.partition("#")[0]
+                if path not in submitted or submitted[path] != known.get(path):
+                    raise ValueError(
+                        "Cited knowledge receipt is absent from the attempt snapshot"
+                    )
     for attempt in state.get("unrun_attempts", ()):
         if not service_observations.matches_control(root, attempt):
             raise ValueError("Retained static-only attempt and control record disagree")
@@ -2345,7 +2321,10 @@ def _service_profiling(root, attempt, *, published=None):
     )
     if not profile:
         return {"available": False}
-    return {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    view = {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    if "profile_evidence" in profile and service_io.read(root / "plan.json").get("profiler"):
+        view["capture_id"] = profile["profile_evidence"]["capture_id"]
+    return view
 
 
 def _service_round_view(root, attempt, *, profiling=None):
@@ -2727,7 +2706,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             if (
                 not execution.get("profile")
                 and not execution.get("profiling_error")
-                and "profile" in plan["evaluation_settings"]["commands"]
+                and ("profile" in plan["evaluation_settings"]["commands"] or plan.get("profiler"))
                 and evaluator.service_profile_eligible(checkpoint["assessment"]["reason"])
             ):
                 execution["profiling_error"] = executor.service_capture_diagnostic(
@@ -3224,6 +3203,8 @@ def _service_status_with_rounds(root, plan, state):
             "attempt_id": attempt["attempt_id"],
             "verdict": attempt["assessment"]["verdict"],
             "profiling": _service_profiling(root, attempt),
+            **({"knowledge_refs": attempt["knowledge_refs"]}
+               if attempt.get("knowledge_refs") else {}),
         }
         for number, attempt in latest_by_round.items()
     ]
@@ -3246,7 +3227,13 @@ def _service_reusable_round(state):
 def service_command(root, request, *, ranking_policy_for=None):
     """Service-mode operations inside the shared controller's lock and control record."""
     from .. import executor
-    from ._service_search import cleanup_error, cleanup_pending, cleanup_status
+    from ._service_search import (
+        cleanup_error,
+        cleanup_pending,
+        cleanup_status,
+        reconcile_resident_owner,
+        retire_idle_resident,
+    )
 
     action = request.action
     plan, control = _control(root)
@@ -3262,6 +3249,14 @@ def service_command(root, request, *, ranking_policy_for=None):
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
+        retire_idle_resident(root)
+        if action == "recover" and getattr(request, "cleanup_receipt", None) is not None:
+            reconciled = reconcile_resident_owner(root, request.cleanup_receipt)
+            if reconciled is not None:
+                plan, state = _control(root)
+                plan, state = _service_load(root, plan, state)
+                result = _service_status_with_rounds(root, plan, state)
+                return {**result, "resident_reconciled": reconciled}
         if cleanup_pending(root):
             raise cleanup_error()
         plan, state = _control(root)
@@ -3455,9 +3450,17 @@ def service_command(root, request, *, ranking_policy_for=None):
         }.get(action)
         if kind is None:
             raise ValueError("Unknown service campaign action")
+        submitted_refs = getattr(request, "knowledge_ref", None)
+        if submitted_refs is not None and action != "round":
+            raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
+        refs = (
+            _validate_service_round_refs(root, state, submitted_refs)
+            if submitted_refs is not None else None
+        )
         initial, parent = state["initial_reference"], state["comparison_parent"]
         admission = None
         transition = None
+        refresh_review = None
         timeout = None
         open_round = _service_open_round(state)
         reusable = _service_reusable_round(state)
@@ -3561,6 +3564,19 @@ def service_command(root, request, *, ranking_policy_for=None):
                 raise ValueError("Reference retry must retain its declared conditions")
             elif not transition:
                 refresh_epoch = old["reference_epoch"]
+            if old or drift:
+                if request.target_review is not None:
+                    raise ValueError("Drift refreshes and retries reuse the retained target review")
+                refresh_review = old.get("target_review") if old else None
+            elif "target_review" in plan:
+                from ..evaluator.project_objectives import review_service_targets
+
+                refresh_review = review_service_targets(
+                    request.target_review, conditions, plan["baseline_revision"],
+                    transition["settings"] if transition else plan["evaluation_settings"],
+                    root / ("frozen/protocol" if transition else state["protocol_path"]),
+                    python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
+                )
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None
         else:
@@ -3650,6 +3666,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if refs is not None:
+            pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
         if "stage_id" in state:
             pending["contexts"] = [c for c in state["contexts"]
@@ -3699,6 +3717,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 first_round_timeout_seconds=transition["first_round_timeout_seconds"],
             )
         if kind == "refresh":
+            if refresh_review is not None:
+                pending["target_review"] = refresh_review
             pending["refresh_parent"] = parent
             if plan.get("stage_parent_only"):
                 pending.update(revision=parent["revision"], source_repo=parent["source_repo"])

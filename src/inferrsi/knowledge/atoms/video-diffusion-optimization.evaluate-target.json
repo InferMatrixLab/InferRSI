@@ -59,7 +59,7 @@
   },
   "content": {
     "evaluate_target.py": {
-      "path": "playbooks/video-diffusion-optimization/scripts/evaluate_target.py"
+      "source_span": true
     }
   }
 }

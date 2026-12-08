@@ -154,7 +154,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/mistral-rs/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

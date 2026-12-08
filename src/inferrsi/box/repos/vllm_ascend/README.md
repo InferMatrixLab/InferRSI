@@ -167,6 +167,12 @@ The context verifies the eager worker, its process domain and parent source, the
 private Box route on the Executor-owned socket using the existing eager frontend
 and worker extension. [Frontend bridge](serving.py)
 
+For an enrolled compound profile, pass `modules=` with the full parent module
+list and set `worker_check_evidence: true` in the profile. Harness checks worker
+hits and the complete manifest with `Box.check()`, then binds each sampled
+request to that activation through the frontend ledger. Created helpers must
+resolve inside the registered parent checkout.
+
 Route each ordinary generation request through `EagerBoxServing.generate`.
 Pass the collector's stage ID when present and await the ordinary response
 writer in the `emit(output, lineage)` callback. The admission scope runs

@@ -271,7 +271,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/project-maya/sub-skills-model-runtime-skill.md"
+      "source_span": true
     }
   }
 }

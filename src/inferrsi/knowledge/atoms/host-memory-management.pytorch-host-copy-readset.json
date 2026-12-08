@@ -100,7 +100,7 @@
   },
   "content": {
     "pytorch-host-copy-readset.json": {
-      "path": "platforms/host-memory-management/references/pytorch-host-copy-readset.json"
+      "source_span": true
     }
   }
 }

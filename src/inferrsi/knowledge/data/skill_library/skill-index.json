@@ -273,8 +273,20 @@
       "path": "systems/frameworks/pytorch/pytorch",
       "backend": "common"
     },
+    "reason-blackwell-kernels": {
+      "path": "systems/platforms/cuda/reason-blackwell-kernels",
+      "backend": "cuda"
+    },
     "reason-hopper-kernels": {
       "path": "systems/platforms/cuda/reason-hopper-kernels",
+      "backend": "cuda"
+    },
+    "reason-mla-kernels": {
+      "path": "systems/platforms/cuda/reason-mla-kernels",
+      "backend": "cuda"
+    },
+    "reason-moe-kernels": {
+      "path": "systems/platforms/cuda/reason-moe-kernels",
       "backend": "cuda"
     },
     "repository-evolution-analysis": {

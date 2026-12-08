@@ -210,7 +210,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/splash/sub-skills-qualification-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }
