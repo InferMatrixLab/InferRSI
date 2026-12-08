@@ -5,7 +5,7 @@ An optimization Agent can delegate one question and keep working in the same ses
 | Helper | When the caller asks | What Manager gives the helper | What comes back |
 | --- | --- | --- | --- |
 | Knowledge | After diagnosis in a project that allows knowledge. “Where is CPU quota documented?” | The question. The helper proposes a query, sees up to five local Find previews and selects a hit. Manager runs the pinned Read supplied by that Find. | A suggestion citing bytes from a delivered resource, its revision and the session Read receipt. |
-| Analysis | When the caller has a measurement summary. “Copy took 8 ms and compute took 2 ms. What should I measure next?” | The question and the caller-selected measurement text. The helper can suggest checking overlap and point to the observation it used. | A suggestion citing bytes from that input and its digest. The caller decides whether to record a diagnosis through the existing workflow. |
+| Analysis | When the caller has a measurement summary. “Copy took 8 ms and compute took 2 ms. What should I measure next?” | The question and up to the first 4 KiB of the supplied measurement. The helper can suggest checking overlap and point to the observation it used. | A suggestion citing bytes from that input and its digest. The caller decides whether to record a diagnosis through the existing workflow. |
 
 ```mermaid
 flowchart LR
@@ -61,7 +61,9 @@ The CLI invokes the selected model only on an explicit `session assist` request.
 
 ## Scope of the draft
 
-This synchronous prototype targets a single active caller. It bounds the knowledge path to one local Find, one pinned Read and one advice call. Advice can cite up to the first 4 KiB of each of three text resources in the delivery. Offsets are UTF-8 byte offsets in the cited receipt resource or the original measurement text. Analysis evidence is caller-supplied. The digest lets the caller match the input again.
+This synchronous prototype targets a single active caller. It bounds the knowledge path to one local Find, one pinned Read and one advice call. Advice can cite up to the first 4 KiB of each of three text resources in the delivery. Offsets are UTF-8 byte offsets in the cited receipt resource or the original measurement text. Analysis accepts up to 64 KiB of UTF-8 measurement text and sends the longest complete-character prefix that fits in 4 KiB. Put the observation you want analyzed in that prefix.
+
+Every analysis result includes `measurement.input_bytes` for the full input, `sent_bytes` and `sent_sha256` for the exact prefix sent, and `truncated` when some input was omitted. For example, if a multibyte character crosses the limit, `sent_bytes` can be 4,095. A blank prefix skips the model call and reports zero bytes sent. These fields also appear on `no_evidence`. When advice includes a citation, its `sha256` still identifies the full original input.
 
 The Manager rechecks session scope between calls and before returning. Durable request IDs, atomic admission across multiple callers, a deadline for the entire consultation, cancellation and cost accounting remain open for concurrent or unattended use. A configured provider sees the question and permitted excerpts; Apps owns provider selection, permission to send those data and credentials. The external task Agent, existing Analyzer checks and Evaluator retain their current responsibilities.
 
