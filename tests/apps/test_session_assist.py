@@ -1,8 +1,9 @@
 import hashlib
 import json
-import subprocess
+import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Event, Thread
 
 import pytest
 
@@ -20,7 +21,10 @@ from tests.fixtures.diagnosis import diagnosis_args
 @pytest.fixture
 def assist(monkeypatch, capsys):
     def run(session, question, measurement=None, *, provider):
-        monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+        def make_provider(**_):
+            return lambda stage, payload, *, deadline: provider(stage, payload)
+
+        monkeypatch.setattr(session_assist, "make_provider", make_provider)
         role = "knowledge" if measurement is None else "analysis"
         args = ["session", "assist", role, "--session", str(session), "--question", question]
         if measurement is not None:
@@ -101,6 +105,22 @@ def test_analysis_reports_bytes_sent_even_without_advice(session, assist, prefix
     }
 
 
+@pytest.mark.parametrize("measurement", ["", "   "])
+def test_blank_measurement_skips_model(session, assist, measurement):
+    result = assist(session, "Why?", measurement, provider=lambda *_: pytest.fail("called"))
+    assert result["status"] == "no_evidence"
+    assert result["measurement"] == {
+        "input_bytes": len(measurement), "sent_bytes": 0,
+        "sent_sha256": hashlib.sha256(b"").hexdigest(), "truncated": bool(measurement),
+    }
+
+
+def test_measurement_byte_limit_still_applies_to_blank_input(session, assist, capsys):
+    with pytest.raises(SystemExit) as refused:
+        assist(session, "Why?", " " * 65537, provider=lambda *_: pytest.fail("called"))
+    assert refused.value.code == 2 and "byte budget" in capsys.readouterr().err
+
+
 def test_analysis_rejects_invented_quote_and_can_abstain(session, capsys, assist):
     def fabricate(stage, payload):
         return {"excerpt": 0, "quote": "GPU saturated", "suggestion": "Edit tiling."}
@@ -159,15 +179,16 @@ def test_research_refuses_an_unlisted_hit(session, capsys, assist):
     (["--model", "other-codex-model", "--effort", "low"], "other-codex-model", "low"),
 ])
 def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, effort):
-    def fake_run(args, *, cwd, **kwargs):
+    def fake_run(args, *, cwd, deadline, **kwargs):
+        assert 0 < deadline - time.monotonic() <= 180
         assert args[args.index("--model") + 1] == model
         settings = [arg for arg in args if arg.startswith("model_reasoning_effort=")]
         expected = [] if effort is None else ["model_reasoning_effort=" + json.dumps(effort)]
         assert settings == expected
         (cwd / "reply.json").write_text('{"action": null}', encoding="utf-8")
-        return subprocess.CompletedProcess(args, 0, stdout="")
+        return ""
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(session_assist, "_run_until", fake_run)
     assert main(["session", "assist", "analysis", "--session", str(session), "--question", "Why?",
                  "--measurement", "No trace.", *options]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
@@ -206,6 +227,95 @@ def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
         assert path == "/v1/chat/completions" and auth is None
         assert body["model"] == "my-deployed-model"
         assert body.get("reasoning_effort") == ("low" if role == "analysis" else None)
+
+
+@pytest.mark.parametrize("role", ["analysis", "knowledge"])
+def test_dot_inside_sequential_session(project, monkeypatch, capsys, assist, role):
+    from tests.apps.test_project_optimization import approved_start, start_arguments
+
+    root = project[3]
+    guard = root.with_name("guard.json")
+    guard.write_text('{"max_rounds_without_refresh": 1}')
+    args = start_arguments(project, comparison=None,
+                           extra=("--reference-guard", str(guard), "--knowledge", "on"))
+    assert main(approved_start(args)) == 0
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    monkeypatch.chdir(root)
+    measurement = "A sample." if role == "analysis" else None
+
+    def abstain(stage, _):
+        return "cgroupv2" if stage == "query" else None
+
+    assert assist(".", "Why?", measurement, provider=abstain)["status"] == "no_evidence"
+
+
+def test_knowledge_stages_share_the_pre_reserve_deadline(session, capsys, monkeypatch):
+    state = json.loads((session / "state.json").read_bytes())
+    plan = json.loads((session / "plan.json").read_bytes())
+    cutoff = state["deadline"] - plan["final_reserve_seconds"]
+    monkeypatch.setattr(time, "time", lambda: cutoff - 1)
+    stages = []
+    deadlines = []
+    actions = iter(["cgroupv2", 0, None])
+
+    def capture(argv, *, stage, cwd, deadline, **kwargs):
+        stages.append(stage)
+        deadlines.append(deadline)
+        (cwd / "reply.json").write_text(json.dumps({"action": next(actions)}))
+        return ""
+
+    monkeypatch.setattr(session_assist, "_run_until", capture)
+    before = time.monotonic()
+    assert main(["session", "assist", "knowledge", "--session", str(session),
+                 "--question", "Which control?"]) == 0
+    assert stages == ["query", "select", "advise"]
+    assert len(set(deadlines)) == 1
+    assert before + 1 <= deadlines[0] <= time.monotonic() + 1
+    capsys.readouterr()
+
+
+def test_slow_command_stops_at_deadline(tmp_path):
+    with pytest.raises(ValueError, match="advise exceeded its deadline"):
+        session_assist._run_until(
+            [sys.executable, "-c", "import time; time.sleep(10)"], stage="advise", data="",
+            cwd=tmp_path, deadline=time.monotonic() + 0.3,
+        )
+
+
+def test_http_deadline_includes_a_continuously_streaming_body():
+    stop = Event()
+    started = Event()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            started.set()
+            for _ in range(120):
+                if stop.wait(0.05):
+                    break
+                try:
+                    self.wfile.write(b" ")
+                except OSError:
+                    break
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        provider = session_assist.make_provider(
+            base_url=f"http://127.0.0.1:{server.server_port}", model="test",
+        )
+        try:
+            with pytest.raises(ValueError, match="advise exceeded its deadline"):
+                provider("advise", {"question": "Why?", "excerpts": ["data"]},
+                         deadline=time.monotonic() + 2)
+            assert started.is_set()
+        finally:
+            stop.set()
+            thread.join(timeout=2)
 
 
 def test_compatible_endpoint_requires_explicit_model():

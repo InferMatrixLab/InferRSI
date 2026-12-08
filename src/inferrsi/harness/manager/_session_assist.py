@@ -1,6 +1,8 @@
 """Experimental synchronous advice for one ordinary session, explicitly requested by Apps."""
 
+import time
 from hashlib import sha256
+from pathlib import Path
 
 from ..records import knowledge_capture
 from . import _state
@@ -20,17 +22,20 @@ def _scope(root, *, knowledge):
                 raise ValueError("No remaining knowledge round")
             _state._diagnosis_reference(plan, state)
         diagnosis = _state._diagnosis(state)
-        return {
+        scope = {
             "plan_digest": state["plan_digest"], "reference_epoch": state.get("reference_epoch"),
             "round": _state._next_knowledge_round(plan, state),
             "attempts": len(state.get("attempts", ())),
             "diagnosis_id": diagnosis["id"] if diagnosis else None,
         }
+        return scope, state["deadline"] - plan["final_reserve_seconds"]
 
 
-def _text(value, byte_limit):
-    if not isinstance(value, str) or not value.strip() or len(value.encode()) > byte_limit:
-        raise ValueError("Expected nonempty text within the assistant byte budget")
+def _text(value, byte_limit, *, allow_blank=False):
+    if not isinstance(value, str) or len(value.encode()) > byte_limit:
+        raise ValueError("Expected text within the assistant byte budget")
+    if not allow_blank and not value.strip():
+        raise ValueError("Expected nonempty text")
     return value
 
 
@@ -96,8 +101,8 @@ def _research(root, question, provider, find, read, check_scope):
 def consult_session(root, question, *, provider=None, measurement=None, find=None, read=None):
     """Apps selects one role: supply measurement text, or scoped Find and Read adapters.
 
-    The provider receives data and returns a query, a zero-based hit index or a cited
-    suggestion. None at selection or advice time means abstain. Only Manager calls tools.
+    The provider accepts an absolute monotonic deadline and returns a query, a zero-based index
+    or cited advice. None at selection or advice time means abstain. Only Manager calls tools.
     """
     if provider is None:
         return {"status": "disabled"}
@@ -107,19 +112,24 @@ def consult_session(root, question, *, provider=None, measurement=None, find=Non
     ):
         raise ValueError("Select exactly one assistant role")
     _text(question, 2048)
-    scope = _scope(root, knowledge=knowledge)
+    root = Path(root).resolve()
+    scope, cutoff = _scope(root, knowledge=knowledge)
+    deadline = time.monotonic() + (cutoff - time.time())
 
     def check_scope():
-        if _scope(root, knowledge=knowledge) != scope:
+        if _scope(root, knowledge=knowledge) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
 
+    def ask(stage, payload):
+        return provider(stage, payload, deadline=deadline)
+
     if knowledge:
-        sources = _research(root, question, provider, find, read, check_scope)
+        sources = _research(root, question, ask, find, read, check_scope)
     else:
-        text = _text(measurement, 65536)
+        text = _text(measurement, 65536, allow_blank=True)
         sources = [({"kind": "caller_measurement", "sha256": sha256(text.encode()).hexdigest()},
                     text)]
     check_scope()
-    result = _consult(provider, question, sources, measurement=measurement)
+    result = _consult(ask, question, sources, measurement=measurement)
     check_scope()
     return {**result, "scope": scope}

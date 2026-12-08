@@ -2,7 +2,10 @@
 
 import json
 import os
+import signal
 import subprocess
+import sys
+import time
 import urllib.request
 from functools import partial
 from pathlib import Path
@@ -37,7 +40,39 @@ def _request(stage, payload):
     return prompt, schema
 
 
-def _codex(stage, payload, *, model, effort):
+def _run_until(argv, *, stage, data, cwd, deadline):
+    # The parent owns the deadline even while a provider is starting or streaming.
+    if time.monotonic() >= deadline:
+        raise ValueError(f"No time left for assistant {stage} before the deadline")
+    with subprocess.Popen(
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            output, _ = process.communicate(data, timeout=max(0, deadline - time.monotonic()))
+        except BaseException as exc:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                   capture_output=True, timeout=2, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                process.kill()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise ValueError(f"Assistant {stage} exceeded its deadline") from exc
+            raise
+        if process.returncode:
+            raise ValueError(f"Assistant {stage} exited with status {process.returncode}")
+    return output
+
+
+def _codex(stage, payload, *, model, effort, deadline):
+    deadline = min(deadline, time.monotonic() + 180)
     prompt, schema = _request(stage, payload)
     with TemporaryDirectory(prefix="inferrsi-consult-") as directory:
         work = Path(directory)
@@ -51,21 +86,15 @@ def _codex(stage, payload, *, model, effort):
                         "computer_use", "image_generation", "multi_agent"):
             args.extend(["--disable", feature])
         args.extend(["--json", "--output-schema", "schema.json", "-o", "reply.json", "-"])
-        try:
-            proc = subprocess.run(args, cwd=work, input=prompt, timeout=180, check=True,
-                                  capture_output=True, encoding="utf-8")
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("Codex consultation timed out after 180 seconds") from exc
-        except subprocess.CalledProcessError as exc:
-            raise ValueError(f"Codex exited with status {exc.returncode} during {stage}") from exc
-        for line in proc.stdout.splitlines():
+        output = _run_until(args, stage=stage, data=prompt, cwd=work, deadline=deadline)
+        for line in output.splitlines():
             event = json.loads(line)
             if event.get("item", {}).get("type") not in (None, "agent_message", "reasoning"):
                 raise ValueError("Codex used an unexpected tool during consultation")
         return json.loads((work / "reply.json").read_text(encoding="utf-8"))["action"]
 
 
-def _chat(stage, payload, *, model, effort, endpoint, key_env):
+def _chat_request(stage, payload, *, model, effort, endpoint, key_env, timeout):
     prompt, schema = _request(stage, payload)
     headers = {"Content-Type": "application/json"}
     if key_env is not None:
@@ -84,7 +113,7 @@ def _chat(stage, payload, *, model, effort, endpoint, key_env):
     if effort is not None:
         body["reasoning_effort"] = effort
     request = urllib.request.Request(endpoint, data=json.dumps(body).encode(), headers=headers)
-    with open_provider_request(request, timeout=180, direct_only=key_env is None) as response:
+    with open_provider_request(request, timeout=timeout, direct_only=key_env is None) as response:
         raw = response.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise ValueError("Session assistant provider response exceeds 1 MiB")
@@ -95,6 +124,22 @@ def _chat(stage, payload, *, model, effort, endpoint, key_env):
         return json.loads(message["content"])["action"]
     except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError("Invalid session assistant provider response") from exc
+
+
+def _chat(stage, payload, *, model, effort, endpoint, key_env, deadline):
+    # urllib's timeout limits socket inactivity. A separate process also bounds
+    # DNS, response headers and a body that keeps delivering small chunks.
+    deadline = min(deadline, time.monotonic() + 180)
+    request = {"stage": stage, "payload": payload, "model": model, "effort": effort,
+               "endpoint": endpoint, "key_env": key_env, "timeout": deadline - time.monotonic()}
+    output = _run_until(
+        [sys.executable, "-m", __name__], stage=stage, data=json.dumps(request),
+        cwd=Path(__file__).resolve().parents[3], deadline=deadline,
+    )
+    reply = json.loads(output)
+    if "error" in reply:
+        raise ValueError(reply["error"])
+    return reply["action"]
 
 
 def make_provider(*, model=None, effort=None, base_url=None, api_key_env=None):
@@ -112,3 +157,12 @@ def make_provider(*, model=None, effort=None, base_url=None, api_key_env=None):
     if effort is None and model == _DEFAULT_CODEX_MODEL:
         effort = "high"
     return partial(_codex, model=model, effort=effort)
+
+
+if __name__ == "__main__":
+    try:
+        action = _chat_request(**json.load(sys.stdin))
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error)}))
+    else:
+        print(json.dumps({"action": action}))
