@@ -390,9 +390,12 @@ acceptance:
   const requestIds = new Set();
   for (const [result, expected] of [
     [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'target-session' } } }, 'idle'],
+    [{ ok: false, error: { code: 'remote-access/denied', message: 'Prompt access revoked', details: { action: 'session/prompt' } } }, 'idle'],
     [{ ok: false, error: { code: 'session/model-unavailable' } }, 'idle'],
     [{ ok: false, error: { code: 'session/attachment-invalid' } }, 'idle'],
     [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'different-session' } } }, 'unknown'],
+    [{ ok: false, error: { code: 'remote-access/denied', details: { action: 'session/cancel' } } }, 'unknown'],
+    [{ ok: false, error: { code: 'remote-access/denied', details: {} } }, 'unknown'],
     [{ ok: false, error: { code: 'gateway/internal', message: 'session/not-found' } }, 'unknown'],
     [{ ok: false, error: { code: 'future/error' } }, 'unknown'],
     [{ ok: true, value: {} }, 'unknown'],
@@ -420,7 +423,9 @@ acceptance:
     admissionForm.render();
     assert.equal(admissionForm.previewState(), expected);
     if (expected === 'idle') {
-      assert.match(admissionForm.find(node => node.props.role === 'alert').children.join(''), /检查尚未发送/u);
+      const errorText = admissionForm.find(node => node.props.role === 'alert').children.join('');
+      assert.match(errorText, /检查尚未发送/u);
+      if (result.error.message) assert.ok(errorText.includes(result.error.message), 'show the host refusal reason');
     } else {
       await admissionForm.check();
       assert.equal(admissions.length, count + 1, 'unknown and accepted requests are never replayed');

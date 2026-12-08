@@ -634,6 +634,7 @@ function apply(ctx) {
             const failure = result?.error;
             const refused = result?.ok === false && (
               (failure?.code === 'session/not-found' && failure.details?.sessionId === sessionId)
+              || (failure?.code === 'remote-access/denied' && failure.details?.action === 'session/prompt')
               || failure?.code === 'session/model-unavailable'
               || failure?.code === 'session/attachment-invalid');
             // gateway/internal also represents lost transport receipts. Unknown
