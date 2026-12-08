@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { buildPrompt, readTaskYaml, taskFromForm, taskYamlTemplate, yamlSizeLimit } = require(process.argv[2]);
+const { buildPrompt, buildPreviewPrompt, toPreviewTask, readTaskYaml, taskFromForm, taskYamlTemplate, yamlSizeLimit } = require(process.argv[2]);
 
 // Render the bundled component's actual hooks and handlers without a browser.
 let rendering;
@@ -100,6 +100,31 @@ async function main() {
   assert.ok(!remotePrompt.includes('192.0.2.1'));
   assert.match(prompt, /dashboard --live --port 0/u);
   assert.match(prompt, /冻结/u);
+  const draft = toPreviewTask({ ...form, framework: 'vllm-omni', acceptance: '<ACCEPTANCE>', baseline: '<BASELINE>' });
+  assert.deepEqual(draft, { schema_version: 1,
+    optimization: { repository: form.repository, model: form.model, objective: form.objective, plane: 'harness', framework: 'vllm_omni' },
+    environment: { rounds: 3, max_minutes: 20 },
+    acceptance: { reference: '<ACCEPTANCE>', baseline_revision: '<BASELINE>', constraints: form.constraints } });
+  assert.deepEqual(toPreviewTask({}), { schema_version: 1, optimization: {}, environment: {}, acceptance: {} });
+  for (const framework of ['auto', 'other', 'pytorch', '__proto__']) {
+    assert.equal(toPreviewTask({ framework }).optimization.framework, undefined);
+  }
+  for (const framework of ['vllm', 'sglang']) assert.equal(toPreviewTask({ framework }).optimization.framework, framework);
+  for (const maxRounds of ['0', '-1', '1.5', 'NaN', true, {}, Infinity]) {
+    assert.throws(() => toPreviewTask({ maxRounds }));
+  }
+  const previewPrompt = buildPreviewPrompt({ ...remote, execution: 'local', device: 'test device', benchmark: 'script.py' }, 'test-request');
+  const envelope = JSON.parse(previewPrompt.slice(previewPrompt.indexOf('{'), previewPrompt.indexOf('\n\n1.')));
+  assert.equal(envelope.request_id, 'test-request');
+  assert.equal(envelope.operation, 'task.preview');
+  assert.equal(envelope.protocol_major, 1);
+  assert.equal(envelope.input.acceptance.constraints, form.constraints);
+  assert.equal(envelope.input.environment.backend, undefined);
+  assert.equal(envelope.input.environment.repetitions, undefined);
+  assert.equal(envelope.host_hints.backend, 'npu');
+  assert.equal(envelope.host_hints.benchmark, 'script.py');
+  for (const secret of ['fake-test-password', 'fake-test-key', '192.0.2.1', 'connectionId']) assert.ok(!previewPrompt.includes(secret));
+  assert.throws(() => buildPreviewPrompt(remote, 'test-request'));
   for (const values of [
     { objective: '' }, { repository: ' ' }, { plane: 'unknown' }, { backend: 'unknown' },
     { maxRounds: '' }, { maxRounds: '1.5' }, { maxRounds: 'Infinity' },
@@ -152,6 +177,8 @@ acceptance:
   let nativeStatus = 400;
   vm.runInNewContext(fs.readFileSync(process.argv[3], 'utf8'), {
     AbortController,
+    // Match an insecure LAN HTTP origin: no crypto.randomUUID.
+    crypto: { getRandomValues: bytes => require('node:crypto').webcrypto.getRandomValues(bytes) },
     URL,
     document: { baseURI: 'https://example.invalid/' },
     fetch: async () => {
@@ -172,6 +199,8 @@ acceptance:
   let running = false;
   let conversationAvailable = true;
   let send = async () => {};
+  let admission = async () => ({ ok: true, value: { accepted: true } });
+  const admissions = [];
   const scope = { get: name => {
     assert.equal(name, 'conversation');
     return conversationAvailable ? { send: text => { deliveries.push(text); return send(text); } } : undefined;
@@ -188,7 +217,12 @@ acceptance:
       scope: id => id === 'target-session' ? scope : undefined,
       sessionOf: value => {
         assert.equal(value, scope);
-        return { getSnapshot: () => ({ running }) };
+        return {
+          getSnapshot: () => ({ running, promptError: { op: 'send', error: {
+            code: 'session/not-found', details: { sessionId: 'target-session' },
+          } } }), // A stale snapshot must never classify a new request.
+          prompt: (...args) => { admissions.push(args); return admission(...args); },
+        };
       },
     },
   });
@@ -225,7 +259,7 @@ acceptance:
   await assert.rejects(nativeRequest({ action: 'close' }), error => error.code === undefined);
   nativeError = null;
 
-  async function remoteForm({ connect = true, sessionId = 'target-session' } = {}) {
+  async function remoteForm({ connect = true, sessionId = 'target-session', submitPrompt = submit } = {}) {
     // Let confirmed cleanup from a previous unmount settle before a new fixture.
     if (connect) await new Promise(resolve => setImmediate(resolve));
     const requests = [];
@@ -236,7 +270,7 @@ acceptance:
     };
     let test = async () => ({ status: 'connected', connectionId: 'synthetic-connection', fingerprint: 'SHA256:synthetic' });
     const instance = mount(Action, {
-      sessionId, submitPrompt: submit,
+      sessionId, submitPrompt,
       useSession: selector => selector({ running: false, removed: false, openState: 'open', pendingSubmissions: [] }),
       useSessions: selector => selector({ byId: { [sessionId]: { cwd: '/workspace/example' } } }),
       useAccess: () => true,
@@ -261,6 +295,9 @@ acceptance:
       instance.render();
     }
     instance.submit = () => instance.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    instance.check = () => instance.find(node => node.type === 'button' && node.children.includes('检查任务')).props.onClick();
+    instance.previewState = () => instance.find(node => node.props['data-preview-state']).props['data-preview-state'];
+    instance.previewButton = text => instance.find(node => node.type === 'button' && node.children.includes(text)).props.onClick();
     instance.closes = () => requests.filter(request => request.action === 'close');
     instance.tests = () => requests.filter(request => request.action === 'test');
     instance.failClose = value => { closeFails = value; };
@@ -287,6 +324,122 @@ acceptance:
   await local.submit();
   assert.equal(deliveries.at(-1), buildPrompt(imported));
   local.unmount();
+
+  const previewCalls = [];
+  let previewSend = async () => {};
+  const previewProps = { connect: false, sessionId: 'preview-session', submitPrompt: async (id, text) => {
+    previewCalls.push({ id, text });
+    return previewSend();
+  } };
+  const partial = await remoteForm(previewProps);
+  const waiting = deferred();
+  previewSend = () => waiting.promise;
+  const firstCheck = partial.check();
+  await partial.check();
+  assert.equal(previewCalls.length, 1, 'double click before render sends one request');
+  partial.render();
+  assert.equal(partial.previewState(), 'pending');
+  await partial.submit();
+  assert.equal(previewCalls.length, 1, 'preview pending cannot race iteration submission');
+  partial.unmount();
+  const remountedPreview = await remoteForm(previewProps);
+  await remountedPreview.check();
+  assert.equal(previewCalls.length, 1, 'remount cannot resend an in-flight preview');
+  waiting.reject(new Error('delivery receipt lost'));
+  await firstCheck;
+  remountedPreview.render();
+  assert.equal(remountedPreview.previewState(), 'unknown', 'completion reaches the remounted form');
+  const originalId = JSON.parse(previewCalls[0].text.slice(previewCalls[0].text.indexOf('{'), previewCalls[0].text.indexOf('\n\n1.'))).request_id;
+  assert.match(originalId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  assert.match(originalId, /^[a-f0-9-]{36}$/u);
+  assert.ok(JSON.stringify(remountedPreview.tree).includes(originalId));
+  remountedPreview.field('objective', 'changed "text"');
+  await remountedPreview.check();
+  assert.equal(previewCalls.length, 1, 'editing cannot clear an unknown delivery');
+  await remountedPreview.previewButton('查看原会话');
+  remountedPreview.render();
+  await remountedPreview.previewButton('已核对历史，仍要新建检查');
+  remountedPreview.render();
+  assert.equal(previewCalls.length, 1, 'recovery confirmation does not itself send');
+  previewSend = async () => { throw Object.assign(new Error('session closed'), { submissionState: 'rejected' }); };
+  await remountedPreview.check();
+  remountedPreview.render();
+  assert.equal(remountedPreview.previewState(), 'idle', 'known rejection permits correction');
+  previewSend = async () => {};
+  await remountedPreview.check();
+  remountedPreview.render();
+  assert.equal(remountedPreview.previewState(), 'sent');
+  assert.ok(!remountedPreview.find(node => node.type === 'button' && node.props.type === 'submit').props.disabled,
+    'preview does not set the iteration sent state');
+  await remountedPreview.check();
+  assert.equal(previewCalls.length, 3, 'confirmed delivery is not resubmitted by duplicate clicks');
+  const nextId = JSON.parse(previewCalls[2].text.slice(previewCalls[2].text.indexOf('{'), previewCalls[2].text.indexOf('\n\n1.'))).request_id;
+  assert.notEqual(nextId, originalId);
+  await remountedPreview.previewButton('新建检查');
+  remountedPreview.render();
+  remountedPreview.field('execution', 'remote');
+  await remountedPreview.check();
+  assert.equal(previewCalls.length, 3, 'remote mode cannot fall back to local preview');
+  assert.equal(remountedPreview.tests().length, 0, 'preview never starts SSH');
+  remountedPreview.unmount();
+
+  // Exercise the production wrapper, including the exact request-correlated
+  // Session result; conversation.send and shared snapshot errors are not receipts.
+  const admissionForm = await remoteForm({ connect: false });
+  const conversationDeliveries = deliveries.length;
+  const requestIds = new Set();
+  for (const [result, expected] of [
+    [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'target-session' } } }, 'idle'],
+    [{ ok: false, error: { code: 'remote-access/denied', message: 'Prompt access revoked', details: { action: 'session/prompt' } } }, 'idle'],
+    [{ ok: false, error: { code: 'session/model-unavailable' } }, 'idle'],
+    [{ ok: false, error: { code: 'session/attachment-invalid' } }, 'idle'],
+    [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'different-session' } } }, 'unknown'],
+    [{ ok: false, error: { code: 'remote-access/denied', details: { action: 'session/cancel' } } }, 'unknown'],
+    [{ ok: false, error: { code: 'remote-access/denied', details: {} } }, 'unknown'],
+    [{ ok: false, error: { code: 'gateway/internal', message: 'session/not-found' } }, 'unknown'],
+    [{ ok: false, error: { code: 'future/error' } }, 'unknown'],
+    [{ ok: true, value: {} }, 'unknown'],
+    [Object.assign(new Error('session/not-found'), { submissionState: 'rejected' }), 'unknown'],
+    [{ ok: true, value: { accepted: true } }, 'sent'],
+  ]) {
+    const outcome = deferred();
+    admission = () => outcome.promise;
+    const count = admissions.length;
+    const pending = admissionForm.check();
+    await admissionForm.check();
+    assert.equal(admissions.length, count + 1, 'LAN HTTP double click reaches native admission once');
+    const [content, mode, signal, requestId] = admissions.at(-1);
+    const submitted = JSON.parse(content[0].text.slice(content[0].text.indexOf('{'), content[0].text.indexOf('\n\n1.')));
+    assert.equal(content.length, 1);
+    assert.equal(content[0].type, 'text');
+    assert.equal(mode, 'queue');
+    assert.equal(signal, undefined);
+    assert.equal(requestId, submitted.request_id, 'native admission uses the preview correlation ID');
+    assert.equal(requestIds.has(requestId), false, 'a new explicit check has a fresh ID');
+    requestIds.add(requestId);
+    if (result instanceof Error) outcome.reject(result);
+    else outcome.resolve(result);
+    await pending;
+    admissionForm.render();
+    assert.equal(admissionForm.previewState(), expected);
+    if (expected === 'idle') {
+      const errorText = admissionForm.find(node => node.props.role === 'alert').children.join('');
+      assert.match(errorText, /检查尚未发送/u);
+      if (result.error.message) assert.ok(errorText.includes(result.error.message), 'show the host refusal reason');
+    } else {
+      await admissionForm.check();
+      assert.equal(admissions.length, count + 1, 'unknown and accepted requests are never replayed');
+      if (expected === 'unknown') {
+        assert.ok(admissionForm.find(node => node.type === 'code' && node.children.includes(requestId)));
+        admissionForm.previewButton('查看原会话');
+        admissionForm.render();
+        admissionForm.previewButton('已核对历史，仍要新建检查');
+      } else admissionForm.previewButton('新建检查');
+      admissionForm.render();
+    }
+  }
+  assert.equal(deliveries.length, conversationDeliveries, 'preview does not use the lossy conversation.send wrapper');
+  admissionForm.unmount();
 
   const connected = await remoteForm();
   const remoteYaml = yaml.replace('optimization:', 'optimization:\n  repository: /workspace/other')
