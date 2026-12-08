@@ -9,22 +9,21 @@ from __future__ import annotations
 import importlib
 import os
 import sys
-import tempfile
 from contextlib import nullcontext
 from time import monotonic
 from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("INFERRSI_FSDP_TEST") != "1",
-    reason="set INFERRSI_FSDP_TEST=1 to run the real FSDP2 contract",
-)
-
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import Command, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_omni import VllmOmniConfig
 from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("INFERRSI_FSDP_TEST") != "1",
+    reason="set INFERRSI_FSDP_TEST=1 to run the real FSDP2 contract",
+)
 
 
 def _worker():
@@ -121,7 +120,12 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
             source=base.replace("+ 1", "+ 7"),
         )
         cmd = Command(
-            "install", "tx-fsdp-real", "tx-fsdp-real", monotonic() + 30.0, current, patched.payload()
+            "install",
+            "tx-fsdp-real",
+            "tx-fsdp-real",
+            monotonic() + 30.0,
+            current,
+            patched.payload(),
         )
         assert service.prepare(cmd) == {"authorized": "tx-fsdp-real"}
         assert decode(service.group_commit(cmd))["code"] == "ok"
