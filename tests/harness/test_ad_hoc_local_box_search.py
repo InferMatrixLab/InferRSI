@@ -1771,15 +1771,34 @@ def test_native_vllm_box_search_pythonpath_precedence_workspace_opt_out_and_drai
     (pkg_installed / "__init__.py").write_text("from . import _C\n", encoding="utf-8")
     (pkg_installed / "_C.py").write_text("ABI = 'compiled'\n", encoding="utf-8")
 
+    probe_dir = tmp_path / "probe_bin"
+    probe_dir.mkdir()
+    probe_script = probe_dir / "probe.py"
+    probe_script.write_text(
+        "import demo_compiled_pkg\nprint(demo_compiled_pkg._C.ABI)\n",
+        encoding="utf-8",
+    )
+    inherited_shadow = {"PYTHONPATH": os.pathsep.join([str(workspace), str(runtime_site)])}
+
+    # Control: default workspace_on_pythonpath=True shadows the compiled package.
+    spec_shadowed = parse(make_local("vllm", extra_native={"env": {}}))
+    env_shadowed = invoke_launch(spec_shadowed, inherited_shadow)["env"]
+    shadowed_probe = subprocess.run(
+        [sys.executable, str(probe_script)],
+        cwd=workspace,
+        env={**os.environ, **env_shadowed},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shadowed_probe.returncode != 0
+
     spec_import = parse(
         make_local("vllm", extra_native={"workspace_on_pythonpath": False, "env": {}})
     )
-    env_for_child = invoke_launch(
-        spec_import,
-        {"PYTHONPATH": os.pathsep.join([str(workspace), str(runtime_site)])},
-    )["env"]
+    env_for_child = invoke_launch(spec_import, inherited_shadow)["env"]
     probe = subprocess.run(
-        [sys.executable, "-P", "-c", "import demo_compiled_pkg; print(demo_compiled_pkg._C.ABI)"],
+        [sys.executable, str(probe_script)],
         cwd=workspace,
         env={**os.environ, **env_for_child},
         capture_output=True,
