@@ -131,6 +131,37 @@ Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independen
 best candidate. `session recover` only collects existing work. Import observed
 usage when available and leave missing values unknown.
 
+### Offer an upstream draft when requested
+
+If the user opts in to upstream contribution, reuse the target GitHub repository
+and base branch they supplied. Ask only when the destination is still missing or
+ambiguous. Use the host's existing question interaction, offering a candidate
+from Git remotes or the GitHub default branch when available. An unresolved
+destination leaves the optimization free to finish.
+
+After `session final`, automatically prepare a review only when `delivery.conclusion`
+reports `acceptance.delivery_accepted: true`, `acceptance.verdict: PASS` and
+`outcome.kind: improved`. Use the returned `session` directory. Prepare one commit
+on the measured baseline and a public PR title and body. Follow the upstream
+contribution guide for required checks, sign-offs and disclosures. From the
+framework checkout, run `upstream review --session <dir> --target
+<owner/repo> --base <branch> --title <title> --body-file <file>` on the publishing
+host. The command verifies the measured code and uses the active `gh` login.
+
+Show the returned destination, fork, account, complete `patch`, evidence summary,
+and full PR text. The saved review contains the same patch if the user needs to
+open it locally. Inspect the patch and text for material that cannot be shared.
+Offer publication only when the user can inspect the complete patch. Use
+`request_user_input_async` or `request_user_input` when available to offer
+“Create Draft PR” and “Defer”. Use a text question when a card is unavailable.
+After an affirmative reply for that specific preview, run `upstream publish
+--session <dir> --approved-review <review_id>` and show the returned PR link.
+If the user requests a change, prepare and show a fresh preview and obtain a new
+reply. On defer, retain the local preview for a later review. Run the GitHub write
+from the host with the approved login and access to the retained files and Git objects.
+If `publish` cannot verify that the personal fork protects the reviewed branch
+from updates and deletion, keep the local preview and report the command's result.
+
 ## Complete an optimization task benchmark
 
 Default to a fresh chat on the current host unless the user selects the current
