@@ -483,6 +483,11 @@ class MultiStageCoordinator:
                     f"patch generation {edit.generation} does not match active pipeline "
                     f"generation {self.identity.generation}",
                 )
+            if edit.role != "worker":
+                raise BoxError(
+                    "invalid_request",
+                    f"multi-stage PR-1 coordinator supports role='worker' only (got {edit.role!r})",
+                )
             if edit.stage_id is None or edit.model_role is None:
                 raise BoxError(
                     "invalid_request",
@@ -490,6 +495,12 @@ class MultiStageCoordinator:
                 )
             self.profile.stage_by_address(edit.stage_id, edit.model_role)
             routed.setdefault((edit.stage_id, edit.model_role), []).append(edit)
+        if len(routed) > 1:
+            raise BoxError(
+                "invalid_request",
+                "PR-1 multi-stage coordinator admits single-target-stage installs only; "
+                f"simultaneous multi-stage activation ({sorted(routed)}) is reserved for PR-2",
+            )
         return patch_id, routed
 
     def _collect_module_proofs(
@@ -839,9 +850,12 @@ class MultiStageCoordinator:
                     )
                 committed.append((participant, stage_cmd))
 
-            # Verify residency while reversals are still available (before finalize).
+            # Verify residency and collect module proofs while reversals are still available.
             try:
                 residency_proof = self.verify_residency()
+                bindings, sources, structures = self._collect_module_proofs(
+                    extra_modules=extra_modules
+                )
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,
@@ -855,18 +869,28 @@ class MultiStageCoordinator:
                     force_isolate=True,
                 )
 
-            for participant, stage_cmd in committed:
-                participant.service.group_finalize(stage_cmd)
+            try:
+                for participant, stage_cmd in committed:
+                    participant.service.group_finalize(stage_cmd)
 
-            next_gen = self.pipeline_generation + 1
-            reset_proof = self._reset_pipeline_state(next_gen)
-            self._advance_identity(next_gen, command.transaction_id)
-            self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
-            self._patch_stack.append(patch_id)
-            bindings, sources, structures = self._collect_module_proofs(
-                extra_modules=extra_modules
-            )
-            summary = install_summary(command.payload)
+                next_gen = self.pipeline_generation + 1
+                reset_proof = self._reset_pipeline_state(next_gen)
+                self._advance_identity(next_gen, command.transaction_id)
+                self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
+                self._patch_stack.append(patch_id)
+                summary = install_summary(command.payload)
+            except Exception as fin_exc:
+                self.isolated = True
+                return receipt(
+                    command,
+                    self.identity,
+                    "in_doubt",
+                    phase="in_doubt",
+                    details={
+                        "reason": f"post-finalize settlement failed: {fin_exc}",
+                        "elapsed_seconds": max(0.0, monotonic() - started),
+                    },
+                )
             return receipt(
                 command,
                 self.identity,
@@ -1085,6 +1109,7 @@ class MultiStageCoordinator:
 
             try:
                 residency_proof = self.verify_residency()
+                bindings, sources, structures = self._collect_module_proofs()
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,
@@ -1097,16 +1122,28 @@ class MultiStageCoordinator:
                     force_isolate=True,
                 )
 
-            for participant, stage_cmd in committed:
-                participant.service.group_finalize(stage_cmd)
+            try:
+                for participant, stage_cmd in committed:
+                    participant.service.group_finalize(stage_cmd)
 
-            next_gen = self.pipeline_generation + 1
-            reset_proof = self._reset_pipeline_state(next_gen)
-            self._advance_identity(next_gen, command.transaction_id)
-            for pid in removed_ids:
-                self._applied_stages_by_patch.pop(pid, None)
-            self._patch_stack = self._patch_stack[:index]
-            bindings, sources, structures = self._collect_module_proofs()
+                next_gen = self.pipeline_generation + 1
+                reset_proof = self._reset_pipeline_state(next_gen)
+                self._advance_identity(next_gen, command.transaction_id)
+                for pid in removed_ids:
+                    self._applied_stages_by_patch.pop(pid, None)
+                self._patch_stack = self._patch_stack[:index]
+            except Exception as fin_exc:
+                self.isolated = True
+                return receipt(
+                    command,
+                    self.identity,
+                    "in_doubt",
+                    phase="in_doubt",
+                    details={
+                        "reason": f"post-finalize uninstall settlement failed: {fin_exc}",
+                        "elapsed_seconds": max(0.0, monotonic() - started),
+                    },
+                )
             return receipt(
                 command,
                 self.identity,
@@ -1175,10 +1212,10 @@ class MultiStageCoordinator:
         try:
             self._drain_pipeline(command.deadline)
             residency_proof = self.verify_residency()
+            bindings, sources, structures = self._collect_module_proofs()
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
             self._advance_identity(next_gen, command.transaction_id)
-            bindings, sources, structures = self._collect_module_proofs()
             return receipt(
                 command,
                 self.identity,

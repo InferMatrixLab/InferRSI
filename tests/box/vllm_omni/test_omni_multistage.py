@@ -61,15 +61,17 @@ def _make_worker(stage_id: int, rank: int = 0):
     )
 
 
-def _make_service(stage_id: int, pkg: str) -> DiffusionWorkerService:
+def _make_service(stage_id: int, pkg: str, rank: int = 0) -> DiffusionWorkerService:
     cfg = VllmOmniConfig(model="MiniMax-H3", stage_id=stage_id, module_prefixes=(f"{pkg}.",))
     backend = SimpleNamespace(
         validate_worker=lambda worker, config: None,
         device_context=lambda worker: nullcontext(),
         synchronize=lambda worker: None,
     )
-    identity = Identity(f"inst-s{stage_id}", "lease-ms", f"stage{stage_id}-rank0", 0, "act-0")
-    return DiffusionWorkerService(_make_worker(stage_id), backend, cfg, identity)
+    identity = Identity(
+        f"inst-s{stage_id}-r{rank}", "lease-ms", f"stage{stage_id}-rank{rank}", 0, "act-0"
+    )
+    return DiffusionWorkerService(_make_worker(stage_id, rank=rank), backend, cfg, identity)
 
 
 def test_patch_spec_stage_and_model_role_uniqueness_without_overloading_role():
@@ -233,10 +235,9 @@ def test_multistage_atomic_commit_residency_reset_and_delayed_chunk_isolation(
         delayed_chunk = conn.send({"hidden": "gen0-tensor"})
         assert delayed_chunk.generation == 0
 
-        # In-flight work blocks drain with unsafe_point.
-        p0.in_flight = 1
+        # PR-1 scope gate: simultaneous multi-stage activation is refused (reserved for PR-2).
         e0 = PatchSpec(
-            patch_id="p-both",
+            patch_id="p-ar-only",
             module=f"{pkg}.ar",
             instance_id="pipe-1",
             generation=0,
@@ -257,14 +258,73 @@ def test_multistage_atomic_commit_residency_reset_and_delayed_chunk_isolation(
             stage_id=1,
             model_role="dit_diffusion",
         )
-        compound = CompoundPatchSpec(patch_id="p-both", edits=(e0, e1))
+        compound_two_stages = CompoundPatchSpec(
+            patch_id="p-both",
+            edits=(
+                PatchSpec(
+                    patch_id="p-both",
+                    module=f"{pkg}.ar",
+                    instance_id="pipe-1",
+                    generation=0,
+                    base_hash=source_hash(base_ar),
+                    targets=("encode_step",),
+                    source=base_ar.replace("+ 1", "+ 10"),
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                e1,
+            ),
+        )
+        multi_refused = coord.execute_install(
+            Command(
+                "install",
+                "tx-multi",
+                "tx-multi",
+                monotonic() + 30.0,
+                coord.identity,
+                compound_two_stages.payload(),
+            )
+        )
+        assert multi_refused["code"] == "invalid_request"
+        assert multi_refused["phase"] == "rejected"
+        assert coord.pipeline_generation == 0
+
+        # Non-worker roles (core / all) are refused in PR-1 before prepare/commit.
+        for bad_role in ("core", "all"):
+            bad_role_edit = PatchSpec(
+                patch_id=f"p-{bad_role}",
+                module=f"{pkg}.ar",
+                instance_id="pipe-1",
+                generation=0,
+                base_hash=source_hash(base_ar),
+                targets=("encode_step",),
+                source=base_ar.replace("+ 1", "+ 10"),
+                role=bad_role,
+                stage_id=0,
+                model_role="ar_encoder",
+            )
+            role_res = coord.execute_install(
+                Command(
+                    "install",
+                    f"tx-{bad_role}",
+                    f"tx-{bad_role}",
+                    monotonic() + 30.0,
+                    coord.identity,
+                    bad_role_edit.payload(),
+                )
+            )
+            assert role_res["code"] == "invalid_request"
+            assert role_res["phase"] == "rejected"
+
+        # In-flight work blocks drain with unsafe_point.
+        p0.in_flight = 1
         blocked_cmd = Command(
             "install",
             "tx-blocked",
             "tx-blocked",
             monotonic() + 30.0,
             coord.identity,
-            compound.payload(),
+            e0.payload(),
         )
         blocked = coord.execute_install(blocked_cmd)
         assert blocked["code"] == "unsafe_point"
@@ -280,7 +340,7 @@ def test_multistage_atomic_commit_residency_reset_and_delayed_chunk_isolation(
             "tx-drift",
             monotonic() + 30.0,
             coord.identity,
-            compound.payload(),
+            e0.payload(),
         )
         drift = coord.execute_install(drift_cmd)
         assert drift["code"] == "binding_mismatch"
@@ -289,20 +349,21 @@ def test_multistage_atomic_commit_residency_reset_and_delayed_chunk_isolation(
             1, "dit_diffusion", 0, 1001, "dit-inst-1", "wt-dit-1"
         )
 
-        # Successful atomic install across both stages + versioned buffer/KV/connector/RNG reset.
+        # Successful single-target-stage install + versioned buffer/KV/connector/RNG reset.
         ok_cmd = Command(
             "install",
             "tx-ok",
             "tx-ok",
             monotonic() + 30.0,
             coord.identity,
-            compound.payload(),
+            e0.payload(),
         )
         ok = coord.execute_install(ok_cmd)
         assert ok["code"] == "ok"
+        assert ok["phase"] == "committed"
         assert coord.pipeline_generation == 1
         assert ar_mod.encode_step(5) == 15
-        assert dit_mod.denoise_step(5) == 15
+        assert dit_mod.denoise_step(5) == 10
         assert state0.stage_buffers == {} and state0.kv_cache == {} and state0.rng_step == 0
         assert state1.stage_buffers == {} and state1.rng_step == 0
         assert conn.generation == 1
@@ -346,15 +407,24 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
     importlib.import_module(f"{pkg}.dit")
 
     try:
-        profile = minimax_h3_disaggregated_profile()
-        svc0 = _make_service(0, pkg)
-        svc1 = _make_service(1, pkg)
-        p0 = StageParticipant(
+        profile = minimax_h3_disaggregated_profile(encoder_ranks=2, dit_ranks=1)
+        svc0_r0 = _make_service(0, pkg, rank=0)
+        svc0_r1 = _make_service(0, pkg, rank=1)
+        svc1 = _make_service(1, pkg, rank=0)
+        p0_r0 = StageParticipant(
             0,
             "ar_encoder",
             0,
-            svc0,
-            lambda: ResidencyWitness(0, "ar_encoder", 0, 2000, "ar-1", "wt-0"),
+            svc0_r0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 2000, "ar-0", "wt-0"),
+            StageResetState(0, "ar_encoder", has_kv_cache=True),
+        )
+        p0_r1 = StageParticipant(
+            0,
+            "ar_encoder",
+            1,
+            svc0_r1,
+            lambda: ResidencyWitness(0, "ar_encoder", 1, 2001, "ar-1", "wt-0b"),
             StageResetState(0, "ar_encoder", has_kv_cache=True),
         )
         p1 = StageParticipant(
@@ -362,7 +432,7 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
             "dit_diffusion",
             0,
             svc1,
-            lambda: ResidencyWitness(1, "dit_diffusion", 0, 2001, "dit-1", "wt-1"),
+            lambda: ResidencyWitness(1, "dit_diffusion", 0, 2002, "dit-1", "wt-1"),
             StageResetState(1, "dit_diffusion", has_kv_cache=False),
         )
         conn = VersionedStageConnector(
@@ -370,46 +440,30 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
         )
         coord = MultiStageCoordinator(
             profile,
-            [p0, p1],
+            [p0_r0, p0_r1, p1],
             [conn],
             Identity("pipe-rb", "lease-rb", "pipeline", 0, "act-0"),
         )
         coord.boot()
 
-        # Inject commit failure on stage 1; stage 0 must roll back cleanly.
-        orig_commit1 = svc1.group_commit
+        # Inject commit failure on stage-0 rank 1; rank 0 must roll back cleanly.
+        orig_commit_r1 = svc0_r1.group_commit
 
         def _fail_commit(_cmd):
-            raise RuntimeError("stage1 commit boom")
+            raise RuntimeError("stage0 rank1 commit boom")
 
-        svc1.group_commit = _fail_commit
+        svc0_r1.group_commit = _fail_commit
 
-        compound = CompoundPatchSpec(
+        edit_gen0 = PatchSpec(
             patch_id="p-rb",
-            edits=(
-                PatchSpec(
-                    patch_id="p-rb",
-                    module=f"{pkg}.ar",
-                    instance_id="pipe-rb",
-                    generation=0,
-                    base_hash=source_hash(base_ar),
-                    targets=("encode_step",),
-                    source=base_ar.replace("+ 1", "+ 99"),
-                    stage_id=0,
-                    model_role="ar_encoder",
-                ),
-                PatchSpec(
-                    patch_id="p-rb",
-                    module=f"{pkg}.dit",
-                    instance_id="pipe-rb",
-                    generation=0,
-                    base_hash=source_hash(base_dit),
-                    targets=("denoise_step",),
-                    source=base_dit.replace("* 2", "* 99"),
-                    stage_id=1,
-                    model_role="dit_diffusion",
-                ),
-            ),
+            module=f"{pkg}.ar",
+            instance_id="pipe-rb",
+            generation=0,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 99"),
+            stage_id=0,
+            model_role="ar_encoder",
         )
         rb = coord.execute_install(
             Command(
@@ -418,10 +472,11 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
                 "tx-rb",
                 monotonic() + 30.0,
                 coord.identity,
-                compound.payload(),
+                edit_gen0.payload(),
             )
         )
         assert rb["code"] == "rolled_back"
+        assert rb["phase"] == "rolled_back"
         assert rb["identity"]["generation"] == coord.pipeline_generation == conn.generation == 1
         assert ar_mod.encode_step(5) == 6
         assert coord.isolated is False
@@ -430,37 +485,21 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
         assert c1.generation == coord.identity.generation == 1
         assert coord.deliver_connector_chunk("shm_stage0_to_stage1", c1) == {"ok": True}
 
-        # Inject rollback failure on stage 0 too -> pipeline must isolate with in_doubt.
+        # Inject rollback failure on rank 0 too -> pipeline must isolate with in_doubt.
         def _fail_rb(_cmd):
-            raise RuntimeError("stage0 rollback boom")
+            raise RuntimeError("stage0 rank0 rollback boom")
 
-        svc0.group_rollback = _fail_rb
-        compound_gen1 = CompoundPatchSpec(
+        svc0_r0.group_rollback = _fail_rb
+        edit_gen1 = PatchSpec(
             patch_id="p-rb",
-            edits=(
-                PatchSpec(
-                    patch_id="p-rb",
-                    module=f"{pkg}.ar",
-                    instance_id="pipe-rb",
-                    generation=coord.identity.generation,
-                    base_hash=source_hash(base_ar),
-                    targets=("encode_step",),
-                    source=base_ar.replace("+ 1", "+ 99"),
-                    stage_id=0,
-                    model_role="ar_encoder",
-                ),
-                PatchSpec(
-                    patch_id="p-rb",
-                    module=f"{pkg}.dit",
-                    instance_id="pipe-rb",
-                    generation=coord.identity.generation,
-                    base_hash=source_hash(base_dit),
-                    targets=("denoise_step",),
-                    source=base_dit.replace("* 2", "* 99"),
-                    stage_id=1,
-                    model_role="dit_diffusion",
-                ),
-            ),
+            module=f"{pkg}.ar",
+            instance_id="pipe-rb",
+            generation=coord.identity.generation,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 99"),
+            stage_id=0,
+            model_role="ar_encoder",
         )
         iso = coord.execute_install(
             Command(
@@ -469,13 +508,13 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
                 "tx-iso",
                 monotonic() + 30.0,
                 coord.identity,
-                compound_gen1.payload(),
+                edit_gen1.payload(),
             )
         )
         assert iso["code"] == "in_doubt"
         assert iso["phase"] == "in_doubt"
         assert coord.isolated is True
-        svc1.group_commit = orig_commit1
+        svc0_r1.group_commit = orig_commit_r1
     finally:
         for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
             sys.modules.pop(name, None)
@@ -714,6 +753,75 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
     dit_mod = importlib.import_module(f"{pkg}.dit")
 
     try:
+        # 1. Stage-0 rank-1 prepare TimeoutError cancels rank-0 prepared state cleanly.
+        profile_2r = minimax_h3_disaggregated_profile(encoder_ranks=2, dit_ranks=1)
+        svc0_r0 = _make_service(0, pkg, rank=0)
+        svc0_r1 = _make_service(0, pkg, rank=1)
+        svc1_2r = _make_service(1, pkg, rank=0)
+        coord_2r = MultiStageCoordinator(
+            profile_2r,
+            [
+                StageParticipant(
+                    0,
+                    "ar_encoder",
+                    0,
+                    svc0_r0,
+                    lambda: ResidencyWitness(0, "ar_encoder", 0, 4100, "ar-0", "wt-0"),
+                    StageResetState(0, "ar_encoder", has_kv_cache=True),
+                ),
+                StageParticipant(
+                    0,
+                    "ar_encoder",
+                    1,
+                    svc0_r1,
+                    lambda: ResidencyWitness(0, "ar_encoder", 1, 4101, "ar-1", "wt-0b"),
+                    StageResetState(0, "ar_encoder", has_kv_cache=True),
+                ),
+                StageParticipant(
+                    1,
+                    "dit_diffusion",
+                    0,
+                    svc1_2r,
+                    lambda: ResidencyWitness(1, "dit_diffusion", 0, 4102, "dit-1", "wt-1"),
+                    StageResetState(1, "dit_diffusion", has_kv_cache=False),
+                ),
+            ],
+            [
+                VersionedStageConnector(
+                    "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+                )
+            ],
+            Identity("pipe-to-2r", "lease-to-2r", "pipeline", 0, "act-0"),
+        )
+        coord_2r.boot()
+
+        def _timeout_prepare(_cmd):
+            raise TimeoutError("stage0 rank1 prepare timed out")
+
+        svc0_r1.prepare = _timeout_prepare
+        edit_2r = PatchSpec(
+            patch_id="p-proto-to",
+            module=f"{pkg}.ar",
+            instance_id="pipe-to-2r",
+            generation=0,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 4"),
+            stage_id=0,
+            model_role="ar_encoder",
+        )
+        cmd_to = Command(
+            "install", "tx-to", "tx-to", monotonic() + 30.0, coord_2r.identity, edit_2r.payload()
+        )
+        res_to = coord_2r.execute_install(cmd_to)
+        assert res_to["code"] == "deadline_exceeded"
+        assert res_to["phase"] == "rejected"
+        assert svc0_r0.prepared is None
+        assert coord_2r.isolated is False
+        validate_receipt(cmd_to, encode(res_to), {}, {}, coord_2r.reset_items)
+
+        # 2. Single-target-stage install / reset / stale-gen / uninstall round-trip through
+        # shared Box validate_receipt().
         profile = minimax_h3_disaggregated_profile()
         svc0 = _make_service(0, pkg)
         svc1 = _make_service(1, pkg)
@@ -741,54 +849,32 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
         )
         coord.boot()
 
-        # 1. Stage-1 prepare TimeoutError cancels stage-0 prepared state and allows retry.
-        orig_prepare1 = svc1.prepare
-
-        def _timeout_prepare(_cmd):
-            raise TimeoutError("stage1 prepare timed out")
-
-        svc1.prepare = _timeout_prepare
-        compound0 = CompoundPatchSpec(
+        # Prepare timeout on single-rank target also settles cleanly and allows immediate retry.
+        orig_prepare0 = svc0.prepare
+        svc0.prepare = _timeout_prepare
+        edit0 = PatchSpec(
             patch_id="p-proto-1",
-            edits=(
-                PatchSpec(
-                    patch_id="p-proto-1",
-                    module=f"{pkg}.ar",
-                    instance_id="pipe-proto",
-                    generation=0,
-                    base_hash=source_hash(base_ar),
-                    targets=("encode_step",),
-                    source=base_ar.replace("+ 1", "+ 4"),
-                    stage_id=0,
-                    model_role="ar_encoder",
-                ),
-                PatchSpec(
-                    patch_id="p-proto-1",
-                    module=f"{pkg}.dit",
-                    instance_id="pipe-proto",
-                    generation=0,
-                    base_hash=source_hash(base_dit),
-                    targets=("denoise_step",),
-                    source=base_dit.replace("* 2", "* 5"),
-                    stage_id=1,
-                    model_role="dit_diffusion",
-                ),
-            ),
+            module=f"{pkg}.ar",
+            instance_id="pipe-proto",
+            generation=0,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 4"),
+            stage_id=0,
+            model_role="ar_encoder",
         )
-        cmd_to = Command(
-            "install", "tx-to", "tx-to", monotonic() + 30.0, coord.identity, compound0.payload()
+        cmd_to_single = Command(
+            "install", "tx-to-s", "tx-to-s", monotonic() + 30.0, coord.identity, edit0.payload()
         )
-        res_to = coord.execute_install(cmd_to)
-        assert res_to["code"] == "deadline_exceeded"
-        assert res_to["phase"] == "rejected"
+        res_to_single = coord.execute_install(cmd_to_single)
+        assert res_to_single["code"] == "deadline_exceeded"
+        assert res_to_single["phase"] == "rejected"
         assert svc0.prepared is None
         assert coord.isolated is False
-        validate_receipt(cmd_to, encode(res_to), {}, {}, coord.reset_items)
 
-        # Retry succeeds and validates end-to-end with shared protocol validate_receipt.
-        svc1.prepare = orig_prepare1
+        svc0.prepare = orig_prepare0
         cmd_ok = Command(
-            "install", "tx-ok", "tx-ok", monotonic() + 30.0, coord.identity, compound0.payload()
+            "install", "tx-ok", "tx-ok", monotonic() + 30.0, coord.identity, edit0.payload()
         )
         res_ok = coord.execute_install(cmd_ok)
         assert res_ok["code"] == "ok"
@@ -798,21 +884,17 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
         )
         assert id_after_install == coord.identity
         assert ar_mod.encode_step(2) == 6
-        assert dit_mod.denoise_step(2) == 10
+        assert dit_mod.denoise_step(2) == 4
 
         known_after_install = {
             k: (validated_ok["details"]["source_hashes"][k], validated_ok["details"]["bindings"][k])
             for k in validated_ok["details"]["bindings"]
         }
         ar_key = module_key("worker", f"{pkg}.ar", stage_id=0, model_role="ar_encoder")
-        dit_key = module_key("worker", f"{pkg}.dit", stage_id=1, model_role="dit_diffusion")
         patches_state = {
             "p-proto-1": PatchHistory(
-                previous={
-                    ar_key: (source_hash(base_ar), None),
-                    dit_key: (source_hash(base_dit), None),
-                },
-                targets={ar_key: ("encode_step",), dit_key: ("denoise_step",)},
+                previous={ar_key: (source_hash(base_ar), None)},
+                targets={ar_key: ("encode_step",)},
             )
         }
 
@@ -902,6 +984,42 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
         )
         assert ar_mod.encode_step(2) == 3
         assert dit_mod.denoise_step(2) == 4
+
+        # 4. Proof-collection failure after commit rolls back and isolates with in_doubt.
+        orig_collect = coord._collect_module_proofs
+
+        def _fail_collect(**_kwargs):
+            raise BoxError("binding_mismatch", "injected proof collection failure")
+
+        coord._collect_module_proofs = _fail_collect
+        try:
+            edit_fail_proof = PatchSpec(
+                patch_id="p-proof-fail",
+                module=f"{pkg}.ar",
+                instance_id="pipe-proto",
+                generation=coord.identity.generation,
+                base_hash=source_hash(base_ar),
+                targets=("encode_step",),
+                source=base_ar.replace("+ 1", "+ 33"),
+                stage_id=0,
+                model_role="ar_encoder",
+            )
+            res_pf = coord.execute_install(
+                Command(
+                    "install",
+                    "tx-pf",
+                    "tx-pf",
+                    monotonic() + 30.0,
+                    coord.identity,
+                    edit_fail_proof.payload(),
+                )
+            )
+        finally:
+            coord._collect_module_proofs = orig_collect
+        assert res_pf["code"] == "in_doubt"
+        assert res_pf["phase"] == "in_doubt"
+        assert coord.isolated is True
+        assert ar_mod.encode_step(2) == 3
     finally:
         for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
             sys.modules.pop(name, None)
