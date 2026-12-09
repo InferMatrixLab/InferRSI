@@ -148,15 +148,19 @@ framework checkout, run `upstream review --session <dir> --target
 <owner/repo> --base <branch> --title <title> --body-file <file>` on the publishing
 host. The command verifies the measured code and uses the active `gh` login.
 
-Show the returned destination, fork, account, exact Git diff, evidence summary,
-and full PR text. Inspect the diff and text for material that cannot be shared.
-Use `request_user_input_async` or `request_user_input` when available to offer
+Show the returned destination, fork, account, complete `patch`, evidence summary,
+and full PR text. The saved review contains the same patch if the user needs to
+open it locally. Inspect the patch and text for material that cannot be shared.
+Offer publication only when the user can inspect the complete patch. Use
+`request_user_input_async` or `request_user_input` when available to offer
 “Create Draft PR” and “Defer”. Use a text question when a card is unavailable.
 After an affirmative reply for that specific preview, run `upstream publish
 --session <dir> --approved-review <review_id>` and show the returned PR link.
 If the user requests a change, prepare and show a fresh preview and obtain a new
 reply. On defer, retain the local preview for a later review. Run the GitHub write
 from the host with the approved login and access to the retained files and Git objects.
+If `publish` cannot verify that the personal fork protects the reviewed branch
+from updates and deletion, keep the local preview and report the command's result.
 
 ## Complete an optimization task benchmark
 

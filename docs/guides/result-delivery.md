@@ -50,15 +50,20 @@ inferrsi upstream publish --session "/path/to/session" --approved-review REVIEW_
 
 Review defaults to the current checkout's `HEAD` and the active `gh` login.
 Use `--repo`, `--candidate`, or `--account` to supply those explicitly, and `--fork`
-if the personal fork uses a different repository name. The local preview
-captures the contents of the PR body file and pins the exact commits and
-evidence. Use `git diff <baseline> <candidate>` to inspect the pinned commits.
+if the personal fork uses a different repository name. The local preview includes
+the complete `patch` from the pinned Git commits, the PR body and the evidence.
 Run `publish` after approving the returned `review_id`. To change what will be
 posted, generate and approve a new preview. Each session keeps the current
 preview in `upstream-review.json`.
 
-Publishing uses a writable personal fork of a public GitHub repository. It
-checks the active account, fork, and upstream base history before pushing.
+Publishing uses a writable personal fork of a public GitHub repository. Before
+pushing, the host verifies the active account, fork, upstream base history and
+an active branch ruleset covering `inferrsi/*` on the fork. Leave branch creation
+available and restrict updates and deletions with an empty bypass list and branch
+syncing disabled. Keep the ruleset active throughout publication. The workflow
+uses an existing ruleset and keeps the review local if it cannot verify these
+protections. GitHub's draft creation API resolves a branch name to a commit when
+the request is made.
 Retry with the same `review_id` to resume after an interrupted push or return
 the existing PR URL. The checkout, preview, and retained evidence stay local
 while the exact reviewed commit and PR text are submitted.

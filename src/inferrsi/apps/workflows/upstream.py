@@ -173,6 +173,33 @@ def _verified_patch(repo, baseline, candidate, manifests):
     return changed
 
 
+@contextmanager
+def _isolated_source(repo):
+    objects = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects",
+                   stage="Locate source Git objects").decode("utf-8").splitlines()
+    if len(objects) != 1 or not Path(objects[0]).is_absolute():
+        raise UpstreamError("Could not locate the source Git object directory")
+    with TemporaryDirectory(prefix="inferrsi-source-") as directory:
+        scratch = Path(directory)
+        _git(scratch, "init", "--bare", "--template=", "--object-format=sha1",
+             stage="Prepare isolated source Git repository")
+        (scratch / "objects/info/alternates").write_bytes((objects[0] + "\n").encode("utf-8"))
+        yield scratch
+
+
+def _preview_patch(repo, baseline, candidate):
+    # Diff the pinned objects without consulting the checkout's filters or diff configuration.
+    with _isolated_source(repo) as scratch:
+        patch = _git(scratch, "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
+                     "--no-renames", baseline, candidate, "--", stage="Read the reviewed Git patch")
+    if not patch:
+        raise UpstreamError("Could not produce the reviewed Git patch")
+    try:
+        return patch.decode("utf-8")
+    except UnicodeDecodeError:
+        raise UpstreamError("The reviewed Git patch cannot be displayed as UTF-8") from None
+
+
 def _github(endpoint, *, stage, payload=None):
     env = {key: value for key, value in os.environ.items() if key != "GH_DEBUG"}
     env["GH_PROMPT_DISABLED"] = "1"
@@ -211,17 +238,46 @@ def _fork_ref(fork, branch):
     return None
 
 
+def _write_once_ruleset(fork, branch):
+    """Check the GitHub branch rules that keep a created ref fixed."""
+    rules = _github(f"repos/{fork}/rules/branches/{quote(branch, safe='')}?per_page=100",
+                    stage="Read active rules for the reviewed fork branch")
+    required = {"update", "deletion"}
+    by_ruleset = {}
+    for rule in rules:
+        identifier, kind = rule.get("ruleset_id"), rule.get("type")
+        if not (
+            type(identifier) is int and identifier > 0 and kind in required
+            and rule.get("ruleset_source_type") == "Repository"
+            and rule.get("ruleset_source", "").casefold() == fork
+        ):
+            continue
+        allows_sync = (rule.get("parameters") or {}).get("update_allows_fetch_and_merge", False)
+        if kind == "update" and allows_sync is not False:
+            continue
+        by_ruleset.setdefault(identifier, set()).add(kind)
+    for identifier, kinds in by_ruleset.items():
+        if kinds != required:
+            continue
+        settings = _github(f"repos/{fork}/rulesets/{identifier}",
+                           stage="Check bypass permissions on the fork branch ruleset")
+        if (
+            settings.get("id") == identifier
+            and settings.get("enforcement") == "active"
+            and settings.get("target") == "branch"
+            and settings.get("source_type") == "Repository"
+            and settings.get("source", "").casefold() == fork
+            and settings.get("bypass_actors") == []
+            and isinstance(settings.get("updated_at"), str) and settings["updated_at"]
+        ):
+            return identifier, settings["updated_at"]
+    raise UpstreamError("Keep the local preview until GitHub verifies an active fork ruleset "
+                        "that blocks updates and deletions without bypass or fork syncing")
+
+
 def _push(repo, url, account, branch, candidate):
-    objects = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects",
-                   stage="Locate source Git objects").decode("utf-8").splitlines()
-    if len(objects) != 1 or not Path(objects[0]).is_absolute():
-        raise UpstreamError("Could not locate the source Git object directory")
     # Reuse the Git objects with a fresh transport configuration for the approved fork.
-    with TemporaryDirectory(prefix="inferrsi-push-") as directory:
-        scratch = Path(directory)
-        _git(scratch, "init", "--bare", "--template=", "--object-format=sha1",
-             stage="Prepare isolated Git push")
-        (scratch / "objects/info/alternates").write_bytes((objects[0] + "\n").encode("utf-8"))
+    with _isolated_source(repo) as scratch:
         ref = f"refs/heads/{branch}"
         _git(scratch, "-c", "credential.helper=!gh auth git-credential",
              "-c", f"credential.username={account}", "-c", "http.followRedirects=false",
@@ -288,6 +344,7 @@ def _publish(repo, review):
     remote = _fork_ref(fork, branch)
     if remote is not None and remote != candidate:
         raise UpstreamError("The reviewed fork branch already points to a different commit")
+    ruleset = _write_once_ruleset(fork, branch)
     if remote is None:
         try:
             _push(repo, f"https://github.com/{fork}.git", account, branch, candidate)
@@ -296,8 +353,10 @@ def _publish(repo, review):
                 raise
 
     _check_account(account)
+    if _write_once_ruleset(fork, branch) != ruleset or _fork_ref(fork, branch) != candidate:
+        raise UpstreamError("The reviewed fork branch or its rules changed. Keep the local preview")
     payload = {"title": review["title"], "body": review["body"], "base": review["base"],
-               "head": f"{account}:{branch}", "draft": True}
+               "head": f"{account}:{branch}", "draft": True, "maintainer_can_modify": False}
     try:
         pull = _github(f"repos/{target}/pulls", stage="Open upstream draft pull request",
                        payload=payload)
@@ -329,7 +388,7 @@ def _build_review(session, repo, *, target, base, account, fork, candidate, titl
         "schema_version": 1, "repo": str(repo), "target": target, "base": base, "account": account,
         "fork": fork, "baseline": baseline, "candidate": candidate,
         "branch": f"inferrsi/{candidate}", "title": title, "body": body, "evidence": proof,
-        "changed_paths": changed,
+        "changed_paths": changed, "patch": _preview_patch(repo, baseline, candidate),
     }
 
 

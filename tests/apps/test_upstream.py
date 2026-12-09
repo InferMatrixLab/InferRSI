@@ -83,12 +83,32 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
         if path == f"repos/{remote_fork}/git/matching-refs/heads/{branch}":
             found = git(fork, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")
             return [{"ref": f"refs/heads/{branch}", "object": {"sha": found}}] if found else []
+        if path == f"repos/{remote_fork}/rules/branches/inferrsi%2F{candidate}":
+            if defect == "unprotected":
+                return []
+            owner = {"ruleset_id": 11, "ruleset_source_type": "Repository",
+                     "ruleset_source": remote_fork}
+            return [
+                {"type": "update", **owner,
+                 "parameters": {"update_allows_fetch_and_merge": defect == "fork_sync"}},
+                {"type": "deletion", **owner},
+            ]
+        if path == f"repos/{remote_fork}/rulesets/11":
+            updated = "2026-01-01T00:01:00Z" if defect == "rules_changed" and writes else (
+                "2026-01-01T00:00:00Z"
+            )
+            bypass = [{"actor_type": "RepositoryRole"}] if defect == "bypass" else []
+            return {"id": 11, "target": "branch", "enforcement": "active",
+                    "source_type": "Repository", "source": remote_fork,
+                    "bypass_actors": bypass, "updated_at": updated}
         assert path == f"{upstream_base}/pulls", (stage, endpoint)
         if payload is None:
             assert parse_qs(urlsplit(endpoint).query)["head"] == [f"contributor:{branch}"]
             return pulls
         assert payload == {"title": "Test the measured patch", "body": reviewed_body,
-                           "base": "main", "head": f"contributor:{branch}", "draft": True}
+                           "base": "main", "head": f"contributor:{branch}", "draft": True,
+                           "maintainer_can_modify": False}
+        assert git(fork, "rev-parse", f"refs/heads/{branch}") == candidate
         writes.append("create_pr")
         if defect == "create_pr":
             raise upstream.UpstreamError("Simulated PR creation failure after branch push")
@@ -107,6 +127,8 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
         )
         writes.append("push")
         push(source, str(fork), account, ref, sha)
+        if defect == "branch_moved":
+            git(fork, "update-ref", f"refs/heads/{branch}", baseline)
         if defect == "create_pr":
             raise upstream.UpstreamError("Simulated lost response after branch creation")
 
@@ -132,6 +154,9 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
     assert review["status"] == "ready_for_review"
     assert review["evidence"]["verdict"] == "PASS"
     assert review["changed_paths"] == ["config.json"]
+    assert review["patch"].startswith("diff --git a/config.json b/config.json\n")
+    measured_line = (repo / "config.json").read_text(encoding="utf-8").strip()
+    assert f"+{measured_line}" in review["patch"]
     assert (review["baseline"], review["candidate"], review["account"]) == (
         baseline, candidate, "contributor",
     )
@@ -158,6 +183,7 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
         "target": "inference-org/other",
         "base": "release",
         "candidate": baseline,
+        "patch": "Unreviewed patch",
         "account": "other",
         "title": "Unreviewed title",
         "body": "Unreviewed body",
@@ -181,6 +207,9 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
     for defect, message in [
         ("account", "reviewed account"), ("fork", "writable personal fork"),
         ("base", "upstream base branch history"),
+        ("unprotected", "active fork ruleset"),
+        ("fork_sync", "active fork ruleset"),
+        ("bypass", "active fork ruleset"),
     ]:
         with pytest.raises(SystemExit, match="2"):
             main(publish)
@@ -197,6 +226,14 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
         push(repo, str(fork), "contributor", branch, candidate)
     assert git(fork, "rev-parse", f"refs/heads/{branch}") == baseline
     git(fork, "update-ref", "-d", f"refs/heads/{branch}")
+
+    for defect in ["rules_changed", "branch_moved"]:
+        with pytest.raises(SystemExit, match="2"):
+            main(publish)
+        assert "branch or its rules changed" in capsys.readouterr().err
+        assert writes == ["push"] and not pulls
+        git(fork, "update-ref", "-d", f"refs/heads/{branch}")
+        writes.clear()
 
     # The host can resume using the preview after the working tree or source Markdown changes.
     (repo / "config.json").write_text('{"metric":15}', encoding="utf-8")
@@ -218,6 +255,42 @@ def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatc
     assert main(publish) == 0
     assert json.loads(capsys.readouterr().out) == receipt
     assert writes == ["push", "create_pr", "create_pr"]
+
+
+def test_review_patch_reflects_the_pinned_content(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    session = tmp_path / "session"
+    repo.mkdir()
+    session.mkdir()
+    init(repo)
+    source = repo / "engine.py"
+    source.write_bytes(b"result = 1\n")
+    baseline = commit(repo, "Baseline")
+    _, baseline_manifest, _ = describe(repo)
+    body = tmp_path / "pr.md"
+    body.write_bytes(b"Synthetic test evidence\n")
+
+    def prepare(value):
+        git(repo, "checkout", "--detach", baseline)
+        source.write_bytes(b"result = " + value + b"\n")
+        candidate = commit(repo, "Measured optimization")
+        _, candidate_manifest, _ = describe(repo)
+        monkeypatch.setattr(upstream, "_delivery_proof",
+                            lambda _: ({}, [baseline_manifest, candidate_manifest]))
+        return upstream.prepare_review(
+            session, repo, target="inference-org/framework", base="main", account="contributor",
+            fork=None, candidate=candidate, title="Measured optimization", body_file=body,
+        )
+
+    first = prepare(b"2")
+    second = prepare(b"3")
+    assert first["changed_paths"] == second["changed_paths"] == ["engine.py"]
+    assert "-result = 1\n+result = 2\n" in first["patch"]
+    assert "-result = 1\n+result = 3\n" in second["patch"]
+    assert first["review_id"] != second["review_id"]
+    with pytest.raises(upstream.UpstreamError, match="cannot be displayed as UTF-8"):
+        prepare(b"\xff")
+    assert json.loads(Path(second["review_path"]).read_bytes())["patch"] == second["patch"]
 
 
 @pytest.mark.parametrize("case", ["outside_snapshot", "different_bytes", "stacked"])
