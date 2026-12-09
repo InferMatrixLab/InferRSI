@@ -1237,9 +1237,54 @@ def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     retrieval, = data["managed_retrievals"]
     assert retrieval["round"] == 1 and "external" not in retrieval
     assert data["candidates"][0]["knowledge_uses"] == []
+    assert main(hit["read_args"]) == 0
+    reused = json.loads(capsys.readouterr().out)
+    latest = json.loads((session / "state.json").read_bytes())["contexts"][-1]
+    assert latest == {
+        **reused["reference"], "round": 2, "diagnosis_id": observation["diagnosis_id"],
+        "search_ref": found["reference"]["path"],
+    }
+    diagnose(session, capsys)
     with pytest.raises(SystemExit):
         main(hit["read_args"])
-    assert "current round and diagnosis" in capsys.readouterr().err
+    assert "current diagnosis and condition" in capsys.readouterr().err
+
+
+def test_local_knowledge_remains_available_after_candidate_limit(tmp_path, task, capsys):
+    root = tmp_path / "session"
+    assert main([
+        "benchmarks", "session", "start", task.name, "--session", str(root),
+        "--rounds", "1", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+        "--condition", "synthetic-current-agent", "--evaluation-args", "",
+    ]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    find = ["find", "cache per-step masks ran out of device memory", "--session", str(root),
+            "--limit", "1"]
+    assert main(find) == 0
+    before = json.loads(capsys.readouterr().out)
+
+    submit(root, 2, capsys)
+    with pytest.raises(SystemExit):
+        main(round_arguments(root, 3))
+    assert "Round budget consumed" in capsys.readouterr().err
+
+    assert main(find) == 0
+    after = json.loads(capsys.readouterr().out)
+    assert [{key: hit[key] for key in ("ref", "revision")} for hit in after["items"]] == [
+        {key: hit[key] for key in ("ref", "revision")} for hit in before["items"]
+    ]
+    assert len(after["items"]) == 1
+    for search in (before, after):
+        hit, = search["items"]
+        assert main(hit["read_args"]) == 0
+        read = json.loads(capsys.readouterr().out)
+        latest = json.loads((root / "state.json").read_bytes())["contexts"][-1]
+        assert latest["path"] == read["reference"]["path"] and latest["round"] is None
+        assert latest["search_ref"] == search["reference"]["path"]
+    retained = json.loads((root / "state.json").read_bytes())["contexts"]
+    search_ref = next(ref for ref in retained if ref["path"] == after["reference"]["path"])
+    assert search_ref["round"] is None
 
 
 def test_round_cites_the_cuda_skill_read_and_rejects_the_search(session, capsys):

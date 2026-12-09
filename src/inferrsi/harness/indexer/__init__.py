@@ -150,14 +150,10 @@ def prepare_find(
         revisions=scope["revisions"],
         limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
     )
-    if ticket.round_number is None and sealed is None:
-        result = reader.find(query, **find_options, retained_source=retained_source,
-                             pin_material=True)
-    else:
-        source = (reader.find_source(query, **find_options, retained_source=retained_source)
-                  if sealed is None else sealed.find_source(query, **find_options))
-        tokens, expanded, ranked = source.rank()
-        result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
+    source = (reader.find_source(query, **find_options, retained_source=retained_source)
+              if sealed is None else sealed.find_source(query, **find_options))
+    tokens, expanded, ranked = source.rank()
+    result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
     check_find_return(plan, result, query=query, limit=scope["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",

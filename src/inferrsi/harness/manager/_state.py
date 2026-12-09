@@ -624,17 +624,22 @@ def _prepare_scoped_knowledge(
     return {"reference": reference, "context": document}
 
 
-def _open_knowledge_search(root, campaign, state, step, location):
+def _registered_knowledge_search(state, ticket, location, kind):
+    return next((entry for entry in state["contexts"] if entry["path"] == location
+                 and entry["kind"] == kind
+                 and entry.get("diagnosis_id") == ticket.diagnosis_id
+                 and entry.get("reference_epoch") == ticket.reference_epoch
+                 and entry.get("stage_id") == state.get("stage_id")), None)
+
+
+def _open_knowledge_search(root, campaign, state, ticket, location):
     path = Path(location)
     if path.parent.as_posix() != "knowledge" or path.suffix != ".json":
         raise ValueError("Supply a search reference from this campaign")
     if state is not None:
-        number, binding = step
-        ref = next((entry for entry in state["contexts"] if entry["path"] == location
-                    and entry["kind"] == "knowledge_search" and entry.get("round") == number
-                    and entry.get("diagnosis_id") == (binding or {}).get("diagnosis_id")), None)
+        ref = _registered_knowledge_search(state, ticket, location, "knowledge_search")
         if ref is None:
-            raise ValueError("Supply a Find reference from the current round and diagnosis")
+            raise ValueError("Supply a Find reference from the current diagnosis and condition")
         search = (service_io.read(service_io.safe_path(root, location))
                   if campaign.get("evaluation_mode") == "service_reuse" else
                   knowledge_capture.read_retained(root, ref))
@@ -706,7 +711,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             )
         else:
             registered_find = _open_knowledge_search(
-                root, campaign, state, step, options["search_ref"],
+                root, campaign, state, ticket, options["search_ref"],
             )
             retained_source_for = (
                 (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
