@@ -36,8 +36,16 @@ This adapter covers:
   unconditional fresh-pool teardown (`#1173`, zero deferred releases in `group_finalize`
   per `#1117`), proves three-state load-time and per-step replay witnesses, and leaves
   CUDA Graph interface-only via `DenoiseGraphDeviceOps`.
+- Multi-stage vLLM-Omni coordinator (`#1140` PR-1 CPU contracts; Sub-stage 4 in PR-2,
+  Ascend 910B1 device qualification in PR-3): `multistage.py` coordinates declared
+  stages `0..N-1` (frozen first profile `minimax_h3_disaggregated`: stage 0 `ar_encoder`
+  + stage 1 `dit_diffusion` via `SharedMemoryConnector`), addresses edits by
+  `(stage_id, model_role)` without overloading `PatchSpec.role`, compares per-stage
+  residency witnesses (PID, model-instance ID, weight-storage ID), performs whole-pipeline
+  drain + versioned stage-buffer/KV/connector/RNG reset, rejects delayed cross-generation
+  connector chunks, and enforces atomic multi-stage commit/rollback/isolation.
 
-Multi-stage switching (`#1140`), data-parallel replicas, and NPU/CUDA kernel or
+Data-parallel replicas and NPU/CUDA kernel or
 controlled-config hot-swaps are tracked in follow-up slices under #863.
 
 ## Modules
@@ -47,6 +55,7 @@ controlled-config hot-swaps are tracked in follow-up slices under #863.
 | `config.py` | `VllmOmniConfig` (including optional `dit_graph_profile`), `extension_for_device_prefix`, and `parse_omni_workload` for `video_sync` and `models` checks. |
 | `dit_graph.py` | Omni DiT denoise-graph adapter entry: `DitGraphProfile` / `DitGraphBucket`, `DenoiseGraphDeviceOps` / `AscendDenoiseGraphOps`, `DitDenoiseGraphController` (prepare-keeps-live-graph, upstream release + unconditional fresh-pool recapture, honest post-teardown rollback/isolation), and three-state `DitReplayWitness`. |
 | `graphs.py` | Fail-closed eager, graph-profile, and topology guard (`restart_required` for unmanaged `_RUNNERS`/`_denoise_graph_runner`, non-profile graph capture, `torch.compile`, DP > 1, HSDP when not admitted by the backend or with CFG > 1, or inconsistent parallel factors), plus `hsdp_rank_groups` / `verify_hsdp_rank_groups`. |
+| `multistage.py` | Multi-stage coordinator (`MultiStageCoordinator`, `MultiStagePipelineProfile`, `minimax_h3_disaggregated_profile`), compared `ResidencyWitness`, `VersionedStageConnector`, `StageResetState`, and route admission. |
 | `backend.py` | Single per-device registry (`AscendDiffusionBackend`, `CudaDiffusionBackend`, `resolve_diffusion_backend`) validating `DiffusionWorker`, device context, synchronization, extension class, and HSDP capability. |
 | `worker.py` | `DiffusionWorkerService`, `AscendDiffusionWorkerExtension`, and `CudaDiffusionWorkerExtension` (`worker_extension_cls`) exposing `box_boot` and `box_group_rpc`. |
 | `engine_hook.py` | Opt-in `sitecustomize` import hook reading `device_prefix` from `launch.json`, injecting `worker_extension_cls` and `distributed_executor_backend`, and starting `DiffusionEngineHost` inside `DiffusionEngine`. |
