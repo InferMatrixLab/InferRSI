@@ -361,19 +361,31 @@ class MultiStageCoordinator:
     def _validate_enrollment(self) -> None:
         expected_keys: set[tuple[int, str, int]] = set()
         expected_connectors: set[str] = set()
+        connector_sources: dict[str, int] = {}
+        connector_targets: dict[str, int] = {}
         for stage in self.profile.stages:
             for rank in range(stage.num_ranks):
                 expected_keys.add((stage.stage_id, stage.model_role, rank))
             if stage.connector_in:
                 expected_connectors.add(stage.connector_in)
+                connector_targets[stage.connector_in] = stage.stage_id
             if stage.connector_out:
                 expected_connectors.add(stage.connector_out)
+                connector_sources[stage.connector_out] = stage.stage_id
         if set(self._participants) != expected_keys:
             raise BoxError(
                 "restart_required",
                 f"enrolled participants {sorted(self._participants)} do not match profile "
                 f"{sorted(expected_keys)}",
             )
+        for key, participant in sorted(self._participants.items()):
+            if participant.reset_state.generation != self.pipeline_generation:
+                raise BoxError(
+                    "restart_required",
+                    f"participant {key} reset state generation "
+                    f"{participant.reset_state.generation} does not match pipeline "
+                    f"generation {self.pipeline_generation}",
+                )
         if set(self._connectors) != expected_connectors:
             raise BoxError(
                 "restart_required",
@@ -386,6 +398,14 @@ class MultiStageCoordinator:
                     "restart_required",
                     f"connector {cid!r} generation {conn.generation} does not match pipeline "
                     f"generation {self.pipeline_generation}",
+                )
+            expected_src = connector_sources.get(cid)
+            expected_dst = connector_targets.get(cid)
+            if (conn.src_stage_id, conn.dst_stage_id) != (expected_src, expected_dst):
+                raise BoxError(
+                    "restart_required",
+                    f"connector {cid!r} endpoints ({conn.src_stage_id}->{conn.dst_stage_id}) "
+                    f"do not match declared stage edge ({expected_src}->{expected_dst})",
                 )
 
     def boot(self) -> dict[str, Any]:
@@ -424,6 +444,11 @@ class MultiStageCoordinator:
         if normalized == "/health" and method.upper() in {"GET", "HEAD"}:
             return True, 200
         if self.isolated or self.draining:
+            return False, 503
+        if any(
+            p.reset_state.generation != self.pipeline_generation
+            for p in self._participants.values()
+        ):
             return False, 503
         return True, 200
 

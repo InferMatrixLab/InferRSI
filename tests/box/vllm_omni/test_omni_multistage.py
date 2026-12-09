@@ -1141,13 +1141,38 @@ def test_multistage_reenrollment_rejects_mismatched_connector_generation(tmp_pat
         assert exc_info.value.code == "restart_required"
         assert "generation" in str(exc_info.value)
 
-        # Connector initialized at generation 1 enrolls and isolates on the delayed gen-0 chunk.
+        # Reversed connector edge (1 -> 0 instead of 0 -> 1) must be rejected at enrollment.
+        reversed_conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=1, dst_stage_id=0, generation=1
+        )
+        with pytest.raises(BoxError) as rev_exc:
+            MultiStageCoordinator(profile, [p0, p1], [reversed_conn], gen1_identity)
+        assert rev_exc.value.code == "restart_required"
+        assert "endpoints" in str(rev_exc.value)
+
+        # Lagging participant reset-state generation must be rejected at enrollment.
         synced_conn = VersionedStageConnector(
             "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=1
         )
+        lagging_p0 = StageParticipant(
+            0,
+            "ar_encoder",
+            0,
+            svc0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 5000, "ar-1", "wt-0"),
+            StageResetState(0, "ar_encoder", has_kv_cache=True, generation=0),
+        )
+        with pytest.raises(BoxError) as lag_exc:
+            MultiStageCoordinator(profile, [lagging_p0, p1], [synced_conn], gen1_identity)
+        assert lag_exc.value.code == "restart_required"
+        assert "reset state generation" in str(lag_exc.value)
+
+        # Fully aligned control (both ranks + forward 0->1 connector at gen 1) enrolls, admits
+        # sync video traffic, and isolates on the delayed gen-0 chunk.
         coord_re = MultiStageCoordinator(profile, [p0, p1], [synced_conn], gen1_identity)
         boot_re = coord_re.boot()
         assert boot_re["generation"] == 1
+        assert coord_re.admit_public_request("http", "POST", "/v1/videos/sync") == (True, 200)
         with pytest.raises(BoxError) as stale_exc:
             coord_re.deliver_connector_chunk("shm_stage0_to_stage1", pre_reset_chunk)
         assert stale_exc.value.code == "in_doubt"
