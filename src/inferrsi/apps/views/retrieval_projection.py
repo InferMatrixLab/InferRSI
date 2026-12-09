@@ -20,6 +20,7 @@ from inferrsi.harness.records.optimization_log import _IDENTIFIER, _unique
 
 from ..integrations.cannbot import round_knowledge as cannbot_round
 from ..integrations.mindie import round_knowledge as mindie_round
+from ..integrations.mindie.context import UNIT_REFERENCE
 
 
 def public_value(value):
@@ -29,6 +30,10 @@ def public_value(value):
         if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/(?:blob|tree|commit)/[\w./-]+",
                         value):
             return value
+        if UNIT_REFERENCE.fullmatch(value):
+            location = value.removeprefix("mindie://")
+            if relative_location(location) == location:
+                return value
         return sanitized_text(value, "", limit=None)
     if isinstance(value, list):
         return [public_value(item) for item in value]
