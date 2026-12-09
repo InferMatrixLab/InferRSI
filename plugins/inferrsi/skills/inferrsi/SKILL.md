@@ -1,6 +1,6 @@
 ---
 name: inferrsi
-description: Use InferRSI for day-zero model support, performance optimization, debugging, accuracy repair, engine and plugin version alignment, derived-engine development and independent runtime bring-up. Use it to research bottlenecks, run benchmark sessions and inspect controlled comparisons and evidence.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI
@@ -19,6 +19,15 @@ For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
+## Look up knowledge
+
+For a question about how something works, a fact check or a request for sources,
+run `find "<question>" --json`. Use technical terms from the stack and mechanism.
+Choose a relevant hit and run its `read_args` exactly as returned through the
+same launcher. Answer from the material and cite its source. Follow the
+[search and read details](references/knowledge-search.md) for missing matches
+and partial reads.
+
 ## Check a task without starting it
 
 For "only check this task" or a `task.preview` request, use the
@@ -31,11 +40,12 @@ support this operation; never handle a remote path by falling back to local CLI.
 
 ## Load the primary inference task
 
-Choose one row by the requested acceptance result. Run it through the same
-launcher and **read its `instructions` before the first evidence search**.
+Use this workflow when the user asks you to carry out an inference Task with
+a deliverable below. Choose a row by the requested acceptance result and
+**read its `instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
-| Requested deliverable | First knowledge command |
+| Requested deliverable | Task entry command |
 | --- | --- |
 | Support a new model on day zero | `skills enter task-day-0` |
 | Meet a performance target on a working baseline | `skills enter task-performance` |
@@ -147,18 +157,17 @@ using the linked procedure. Complete the frozen budget and `session final`.
 Report `summary.json`, round data and observed usage. Recover an interrupted
 attempt with `session recover`.
 
-## Research and diagnose
+## Gather evidence for a Task
 
-Use `find "<problem or symptom>"` after entering the Task. Add `--kinds case`
-for past observations. Follow the hit's `read` command with its source and
-revision. Browse sealed libraries with `knowledge navigation` and source builds
-with `knowledge list`.
+Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
+questions. Add `--kinds case` for past observations. Browse sealed libraries
+with `knowledge navigation` and source builds with `knowledge list`.
 Check applicability to the actual workload and stack before using a result.
 For a Codex search capture, record its starting line in a separate tool call
 before the first search.
 Open references as needed.
 
-- [Search, pinned reads and attachments](references/knowledge-search.md)
+- [Search, pinned reads and resources](references/knowledge-search.md)
 - [MindIE for unresolved Ascend questions](references/mindie-lookup.md)
 - [Research receipts and Codex search capture](references/evidence-and-attribution.md)
 

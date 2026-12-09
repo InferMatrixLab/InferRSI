@@ -303,24 +303,33 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
-def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
-    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
-    # Inspect the actual distributed entry, including the instructions before the
-    # task table. Moving a plain Find or Collect example above it must fail.
+def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
+    skill_dir = distribution / "skills/inferrsi"
+    entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
+    lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
+    find_instruction = lookup.index('find "<question>" --json')
+    assert find_instruction < lookup.index("`read_args` exactly as returned")
+    assert "skills enter" not in lookup
+    search_ref = "references/knowledge-search.md"
+    if f"]({search_ref})" in lookup:
+        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+    assert "`next_read_args`" in lookup
+
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
-                             entry, flags=re.MULTILINE)
+                             task_workflow, flags=re.MULTILINE)
     assert first_search
+    before_search = task_workflow[:first_search.start()]
     rows = dict(re.findall(r"^\| ([^|]+) \| `(skills enter [\w-]+)` \|$",
-                           entry[:first_search.start()], flags=re.MULTILINE))
+                           before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
     assert len(rows) == len(required)
     assert {command.split()[-1] for command in rows.values()} == required
-    before_search = " ".join(entry[:first_search.start()].split())
-    assert "before the first evidence search" in before_search
+    assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
-        assert (distribution / "skills/inferrsi" / rel_link).is_file()
+        assert (skill_dir / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
