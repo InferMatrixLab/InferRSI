@@ -362,6 +362,8 @@ def _serve_public_http(argv: list[str]):
                 return
 
             if route in {"/v1/completions", "/v1/responses", "/tokenize"}:
+                # Closing with an unread request body can drop the HTTP 503 response.
+                request_body = self._read_body()
                 with state_cond:
                     if state["reject_new"] or state["paused"]:
                         self._send_json(503, {"error": "engine_paused"})
@@ -369,7 +371,7 @@ def _serve_public_http(argv: list[str]):
                     state["in_flight"] += 1
                     abort_event = state["aborted_event"]
                 try:
-                    req = json.loads(self._read_body())
+                    req = json.loads(request_body)
                     if route == "/v1/responses":
                         if req.get("background") is True:
                             self._send_json(
