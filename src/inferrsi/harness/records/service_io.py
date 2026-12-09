@@ -2,12 +2,20 @@
 
 import json
 import math
+import re
+import sys
 from pathlib import Path
 
 JSON_SIZE_LIMIT = 4 * 1024 * 1024
 LEGACY_PLAN_SCHEMA = 3
 ATTEMPT_PLAN_SCHEMA = 5
 _LEGACY_MODE = "service_reuse"
+
+# Schema 5 reads a versioned ranking document without loading the Knowledge registry.
+_ATTEMPT_RANKING_VERSION = 1
+_ATTEMPT_RANKING_WEIGHT_KEYS = frozenset({
+    "title", "summary", "tags", "findings", "applicability", "body",
+})
 
 
 def execution_plan_view(record):
@@ -114,17 +122,22 @@ def require_frozen_ranking_configuration(plan, manifest):
         if (
             not isinstance(policy, dict)
             or policy.keys() != {"id", "version", "weights"}
-            or not isinstance(policy["id"], str) or not policy["id"]
+            or not isinstance(policy["id"], str)
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", policy["id"])
             or type(policy["version"]) is not int
-            or not isinstance(policy["weights"], dict) or not policy["weights"]
+            or policy["version"] != _ATTEMPT_RANKING_VERSION
+            or not isinstance(policy["weights"], dict)
+            or policy["weights"].keys() != _ATTEMPT_RANKING_WEIGHT_KEYS
             or not all(
-                finite_number(weight) and weight >= 0 for weight in policy["weights"].values()
+                type(weight) in (int, float)
+                and 0 <= weight <= sys.float_info.max
+                and float(weight) == weight
+                for weight in policy["weights"].values()
             )
         ):
             raise ValueError(
                 "Frozen ranking policy changed or is incomplete, use its original runtime"
             )
-        no_fingerprints(policy)
     if plan["ranking_policy"] != manifest["ranking_policy"]:
         raise ValueError("Frozen ranking policy differs between campaign and plan")
 

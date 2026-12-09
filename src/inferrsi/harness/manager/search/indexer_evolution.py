@@ -309,6 +309,7 @@ def _load_and_validate_dev_session(
         ):
             raise ValueError(f"{tag}: incompatible {format_name} campaign records")
         if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+            service_io.require_frozen_execution_policy(plan, campaign_doc)
             service_io.require_frozen_ranking_configuration(plan, campaign_doc)
         elif campaign_doc.get("ranking_policy") != plan.get("ranking_policy"):
             raise ValueError(f"{tag}: frozen ranking policy differs between campaign and plan")
