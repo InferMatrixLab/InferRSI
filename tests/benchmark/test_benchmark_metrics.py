@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+from inferrsi.benchmark.metrics import read_metric, validate_metric
 from inferrsi.benchmark.summary import POLICY, comparison, single, token_usage
 
 SELECTION = {"metric": "speedup", "direction": "maximize"}
@@ -155,3 +156,24 @@ def test_unrepresentable_performance_ratio_is_unknown_without_breaking_report(on
     metric = result["tasks"][0]["metrics"]["performance_benefit_ratio"]
     assert metric["value"] is None
     assert metric["missing_reasons"]
+
+
+@pytest.mark.parametrize("bad", [0, 0.0, -10.0, float("nan"), float("inf"), float("-inf"),
+                                 10**400, -10**400])
+def test_validate_metric_rejects_non_positive_nonfinite_and_overflowing_values(bad):
+    with pytest.raises(ValueError, match="finite and positive"):
+        validate_metric("metrics.latency_ms", bad)
+    with pytest.raises(ValueError, match="finite and positive"):
+        read_metric({"metrics": {"latency_ms": bad}}, "metrics.latency_ms")
+
+
+@pytest.mark.parametrize("bad", [True, False, None, "10", []])
+def test_validate_metric_rejects_non_numeric_values(bad):
+    with pytest.raises(ValueError, match="must be a number"):
+        validate_metric("metrics.latency_ms", bad)
+
+
+def test_validate_metric_accepts_positive_finite_numbers():
+    assert validate_metric("metrics.latency_ms", 5) == 5.0
+    assert validate_metric("metrics.latency_ms", 1e308) == 1e308
+    assert read_metric({"metrics": {"latency_ms": 12.5}}, "metrics.latency_ms") == 12.5

@@ -7,7 +7,11 @@ def validate_metric(key: str, value) -> float:
     """Apply the one numeric contract, whatever produced the value."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"metric {key} must be a number")
-    if not math.isfinite(value) or value <= 0:
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite or value <= 0:
         raise ValueError(f"metric {key} must be finite and positive")
     return float(value)
 
