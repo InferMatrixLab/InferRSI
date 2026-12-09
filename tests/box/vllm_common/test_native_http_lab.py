@@ -273,6 +273,8 @@ def _serve_public_http(argv: list[str]):
             self._send_json(404, {"detail": "Not Found"})
 
         def do_POST(self):
+            # Closing with an unread request body can drop the HTTP response.
+            request_body = self._read_body()
             parsed = urlparse(self.path)
             route = parsed.path
             query = parse_qs(parsed.query)
@@ -329,7 +331,7 @@ def _serve_public_http(argv: list[str]):
                 return
 
             if route == "/collective_rpc":
-                req = json.loads(self._read_body())
+                req = json.loads(request_body)
                 method = req["method"]
                 args = tuple(req.get("args", ()))
                 timeout = req.get("timeout")
@@ -362,8 +364,6 @@ def _serve_public_http(argv: list[str]):
                 return
 
             if route in {"/v1/completions", "/v1/responses", "/tokenize"}:
-                # Closing with an unread request body can drop the HTTP 503 response.
-                request_body = self._read_body()
                 with state_cond:
                     if state["reject_new"] or state["paused"]:
                         self._send_json(503, {"error": "engine_paused"})
