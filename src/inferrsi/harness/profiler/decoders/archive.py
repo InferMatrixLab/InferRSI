@@ -122,3 +122,7 @@ def kineto_directory(raw):
 
 def msprof(raw):
     return _directory(raw, DecoderVersion.MSPROF, torch_npu)
+
+
+def torch_npu_directory(raw):
+    return _directory(raw, DecoderVersion.TORCH_NPU_DIRECTORY, torch_npu)

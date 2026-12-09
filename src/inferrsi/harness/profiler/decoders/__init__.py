@@ -4,7 +4,7 @@ from functools import partial
 
 from ...records.profile_evidence import DecoderVersion, ProfileReceipt, raw_limit
 from ...records.profile_timeline import chrome_trace_overview
-from .archive import kineto_directory, msprof, torch_npu
+from .archive import kineto_directory, msprof, torch_npu, torch_npu_directory
 from .kineto import summarize
 from .nsys import nsys
 
@@ -16,6 +16,7 @@ _DECODERS = {
     DecoderVersion.NSYS: nsys,
     DecoderVersion.MSPROF: msprof,
     DecoderVersion.TORCH_NPU: torch_npu,
+    DecoderVersion.TORCH_NPU_DIRECTORY: torch_npu_directory,
 }
 
 

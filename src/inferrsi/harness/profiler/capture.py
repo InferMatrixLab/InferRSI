@@ -1,5 +1,6 @@
 """Bounded acquisition of one diagnostic workload on an already owned service."""
 
+import fnmatch
 import hashlib
 import http.client
 import io
@@ -14,6 +15,7 @@ from ..records.atomic_json import atomic_write_json
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .decoders.archive import MAX_TRACES
+from .plan import validate_trace_pattern
 
 
 class CaptureDriver(Protocol):
@@ -33,11 +35,15 @@ def remaining(deadline):
 def collect_traces(directory, limit, *, archive, pattern=None):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("missing or symbolic profiler output directory")
+    if pattern is not None:
+        validate_trace_pattern(pattern)
     traces = []
     for path in directory.rglob("*"):
         if path.is_symlink():
             raise ValueError("symbolic profile output")
-        if path.name.endswith((".json", ".json.gz")) and (not pattern or path.match(pattern)):
+        if path.name.endswith((".json", ".json.gz")) and (
+            pattern is None or fnmatch.fnmatchcase(path.name, pattern)
+        ):
             traces.append(path)
             if len(traces) > MAX_TRACES:
                 raise ValueError("profile trace file count exceeds limit")
@@ -113,7 +119,9 @@ class HttpCapture:
             raw = collect_traces(
                 self.directory,
                 self.plan.limit,
-                archive=self.plan.decoder == DecoderVersion.KINETO_DIRECTORY,
+                archive=self.plan.decoder
+                in (DecoderVersion.KINETO_DIRECTORY, DecoderVersion.TORCH_NPU_DIRECTORY),
+                pattern=self.plan.trace_pattern,
             )
             return finish(raw)
 
