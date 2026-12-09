@@ -45,10 +45,16 @@ after its clean replacement is built and validated. Each entry point records
 the source revision, native fingerprint, artifact hashes, build mode and reason,
 and separate build and validation times in the attempt directory.
 
+Reuse the same attempt directory when restarting its retained workspace. The
+adapter records which files it installed, verifies their hashes, and excludes
+those outputs from the source fingerprint and clean-build copy. A missing
+installed file can be restored from the verified bundle. Use a fresh workspace
+if an installed file has changed or the new bundle differs.
+
 ```sh
 python -m pytest tests/apps/test_vllm_ascend_native_build_example.py
 ```
 
 The CPU regression uses Git snapshots and a stand-in build command to check
-cache reuse across revisions, cold installation, invalidation, and concurrent
-publication.
+cache reuse across revisions, cold installation, same-workspace relaunch,
+invalidation, and concurrent publication.

@@ -45,13 +45,15 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _paths(root):
+def _paths(root, *, excluded=frozenset()):
     for path in sorted(root.iterdir()):
+        if path in excluded:
+            continue
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise ValueError(f"Unverified build path: {path}")
         yield path
         if path.is_dir():
-            yield from _paths(path)
+            yield from _paths(path, excluded=excluded)
 
 
 def _runtime_only(config):
@@ -68,7 +70,7 @@ def _runtime_only(config):
     return frozenset(paths)
 
 
-def _fingerprint(config, workspace, catlass_digest, env):
+def _fingerprint(config, workspace, catlass_digest, env, excluded):
     """Return an identity only for a frozen source and a verified build environment."""
     cache = config.get("native_build_cache")
     if not isinstance(cache, dict) or not env.get("SOC_VERSION"):
@@ -90,7 +92,7 @@ def _fingerprint(config, workspace, catlass_digest, env):
                 if not path.is_absolute() or not path.is_file() or _sha256(path) != expected:
                     return None, frozenset()
         inputs = {}
-        for path in _paths(workspace):
+        for path in _paths(workspace, excluded=excluded):
             name = path.relative_to(workspace).as_posix()
             if name not in runtime_only:
                 inputs[name] = (
@@ -157,12 +159,17 @@ def _ascend_command(argv, *, source, env, log):
     )
 
 
-def _clean_build(workspace, stage, archive, attempt, env, runtime_only):
+def _clean_build(workspace, stage, archive, attempt, env, runtime_only, excluded):
     started = monotonic()
 
     def ignore(directory, names):
-        relative = Path(directory).relative_to(workspace)
-        return {name for name in names if (relative / name).as_posix() in runtime_only}
+        directory = Path(directory)
+        relative = directory.relative_to(workspace)
+        return {
+            name
+            for name in names
+            if directory / name in excluded or (relative / name).as_posix() in runtime_only
+        }
 
     source = stage / "source"
     shutil.copytree(workspace, source, ignore=ignore)
@@ -229,6 +236,40 @@ def _build_environment(workspace):
     return env
 
 
+def _write_record(path, record):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(_json(record) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def _installed_overlay(path, workspace, revision):
+    stat = workspace.stat()
+    identity = [str(workspace), stat.st_dev, stat.st_ino]
+    record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if record.get("workspace") != identity:
+        return {"workspace": identity, "revision": revision, "outputs": {}}
+    if record["revision"] != revision:
+        raise ValueError(
+            "Native installation belongs to a different revision; use a fresh workspace"
+        )
+    outputs = record["outputs"]
+    for name, digest in outputs.items():
+        out = workspace / name
+        if not out.is_relative_to(workspace / "vllm_ascend") or out.resolve() != out:
+            raise ValueError(f"Unsafe installed native output: {name}")
+        if not out.exists():
+            continue
+        if digest is None:
+            verified = out.is_dir() and all(
+                child.relative_to(workspace).as_posix() in outputs for child in out.iterdir()
+            )
+        else:
+            verified = out.is_file() and _sha256(out) == digest
+        if not verified:
+            raise ValueError(f"Installed native output changed: {name}")
+    return record
+
+
 @contextmanager
 def _native_artifacts(request, workspace, attempt, phase):
     import fcntl
@@ -241,18 +282,25 @@ def _native_artifacts(request, workspace, attempt, phase):
     root = Path(config["native_root"]).resolve()
     if root.is_relative_to(workspace):
         raise ValueError("Native build cache must be outside the source snapshot")
+    if attempt.resolve().is_relative_to(workspace):
+        raise ValueError("Native build evidence must be outside the source snapshot")
     root.mkdir(parents=True, exist_ok=True)
 
-    validation_started = monotonic()
-    archive = Path(config["catlass_archive"])
-    catlass_digest = _sha256(archive)
-    if catlass_digest != config["catlass_sha256"]:
-        raise ValueError("Pinned Catlass archive differs")
-    env = _build_environment(workspace)
-    fingerprint, runtime_only = _fingerprint(config, workspace, catlass_digest, env)
-    validation_seconds = monotonic() - validation_started
-    build_seconds = 0.0
     with ExitStack() as resources:
+        attempt_lock = resources.enter_context((attempt / ".native-build.lock").open("a"))
+        fcntl.flock(attempt_lock, fcntl.LOCK_EX)
+        validation_started = monotonic()
+        overlay_path = attempt / "native-build-overlay.json"
+        overlay = _installed_overlay(overlay_path, workspace, revision)
+        excluded = frozenset(workspace / name for name in overlay["outputs"])
+        archive = Path(config["catlass_archive"])
+        catlass_digest = _sha256(archive)
+        if catlass_digest != config["catlass_sha256"]:
+            raise ValueError("Pinned Catlass archive differs")
+        env = _build_environment(workspace)
+        fingerprint, runtime_only = _fingerprint(config, workspace, catlass_digest, env, excluded)
+        validation_seconds = monotonic() - validation_started
+        build_seconds = 0.0
         files = None
         destination = None
         reason = "unverified_build_inputs"
@@ -280,11 +328,15 @@ def _native_artifacts(request, workspace, attempt, phase):
                 attempt,
                 env,
                 runtime_only,
+                excluded,
             )
             validation_started = monotonic()
             files = _artifact_hashes(artifacts)
             if destination is not None:
-                if _fingerprint(config, workspace, _sha256(archive), env)[0] != fingerprint:
+                if (
+                    _fingerprint(config, workspace, _sha256(archive), env, excluded)[0]
+                    != fingerprint
+                ):
                     raise ValueError("Native build inputs changed before publication")
                 manifest = {"native_input_fingerprint": fingerprint, "files": files}
                 (artifacts / "native-build.json").write_text(_json(manifest), encoding="utf-8")
@@ -308,32 +360,58 @@ def _native_artifacts(request, workspace, attempt, phase):
             "build_seconds": build_seconds,
             "validation_seconds": validation_seconds,
         }
-        yield destination, evidence
-        path = attempt / f"native-build-{phase}.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(_json(evidence) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        yield destination, evidence, overlay
+        _write_record(attempt / f"native-build-{phase}.json", evidence)
 
 
 def ensure_native_build(request, workspace, attempt):
     """Serving precheck: build or verify the native bundle and retain attempt evidence."""
-    with _native_artifacts(request, workspace, attempt, "precheck") as (_, evidence):
+    with _native_artifacts(request, workspace, attempt, "precheck") as (_, evidence, _):
         return evidence
 
 
 def install_native_build(request, workspace, attempt):
     """Cold or Box service launch: install the same verified native bundle."""
-    package = workspace.resolve() / "vllm_ascend"
-    with _native_artifacts(request, workspace, attempt, "launch") as (native, evidence):
-        for name, digest in evidence["files"].items():
+    workspace = workspace.resolve()
+    package = workspace / "vllm_ascend"
+    with _native_artifacts(request, workspace, attempt, "launch") as (native, evidence, overlay):
+        files = evidence["files"]
+        outputs = overlay["outputs"]
+        if any(
+            digest is not None and files.get(name.removeprefix("vllm_ascend/")) != digest
+            for name, digest in outputs.items()
+        ):
+            raise ValueError("Native bundle differs from installed outputs; use a fresh workspace")
+
+        pending = []
+        for name, digest in files.items():
             out = package / name
-            if out.resolve() != out or (
-                out.exists() and (out.name != ".gitkeep" or _sha256(out) != digest)
-            ):
+            relative = out.relative_to(workspace).as_posix()
+            if out.resolve() != out:
                 raise ValueError(f"Native build overlaps source or a symlink: {name}")
-        for name in evidence["files"]:
-            out = package / name
-            if not out.exists():
-                out.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(native / name, out)
+            if out.exists():
+                if relative not in outputs and (
+                    out.name != ".gitkeep" or not out.is_file() or _sha256(out) != digest
+                ):
+                    raise ValueError(f"Native build overlaps source or a symlink: {name}")
+                continue
+            parent = out.parent
+            while not parent.exists():
+                outputs[parent.relative_to(workspace).as_posix()] = None
+                parent = parent.parent
+            if not parent.is_dir():
+                raise ValueError(f"Native build overlaps source: {name}")
+            outputs[relative] = digest
+            pending.append((native / name, out))
+
+        if pending:
+            # Record ownership before installing so a retry can complete missing outputs.
+            _write_record(attempt / "native-build-overlay.json", overlay)
+            with tempfile.TemporaryDirectory(dir=workspace.parent) as staging:
+                staged = Path(staging) / "artifact"
+                for source, out in pending:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, staged)
+                    os.link(staged, out)
+                    staged.unlink()
         return evidence

@@ -62,6 +62,8 @@ def task(tmp_path, monkeypatch):
     repo = tmp_path / "project"
     repo.mkdir()
     (repo / "vllm_ascend").mkdir()
+    (repo / "vllm_ascend/_cann_ops_custom/config").mkdir(parents=True)
+    (repo / "vllm_ascend/_cann_ops_custom/config/.gitkeep").touch()
     (repo / "csrc").mkdir()
     (repo / "csrc/shared.h").write_text("native input\n")
     (repo / "setup.py").write_text(_SETUP)
@@ -178,6 +180,71 @@ def test_precheck_and_cold_launch_reuse_artifacts_across_revisions(task, monkeyp
     assert rebuilt_launch["native_input_fingerprint"] == rebuilt["native_input_fingerprint"]
     assert rebuilt_launch["files"] == rebuilt["files"] != baseline["files"]
     assert len(trace.read_text().splitlines()) == 2
+
+
+def test_cold_relaunch_reuses_the_same_retained_workspace(task):
+    _, snapshot, trace = task
+    candidate = snapshot("candidate")
+    config = "vllm_ascend/_cann_ops_custom/config/fixture.ini"
+    precheck = native_build.ensure_native_build(*candidate)
+
+    def launch_and_stop():
+        receipt = native_build.install_native_build(*candidate)
+        read_config = (
+            "import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text(), end=''); input()"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", read_config, config],
+            cwd=candidate[1],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as service:
+            output, _ = service.communicate("\n", timeout=5)
+            assert service.returncode == 0
+            assert output == "native input\n_cann_ops_custom/config/fixture.ini"
+        return receipt
+
+    first = launch_and_stop()
+    next_precheck = native_build.ensure_native_build(*candidate)
+    second = launch_and_stop()
+    for receipt in (first, next_precheck, second):
+        assert receipt["build_mode"] == "cache_hit"
+        assert receipt["build_seconds"] == 0
+        for key in ("revision", "native_input_fingerprint", "files"):
+            assert receipt[key] == precheck[key]
+    assert len(trace.read_text().splitlines()) == 1
+
+
+def test_relaunch_refuses_changed_installed_artifacts_and_restores_missing_ones(task):
+    _, snapshot, trace = task
+    candidate = snapshot("candidate")
+    launch = native_build.install_native_build(*candidate)
+    config = candidate[1] / "vllm_ascend/_cann_ops_custom/config/fixture.ini"
+    original = config.read_bytes()
+    config.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Installed native output changed"):
+        native_build.install_native_build(*candidate)
+    assert config.read_bytes() == b"changed"
+    config.unlink()
+    retry = native_build.install_native_build(*candidate)
+    assert retry["build_mode"] == "cache_hit"
+    assert retry["files"] == launch["files"]
+    assert config.read_bytes() == original
+    assert len(trace.read_text().splitlines()) == 1
+
+
+def test_launch_refuses_to_replace_an_identical_retained_native_file(task, tmp_path):
+    _, snapshot, _ = task
+    name = "vllm_ascend_C.test.so"
+    content = b"native input\n" + name.encode()
+    (tmp_path / "project/vllm_ascend" / name).write_bytes(content)
+    candidate = snapshot("candidate")
+    preexisting = candidate[1] / "vllm_ascend" / name
+
+    with pytest.raises(ValueError, match="Native build overlaps source"):
+        native_build.install_native_build(*candidate)
+    assert preexisting.read_bytes() == content
 
 
 @pytest.mark.parametrize("damage", ["corrupted", "incomplete"])
