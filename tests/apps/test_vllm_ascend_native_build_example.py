@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -54,6 +55,53 @@ Path("torch_npu.py").touch()
     "if not os.environ.get('NATIVE_TEST_SKIP_REGISTRATION'):\n"
     "    torch.ops._C_ascend.dispatch_ffn_combine = object()\n"
 )
+"""
+
+_INCREMENTAL_SETUP = f"""
+leaf = Path({native_build._LEAF.as_posix()!r}).resolve()
+obj = Path({native_build._LEAF_OBJECT!r})
+build = Path("build/temp.fixture").resolve()
+extension = "vllm_ascend_C.test.so"
+(build / obj).parent.mkdir(parents=True)
+(build / obj).write_bytes(leaf.read_bytes())
+(build / "CMakeCache.txt").write_text(
+    "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\\n"
+    f"CMAKE_HOME_DIRECTORY:INTERNAL={{Path.cwd()}}\\n"
+    f"CMAKE_INSTALL_PREFIX:PATH={{package.resolve()}}\\n"
+)
+(build / "compile_commands.json").write_text(json.dumps([{{
+    "file": str(leaf),
+    "directory": str(build),
+    "command": f"c++ -o {{obj}} -c {{leaf}}",
+}}]))
+link = build / "CMakeFiles/vllm_ascend_C.dir/link.txt"
+link.write_text(f"c++ -shared {{obj}} -o {{extension}}")
+(package / extension).write_bytes(leaf.read_bytes())
+(build / extension).write_bytes(leaf.read_bytes())
+opp = Path("csrc/build")
+opp.mkdir()
+(opp / "build.ninja").write_text("build package: phony\\n")
+"""
+
+_CMAKE = f"""#!/usr/bin/env python3
+import shutil
+import sys
+from pathlib import Path
+
+mode, directory, *args = sys.argv[1:]
+build = Path(directory)
+extension = build / "vllm_ascend_C.test.so"
+obj = build / {native_build._LEAF_OBJECT!r}
+if mode == "--build":
+    assert args[-2:] == ["--target", "vllm_ascend_C"]
+    assert not obj.exists() and not extension.exists()
+    leaf = Path({native_build._LEAF.as_posix()!r})
+    obj.write_bytes(leaf.read_bytes())
+    extension.write_bytes(obj.read_bytes())
+elif mode == "--install":
+    shutil.copy2(extension, Path("vllm_ascend") / extension.name)
+else:
+    raise ValueError(mode)
 """
 
 
@@ -127,6 +175,92 @@ def task(tmp_path, monkeypatch):
         return {"revision": revision, "effective_config": config}, workspace, attempt
 
     return config, snapshot, trace
+
+
+@pytest.fixture
+def incremental_task(task, tmp_path, monkeypatch):
+    config, snapshot, trace = task
+    config["native_build_cache"]["incremental_batch_matmul_transpose"] = True
+    repo = tmp_path / "project"
+    (repo / "setup.py").write_text(_SETUP + _INCREMENTAL_SETUP)
+    leaf = repo / native_build._LEAF
+    leaf.parent.mkdir(parents=True)
+    program = tmp_path / "cmake"
+    program.write_text(_CMAKE)
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    def candidate(label, text, **kwargs):
+        leaf.write_text(text)
+        return snapshot(label, **kwargs)
+
+    return config, candidate, trace
+
+
+def test_leaf_rebuild_reuses_unaffected_native_files(incremental_task):
+    _, snapshot, trace = incremental_task
+    original = native_build.ensure_native_build(*snapshot("baseline", "int leaf = 1;"))
+    candidate = snapshot("candidate", "int leaf = 2;")
+    incremental = native_build.ensure_native_build(*candidate)
+    launch = native_build.install_native_build(*candidate)
+    assert incremental["build_mode"] == "incremental_build"
+    assert incremental["rebuilt_targets"] == [native_build._LEAF_OBJECT, "vllm_ascend_C"]
+    assert incremental["native_input_fingerprint"] != original["native_input_fingerprint"]
+    assert launch["revision"] == incremental["revision"] == candidate[0]["revision"]
+    assert launch["build_mode"] == "cache_hit"
+    assert launch["files"] == incremental["files"]
+    assert set(incremental["files"]) == set(original["files"])
+    assert [
+        name for name, digest in incremental["files"].items() if digest != original["files"][name]
+    ] == ["vllm_ascend_C.test.so"]
+    assert (candidate[1] / "vllm_ascend/vllm_ascend_C.test.so").read_text() == "int leaf = 2;"
+    assert len(trace.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("shared_header", "incremental_inputs_changed"),
+        ("missing_object", "invalid_incremental_state"),
+        ("changed_toolchain", "incremental_inputs_changed"),
+        ("failed_rebuild", "incremental_build_failed"),
+    ],
+)
+def test_incremental_build_falls_back_for_unverified_reuse(
+    incremental_task,
+    monkeypatch,
+    change,
+    reason,
+):
+    config, snapshot, trace = incremental_task
+    native_build.ensure_native_build(*snapshot("baseline", "int leaf = 1;"))
+    header = None
+    if change == "shared_header":
+        header = "changed shared header"
+    elif change == "missing_object":
+        seed = Path(config["native_root"]) / ".native-incremental/source/build/temp.fixture"
+        (seed / native_build._LEAF_OBJECT).unlink()
+    elif change == "changed_toolchain":
+        pins = config["native_build_cache"]["toolchain_files"]["compiler"]
+        (compiler,) = map(Path, pins)
+        compiler.write_text("changed compiler")
+        pins[str(compiler)] = hashlib.sha256(compiler.read_bytes()).hexdigest()
+    elif change == "failed_rebuild":
+        ascend_command = native_build._ascend_command
+
+        def fail_rebuild(argv, **kwargs):
+            if argv[:2] == ["cmake", "--build"]:
+                raise subprocess.CalledProcessError(1, argv)
+            return ascend_command(argv, **kwargs)
+
+        monkeypatch.setattr(native_build, "_ascend_command", fail_rebuild)
+
+    result = native_build.ensure_native_build(
+        *snapshot("candidate", "int leaf = 2;", header=header)
+    )
+    assert result["build_mode"] == "full_build"
+    assert result["build_reason"] == reason
+    assert len(trace.read_text().splitlines()) == 2
 
 
 def test_precheck_and_cold_launch_reuse_artifacts_across_revisions(task, monkeypatch):
