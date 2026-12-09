@@ -20,11 +20,16 @@ _ASCEND_ENV = (
     Path("/usr/local/Ascend/ascend-toolkit/set_env.sh"),
     Path("/usr/local/Ascend/nnal/atb/set_env.sh"),
 )
-_REGISTRATION_CHECK = (
-    "import torch, torch_npu; import vllm_ascend.vllm_ascend_C; "
-    "assert hasattr(torch.ops._C_ascend, 'dispatch_ffn_combine')"
-)
-_CUSTOM_OPS = Path("_cann_ops_custom/vendors/custom_transformer")
+_REGISTRATION_CHECK = """\
+import torch
+import torch_npu
+import vllm_ascend.vllm_ascend_C
+
+if not hasattr(torch.ops._C_ascend, "dispatch_ffn_combine"):
+    raise RuntimeError("dispatch_ffn_combine is not registered")
+"""
+_CUSTOM_OPS_ROOT = Path("_cann_ops_custom")
+_CUSTOM_OPS = _CUSTOM_OPS_ROOT / "vendors/custom_transformer"
 _KERNEL_LIBS = ("libvllm_ascend_kernels.so", "lib64/libvllm_ascend_kernels.so")
 
 
@@ -194,7 +199,7 @@ def _clean_build(workspace, stage, archive, attempt, env, runtime_only):
     built = [
         *package.glob("vllm_ascend_C*.so"),
         *(package / name for name in _KERNEL_LIBS),
-        *(path for path in custom.parent.rglob("*") if path.is_file()),
+        *(path for path in (package / _CUSTOM_OPS_ROOT).rglob("*") if path.is_file()),
     ]
     for path in built:
         if not path.resolve().is_relative_to(package):

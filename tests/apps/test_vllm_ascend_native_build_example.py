@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
     reason="The Ascend adapter needs Linux flock and safe tar extraction",
 )
 
-_SETUP = """\
+_SETUP = r"""
 import json
 import os
 from pathlib import Path
@@ -27,15 +27,33 @@ with open(os.environ["NATIVE_BUILD_TRACE"], "a") as log:
     log.write(json.dumps({
         "runtime_file": Path("vllm_ascend/attention.py").exists(),
         "soc": os.environ.get("SOC_VERSION"),
-    }) + "\\n")
+    }) + "\n")
 package = Path("vllm_ascend")
-for name in ("vllm_ascend_C.so", "libvllm_ascend_kernels.so",
+for name in ("vllm_ascend_C.test.so", "libvllm_ascend_kernels.so",
              "lib64/libvllm_ascend_kernels.so",
+             "_cann_ops_custom/config/fixture.ini",
              "_cann_ops_custom/vendors/custom_transformer/op_api/lib/operator.so",
              "_cann_ops_custom/vendors/custom_transformer/op_api/lib/other.so"):
     path = package / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(header + name.encode())
+(package / "__init__.py").touch()
+Path("torch.py").write_text(
+    "from types import SimpleNamespace\n"
+    "ops = SimpleNamespace(_C_ascend=SimpleNamespace())\n"
+)
+Path("torch_npu.py").touch()
+(package / "vllm_ascend_C.py").write_text(
+    "import os\n"
+    "from pathlib import Path\n"
+    "import torch\n"
+    "config = Path(__file__).parent / '_cann_ops_custom/config/fixture.ini'\n"
+    "if config.read_bytes() != Path('csrc/shared.h').read_bytes() + "
+    "b'_cann_ops_custom/config/fixture.ini':\n"
+    "    raise ValueError('unexpected native config')\n"
+    "if not os.environ.get('NATIVE_TEST_SKIP_REGISTRATION'):\n"
+    "    torch.ops._C_ascend.dispatch_ffn_combine = object()\n"
+)
 """
 
 
@@ -66,11 +84,6 @@ def task(tmp_path, monkeypatch):
     monkeypatch.setenv("NATIVE_BUILD_TRACE", str(trace))
     monkeypatch.setenv("SOC_VERSION", "ascend910_9391")
     monkeypatch.setattr(native_build, "_ASCEND_ENV", scripts)
-    monkeypatch.setattr(
-        native_build,
-        "_REGISTRATION_CHECK",
-        "from pathlib import Path; assert Path('vllm_ascend/vllm_ascend_C.so').is_file()",
-    )
     config = {
         "native_root": str(tmp_path / "cache"),
         "catlass_archive": str(archive),
@@ -141,6 +154,10 @@ def test_precheck_and_cold_launch_reuse_artifacts_across_revisions(task, monkeyp
         == launch["native_input_fingerprint"]
     )
     assert baseline["files"] == precheck["files"] == launch["files"]
+    config_path = "_cann_ops_custom/config/fixture.ini"
+    assert (candidate[1] / "vllm_ascend" / config_path).read_bytes() == (
+        b"native input\n" + config_path.encode()
+    )
     for name, expected in launch["files"].items():
         assert hashlib.sha256((candidate[1] / "vllm_ascend" / name).read_bytes()).hexdigest() == (
             expected
@@ -168,7 +185,7 @@ def test_cold_launch_rebuilds_invalid_artifacts(task, damage):
     config, snapshot, trace = task
     original = native_build.ensure_native_build(*snapshot("baseline"))
     entry = Path(config["native_root"]) / f"native-v1-{original['native_input_fingerprint']}"
-    path = entry / "_cann_ops_custom/vendors/custom_transformer/op_api/lib/other.so"
+    path = entry / "_cann_ops_custom/config/fixture.ini"
     if damage == "corrupted":
         path.write_bytes(b"bad")
     else:
@@ -191,16 +208,19 @@ def test_unverified_toolchain_uses_clean_build(task, tmp_path):
     assert json.loads(trace.read_text().splitlines()[-1])["runtime_file"] is True
 
 
-def test_failed_build_is_never_published_and_can_retry(task, monkeypatch):
+@pytest.mark.parametrize("optimize", ["0", "1"])
+def test_missing_registration_is_never_published_and_can_retry(task, monkeypatch, optimize):
     config, snapshot, trace = task
     candidate = snapshot("candidate")
+    monkeypatch.setenv("PYTHONOPTIMIZE", optimize)
     with monkeypatch.context() as broken:
-        broken.setattr(native_build, "_REGISTRATION_CHECK", "raise SystemExit(1)")
+        broken.setenv("NATIVE_TEST_SKIP_REGISTRATION", "1")
         with pytest.raises(subprocess.CalledProcessError):
-            native_build.install_native_build(*candidate)
+            native_build.ensure_native_build(*candidate)
+    assert "dispatch_ffn_combine" in (candidate[2] / "native-build.log").read_text()
     assert not list(Path(config["native_root"]).glob("native-v1-*"))
-    assert not (candidate[1] / "vllm_ascend/vllm_ascend_C.so").exists()
-    assert not (candidate[2] / "native-build-launch.json").exists()
+    assert not (candidate[1] / "vllm_ascend/vllm_ascend_C.test.so").exists()
+    assert not (candidate[2] / "native-build-precheck.json").exists()
 
     launch = native_build.install_native_build(*candidate)
     assert launch["build_mode"] == "full_build"
