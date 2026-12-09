@@ -275,11 +275,16 @@ every rank to its PID and to the owned service.
 
 The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
 `env` can use retained path replacements such as `{protocol}` and `{candidate}`.
-The frozen project's `service` command handles independent starts. Use the same
-performance and quality collectors on both paths. Native hot rounds use vLLM's
-HTTP control endpoints and check the owned inference proxy's completed request
-counts for each evaluation stage. The proxy also checks the server's success
-counter when vLLM reports it.
+The frozen project's `service` command handles independent starts. A Box-managed
+cold fallback starts the submitted revision directly and leaves the service idle
+after evaluation and profiling finish. The next `session round` checks whether
+the resident matches its comparison parent and supports the new delta. When it
+does, Box patches the same service. Otherwise the manager retires it and starts
+the next candidate cold.
+
+Use the same performance and quality collectors on both paths. Native hot
+rounds check the owned inference proxy's completed request counts for each
+evaluation stage, and check the server's success counter when vLLM reports it.
 
 HTTP profiling runs on the live candidate through the same request window. A
 `commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the

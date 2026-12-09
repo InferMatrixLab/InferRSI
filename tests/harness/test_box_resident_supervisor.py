@@ -225,7 +225,7 @@ def _run_cli_round(root, candidate):
 )
 def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, second):
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
-    root, baseline, candidates, profile, _, lease = _resident_campaign(tmp_path, formal=second)
+    root, baseline, candidates, _, _, _ = _resident_campaign(tmp_path, formal=second)
     try:
         completed, view = _run_cli_round(root, candidates[0][0])
         first_path = next((root / "rounds/round-01").glob("attempt-*"))
@@ -283,9 +283,12 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
                 assert execution["box_fallback"]["reason"] == "restart_required"
             else:
                 assert "outside" in execution["box_fallback"]["reason"]
-            assert read_owner_record(root) is None
-            with lease.acquire(profile.device):
-                pass
+            cold = read_owner_record(root)
+            assert cold["state"] == "idle_ready"
+            assert cold["binding"]["parent_revision"] == rejection["revision"]
+            assert cold["service_pid"] != owner["service_pid"]
+            assert cold["patch_stack"] == []
+            assert rejection["profiling"]["available"]
         final = _op(FinalizeSession(session=root, reason="Fixture rounds complete"))["final"][
             "execution"
         ]

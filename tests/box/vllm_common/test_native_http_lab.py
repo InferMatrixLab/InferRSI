@@ -280,6 +280,10 @@ def _serve_public_http(argv: list[str]):
                 self._send_json(404, {"detail": "Not Found"})
                 return
 
+            if route in ("/start_profile", "/stop_profile"):
+                self._send_json(200, {})
+                return
+
             if route == "/pause":
                 mode = (query.get("mode") or ["abort"])[0]
                 if "clear_cache" in query and reject_clear_cache:

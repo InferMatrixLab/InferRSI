@@ -57,7 +57,7 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
-    managed_search=None, cancellation=None, before_runtime=None,
+    managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     searching = pending.get("kind") == "search"
@@ -65,6 +65,8 @@ def execute_service_attempt(
     native_box = formal and plan["box_round"].get("native_tensor_parallel_size") is not None
     if managed_search is not None and not (searching or formal):
         raise ValueError("Box requires an enrolled search or managed round")
+    if resident_cold and (not formal or managed_search is None or managed_search.reused):
+        raise ValueError("A resident cold round requires a new formal Box service")
     from .. import runtime_environment
     from ..local_process import execute_command, supervised_service
     from ..trials.external import execute_trial
@@ -73,7 +75,9 @@ def execute_service_attempt(
     conditions = pending["conditions"]
     config = conditions["effective_config"]
     source = directory / "candidate"
-    workspace = directory / "workspace"
+    workspace = (
+        managed_search.directory / "launch/workspace" if resident_cold else directory / "workspace"
+    )
     expected = {
         **({k: pending[k] for k in ("stage_id", "stage_protocol", "protocol_id", "reference_epoch")}
            if "stage_id" in pending else {}),
@@ -126,7 +130,7 @@ def execute_service_attempt(
     if managed_search:
         record["box"] = {}
     if formal or plan.get("box_round") and pending["kind"] == "final":
-        record["evaluation_path"] = "box" if managed_search else "cold"
+        record["evaluation_path"] = "box" if managed_search and not resident_cold else "cold"
     if final_baseline is not None:
         record["final_baseline"] = final_baseline
     output = directory / "execution"
@@ -615,26 +619,29 @@ def execute_service_attempt(
 
     def resident_launch():
         launch_dir = managed_search.directory / "launch"
-        launch_dir.mkdir()
-        parent_workspace = launch_dir / "workspace"
-        parent = pending["parent"]
-        materialize(parent, parent_workspace, deadline=end)
-        binding = {**expected, "revision": parent["revision"]}
+        launch_workspace = launch_dir / "workspace"
+        binding = expected
+        if not resident_cold:
+            launch_dir.mkdir()
+            parent = pending["parent"]
+            materialize(parent, launch_workspace, deadline=end)
+            binding = {**expected, "revision": parent["revision"]}
         request = launch_dir / "request.json"
         atomic_write_json(request, binding)
         config_path = launch_dir / "effective-config.json"
         atomic_write_json(config_path, config)
         env = {
             **environment, "INFERRSI_ATTEMPT_REQUEST": str(request),
-            "PYTHONPATH": str(parent_workspace) + os.pathsep + pythonpath,
+            "PYTHONPATH": str(launch_workspace) + os.pathsep + pythonpath,
         }
         replacements = {
-            **values, "candidate": str(parent_workspace), "attempt_dir": str(launch_dir),
+            **values, "candidate": str(launch_workspace), "attempt_dir": str(launch_dir),
             "effective_config": str(config_path),
         }
         stop_result = launch_dir / "stop.json"
         return {
-            "workspace": str(parent_workspace), "expected": binding, "environment": env,
+            "workspace": str(launch_workspace), "expected": binding, "environment": env,
+            "cold": resident_cold,
             "paths": replacements,
             "prefix": plan["evaluation_prefix"],
             "argv": [*plan["evaluation_prefix"], *command(
@@ -644,7 +651,7 @@ def execute_service_attempt(
                 "argv": command(
                     settings["commands"]["stop"], {**replacements, "result": str(stop_result)},
                 ),
-                "cwd": str(parent_workspace), "result_path": str(stop_result), "env": env,
+                "cwd": str(launch_workspace), "result_path": str(stop_result), "env": env,
             },
         }
 
@@ -658,6 +665,8 @@ def execute_service_attempt(
             if profiler is None and "profile" not in settings["commands"]:
                 raise ValueError("No profiler configured in the retained protocol")
         # Rebuild from Git objects; retained directories can be replaced after acceptance.
+        if resident_cold:
+            workspace.parent.mkdir()
         materialize(
             pending, workspace,
             deadline=(

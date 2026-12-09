@@ -3,6 +3,7 @@
 import json
 from dataclasses import asdict
 from pathlib import Path
+from subprocess import CalledProcessError
 
 from .. import evaluator
 from ..executor import execute_service_attempt
@@ -25,13 +26,97 @@ def execute(root, directory, plan, state, pending, deadline):
     parent = pending["parent"]
     config = plan["box_round"]
     profile = read_round_profile(root, config["registration"])
+    supported = profile.supports(root, plan, parent, (pending,), formal=True)
+    lease = (
+        DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
+        if supported else None
+    )
+    idle_seconds = plan["evaluation_settings"].get("box_resident", {}).get(
+        "idle_timeout_seconds", 300,
+    )
 
-    def cold(reason, retirement):
+    def acquire(loaded, *, replace_drifted=True):
+        return verify_and_acquire_resident(
+            root, plan, loaded, profile, lease, idle_timeout_seconds=idle_seconds,
+            formal=True, replace_drifted=replace_drifted,
+        )
+
+    def run(proxy, owner, *, resident_cold=False):
+        keep_alive = require_recovery = False
+        try:
+            result = execute_service_attempt(
+                root, directory, plan, pending, deadline, managed_search=proxy,
+                resident_cold=resident_cold,
+            )
+            box = result["box"]
+            require_recovery = result.get("client_cleanup_verified") is False
+            keep_alive = proxy.reused and not any(
+                step["id"] == "service" for step in result["steps"]
+            )
+            if (
+                (box.get("activation") or box.get("cold_loaded")) and not require_recovery
+                and result["assessment"]["verdict"] in ("PASS", "FAIL")
+                and result.get("profile_cleanup_verified") is not False
+            ):
+                selected = False
+                if not resident_cold:
+                    record = {**pending, "execution": result, "assessment": result["assessment"]}
+                    reason = evaluator.service_settlement_reason(root, plan, state, record)
+                    selected = not reason and _service_round_choice(plan, state, record)[1]
+                try:
+                    proxy.settle_round(box, keep=selected)
+                    keep_alive = True
+                except (OSError, ValueError, BoxSearchError) as error:
+                    require_recovery = not resident_cold
+                    result["box_handoff_error"] = str(error)
+        finally:
+            summary = finish_resident_batch(
+                root, proxy, owner, keep_alive=keep_alive, require_recovery=require_recovery,
+            )
+        result["cleanup_verified"] = summary["cleanup_verified"] is True
+        result["resident"] = {
+            "state": summary["state"], "reused": proxy.reused, "service_id": proxy.service_id,
+            **{key: summary.get(key) for key in ("instance_id", "lease_id", "service_pid")},
+        }
+        if summary.get("cleanup_error"):
+            result["cleanup_error"] = summary["cleanup_error"]
+        return result, summary
+
+    def archive(result, name):
+        receipt_dir = directory / name
+        receipt_dir.mkdir()
+        atomic_write_json(directory / "execution/execution.json", result)
+        for filename in ("execution", "workspace", "request.json", "effective-config.json"):
+            path = directory / filename
+            if path.exists():
+                path.rename(receipt_dir / filename)
+        return (receipt_dir / "execution/execution.json").relative_to(root).as_posix()
+
+    def cold(reason, retirement, *, enroll=True):
+        fallback = {"reason": reason, "retirement": retirement}
+        if supported and enroll:
+            try:
+                proxy, owner = acquire(pending)
+            except CalledProcessError:
+                # A cold revision can remove an enrolled module.
+                fallback["enrollment_error"] = "cannot_read_enrolled_sources"
+            else:
+                result, _ = run(proxy, owner, resident_cold=True)
+                if (
+                    not result["cleanup_verified"] or result["box"].get("cold_loaded")
+                    or not any(step["id"] == "service" for step in result["steps"])
+                ):
+                    return {**result, "box_fallback": fallback}
+                fallback["enrollment_receipt"] = archive(result, "box-cold-enrollment")
         result = execute_service_attempt(root, directory, plan, pending, deadline)
-        result["box_fallback"] = {"reason": reason, "retirement": retirement}
-        return result
+        return {**result, "box_fallback": fallback}
 
-    if profile.supports(root, plan, parent, (pending,), formal=True):
+    def retired(owner):
+        return {
+            "domain_empty": True, "lease_released": True, "instance_id": owner.get("instance_id"),
+        } if owner else None
+
+    if supported:
         delta, reason = _classify_candidate_delta(
             parent, pending, profile, deadline, includes=plan["candidate_includes"],
             sealed=is_private_service_snapshot(root, Path(pending["source_repo"])),
@@ -47,62 +132,18 @@ def execute(root, directory, plan, state, pending, deadline):
                 ),
                 "cleanup_verified": False,
             }
-        return cold(reason, {
-            "domain_empty": True, "lease_released": True, "instance_id": owner.get("instance_id"),
-        } if owner else None)
+        return cold(reason, retired(owner))
     if profile.is_compound:
         pending = {**pending, "box_delta": json.loads(json.dumps(asdict(delta)))}
-    lease = DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
-    idle_seconds = plan["evaluation_settings"].get("box_resident", {}).get(
-        "idle_timeout_seconds", 300,
-    )
-    proxy, owner = verify_and_acquire_resident(
-        root, plan, parent, profile, lease, idle_timeout_seconds=idle_seconds, formal=True,
-    )
-    keep_alive = require_recovery = False
-    try:
-        result = execute_service_attempt(
-            root, directory, plan, pending, deadline, managed_search=proxy,
-        )
-        box = result["box"]
-        require_recovery = result.get("client_cleanup_verified") is False
-        if (
-            box.get("activation") and not require_recovery
-            and result["assessment"]["verdict"] in ("PASS", "FAIL")
-            and result.get("profile_cleanup_verified") is not False
-        ):
-            record = {**pending, "execution": result, "assessment": result["assessment"]}
-            reason = evaluator.service_settlement_reason(root, plan, state, record)
-            selected = not reason and _service_round_choice(plan, state, record)[1]
-            try:
-                proxy.settle_round(box, keep=selected)
-                keep_alive = True
-            except (OSError, ValueError, BoxSearchError) as error:
-                require_recovery = True
-                result["box_handoff_error"] = str(error)
-    finally:
-        summary = finish_resident_batch(
-            root, proxy, owner, keep_alive=keep_alive, require_recovery=require_recovery,
-        )
-    result["cleanup_verified"] = summary["cleanup_verified"] is True
-    result["resident"] = {
-        "state": summary["state"], "reused": proxy.reused, "service_id": proxy.service_id,
-        **{key: summary.get(key) for key in ("instance_id", "lease_id", "service_pid")},
-    }
-    if summary.get("cleanup_error"):
-        result["cleanup_error"] = summary["cleanup_error"]
-    if result["box"].get("restart_required") and result["cleanup_verified"]:
-        # A settled rejection occurred before benchmarking. Retain its receipt beside the cold run.
-        admission = directory / "box-admission"
-        admission.mkdir()
-        atomic_write_json(directory / "execution/execution.json", result)
-        for name in ("execution", "workspace", "request.json", "effective-config.json"):
-            (directory / name).rename(admission / name)
-        result = cold("restart_required", {
-            "domain_empty": summary["domain_empty"], "lease_released": True,
-            "instance_id": summary.get("instance_id"),
-        })
-        result["box_fallback"]["admission_receipt"] = (
-            admission / "execution/execution.json"
-        ).relative_to(root).as_posix()
+    proxy, owner = acquire(parent, replace_drifted=False)
+    if proxy is None:
+        return cold("resident_binding_changed", retired(owner))
+    result, summary = run(proxy, owner)
+    startup_unsupported = result["box"].get("startup_unsupported")
+    if result["cleanup_verified"] and (
+        startup_unsupported or result["box"].get("restart_required")
+    ):
+        admission = archive(result, "box-admission")
+        result = cold("restart_required", retired(summary), enroll=not startup_unsupported)
+        result["box_fallback"]["admission_receipt"] = admission
     return result

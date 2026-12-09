@@ -907,6 +907,10 @@ class ManagedBoxSearch:
             self._domain = domain
             self.box = Box(_AttachedLab(self), timeout=self._timeout)
         self.require_owner()
+        if launch and launch.get("cold"):
+            evidence.update(cold_loaded=True, startup_seconds=time.monotonic() - started)
+            self._current_evidence = evidence
+            return self.process, self.owner
         self._activate(workspace, expected, pending, evidence, started)
         evidence["drain_window_verification"] = {
             "mode": "serving_admission_stage_ledger",
@@ -1110,6 +1114,9 @@ class ManagedBoxSearch:
         """Settle the one provisional layer using native Box receipts."""
         self.end = time.monotonic() + self._timeout
         self.require_owner()
+        if self._current_evidence and self._current_evidence.get("cold_loaded"):
+            self._snapshot_parent(evidence)
+            return
         if evidence.get("activation") != self._provenance or self.box.isolated:
             raise BoxSearchError("Box round settlement does not bind the active revision")
         patch = evidence.get("patch_id")
@@ -1146,6 +1153,8 @@ class ManagedBoxSearch:
         }
 
     def begin_stage(self, name, deadline, *, requests=None):
+        if self._current_evidence and self._current_evidence.get("cold_loaded"):
+            return None
         phase = name.split("-", 1)[0]
         if phase not in ("warmup", "screening", "measure", "quality") and not (
             self.formal and phase == "profile"
@@ -1401,6 +1410,15 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         self.require_owner()
         self._assert_admission_open()
+        if launch and launch.get("cold"):
+            self._stage_identity = self.box.identity
+            evidence.update(
+                cold_loaded=True, workers=self._workers(),
+                startup_seconds=time.monotonic() - started,
+                drain_window_verification={"verified": False, "stages": []},
+            )
+            self._current_evidence = evidence
+            return self.process, self.owner
         install_kwargs = {}
         if self.profile.rebuild:
             install_kwargs["rebuild"] = list(self.profile.rebuild)
@@ -1441,12 +1459,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         super().require_owner()
         if self.formal:
             pids = (self.process.pid, *(worker["pid"] for worker in self._workers()))
-            if not self._lab._verify_http_domain(pids):
-                raise BoxSearchError("Native Box worker left the owned process domain")
+            try:
+                if self._lab._verify_http_domain(pids):
+                    return
+            except OSError:
+                pass
+            raise BoxSearchError("Native Box worker left the owned process domain")
 
     def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
         profiling = self.formal and phase == "profile"
+        if not profiling and self._current_evidence and self._current_evidence.get("cold_loaded"):
+            return None
         if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
             return None
         if profiling:
@@ -1457,6 +1481,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             raise BoxSearchError("native Box activation identity drifted before stage")
         if requests is not None:
             required = requests
+        elif profiling:
+            required = 0
         elif phase == "warmup":
             required = self.profile.warmup_requests
         elif phase == "quality":

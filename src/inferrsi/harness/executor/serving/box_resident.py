@@ -17,7 +17,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
-from inferrsi.box.protocol import runtime_manifest_digest, source_hash
+from inferrsi.box.protocol import BoxError, runtime_manifest_digest, source_hash
 
 from ...records import service_io
 from ...records.artifact_primitives import file_lock
@@ -595,12 +595,17 @@ class _ResidentSupervisor:
             try:
                 end = time.monotonic() + float(req["remaining_seconds"])
                 if self.managed.formal:
-                    parent = self.binding["parent_revision"]
-                    if req["pending"]["parent"]["revision"] != parent or (
+                    cold = bool(launch and launch.get("cold"))
+                    revision = req["pending"]["revision"] if cold else (
+                        req["pending"]["parent"]["revision"]
+                    )
+                    if revision != self.binding["parent_revision"] or (
                         self.managed.process is None
-                        and (not launch or launch["expected"]["revision"] != parent)
-                    ):
-                        raise BoxSearchError("Formal Box must use its bound comparison parent")
+                        and (not launch or launch["expected"]["revision"] != revision)
+                    ) or (cold and self.managed.process is not None):
+                        raise BoxSearchError(
+                            "Formal Box launch does not match its bound revision"
+                        )
                 process, owner = self.managed.open(
                     Path(req["workspace"]),
                     req["argv"],
@@ -622,6 +627,11 @@ class _ResidentSupervisor:
                 live = self._live_identity_fields(process=process, owner=owner)
                 _persist_live_owner_identity(self.root, self.nonce, **live)
             except Exception as error:
+                if (
+                    self.managed.process is None
+                    and isinstance(error, BoxError) and error.code == "restart_required"
+                ):
+                    evidence["startup_unsupported"] = True
                 self.parent_restored = evidence.get("candidate_rejected") is True
                 self.isolated = not (self.parent_restored or evidence.get("restart_required"))
                 live = self._live_identity_fields()
@@ -1464,11 +1474,13 @@ def verify_and_acquire_resident(
     *,
     idle_timeout_seconds: float,
     formal: bool = False,
-) -> tuple[ResidentBoxProxy, dict]:
+    replace_drifted: bool = True,
+) -> tuple[ResidentBoxProxy | None, dict]:
     """Verify an existing idle_ready resident Box or spawn a new Resident Supervisor.
 
     Caller MUST hold ``_locked(root)``. Never falls back to cold start when an existing
     resident record is ``unverified_terminal`` or fails identity/retirement verification.
+    A caller allowing only reuse of the existing domain receives its retired record on drift.
     """
     expected_binding = resident_binding(root, plan, parent, selected_spec)
     if formal:
@@ -1565,6 +1577,8 @@ def verify_and_acquire_resident(
             raise BoxSearchError(
                 "resident Box drifted and retirement could not be verified (unverified_terminal)"
             )
+        if not replace_drifted:
+            return None, record
 
     # Spawn a fresh Resident Supervisor owning DeviceLease + process domain.
     resident_rel = "search/resident-" + uuid4().hex

@@ -388,7 +388,15 @@ def evaluation_reason(root, plan, record):
             if not _box_ready(root, plan, record, execution, ready, receipt):
                 return "unverifiable_box_activation"
         else:
-            owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            if execution.get("box", {}).get("cold_loaded"):
+                launch = next(step for step in execution["steps"] if step["id"] == "service")
+                owner = service_io.read(service_io.safe_path(root, launch["owner_path"]))
+                if not plan.get("box_round") or record["kind"] != "round" or (
+                    launch["pid"] != owner["pid"]
+                ):
+                    return "unverifiable_evaluation_evidence"
+            else:
+                owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
             if (
                 not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
                 or ready.get("loaded_root") != owner["cwd"]
