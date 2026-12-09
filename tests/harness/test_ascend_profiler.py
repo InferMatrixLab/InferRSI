@@ -345,13 +345,13 @@ def test_http_capture_torch_npu_dir_packs_ustar_and_matches_frozen_golden(tmp_pa
 
 def test_legacy_torch_npu_v1_invariance_and_empty_metadata(monkeypatch, tmp_path):
     observed_metadata: list[dict | None] = []
-    real_iter = archive_decoder.iter_profile_events
+    real_iter = archive_decoder.iter_compressed_profile_events
 
-    def spy_iter(raw, compressed, *, metadata=None):
+    def spy_iter(raw, *, metadata=None):
         observed_metadata.append(metadata)
-        return real_iter(raw, compressed, metadata=metadata)
+        return real_iter(raw, metadata=metadata)
 
-    monkeypatch.setattr(archive_decoder, "iter_profile_events", spy_iter)
+    monkeypatch.setattr(archive_decoder, "iter_compressed_profile_events", spy_iter)
 
     rank0_bytes = json.dumps(_RANK0_TRACE).encode("utf-8")
     v1_summary = decode_bytes(rank0_bytes, DecoderVersion.TORCH_NPU)
