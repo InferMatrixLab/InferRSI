@@ -13,7 +13,9 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from glob import glob
 from pathlib import Path
 from time import monotonic
 
@@ -32,9 +34,9 @@ if not hasattr(torch.ops._C_ascend, "dispatch_ffn_combine"):
 _CUSTOM_OPS_ROOT = Path("_cann_ops_custom")
 _CUSTOM_OPS = _CUSTOM_OPS_ROOT / "vendors/custom_transformer"
 _KERNEL_LIBS = ("libvllm_ascend_kernels.so", "lib64/libvllm_ascend_kernels.so")
-_LEAF = Path("csrc/batch_matmul_transpose/op_host/tiling/tiling_data.cpp")
 _EXTENSION_TARGET = "vllm_ascend_C"
-_LEAF_OBJECT = f"CMakeFiles/{_EXTENSION_TARGET}.dir/{_LEAF.as_posix()}.o"
+_NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"}
+_KERNEL_ROOT = _CUSTOM_OPS / "op_impl/ai_core/tbe/kernel"
 
 
 def _sha256(path):
@@ -78,23 +80,23 @@ def _fingerprint(config, workspace, catlass_digest, env, excluded):
     """Return an identity only for a frozen source and a verified build environment."""
     cache = config.get("native_build_cache")
     if not isinstance(cache, dict) or not env.get("SOC_VERSION"):
-        return None, frozenset(), None
+        return None, frozenset(), None, {}
     pins = cache.get("toolchain_files")
     if (
         not isinstance(pins, dict)
         or any(not pins.get(name) for name in ("cann", "atb", "compiler", "torch", "torch_npu"))
         or (workspace / ".git").exists()
     ):
-        return None, frozenset(), None
+        return None, frozenset(), None, {}
     try:
         runtime_only = _runtime_only(cache)
         for group in pins.values():
             if not isinstance(group, dict) or not group:
-                return None, frozenset(), None
+                return None, frozenset(), None, {}
             for name, expected in group.items():
                 path = Path(name)
                 if not path.is_absolute() or not path.is_file() or _sha256(path) != expected:
-                    return None, frozenset(), None
+                    return None, frozenset(), None, {}
         inputs = {}
         for path in _paths(workspace, excluded=excluded):
             name = path.relative_to(workspace).as_posix()
@@ -114,18 +116,21 @@ def _fingerprint(config, workspace, catlass_digest, env, excluded):
             "env": env,
         }
         fingerprint = hashlib.sha256(_json(identity).encode()).hexdigest()
-        leaf = inputs.get(_LEAF.as_posix())
         seed_key = None
-        if (
-            cache.get("incremental_batch_matmul_transpose") is True
-            and env["SOC_VERSION"].startswith("ascend910_93")
-            and leaf is not None
-        ):
-            inputs[_LEAF.as_posix()] = [None, leaf[1]]
+        native_sources = {}
+        if cache.get("incremental_native_build") is True:
+            for name, value in inputs.items():
+                if (
+                    value is not None
+                    and name.startswith("csrc/")
+                    and Path(name).suffix in _NATIVE_SUFFIXES
+                ):
+                    native_sources[name] = value[0]
+                    inputs[name] = [None, value[1]]
             seed_key = hashlib.sha256(_json(identity).encode()).hexdigest()
-        return fingerprint, runtime_only, seed_key
+        return fingerprint, runtime_only, seed_key, native_sources
     except (OSError, ValueError, TypeError):
-        return None, frozenset(), None
+        return None, frozenset(), None, {}
 
 
 def _artifact_hashes(directory):
@@ -225,6 +230,12 @@ def _register_and_collect(source, artifacts, attempt, env):
 def _clean_build(workspace, source, artifacts, archive, attempt, env, runtime_only, excluded):
     started = monotonic()
     _prepare_source(workspace, source, archive, runtime_only, excluded)
+    _setup_build(source, attempt, env)
+    check_seconds = _register_and_collect(source, artifacts, attempt, env)
+    return monotonic() - started - check_seconds, check_seconds
+
+
+def _setup_build(source, attempt, env):
     with (attempt / "native-build.log").open("ab") as log:
         _ascend_command(
             [sys.executable, "setup.py", "build_ext", "--inplace"],
@@ -232,8 +243,6 @@ def _clean_build(workspace, source, artifacts, archive, attempt, env, runtime_on
             env=env,
             log=log,
         )
-    check_seconds = _register_and_collect(source, artifacts, attempt, env)
-    return monotonic() - started - check_seconds, check_seconds
 
 
 def _build_environment(workspace):
@@ -268,9 +277,9 @@ def _remove(path):
         path.unlink(missing_ok=True)
 
 
-def _leaf_build_tree(source):
-    (build,) = (source / "build").glob("temp.*/CMakeCache.txt")
-    settings = set(build.read_text(encoding="utf-8").splitlines())
+def _extension_build(source):
+    (cache,) = (source / "build").glob("temp.*/CMakeCache.txt")
+    settings = set(cache.read_text(encoding="utf-8").splitlines())
     if (
         not {
             "CMAKE_GENERATOR:INTERNAL=Unix Makefiles",
@@ -279,24 +288,134 @@ def _leaf_build_tree(source):
         }
         <= settings
     ):
-        raise ValueError("Unsupported CMake build tree for the incremental leaf")
-    build = build.parent
+        raise ValueError("Unsupported CMake extension build tree")
+    return cache.parent
+
+
+def _extension_plan(source, changed):
+    build = _extension_build(source)
     commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
-    (compile_leaf,) = (entry for entry in commands if Path(entry["file"]) == source / _LEAF)
-    command = shlex.split(compile_leaf["command"])
-    linked = shlex.split(
-        (build / f"CMakeFiles/{_EXTENSION_TARGET}.dir/link.txt").read_text(encoding="utf-8")
+    linked = set(
+        shlex.split(
+            (build / f"CMakeFiles/{_EXTENSION_TARGET}.dir/link.txt").read_text(encoding="utf-8")
+        )
     )
-    if (
-        Path(compile_leaf["directory"]) != build
-        or "-o" not in command
-        or (build / command[command.index("-o") + 1]) != build / _LEAF_OBJECT
-        or _LEAF_OBJECT not in linked
-        or not (build / _LEAF_OBJECT).is_file()
-    ):
-        raise ValueError("CMake does not bind the leaf object to the extension target")
-    (extension,) = build.glob(f"{_EXTENSION_TARGET}*.so")
-    return build, extension
+    objects = set()
+    direct = set()
+    for entry in commands:
+        file = (Path(entry["directory"]) / entry["file"]).resolve()
+        if file not in changed:
+            continue
+        command = shlex.split(entry["command"])
+        name = command[command.index("-o") + 1]
+        output = build / name
+        if (
+            Path(entry["directory"]) != build
+            or name not in linked
+            or not output.resolve().is_relative_to(build)
+            or not output.is_file()
+        ):
+            raise ValueError("CMake does not bind a changed object to the extension target")
+        objects.add(output)
+        direct.add(file)
+    remaining = changed - direct
+    if remaining:
+        # AscendC targets can generate intermediate sources outside the top compile database.
+        rules = "\n".join(path.read_text(encoding="utf-8") for path in build.rglob("build.make"))
+        if any(str(path) not in rules for path in remaining):
+            raise ValueError("Native source is absent from the extension build dependencies")
+    return build, objects, bool(remaining)
+
+
+def _ninja_graph(dot):
+    labels = defaultdict(set)
+    users = defaultdict(set)
+    for line in dot.splitlines():
+        if match := re.match(r'^"([^"]+)" \[label=("(?:[^"\\]|\\.)*")\]$', line):
+            labels[json.loads(match[2])].add(match[1])
+        elif match := re.match(r'^"([^"]+)" -> "([^"]+)"', line):
+            users[match[1]].add(match[2])
+    if not labels["package"]:
+        raise ValueError("Ninja has no complete ACLNN package target")
+    return labels, users
+
+
+def _aclnn_plan(source, changed, env):
+    build = source / "csrc/build"
+    prefix = ["ninja", "-C", build, "-t"]
+    commands = json.loads(
+        subprocess.check_output(
+            [*prefix, "compdb", "CUSTOM_COMMAND"],
+            env=env,
+            text=True,
+        )
+    )
+    dot = subprocess.check_output([*prefix, "graph", "package"], env=env, text=True)
+    labels, users = _ninja_graph(dot)
+    copies = set()
+    covered = set()
+    kernels = {}
+    for entry in commands:
+        output = build / entry["output"]
+        if not output.resolve().is_relative_to(build):
+            raise ValueError("Ninja output escapes the ACLNN build tree")
+        parts = output.relative_to(build).parts
+        steps = [shlex.split(step) for step in entry["command"].split(" && ")]
+        for step in steps:
+            if step[:2] != ["cp", "-rf"]:
+                continue
+            inputs = [Path(name).resolve() for arg in step[2:-1] for name in glob(str(build / arg))]
+            edited = {path for path in changed if any(path.is_relative_to(item) for item in inputs)}
+            if edited:
+                if (
+                    len(parts) < 5
+                    or parts[0] != "binary"
+                    or parts[2] != "src"
+                    or output.suffix != ".done"
+                ):
+                    raise ValueError("An edited source has an unverified ACLNN copy target")
+                copies.add(output)
+                covered.update(edited)
+        if (
+            len(parts) == 4
+            and parts[0] == "binary"
+            and parts[2] == "gen"
+            and output.suffix == ".done"
+        ):
+            (stage,) = (step for step in steps if step and step[0] == "bash")
+            output_dir = (build / stage[3]).resolve()
+            if (
+                output_dir.parent != build / "binary" / parts[1] / "bin"
+                or not output_dir.is_dir()
+                or not output.is_file()
+            ):
+                raise ValueError("Cannot verify the ACLNN kernel output directory and stamp")
+            kernels[output] = output_dir
+
+    def nodes(path):
+        return labels[str(path)] | labels[path.relative_to(build).as_posix()]
+
+    if not kernels:
+        raise ValueError("Ninja has no verified ACLNN device compile targets")
+    if any(str(path) in labels for path in changed - covered):
+        raise ValueError("Cannot prove device dependencies for a changed ACLNN Host input")
+
+    affected = {}
+    for copy in copies:
+        pending = list(nodes(copy))
+        visited = set()
+        while pending:
+            current = pending.pop()
+            if current not in visited:
+                visited.add(current)
+                pending.extend(users[current])
+        descendants = {
+            stamp: directory for stamp, directory in kernels.items() if nodes(stamp) & visited
+        }
+        if not descendants:
+            raise ValueError("Edited ACLNN sources have no verified device compile targets")
+        affected.update(descendants)
+    return copies, kernels, affected, covered
 
 
 def _seed_inventory(source):
@@ -331,20 +450,19 @@ def _incremental_seed(seed, key, fingerprint):
             return None, "cache_miss"
         if _seed_inventory(source) != state["inventory"]:
             return None, "invalid_incremental_state"
-        return state["files"], "verified_incremental_state"
+        return state, "verified_incremental_state"
     except (OSError, ValueError, KeyError, TypeError):
         return None, "invalid_incremental_state"
 
 
-def _record_seed(seed, key, fingerprint, files, attempt, *, full_build):
+def _record_seed(seed, key, fingerprint, native_sources, files, attempt):
     source = seed / "source"
     try:
-        _leaf_build_tree(source)
-        if full_build:
-            graph = (source / "csrc/build/build.ninja").read_text(encoding="utf-8")
-            if "build package:" not in graph or "/batch_matmul_transpose/" in graph:
-                raise ValueError("Cannot prove the leaf is independent of the ACLNN package")
-        for relative in ("csrc/build", "csrc/output", "csrc/build_out"):
+        _extension_build(source)
+        graph = (source / "csrc/build/build.ninja").read_text(encoding="utf-8")
+        if "build package:" not in graph:
+            raise ValueError("Cannot verify the Ninja ACLNN package target")
+        for relative in ("csrc/output", "csrc/build_out"):
             _remove(source / relative)
         for path in (source / "build").glob("lib.*"):
             _remove(path)
@@ -354,6 +472,7 @@ def _record_seed(seed, key, fingerprint, files, attempt, *, full_build):
                 "fingerprint": fingerprint,
                 "key": key,
                 "inventory": _seed_inventory(source),
+                "native_sources": native_sources,
                 "files": files,
             },
         )
@@ -362,37 +481,76 @@ def _record_seed(seed, key, fingerprint, files, attempt, *, full_build):
             log.write(f"Incremental state unavailable: {error}\n".encode())
 
 
-def _incremental_build(workspace, source, artifacts, attempt, env, previous_files):
+def _kernel_artifacts(files):
+    by_target = defaultdict(dict)
+    for name, digest in files.items():
+        path = Path(name)
+        if path.is_relative_to(_KERNEL_ROOT):
+            parts = path.relative_to(_KERNEL_ROOT).parts
+            if len(parts) >= 3 and parts[0] != "config":
+                by_target[parts[:2]][name] = digest
+    return by_target
+
+
+def _check_incremental_package(previous, current, dirty):
+    before = _kernel_artifacts(previous)
+    after = _kernel_artifacts(current)
+    if before.keys() != after.keys() or not dirty <= before.keys():
+        raise ValueError("The incremental bundle does not contain the original ACLNN kernel set")
+    replaceable = set()
+    for target, files in before.items():
+        if target in dirty:
+            replaceable.update(files)
+            suffixes = [Path(name).suffix for name in after[target]]
+            if sorted(suffixes) != sorted(Path(name).suffix for name in files):
+                raise ValueError("An edited ACLNN target lost part of its device payload")
+        elif files != after[target]:
+            raise ValueError("An unaffected ACLNN target changed during the incremental build")
+    if previous.keys() - replaceable - current.keys():
+        raise ValueError("The incremental build did not preserve the complete native bundle")
+
+
+def _incremental_build(workspace, source, artifacts, attempt, env, state, native_sources):
     started = monotonic()
-    build, extension = _leaf_build_tree(source)
-    (source / _LEAF).write_bytes((workspace / _LEAF).read_bytes())
-    (build / _LEAF_OBJECT).unlink()
-    extension.unlink()
-    (source / "vllm_ascend" / extension.name).unlink()
-    jobs = max(1, int(env.get("MAX_JOBS", len(os.sched_getaffinity(0)))))
-    with (attempt / "native-build.log").open("ab") as log:
-        _ascend_command(
-            ["cmake", "--build", build, "--parallel", str(jobs), "--target", _EXTENSION_TARGET],
-            source=source,
-            env=env,
-            log=log,
-        )
-        if not (build / _LEAF_OBJECT).is_file() or not extension.is_file():
-            raise ValueError("CMake did not compile and link the changed leaf")
-        _ascend_command(["cmake", "--install", build], source=source, env=env, log=log)
+    changed = {
+        source / name
+        for name, digest in native_sources.items()
+        if state["native_sources"].get(name) != digest
+    }
+    if not changed:
+        raise ValueError("No verified native source edit to rebuild")
+    copies, kernels, affected, aclnn_sources = _aclnn_plan(source, changed, env)
+    build, objects, reset_extension = _extension_plan(source, changed - aclnn_sources)
+    unaffected = {path: path.stat().st_mtime_ns for path in kernels.keys() - affected.keys()}
+    for path in changed:
+        path.write_bytes((workspace / path.relative_to(source)).read_bytes())
+    for path in copies | affected.keys():
+        path.unlink()
+
+    binary_dirs = set(affected.values())
+    for directory in binary_dirs:
+        _remove(directory)
+    package = source / "vllm_ascend"
+    for path in package.glob(f"{_EXTENSION_TARGET}*.so"):
+        path.unlink()
+    if reset_extension or aclnn_sources:
+        _remove(build.parent)
+        for name in _KERNEL_LIBS:
+            (package / name).unlink()
+    else:
+        for path in objects | set(build.glob(f"{_EXTENSION_TARGET}*.so")):
+            path.unlink()
+
+    _setup_build(source, attempt, env)
+    if any(not path.is_file() for path in copies | affected.keys() | objects):
+        raise ValueError("The toolchain did not rebuild every invalidated target")
+    if any(path.stat().st_mtime_ns != stamp for path, stamp in unaffected.items()):
+        raise ValueError("The toolchain did not preserve the unaffected ACLNN build state")
     check_seconds = _register_and_collect(source, artifacts, attempt, env)
-    current_files = _artifact_hashes(artifacts)
-    if (
-        extension.name not in current_files
-        or current_files.keys() != previous_files.keys()
-        or any(
-            digest != current_files[name]
-            for name, digest in previous_files.items()
-            if name != extension.name
-        )
-    ):
-        raise ValueError("Incremental build did not preserve the unaffected native artifacts")
-    return monotonic() - started - check_seconds, check_seconds
+    groups = {(directory.parent.parent.name, directory.name) for directory in binary_dirs}
+    _check_incremental_package(state["files"], _artifact_hashes(artifacts), groups)
+    targets = [path.relative_to(source).as_posix() for path in sorted(affected.keys() | objects)]
+    return monotonic() - started - check_seconds, check_seconds, [*targets, _EXTENSION_TARGET]
 
 
 def _installed_overlay(path, workspace, revision):
@@ -451,7 +609,7 @@ def _native_artifacts(request, workspace, attempt, phase):
         if catlass_digest != config["catlass_sha256"]:
             raise ValueError("Pinned Catlass archive differs")
         env = _build_environment(workspace)
-        fingerprint, runtime_only, seed_key = _fingerprint(
+        fingerprint, runtime_only, seed_key, native_sources = _fingerprint(
             config,
             workspace,
             catlass_digest,
@@ -477,12 +635,13 @@ def _native_artifacts(request, workspace, attempt, phase):
             else:
                 reason = "cache_miss"
         mode = "cache_hit"
+        rebuilt_targets = []
         if files is None:
             mode = "full_build"
             stage = Path(resources.enter_context(tempfile.TemporaryDirectory(dir=root)))
             artifacts = stage / "artifacts"
             seed = None
-            previous_files = None
+            previous_state = None
             if seed_key is not None:
                 seed_lock = resources.enter_context((root / ".native-incremental.lock").open("a"))
                 fcntl.flock(seed_lock, fcntl.LOCK_EX)
@@ -490,23 +649,24 @@ def _native_artifacts(request, workspace, attempt, phase):
                 seed = root / "native-incremental"
                 if reason != "invalid_artifacts":
                     validation_started = monotonic()
-                    previous_files, reason = _incremental_seed(seed, seed_key, fingerprint)
+                    previous_state, reason = _incremental_seed(seed, seed_key, fingerprint)
                     validation_seconds += monotonic() - validation_started
 
             source = (seed if seed is not None else stage) / "source"
             build_env = {**env, "GIT_CONFIG_GLOBAL": str(source.parent / "gitconfig")}
             failed_seconds = 0.0
-            if previous_files is not None:
+            if previous_state is not None:
                 (seed / "state.json").unlink()
                 rebuild_started = monotonic()
                 try:
-                    build_seconds, check_seconds = _incremental_build(
+                    build_seconds, check_seconds, rebuilt_targets = _incremental_build(
                         workspace,
                         source,
                         artifacts,
                         attempt,
                         build_env,
-                        previous_files,
+                        previous_state,
+                        native_sources,
                     )
                     mode = "incremental_build"
                 except (
@@ -551,9 +711,7 @@ def _native_artifacts(request, workspace, attempt, phase):
             else:
                 destination = artifacts
             if seed is not None:
-                _record_seed(
-                    seed, seed_key, fingerprint, files, attempt, full_build=mode == "full_build"
-                )
+                _record_seed(seed, seed_key, fingerprint, native_sources, files, attempt)
             validation_seconds += check_seconds + monotonic() - validation_started
 
         evidence = {
@@ -566,7 +724,7 @@ def _native_artifacts(request, workspace, attempt, phase):
             "validation_seconds": validation_seconds,
         }
         if mode == "incremental_build":
-            evidence["rebuilt_targets"] = [_LEAF_OBJECT, _EXTENSION_TARGET]
+            evidence["rebuilt_targets"] = rebuilt_targets
         yield destination, evidence, overlay
         _write_record(attempt / f"native-build-{phase}.json", evidence)
 

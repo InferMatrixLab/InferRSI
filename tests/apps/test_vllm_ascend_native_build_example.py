@@ -24,11 +24,12 @@ import os
 from pathlib import Path
 
 header = Path("csrc/shared.h").read_bytes()
-with open(os.environ["NATIVE_BUILD_TRACE"], "a") as log:
-    log.write(json.dumps({
-        "runtime_file": Path("vllm_ascend/attention.py").exists(),
-        "soc": os.environ.get("SOC_VERSION"),
-    }) + "\n")
+if not Path("csrc/build/build.ninja").exists():
+    with open(os.environ["NATIVE_BUILD_TRACE"], "a") as log:
+        log.write(json.dumps({
+            "runtime_file": Path("vllm_ascend/attention.py").exists(),
+            "soc": os.environ.get("SOC_VERSION"),
+        }) + "\n")
 package = Path("vllm_ascend")
 for name in ("vllm_ascend_C.test.so", "libvllm_ascend_kernels.so",
              "lib64/libvllm_ascend_kernels.so",
@@ -57,52 +58,84 @@ Path("torch_npu.py").touch()
 )
 """
 
-_INCREMENTAL_SETUP = f"""
+_INCREMENTAL_SETUP = r"""
+import shutil
+
 assert not Path.cwd().parent.name.startswith("."), "CANN skips hidden host object paths"
-leaf = Path({native_build._LEAF.as_posix()!r}).resolve()
-obj = Path({native_build._LEAF_OBJECT!r})
+leaf = Path("csrc/host_operator.cpp").resolve()
+obj = Path("CMakeFiles/vllm_ascend_C.dir/csrc/host_operator.cpp.o")
 build = Path("build/temp.fixture").resolve()
 extension = "vllm_ascend_C.test.so"
-(build / obj).parent.mkdir(parents=True)
-(build / obj).write_bytes(leaf.read_bytes())
+(build / obj).parent.mkdir(parents=True, exist_ok=True)
+if not (build / obj).exists():
+    (build / obj).write_bytes(leaf.read_bytes())
+    (build / extension).write_bytes((build / obj).read_bytes())
 (build / "CMakeCache.txt").write_text(
-    "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\\n"
-    f"CMAKE_HOME_DIRECTORY:INTERNAL={{Path.cwd()}}\\n"
-    f"CMAKE_INSTALL_PREFIX:PATH={{package.resolve()}}\\n"
+    "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+    f"CMAKE_HOME_DIRECTORY:INTERNAL={Path.cwd()}\n"
+    f"CMAKE_INSTALL_PREFIX:PATH={package.resolve()}\n"
 )
-(build / "compile_commands.json").write_text(json.dumps([{{
+(build / "compile_commands.json").write_text(json.dumps([{
     "file": str(leaf),
     "directory": str(build),
-    "command": f"c++ -o {{obj}} -c {{leaf}}",
-}}]))
+    "command": f"c++ -o {obj} -c {leaf}",
+}]))
 link = build / "CMakeFiles/vllm_ascend_C.dir/link.txt"
-link.write_text(f"c++ -shared {{obj}} -o {{extension}}")
-(package / extension).write_bytes(leaf.read_bytes())
-(build / extension).write_bytes(leaf.read_bytes())
-opp = Path("csrc/build")
-opp.mkdir()
-(opp / "build.ninja").write_text("build package: phony\\n")
+link.write_text(f"c++ -shared {obj} -o {extension}")
+shutil.copy2(build / extension, package / extension)
+
+opp = Path("csrc/build").resolve()
+opp.mkdir(exist_ok=True)
+commands = []
+graph = ['digraph ninja {', '"package" [label="package"]']
+for op in ("rotary", "norm"):
+    kernel = Path(f"csrc/attention/{op}/op_kernel/kernel.cpp").resolve()
+    copied = opp / f"binary/fixture_soc/src/{op}"
+    binaries = opp / f"binary/fixture_soc/bin/{op}"
+    copy_stamp = copied / "copy.done"
+    compile_stamp = opp / f"binary/fixture_soc/gen/{op}.done"
+    if not copy_stamp.exists():
+        copied.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(kernel, copied / kernel.name)
+        copy_stamp.touch()
+    if not compile_stamp.exists():
+        binaries.mkdir(parents=True)
+        (binaries / "kernel.o").write_bytes((copied / kernel.name).read_bytes())
+        (binaries / "kernel.json").write_text("{}")
+        compile_stamp.parent.mkdir(parents=True, exist_ok=True)
+        compile_stamp.touch()
+    installed = package / "_cann_ops_custom/vendors/custom_transformer"
+    installed /= f"op_impl/ai_core/tbe/kernel/fixture_soc/{op}"
+    shutil.copytree(binaries, installed, dirs_exist_ok=True)
+    commands.extend([
+        {
+            "output": str(copy_stamp.relative_to(opp)),
+            "command": f"cp -rf {kernel} {copied} && touch {copy_stamp}",
+        },
+        {
+            "output": str(compile_stamp.relative_to(opp)),
+            "command": f"bash {op}.sh {copied}/{op}.py {binaries} && touch {compile_stamp}",
+        },
+    ])
+    graph.extend([
+        f'"{op}-copy" [label="{copy_stamp.relative_to(opp)}"]',
+        f'"{op}-compile" [label="{compile_stamp.relative_to(opp)}"]',
+        f'"{op}-copy" -> "{op}-compile"',
+        f'"{op}-compile" -> "package"',
+    ])
+(opp / "build.ninja").write_text("build package: phony\n")
+(opp / "commands.json").write_text(json.dumps(commands))
+(opp / "graph.dot").write_text("\n".join([*graph, "}"]))
 """
 
-_CMAKE = f"""#!/usr/bin/env python3
-import shutil
+_NINJA = """#!/usr/bin/env python3
 import sys
 from pathlib import Path
 
-mode, directory, *args = sys.argv[1:]
-build = Path(directory)
-extension = build / "vllm_ascend_C.test.so"
-obj = build / {native_build._LEAF_OBJECT!r}
-if mode == "--build":
-    assert args[-2:] == ["--target", "vllm_ascend_C"]
-    assert not obj.exists() and not extension.exists()
-    leaf = Path({native_build._LEAF.as_posix()!r})
-    obj.write_bytes(leaf.read_bytes())
-    extension.write_bytes(obj.read_bytes())
-elif mode == "--install":
-    shutil.copy2(extension, Path("vllm_ascend") / extension.name)
-else:
-    raise ValueError(mode)
+flag, directory, tool, action, target = sys.argv[1:]
+assert flag == "-C" and tool == "-t"
+file = {("compdb", "CUSTOM_COMMAND"): "commands.json", ("graph", "package"): "graph.dot"}
+print((Path(directory) / file[action, target]).read_text())
 """
 
 
@@ -181,18 +214,22 @@ def task(tmp_path, monkeypatch):
 @pytest.fixture
 def incremental_task(task, tmp_path, monkeypatch):
     config, snapshot, trace = task
-    config["native_build_cache"]["incremental_batch_matmul_transpose"] = True
+    config["native_build_cache"]["incremental_native_build"] = True
     repo = tmp_path / "project"
     (repo / "setup.py").write_text(_SETUP + _INCREMENTAL_SETUP)
-    leaf = repo / native_build._LEAF
-    leaf.parent.mkdir(parents=True)
-    program = tmp_path / "cmake"
-    program.write_text(_CMAKE)
+    sources = {"host": repo / "csrc/host_operator.cpp"}
+    for name in ("rotary", "norm"):
+        sources[name] = repo / f"csrc/attention/{name}/op_kernel/kernel.cpp"
+        sources[name].parent.mkdir(parents=True)
+    for source in sources.values():
+        source.write_text("int leaf = 1;")
+    program = tmp_path / "ninja"
+    program.write_text(_NINJA)
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
 
-    def candidate(label, text, **kwargs):
-        leaf.write_text(text)
+    def candidate(label, text, *, operator="host", **kwargs):
+        sources[operator].write_text(text)
         return snapshot(label, **kwargs)
 
     return config, candidate, trace
@@ -205,7 +242,10 @@ def test_leaf_rebuild_reuses_unaffected_native_files(incremental_task):
     incremental = native_build.ensure_native_build(*candidate)
     launch = native_build.install_native_build(*candidate)
     assert incremental["build_mode"] == "incremental_build"
-    assert incremental["rebuilt_targets"] == [native_build._LEAF_OBJECT, "vllm_ascend_C"]
+    assert incremental["rebuilt_targets"] == [
+        "build/temp.fixture/CMakeFiles/vllm_ascend_C.dir/csrc/host_operator.cpp.o",
+        "vllm_ascend_C",
+    ]
     assert incremental["native_input_fingerprint"] != original["native_input_fingerprint"]
     assert launch["revision"] == incremental["revision"] == candidate[0]["revision"]
     assert launch["build_mode"] == "cache_hit"
@@ -218,10 +258,32 @@ def test_leaf_rebuild_reuses_unaffected_native_files(incremental_task):
     assert len(trace.read_text().splitlines()) == 1
 
 
+@pytest.mark.parametrize("operator", ["rotary", "norm"])
+def test_aclnn_rebuild_uses_the_device_dependency_graph(incremental_task, operator):
+    _, snapshot, trace = incremental_task
+    original = native_build.ensure_native_build(*snapshot("baseline", "int leaf = 1;"))
+    candidate = snapshot("candidate", "int kernel = 7;", operator=operator)
+    incremental = native_build.ensure_native_build(*candidate)
+    launch = native_build.install_native_build(*candidate)
+    assert incremental["build_mode"] == "incremental_build"
+    assert incremental["rebuilt_targets"] == [
+        f"csrc/build/binary/fixture_soc/gen/{operator}.done",
+        "vllm_ascend_C",
+    ]
+    assert launch["build_mode"] == "cache_hit"
+    assert launch["files"] == incremental["files"]
+    (binary,) = [
+        name for name, digest in incremental["files"].items() if digest != original["files"][name]
+    ]
+    assert binary.endswith(f"/{operator}/kernel.o")
+    assert (candidate[1] / "vllm_ascend" / binary).read_text() == "int kernel = 7;"
+    assert len(trace.read_text().splitlines()) == 1
+
+
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ("shared_header", "incremental_inputs_changed"),
+        ("shared_header", "incremental_build_failed"),
         ("missing_object", "invalid_incremental_state"),
         ("changed_toolchain", "incremental_inputs_changed"),
         ("failed_rebuild", "incremental_build_failed"),
@@ -240,7 +302,7 @@ def test_incremental_build_falls_back_for_unverified_reuse(
         header = "changed shared header"
     elif change == "missing_object":
         seed = Path(config["native_root"]) / "native-incremental/source/build/temp.fixture"
-        (seed / native_build._LEAF_OBJECT).unlink()
+        (seed / "CMakeFiles/vllm_ascend_C.dir/csrc/host_operator.cpp.o").unlink()
     elif change == "changed_toolchain":
         pins = config["native_build_cache"]["toolchain_files"]["compiler"]
         (compiler,) = map(Path, pins)
@@ -250,7 +312,10 @@ def test_incremental_build_falls_back_for_unverified_reuse(
         ascend_command = native_build._ascend_command
 
         def fail_rebuild(argv, **kwargs):
-            if argv[:2] == ["cmake", "--build"]:
+            if (
+                argv[1:3] == ["setup.py", "build_ext"]
+                and (kwargs["source"] / "csrc/build/build.ninja").exists()
+            ):
                 raise subprocess.CalledProcessError(1, argv)
             return ascend_command(argv, **kwargs)
 
