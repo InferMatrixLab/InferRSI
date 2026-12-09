@@ -210,7 +210,7 @@ class VersionedStageConnector:
         self.dst_stage_id = dst_stage_id
         self.connector_kind = identifier(connector_kind)
         self.generation = generation
-        self._buffered: list[ConnectorChunk] = []
+        self._buffered: dict[int, ConnectorChunk] = {}
         self._in_flight: int = 0
 
     @property
@@ -225,7 +225,7 @@ class VersionedStageConnector:
             generation=self.generation,
             payload=payload,
         )
-        self._buffered.append(chunk)
+        self._buffered[id(chunk)] = chunk
         return chunk
 
     def receive(self, chunk: ConnectorChunk) -> Any:
@@ -240,8 +240,7 @@ class VersionedStageConnector:
                 f"stale_generation: delayed connector chunk from generation {chunk.generation} "
                 f"arrived at active generation {self.generation} on {self.connector_id!r}",
             )
-        if chunk in self._buffered:
-            self._buffered.remove(chunk)
+        self._buffered.pop(id(chunk), None)
         return chunk.payload
 
     def drain(self, deadline: float) -> None:
@@ -507,6 +506,87 @@ class MultiStageCoordinator:
             payload=payload,
         )
 
+    def _advance_identity(self, next_gen: int, activation_id: str) -> Identity:
+        self.identity = Identity(
+            instance_id=self.identity.instance_id,
+            lease_id=self.identity.lease_id,
+            participant=self.identity.participant,
+            generation=next_gen,
+            activation_id=activation_id,
+        )
+        return self.identity
+
+    def _rollback_committed(
+        self,
+        command: Command,
+        prepared: list[tuple[StageParticipant, Command]],
+        committed: list[tuple[StageParticipant, Command]],
+        *,
+        failed_participant: StageParticipant | None,
+        failed_cmd: Command | None,
+        cause: str,
+        force_isolate: bool = False,
+    ) -> dict[str, Any]:
+        rollback_errors: list[str] = []
+        to_rollback = list(committed)
+        if (
+            failed_participant is not None
+            and failed_cmd is not None
+            and getattr(failed_participant.service, "pending_reversal", None) is not None
+            and all(p.key != failed_participant.key for p, _ in to_rollback)
+        ):
+            to_rollback.append((failed_participant, failed_cmd))
+        for prev_participant, prev_cmd in reversed(to_rollback):
+            try:
+                rb = decode(prev_participant.service.group_rollback(prev_cmd))
+                if rb["code"] != "rolled_back":
+                    rollback_errors.append(f"{prev_participant.key}: {rb['code']}")
+            except Exception as rb_exc:
+                rollback_errors.append(f"{prev_participant.key}: {rb_exc}")
+        rolled_set = {p.key for p, _ in to_rollback}
+        for rem_participant, rem_cmd in prepared:
+            if rem_participant.key not in rolled_set:
+                try:
+                    rem_participant.service.cancel_prepare(rem_cmd)
+                except Exception:
+                    pass
+        if rollback_errors or force_isolate:
+            self.isolated = True
+            reason = (
+                cause if force_isolate else "multi-stage rollback failed; pipeline isolated"
+            )
+            details: dict[str, Any] = {
+                "reason": reason,
+                "commit_error": cause,
+            }
+            if rollback_errors:
+                details["rollback_errors"] = rollback_errors
+            return receipt(command, self.identity, "in_doubt", details=details)
+        try:
+            residency_proof = self.verify_residency()
+        except BoxError as res_exc:
+            self.isolated = True
+            return receipt(
+                command,
+                self.identity,
+                "in_doubt",
+                details={
+                    "reason": f"post-rollback residency verification failed: {res_exc}",
+                    "commit_error": cause,
+                },
+            )
+        next_gen = self.pipeline_generation + 1
+        reset_proof = self._reset_pipeline_state(next_gen)
+        self._advance_identity(next_gen, command.transaction_id)
+        details = {
+            "reason": cause,
+            "reset": reset_proof,
+            "residency": residency_proof,
+        }
+        if failed_participant is not None:
+            details["failed_stage"] = list(failed_participant.key)
+        return receipt(command, self.identity, "rolled_back", details=details)
+
     def execute_install(self, command: Command) -> dict[str, Any]:
         """Atomically install stage-addressed edits across the multi-stage pipeline."""
         if self.isolated:
@@ -558,64 +638,36 @@ class MultiStageCoordinator:
                             reply.get("details", {}).get("reason", "stage commit failed"),
                         )
                 except Exception as commit_exc:
-                    rollback_errors: list[str] = []
-                    to_rollback = list(committed)
-                    if getattr(participant.service, "pending_reversal", None) is not None:
-                        to_rollback.append((participant, stage_cmd))
-                    for prev_participant, prev_cmd in reversed(to_rollback):
-                        try:
-                            rb = decode(prev_participant.service.group_rollback(prev_cmd))
-                            if rb["code"] != "rolled_back":
-                                rollback_errors.append(
-                                    f"{prev_participant.key}: {rb['code']}"
-                                )
-                        except Exception as rb_exc:
-                            rollback_errors.append(f"{prev_participant.key}: {rb_exc}")
-                    rolled_set = {p.key for p, _ in to_rollback}
-                    for rem_participant, rem_cmd in prepared:
-                        if rem_participant.key not in rolled_set:
-                            try:
-                                rem_participant.service.cancel_prepare(rem_cmd)
-                            except Exception:
-                                pass
-                    if rollback_errors:
-                        self.isolated = True
-                        return receipt(
-                            command,
-                            self.identity,
-                            "in_doubt",
-                            details={
-                                "reason": "multi-stage rollback failed; pipeline isolated",
-                                "commit_error": str(commit_exc),
-                                "rollback_errors": rollback_errors,
-                            },
-                        )
-                    reset_proof = self._reset_pipeline_state(self.pipeline_generation + 1)
-                    return receipt(
+                    return self._rollback_committed(
                         command,
-                        self.identity,
-                        "rolled_back",
-                        details={
-                            "reason": str(commit_exc),
-                            "failed_stage": list(participant.key),
-                            "reset": reset_proof,
-                        },
+                        prepared,
+                        committed,
+                        failed_participant=participant,
+                        failed_cmd=stage_cmd,
+                        cause=str(commit_exc),
                     )
                 committed.append((participant, stage_cmd))
+
+            # Verify residency while reversals are still available (before finalize).
+            try:
+                residency_proof = self.verify_residency()
+            except BoxError as res_exc:
+                return self._rollback_committed(
+                    command,
+                    prepared,
+                    committed,
+                    failed_participant=None,
+                    failed_cmd=None,
+                    cause=str(res_exc),
+                    force_isolate=True,
+                )
 
             for participant, stage_cmd in committed:
                 participant.service.group_finalize(stage_cmd)
 
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
-            residency_proof = self.verify_residency()
-            self.identity = Identity(
-                instance_id=self.identity.instance_id,
-                lease_id=self.identity.lease_id,
-                participant=self.identity.participant,
-                generation=next_gen,
-                activation_id=command.transaction_id,
-            )
+            self._advance_identity(next_gen, command.transaction_id)
             self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
             return receipt(
                 command,
@@ -639,6 +691,128 @@ class MultiStageCoordinator:
                     "residency": residency_proof,
                 },
             )
+        except TimeoutError as exc:
+            return receipt(
+                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
+            )
+        except BoxError as exc:
+            if exc.code == "in_doubt":
+                self.isolated = True
+            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+        finally:
+            self.draining = False
+
+    def execute_uninstall(self, command: Command) -> dict[str, Any]:
+        """Atomically uninstall a previously installed patch across its target stages."""
+        if self.isolated:
+            return receipt(
+                command,
+                self.identity,
+                "in_doubt",
+                details={"reason": "multi-stage pipeline is isolated"},
+            )
+        try:
+            patch_id = identifier(command.payload.get("patch_id"))
+        except BoxError as exc:
+            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+        addresses = self._applied_stages_by_patch.get(patch_id)
+        if not addresses:
+            return receipt(
+                command,
+                self.identity,
+                "invalid_request",
+                details={"reason": f"unknown installed patch_id {patch_id!r}"},
+            )
+
+        self.draining = True
+        prepared: list[tuple[StageParticipant, Command]] = []
+        committed: list[tuple[StageParticipant, Command]] = []
+        try:
+            self._drain_pipeline(command.deadline)
+            self.verify_residency()
+
+            for address in addresses:
+                for participant in self._stage_participants(address):
+                    svc_identity = participant.service.endpoint.identity
+                    stage_cmd = Command(
+                        operation="uninstall",
+                        operation_id=command.operation_id,
+                        transaction_id=command.transaction_id,
+                        deadline=command.deadline,
+                        expected=svc_identity,
+                        payload={"patch_id": patch_id},
+                    )
+                    prep = participant.service.prepare(stage_cmd)
+                    if "rejection" in prep:
+                        rej = decode(prep["rejection"])
+                        for prev_participant, prev_cmd in reversed(prepared):
+                            prev_participant.service.cancel_prepare(prev_cmd)
+                        return receipt(
+                            command,
+                            self.identity,
+                            rej["code"],
+                            details={
+                                "reason": rej.get("details", {}).get("reason", "stage rejected"),
+                                "rejected_stage": list(participant.key),
+                            },
+                        )
+                    prepared.append((participant, stage_cmd))
+
+            for participant, stage_cmd in prepared:
+                try:
+                    raw = participant.service.group_commit(stage_cmd)
+                    reply = decode(raw)
+                    if reply["code"] != "ok":
+                        raise BoxError(
+                            reply["code"],
+                            reply.get("details", {}).get("reason", "stage uninstall failed"),
+                        )
+                except Exception as commit_exc:
+                    return self._rollback_committed(
+                        command,
+                        prepared,
+                        committed,
+                        failed_participant=participant,
+                        failed_cmd=stage_cmd,
+                        cause=str(commit_exc),
+                    )
+                committed.append((participant, stage_cmd))
+
+            try:
+                residency_proof = self.verify_residency()
+            except BoxError as res_exc:
+                return self._rollback_committed(
+                    command,
+                    prepared,
+                    committed,
+                    failed_participant=None,
+                    failed_cmd=None,
+                    cause=str(res_exc),
+                    force_isolate=True,
+                )
+
+            for participant, stage_cmd in committed:
+                participant.service.group_finalize(stage_cmd)
+
+            next_gen = self.pipeline_generation + 1
+            reset_proof = self._reset_pipeline_state(next_gen)
+            self._advance_identity(next_gen, command.transaction_id)
+            del self._applied_stages_by_patch[patch_id]
+            return receipt(
+                command,
+                self.identity,
+                "ok",
+                details={
+                    "removed_patch_id": patch_id,
+                    "stages": [list(addr) for addr in addresses],
+                    "reset": reset_proof,
+                    "residency": residency_proof,
+                },
+            )
+        except TimeoutError as exc:
+            return receipt(
+                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
+            )
         except BoxError as exc:
             if exc.code == "in_doubt":
                 self.isolated = True
@@ -661,18 +835,16 @@ class MultiStageCoordinator:
             residency_proof = self.verify_residency()
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
-            self.identity = Identity(
-                instance_id=self.identity.instance_id,
-                lease_id=self.identity.lease_id,
-                participant=self.identity.participant,
-                generation=next_gen,
-                activation_id=command.transaction_id,
-            )
+            self._advance_identity(next_gen, command.transaction_id)
             return receipt(
                 command,
                 self.identity,
                 "ok",
                 details={"reset": reset_proof, "residency": residency_proof},
+            )
+        except TimeoutError as exc:
+            return receipt(
+                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
             )
         except BoxError as exc:
             if exc.code == "in_doubt":

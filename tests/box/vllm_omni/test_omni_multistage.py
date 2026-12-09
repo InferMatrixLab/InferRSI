@@ -422,8 +422,13 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
             )
         )
         assert rb["code"] == "rolled_back"
+        assert rb["identity"]["generation"] == coord.pipeline_generation == conn.generation == 1
         assert ar_mod.encode_step(5) == 6
         assert coord.isolated is False
+        # Next command and connector agree on generation 1.
+        c1 = conn.send({"ok": True})
+        assert c1.generation == coord.identity.generation == 1
+        assert coord.deliver_connector_chunk("shm_stage0_to_stage1", c1) == {"ok": True}
 
         # Inject rollback failure on stage 0 too -> pipeline must isolate with in_doubt.
         def _fail_rb(_cmd):
@@ -445,5 +450,174 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
         svc1.group_commit = orig_commit1
     finally:
         for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_connector_tensor_like_payload_and_drain_deadline_receipt():
+    class _TensorLike:
+        def __eq__(self, _other):
+            raise RuntimeError("Boolean value of Tensor with more than one element is ambiguous")
+
+    conn = VersionedStageConnector("shm_0_1", src_stage_id=0, dst_stage_id=1, generation=0)
+    t1 = _TensorLike()
+    t2 = _TensorLike()
+    c1 = conn.send({"hidden": t1})
+    c2 = conn.send({"hidden": t2})
+    assert conn.receive(c1)["hidden"] is t1
+    # Second chunk remains buffered and is counted accurately on reset.
+    reset_info = conn.reset(1)
+    assert reset_info["dropped_chunks"] == 1
+    assert c2.generation == 0
+
+    # Expired deadline settles with deadline_exceeded receipt instead of raising TimeoutError.
+    profile = minimax_h3_disaggregated_profile()
+    svc0 = SimpleNamespace(endpoint=SimpleNamespace(identity=Identity("i0", "l", "s0", 0, "a0")))
+    svc1 = SimpleNamespace(endpoint=SimpleNamespace(identity=Identity("i1", "l", "s1", 0, "a0")))
+    p0 = StageParticipant(
+        0,
+        "ar_encoder",
+        0,
+        svc0,
+        lambda: ResidencyWitness(0, "ar_encoder", 0, 10, "ar", "wt0"),
+        StageResetState(0, "ar_encoder", has_kv_cache=True),
+    )
+    p1 = StageParticipant(
+        1,
+        "dit_diffusion",
+        0,
+        svc1,
+        lambda: ResidencyWitness(1, "dit_diffusion", 0, 11, "dit", "wt1"),
+        StageResetState(1, "dit_diffusion", has_kv_cache=False),
+    )
+    conn2 = VersionedStageConnector(
+        "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+    )
+    coord = MultiStageCoordinator(
+        profile, [p0, p1], [conn2], Identity("pipe-to", "lease-to", "pipeline", 0, "act-0")
+    )
+    coord.boot()
+    expired = Command("reset_state", "tx-exp", "tx-exp", monotonic() - 1.0, coord.identity, {})
+    res = coord.execute_reset(expired)
+    assert res["code"] == "deadline_exceeded"
+    assert coord.draining is False
+
+
+def test_single_target_install_uninstall_and_post_commit_residency_drift(tmp_path, monkeypatch):
+    pkg = "omni_multistage_uninst_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    ar_mod = importlib.import_module(f"{pkg}.ar")
+
+    try:
+        profile = minimax_h3_disaggregated_profile()
+        svc0 = _make_service(0, pkg)
+        svc1 = _make_service(1, pkg)
+        dit_probes = {"count": 0, "drift_after": None}
+
+        def _dit_witness() -> ResidencyWitness:
+            dit_probes["count"] += 1
+            if (
+                dit_probes["drift_after"] is not None
+                and dit_probes["count"] > dit_probes["drift_after"]
+            ):
+                return ResidencyWitness(1, "dit_diffusion", 0, 3001, "dit-1", "wt-DRIFT")
+            return ResidencyWitness(1, "dit_diffusion", 0, 3001, "dit-1", "wt-dit-ok")
+
+        p0 = StageParticipant(
+            0,
+            "ar_encoder",
+            0,
+            svc0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 3000, "ar-1", "wt-ar-ok"),
+            StageResetState(0, "ar_encoder", has_kv_cache=True),
+        )
+        p1 = StageParticipant(
+            1,
+            "dit_diffusion",
+            0,
+            svc1,
+            _dit_witness,
+            StageResetState(1, "dit_diffusion", has_kv_cache=False),
+        )
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        coord = MultiStageCoordinator(
+            profile, [p0, p1], [conn], Identity("pipe-u", "lease-u", "pipeline", 0, "act-0")
+        )
+        coord.boot()
+
+        # Single-target install on stage 0 only, then uninstall restoring baseline + both witnesses.
+        e0 = PatchSpec(
+            patch_id="p-ar-only",
+            module=f"{pkg}.ar",
+            instance_id="pipe-u",
+            generation=0,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 7"),
+            stage_id=0,
+            model_role="ar_encoder",
+        )
+        inst_res = coord.execute_install(
+            Command("install", "tx-i1", "tx-i1", monotonic() + 30.0, coord.identity, e0.payload())
+        )
+        assert inst_res["code"] == "ok"
+        assert ar_mod.encode_step(5) == 12
+        assert len(inst_res["details"]["residency"]["participants"]) == 2
+
+        uninst_res = coord.execute_uninstall(
+            Command(
+                "uninstall",
+                "tx-u1",
+                "tx-u1",
+                monotonic() + 30.0,
+                coord.identity,
+                {"patch_id": "p-ar-only"},
+            )
+        )
+        assert uninst_res["code"] == "ok"
+        assert ar_mod.encode_step(5) == 6
+        assert coord.pipeline_generation == coord.identity.generation == 2
+        participants = uninst_res["details"]["residency"]["participants"]
+        assert [p["model_role"] for p in participants] == ["ar_encoder", "dit_diffusion"]
+        assert participants[1]["weight_storage_id"] == "wt-dit-ok"
+
+        # Post-commit residency drift rolls back stage 0 and isolates pipeline with in_doubt.
+        dit_probes["drift_after"] = dit_probes["count"] + 1
+        e0_drift = PatchSpec(
+            patch_id="p-ar-drift",
+            module=f"{pkg}.ar",
+            instance_id="pipe-u",
+            generation=coord.identity.generation,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 50"),
+            stage_id=0,
+            model_role="ar_encoder",
+        )
+        drift_res = coord.execute_install(
+            Command(
+                "install",
+                "tx-d1",
+                "tx-d1",
+                monotonic() + 30.0,
+                coord.identity,
+                e0_drift.payload(),
+            )
+        )
+        assert drift_res["code"] == "in_doubt"
+        assert coord.isolated is True
+        assert ar_mod.encode_step(5) == 6
+    finally:
+        for name in (pkg, f"{pkg}.ar"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
