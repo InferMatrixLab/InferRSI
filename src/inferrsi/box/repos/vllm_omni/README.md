@@ -45,9 +45,11 @@ This adapter covers:
   model-instance ID, weight-storage ID), performs whole-pipeline drain + versioned
   stage-buffer/KV/connector/RNG reset, rejects delayed cross-generation connector
   chunks, and enforces atomic commit/rollback/isolation (single target stage by
-  default, or simultaneous multi-stage compound activation with manifest provenance
-  digests via `allow_compound=True` reusing the `#1133` `runtime_manifest_digest`
-  contract).
+  default, or simultaneous multi-stage compound activation via `allow_compound=True`
+  with a required non-empty `baseline_modules` manifest reusing the `#1133`
+  `runtime_manifest_digest` contract; uninstalling a compound patch that created
+  modules restores the prior manifest and verifies the created module keys are
+  absent from the runtime).
 
 Data-parallel replicas and NPU/CUDA kernel or
 controlled-config hot-swaps are tracked in follow-up slices under #863.

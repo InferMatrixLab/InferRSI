@@ -357,7 +357,11 @@ class MultiStageCoordinator:
         self._baseline_manifest: dict[str, str] | None = None
         self._active_manifest: dict[str, str] | None = None
         self._manifest_by_patch: dict[str, dict[str, str]] = {}
-        self._revision_by_patch: dict[str, str | None] = {}
+        if allow_compound and baseline_modules is None:
+            raise BoxError(
+                "invalid_request",
+                "allow_compound=True requires baseline_modules",
+            )
         if baseline_modules is not None:
             if not allow_compound:
                 raise BoxError(
@@ -752,6 +756,8 @@ class MultiStageCoordinator:
     def _collect_module_proofs(
         self,
         extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+        *,
+        manifest: Mapping[str, str] | None = None,
     ) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, str]]:
         """Collect protocol-keyed module proofs per stage and verify cross-rank parity.
 
@@ -761,7 +767,8 @@ class MultiStageCoordinator:
         bindings: dict[str, dict[str, Any]] = {}
         sources: dict[str, str] = {}
         structures: dict[str, str] = {}
-        resolved_extras = self._manifest_extra_modules(self._active_manifest, extra_modules)
+        target_manifest = self._active_manifest if manifest is None else manifest
+        resolved_extras = self._manifest_extra_modules(target_manifest, extra_modules)
         for stage in self.profile.stages:
             address = stage.address
             participants = self._stage_participants(address)
@@ -796,7 +803,10 @@ class MultiStageCoordinator:
                 for follower in participants[1:]:
                     f_log = getattr(getattr(follower.service, "endpoint", None), "log", None)
                     if f_log is None:
-                        continue
+                        raise BoxError(
+                            "in_doubt",
+                            f"rank {follower.key} missing endpoint.log for cross-rank parity check",
+                        )
                     f_managed = (
                         f_log.modules[mod_name]
                         if mod_name in f_log.modules
@@ -1170,9 +1180,8 @@ class MultiStageCoordinator:
                     self._validate_manifest_sources(
                         candidate_manifest, sources, context="post-commit install verification"
                     )
-                    if any(not edit.targets for edit in all_edits) and (
-                        not set(candidate_manifest) <= set(structures)
-                        or not all(is_sha256(structures[k]) for k in candidate_manifest)
+                    if not set(candidate_manifest) <= set(structures) or not all(
+                        is_sha256(structures[k]) for k in candidate_manifest
                     ):
                         raise BoxError(
                             "in_doubt",
@@ -1202,7 +1211,6 @@ class MultiStageCoordinator:
                 if candidate_manifest is not None:
                     self._active_manifest = dict(sorted(candidate_manifest.items()))
                     self._manifest_by_patch[patch_id] = dict(self._active_manifest)
-                    self._revision_by_patch[patch_id] = all_edits[0].candidate_revision
                 self._patch_stack.append(patch_id)
                 self._advance_identity(next_gen, command.transaction_id)
             except Exception as fin_exc:
@@ -1446,19 +1454,35 @@ class MultiStageCoordinator:
                 committed.append((participant, stage_cmd))
 
             restored_manifest: dict[str, str] | None = None
+            removed_manifest_keys: set[str] = set()
             try:
                 residency_proof = self.verify_residency()
-                bindings, sources, structures = self._collect_module_proofs()
                 if self._active_manifest is not None:
                     remaining_stack = self._patch_stack[:index]
                     if remaining_stack:
                         restored_manifest = dict(self._manifest_by_patch[remaining_stack[-1]])
                     else:
-                        assert self._baseline_manifest is not None
+                        if self._baseline_manifest is None:
+                            raise BoxError(
+                                "in_doubt",
+                                "post-commit uninstall verification: missing baseline manifest",
+                            )
                         restored_manifest = dict(self._baseline_manifest)
+                    removed_manifest_keys = set(self._active_manifest) - set(restored_manifest)
+                bindings, sources, structures = self._collect_module_proofs(
+                    manifest=restored_manifest
+                )
+                if restored_manifest is not None:
                     self._validate_manifest_sources(
                         restored_manifest, sources, context="post-commit uninstall verification"
                     )
+                    still_present = sorted(k for k in removed_manifest_keys if k in sources)
+                    if still_present:
+                        raise BoxError(
+                            "in_doubt",
+                            "post-commit uninstall verification: removed module(s) still "
+                            f"present: {still_present}",
+                        )
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,
@@ -1480,7 +1504,6 @@ class MultiStageCoordinator:
                 for pid in removed_ids:
                     self._applied_stages_by_patch.pop(pid, None)
                     self._manifest_by_patch.pop(pid, None)
-                    self._revision_by_patch.pop(pid, None)
                 self._patch_stack = self._patch_stack[:index]
                 if restored_manifest is not None:
                     self._active_manifest = dict(sorted(restored_manifest.items()))
