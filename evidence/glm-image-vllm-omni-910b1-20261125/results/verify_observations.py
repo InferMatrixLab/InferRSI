@@ -13,8 +13,15 @@ def check(label, directory, summary):
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != expected:
             continue
-        assessment = json.loads(raw)["assessment"]
-        if assessment["verdict"] != summary["verdict"]:
+        observation = json.loads(raw)
+        try:
+            assessment = observation["assessment"]
+            verdict = assessment["verdict"]
+        except (KeyError, TypeError):
+            raise ValueError(
+                f"{label}: original observation is missing assessment.verdict"
+            ) from None
+        if verdict != summary["verdict"]:
             raise ValueError(f"{label}: verdict differs from the original assessment")
         if "speedup" in summary:
             speedup = assessment.get("speedup")
@@ -22,7 +29,7 @@ def check(label, directory, summary):
                 raise ValueError(f"{label}: original assessment is missing speedup")
             if not math.isclose(speedup, summary["speedup"], rel_tol=1e-10):
                 raise ValueError(f"{label}: speedup differs from the original assessment")
-        print(f"{label}: {expected} {assessment['verdict']}")
+        print(f"{label}: {expected} {verdict}")
         return
     raise ValueError(f"{label}: no observation matches {expected} in {directory}")
 

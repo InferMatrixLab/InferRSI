@@ -4,10 +4,19 @@ import pytest
 from verify_observations import check
 
 
-def test_missing_reported_speedup_names_the_cohort(tmp_path):
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        (b'{"assessment":{"verdict":"PASS"}}', "original assessment is missing speedup"),
+        (b'{"assessment":{"speedup":1.2}}', "original observation is missing assessment.verdict"),
+        (b"{}", "original observation is missing assessment.verdict"),
+        (b'{"assessment":null}', "original observation is missing assessment.verdict"),
+        (b'{"assessment":{"verdict":"FAIL"}}', "verdict differs from the original assessment"),
+    ],
+)
+def test_invalid_assessment_names_the_cohort(tmp_path, raw, message):
     observation = tmp_path / "attempt-1" / "observation.json"
     observation.parent.mkdir()
-    raw = b'{"assessment":{"verdict":"PASS"}}'
     observation.write_bytes(raw)
     summary = {
         "observation_sha256": hashlib.sha256(raw).hexdigest(),
@@ -15,5 +24,6 @@ def test_missing_reported_speedup_names_the_cohort(tmp_path):
         "speedup": 1.2,
     }
 
-    with pytest.raises(ValueError, match="packed/round: original assessment is missing speedup"):
+    with pytest.raises(ValueError) as error:
         check("packed/round", tmp_path, summary)
+    assert str(error.value) == f"packed/round: {message}"
