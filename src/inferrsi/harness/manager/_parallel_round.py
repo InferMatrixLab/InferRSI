@@ -544,10 +544,9 @@ def prepare_parallel_round(
         or len(set(devices)) != len(devices)
     ):
         raise RoundPlanError("device_ids must list distinct device identities")
-    spec_device_groups = spec.get("device_groups")
     normalized_groups: list[list[str]] | None = None
-    if spec_device_groups is not None:
-        normalized_groups = _validate_device_groups(spec_device_groups, devices)
+    if "device_groups" in spec:
+        normalized_groups = _validate_device_groups(spec["device_groups"], devices)
     if device_groups is not None:
         arg_groups = _validate_device_groups(device_groups, devices)
         if normalized_groups is not None and normalized_groups != arg_groups:

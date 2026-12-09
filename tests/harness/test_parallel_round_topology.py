@@ -147,21 +147,19 @@ def test_omitted_device_groups_preserves_byte_identical_plan_and_digest(tmp_path
     dir_arg_groups = tmp_path / "round-arg-groups"
 
     plan_omitted = prepare_parallel_round(base_spec, incumbent, dir_omitted)
-    plan_spec_none = prepare_parallel_round(
-        {**base_spec, "device_groups": None}, incumbent, dir_spec_none
-    )
+    with pytest.raises(RoundPlanError, match="device_groups"):
+        prepare_parallel_round({**base_spec, "device_groups": None}, incumbent, dir_spec_none)
+    assert not (dir_spec_none / "round-plan.json").exists()
+
     plan_arg_none = prepare_parallel_round(
         base_spec, incumbent, dir_arg_none, device_groups=None
     )
 
     assert "device_groups" not in plan_omitted
-    assert "device_groups" not in plan_spec_none
     assert "device_groups" not in plan_arg_none
-    assert plan_omitted["round_digest"] == plan_spec_none["round_digest"]
     assert plan_omitted["round_digest"] == plan_arg_none["round_digest"]
 
     omitted_bytes = (dir_omitted / "round-plan.json").read_bytes()
-    assert (dir_spec_none / "round-plan.json").read_bytes() == omitted_bytes
     assert (dir_arg_none / "round-plan.json").read_bytes() == omitted_bytes
 
     groups = [["0", "1"], ["2", "3"]]
