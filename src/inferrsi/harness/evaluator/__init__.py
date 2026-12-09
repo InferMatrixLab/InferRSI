@@ -22,6 +22,10 @@ from .project import (
     project_steps,
     validate_quality_unit,
 )
+from .project_replay import (
+    replay_delivery_bundle_evidence,
+    replay_project_attempt_evidence,
+)
 from .reference_guard import (
     evaluate_reference_guard_precheck,
     evaluate_short_check_result,
@@ -80,6 +84,8 @@ __all__ = [
     "profile_evidence",
     "project_steps",
     "relative_mad",
+    "replay_delivery_bundle_evidence",
+    "replay_project_attempt_evidence",
     "service_assessment",
     "final_baseline_job",
     "service_choice",
