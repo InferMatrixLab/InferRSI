@@ -21,7 +21,6 @@ from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
 from .arguments import (
-    DEFAULT_FIND_LIMIT,
     SUPPLIED,
     _read_parser,
     _session_parser,
@@ -1094,6 +1093,8 @@ def main(
                         )
             return 0
         if args.command == "find":
+            from .arguments import DEFAULT_FIND_LIMIT
+
             if args.delegate_indexer and not args.session:
                 raise ValueError("--delegate-indexer requires --session")
             if args.backend is not None and args.backend not in BACKENDS:
