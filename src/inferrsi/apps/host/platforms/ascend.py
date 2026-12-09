@@ -14,7 +14,9 @@ _HEALTHY_STATES = frozenset({"ok"})
 _IGNORED_NPU_NAMES = frozenset({"na", "n/a"})
 _BUS_ID_RE = re.compile(r"^(?:[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]|NA|-)$")
 _TOPO_DEVICE_RE = re.compile(r"^NPU(0|[1-9][0-9]*)$")
-_TOPO_LINK_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_/-]*$")
+_TOPO_LINK_VALUES = frozenset(
+    {"X", "HCCS", "HCCS_SW", "PIX", "PXB", "PHB", "SYS", "SIO", "NODE", "NA"}
+)
 _TOPO_CPU_AFFINITY_RE = re.compile(
     r"^(?:[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*|NA|N/A|-)$", re.IGNORECASE
 )
@@ -384,6 +386,11 @@ def _parse_npu_smi_topo(stdout: str, *, discovered_ids: Sequence[str]) -> dict:
         return _topo_unobserved(
             f"Topology header references undiscovered Ascend device IDs: {', '.join(unknown_cols)}"
         )
+    missing_cols = [dev_id for dev_id in discovered_list if dev_id not in col_ids]
+    if missing_cols:
+        return _topo_unobserved(
+            f"Topology header omits discovered Ascend device IDs: {', '.join(missing_cols)}"
+        )
 
     expected_cols = len(col_ids)
     row_ids: list[str] = []
@@ -428,7 +435,7 @@ def _parse_npu_smi_topo(stdout: str, *, discovered_ids: Sequence[str]) -> dict:
                 f"Non-square row width in npu-smi topology matrix for NPU{row_id}"
             )
 
-        if any(_TOPO_LINK_RE.match(link) is None for link in links):
+        if any(link not in _TOPO_LINK_VALUES for link in links):
             return _topo_unobserved(
                 f"Unrecognized link token in npu-smi topology row NPU{row_id}"
             )

@@ -237,6 +237,19 @@ def test_a3_910_9391_observed_topology_with_hccs_switch_links():
             "NPU0    X       X\n"
             "NPU6    X       X\n",
         ),
+        (
+            "omitted_discovered_device_symmetric_submatrix",
+            "        NPU0    NPU6\n"
+            "NPU0    X       SYS\n"
+            "NPU6    SYS     X\n",
+        ),
+        (
+            "unrecognized_link_token_typo",
+            "        NPU0    NPU6    NPU7\n"
+            "NPU0    X       HCS     SYS\n"
+            "NPU6    HCS     X       HCCS\n"
+            "NPU7    SYS     HCCS    X\n",
+        ),
         ("empty_output", ""),
         ("npu_smi_info_table_instead_of_topo", A2_INFO_STDOUT),
     ],
