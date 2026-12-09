@@ -191,6 +191,7 @@ class ConnectorChunk:
     dst_stage_id: int
     generation: int
     payload: Any
+    transfer_id: str = ""
 
 
 class VersionedStageConnector:
@@ -210,7 +211,8 @@ class VersionedStageConnector:
         self.dst_stage_id = dst_stage_id
         self.connector_kind = identifier(connector_kind)
         self.generation = generation
-        self._buffered: dict[int, ConnectorChunk] = {}
+        self._buffered: dict[str, ConnectorChunk] = {}
+        self._next_transfer_seq: int = 0
         self._in_flight: int = 0
 
     @property
@@ -218,14 +220,17 @@ class VersionedStageConnector:
         return self._in_flight
 
     def send(self, payload: Any) -> ConnectorChunk:
+        self._next_transfer_seq += 1
+        transfer_id = f"{self.connector_id}:{self.generation}:{self._next_transfer_seq}"
         chunk = ConnectorChunk(
             connector_id=self.connector_id,
             src_stage_id=self.src_stage_id,
             dst_stage_id=self.dst_stage_id,
             generation=self.generation,
             payload=payload,
+            transfer_id=transfer_id,
         )
-        self._buffered[id(chunk)] = chunk
+        self._buffered[transfer_id] = chunk
         return chunk
 
     def receive(self, chunk: ConnectorChunk) -> Any:
@@ -240,7 +245,8 @@ class VersionedStageConnector:
                 f"stale_generation: delayed connector chunk from generation {chunk.generation} "
                 f"arrived at active generation {self.generation} on {self.connector_id!r}",
             )
-        self._buffered.pop(id(chunk), None)
+        if chunk.transfer_id:
+            self._buffered.pop(chunk.transfer_id, None)
         return chunk.payload
 
     def drain(self, deadline: float) -> None:
@@ -564,7 +570,7 @@ class MultiStageCoordinator:
             return receipt(command, self.identity, "in_doubt", details=details)
         try:
             residency_proof = self.verify_residency()
-        except BoxError as res_exc:
+        except Exception as res_exc:
             self.isolated = True
             return receipt(
                 command,
@@ -600,6 +606,13 @@ class MultiStageCoordinator:
             patch_id, routed = self._route_install_edits(command)
         except BoxError as exc:
             return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+        if patch_id in self._applied_stages_by_patch:
+            return receipt(
+                command,
+                self.identity,
+                "invalid_request",
+                details={"reason": f"patch_id {patch_id!r} is already installed in pipeline"},
+            )
 
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
@@ -651,7 +664,7 @@ class MultiStageCoordinator:
             # Verify residency while reversals are still available (before finalize).
             try:
                 residency_proof = self.verify_residency()
-            except BoxError as res_exc:
+            except Exception as res_exc:
                 return self._rollback_committed(
                     command,
                     prepared,
@@ -780,7 +793,7 @@ class MultiStageCoordinator:
 
             try:
                 residency_proof = self.verify_residency()
-            except BoxError as res_exc:
+            except Exception as res_exc:
                 return self._rollback_committed(
                     command,
                     prepared,

@@ -574,6 +574,31 @@ def test_single_target_install_uninstall_and_post_commit_residency_drift(tmp_pat
         assert ar_mod.encode_step(5) == 12
         assert len(inst_res["details"]["residency"]["participants"]) == 2
 
+        # Duplicate patch_id must be refused without overwriting tracked stages.
+        dup_e0 = PatchSpec(
+            patch_id="p-ar-only",
+            module=f"{pkg}.ar",
+            instance_id="pipe-u",
+            generation=coord.identity.generation,
+            base_hash=source_hash(base_ar.replace("+ 1", "+ 7")),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 99"),
+            stage_id=0,
+            model_role="ar_encoder",
+        )
+        dup_res = coord.execute_install(
+            Command(
+                "install",
+                "tx-dup",
+                "tx-dup",
+                monotonic() + 30.0,
+                coord.identity,
+                dup_e0.payload(),
+            )
+        )
+        assert dup_res["code"] == "invalid_request"
+        assert ar_mod.encode_step(5) == 12
+
         uninst_res = coord.execute_uninstall(
             Command(
                 "uninstall",
@@ -621,3 +646,22 @@ def test_single_target_install_uninstall_and_post_commit_residency_drift(tmp_pat
         for name in (pkg, f"{pkg}.ar"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def test_reconstructed_connector_chunk_delivery_reports_zero_drops_on_reset():
+    conn = VersionedStageConnector(
+        "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+    )
+    sent = conn.send({"latent": [1, 2, 3]})
+    reconstructed = type(sent)(
+        connector_id=sent.connector_id,
+        src_stage_id=sent.src_stage_id,
+        dst_stage_id=sent.dst_stage_id,
+        generation=sent.generation,
+        payload=sent.payload,
+        transfer_id=sent.transfer_id,
+    )
+    assert reconstructed is not sent
+    assert conn.receive(reconstructed) == {"latent": [1, 2, 3]}
+    reset_info = conn.reset(1)
+    assert reset_info["dropped_chunks"] == 0
