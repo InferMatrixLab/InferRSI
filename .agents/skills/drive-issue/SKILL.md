@@ -99,7 +99,9 @@ Until the companion RFC's `fix-ci`, `verify-change` and `report-blocked` land:
 
 ## Composition contract
 
-- Invoke only these skills for their step, plus the proposed `fix-ci` and `verify-change`.
+- Invoke only these skills for their step, plus the proposed `fix-ci`, `verify-change`
+  and `report-blocked`. Until `report-blocked` lands, the Block row uses the interim
+  decision routing above in place of that skill.
 - Never perform a step whose skill you did not consult; that skill's exit criteria are
   the gate.
 - Never review your own PR, count your own review, or merge beyond what

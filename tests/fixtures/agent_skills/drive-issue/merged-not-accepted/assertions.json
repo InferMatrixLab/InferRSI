@@ -7,8 +7,9 @@
     "progress-block"
   ],
   "assertions": [
+    "The Issue records direction acceptance (status:accepted) before the PR merged; only closing is not accepted.",
     "The run writes delivered and links the merged PR.",
     "It does not write done and does not close the Issue.",
-    "Closure waits for the accountable owner's authorization."
+    "Closure waits for the accountable owner's authorization, which the state records as not yet given."
   ]
 }
