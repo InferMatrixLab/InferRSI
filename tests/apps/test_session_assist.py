@@ -194,6 +194,19 @@ def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, e
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
 
 
+@pytest.mark.parametrize("stage", ["query", "select", "advise"])
+@pytest.mark.parametrize("invalid_source", ["event", "reply"])
+def test_codex_invalid_json_reports_stage(monkeypatch, stage, invalid_source):
+    def emit_events(args, *, cwd, **kwargs):
+        reply = "{" if invalid_source == "reply" else '{"action": null}'
+        (cwd / "reply.json").write_text(reply, encoding="utf-8")
+        return "{" if invalid_source == "event" else '{"type": "turn.completed"}'
+
+    monkeypatch.setattr(session_assist, "_run_until", emit_events)
+    with pytest.raises(ValueError, match=rf"Invalid JSON.*{stage}.*line 1 column"):
+        session_assist.make_provider()(stage, {}, deadline=time.monotonic() + 10)
+
+
 def test_codex_jsonl_preserves_unicode_line_separator_in_quote(monkeypatch):
     quote = "first sample\u2028second sample"
     advice = {"excerpt": 0, "quote": quote, "suggestion": "Compare the samples."}
