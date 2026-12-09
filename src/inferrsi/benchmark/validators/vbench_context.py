@@ -36,9 +36,9 @@ CACHE_FILES = (
 )
 
 
-def scorer_command(protocol, arguments, *, python, scratch):
+def scorer_command(protocol, arguments, *, python, scratch, entry="score.py"):
     return (python, "-I", "-B", "-X", "pycache_prefix=" + str(scratch / "pycache"), "-c",
-            BOOTSTRAP, str(Path(__file__).resolve().parents[2]), str(protocol / "score.py"),
+            BOOTSTRAP, str(Path(__file__).resolve().parents[2]), str(protocol / entry),
             *arguments)
 
 

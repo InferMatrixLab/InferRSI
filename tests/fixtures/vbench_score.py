@@ -35,7 +35,8 @@ def main():
     for name in vbench.DIMENSIONS:
         rows = [{"video_path": video, "video_results": vbench.read(video)["quality"]}
                 for entry in meta if name in entry["dimension"] for video in entry["video_list"]]
-        dimensions[name] = [sum(r["video_results"] for r in rows) / len(rows), rows]
+        dimensions[name] = [(sum(r["video_results"] for r in rows) / len(rows)
+                             if rows else None), rows]
     write_json(args.result, {"identity": vbench.read(args.run / "identity.json"),
                              "media_contract_passed": True, "dimensions": dimensions,
                              "scoring_context": context(plan, args.protocol)})
