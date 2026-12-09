@@ -76,11 +76,16 @@ below.
    blocker still stops the merge, whoever raised it.
 8. **Required checks green** on the head. Windows/macOS `host-compatibility`
    results are advisory and never block.
-9. **High-risk:** if the diff changes CI workflows or required checks,
-   releases (release workflow, version, tags, publishing), secrets and
-   credentials, or permissions (workflow `permissions`, repository access,
-   rulesets, the high-risk approver list), or you cannot tell, at least one of
-   the approvals in check 5 must come from an account on the applicable list.
+9. **High-risk:** read the
+   [high-risk scope](../../../docs/agent-collaboration.md#high-risk-changes) from
+   the guide rather than from a copy here. It covers CI workflows and required
+   checks, releases (release workflow, version, tags, publishing), secrets and
+   credentials, permissions (workflow `permissions`, repository access,
+   rulesets, the approver list, `.github/CODEOWNERS`), and the collaboration
+   rules and skills (`docs/agent-collaboration.md`, `AGENTS.md`,
+   `.agents/skills/` and the reviewer-pool record). If the diff changes any of
+   it, or you cannot tell, at least one of the approvals in check 5 must come
+   from an account on the applicable list.
    That account's agent may give it. Record the current protected `main` tip as
    `<mainSha>` using
    `gh api repos/InferMatrixLab/InferRSI/git/ref/heads/main --jq .object.sha`.
