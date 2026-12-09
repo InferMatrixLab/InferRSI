@@ -435,6 +435,33 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
             raise RuntimeError("stage0 rollback boom")
 
         svc0.group_rollback = _fail_rb
+        compound_gen1 = CompoundPatchSpec(
+            patch_id="p-rb",
+            edits=(
+                PatchSpec(
+                    patch_id="p-rb",
+                    module=f"{pkg}.ar",
+                    instance_id="pipe-rb",
+                    generation=coord.identity.generation,
+                    base_hash=source_hash(base_ar),
+                    targets=("encode_step",),
+                    source=base_ar.replace("+ 1", "+ 99"),
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                PatchSpec(
+                    patch_id="p-rb",
+                    module=f"{pkg}.dit",
+                    instance_id="pipe-rb",
+                    generation=coord.identity.generation,
+                    base_hash=source_hash(base_dit),
+                    targets=("denoise_step",),
+                    source=base_dit.replace("* 2", "* 99"),
+                    stage_id=1,
+                    model_role="dit_diffusion",
+                ),
+            ),
+        )
         iso = coord.execute_install(
             Command(
                 "install",
@@ -442,10 +469,11 @@ def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path
                 "tx-iso",
                 monotonic() + 30.0,
                 coord.identity,
-                compound.payload(),
+                compound_gen1.payload(),
             )
         )
         assert iso["code"] == "in_doubt"
+        assert iso["phase"] == "in_doubt"
         assert coord.isolated is True
         svc1.group_commit = orig_commit1
     finally:
@@ -665,3 +693,217 @@ def test_reconstructed_connector_chunk_delivery_reports_zero_drops_on_reset():
     assert conn.receive(reconstructed) == {"latent": [1, 2, 3]}
     reset_info = conn.reset(1)
     assert reset_info["dropped_chunks"] == 0
+
+
+def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp_path, monkeypatch):
+    from inferrsi.box.protocol import PatchHistory, encode, validate_receipt
+
+    pkg = "omni_multistage_proto_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    ar_mod = importlib.import_module(f"{pkg}.ar")
+    dit_mod = importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile()
+        svc0 = _make_service(0, pkg)
+        svc1 = _make_service(1, pkg)
+        p0 = StageParticipant(
+            0,
+            "ar_encoder",
+            0,
+            svc0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 4000, "ar-1", "wt-0"),
+            StageResetState(0, "ar_encoder", has_kv_cache=True),
+        )
+        p1 = StageParticipant(
+            1,
+            "dit_diffusion",
+            0,
+            svc1,
+            lambda: ResidencyWitness(1, "dit_diffusion", 0, 4001, "dit-1", "wt-1"),
+            StageResetState(1, "dit_diffusion", has_kv_cache=False),
+        )
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        coord = MultiStageCoordinator(
+            profile, [p0, p1], [conn], Identity("pipe-proto", "lease-proto", "pipeline", 0, "act-0")
+        )
+        coord.boot()
+
+        # 1. Stage-1 prepare TimeoutError cancels stage-0 prepared state and allows retry.
+        orig_prepare1 = svc1.prepare
+
+        def _timeout_prepare(_cmd):
+            raise TimeoutError("stage1 prepare timed out")
+
+        svc1.prepare = _timeout_prepare
+        compound0 = CompoundPatchSpec(
+            patch_id="p-proto-1",
+            edits=(
+                PatchSpec(
+                    patch_id="p-proto-1",
+                    module=f"{pkg}.ar",
+                    instance_id="pipe-proto",
+                    generation=0,
+                    base_hash=source_hash(base_ar),
+                    targets=("encode_step",),
+                    source=base_ar.replace("+ 1", "+ 4"),
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                PatchSpec(
+                    patch_id="p-proto-1",
+                    module=f"{pkg}.dit",
+                    instance_id="pipe-proto",
+                    generation=0,
+                    base_hash=source_hash(base_dit),
+                    targets=("denoise_step",),
+                    source=base_dit.replace("* 2", "* 5"),
+                    stage_id=1,
+                    model_role="dit_diffusion",
+                ),
+            ),
+        )
+        cmd_to = Command(
+            "install", "tx-to", "tx-to", monotonic() + 30.0, coord.identity, compound0.payload()
+        )
+        res_to = coord.execute_install(cmd_to)
+        assert res_to["code"] == "deadline_exceeded"
+        assert res_to["phase"] == "rejected"
+        assert svc0.prepared is None
+        assert coord.isolated is False
+        validate_receipt(cmd_to, encode(res_to), {}, {}, coord.reset_items)
+
+        # Retry succeeds and validates end-to-end with shared protocol validate_receipt.
+        svc1.prepare = orig_prepare1
+        cmd_ok = Command(
+            "install", "tx-ok", "tx-ok", monotonic() + 30.0, coord.identity, compound0.payload()
+        )
+        res_ok = coord.execute_install(cmd_ok)
+        assert res_ok["code"] == "ok"
+        assert res_ok["phase"] == "committed"
+        validated_ok, id_after_install = validate_receipt(
+            cmd_ok, encode(res_ok), {}, {}, coord.reset_items
+        )
+        assert id_after_install == coord.identity
+        assert ar_mod.encode_step(2) == 6
+        assert dit_mod.denoise_step(2) == 10
+
+        known_after_install = {
+            k: (validated_ok["details"]["source_hashes"][k], validated_ok["details"]["bindings"][k])
+            for k in validated_ok["details"]["bindings"]
+        }
+        ar_key = module_key("worker", f"{pkg}.ar", stage_id=0, model_role="ar_encoder")
+        dit_key = module_key("worker", f"{pkg}.dit", stage_id=1, model_role="dit_diffusion")
+        patches_state = {
+            "p-proto-1": PatchHistory(
+                previous={
+                    ar_key: (source_hash(base_ar), None),
+                    dit_key: (source_hash(base_dit), None),
+                },
+                targets={ar_key: ("encode_step",), dit_key: ("denoise_step",)},
+            )
+        }
+
+        # 2. Stale-generation queued command is rejected after execute_reset advances generation.
+        gen1_identity = coord.identity
+        queued_stale_install = Command(
+            "install",
+            "tx-stale-q",
+            "tx-stale-q",
+            monotonic() + 30.0,
+            gen1_identity,
+            PatchSpec(
+                patch_id="p-stale",
+                module=f"{pkg}.ar",
+                instance_id="pipe-proto",
+                generation=gen1_identity.generation,
+                base_hash=source_hash(base_ar.replace("+ 1", "+ 4")),
+                targets=("encode_step",),
+                source=base_ar.replace("+ 1", "+ 9"),
+                stage_id=0,
+                model_role="ar_encoder",
+            ).payload(),
+        )
+        cmd_reset = Command(
+            "reset_state", "tx-rst", "tx-rst", monotonic() + 30.0, coord.identity, {}
+        )
+        res_reset = coord.execute_reset(cmd_reset)
+        assert res_reset["code"] == "ok"
+        assert res_reset["phase"] == "committed"
+        validate_receipt(
+            cmd_reset, encode(res_reset), patches_state, known_after_install, coord.reset_items
+        )
+
+        # Queued command from pre-reset generation is rejected without resetting buffers.
+        chunk_gen2 = conn.send({"after": "reset"})
+        res_stale = coord.execute_install(queued_stale_install)
+        assert res_stale["code"] == "stale_instance"
+        assert res_stale["phase"] == "rejected"
+        assert coord.deliver_connector_chunk("shm_stage0_to_stage1", chunk_gen2) == {
+            "after": "reset"
+        }
+
+        # Stale-generation edit inside a fresh-identity command fails with base_mismatch.
+        bad_edit_cmd = Command(
+            "install",
+            "tx-bad-gen",
+            "tx-bad-gen",
+            monotonic() + 30.0,
+            coord.identity,
+            PatchSpec(
+                patch_id="p-bad-gen",
+                module=f"{pkg}.ar",
+                instance_id="pipe-proto",
+                generation=0,
+                base_hash=source_hash(base_ar.replace("+ 1", "+ 4")),
+                targets=("encode_step",),
+                source=base_ar.replace("+ 1", "+ 9"),
+                stage_id=0,
+                model_role="ar_encoder",
+            ).payload(),
+        )
+        res_bad_gen = coord.execute_install(bad_edit_cmd)
+        assert res_bad_gen["code"] == "base_mismatch"
+        assert res_bad_gen["phase"] == "rejected"
+        validate_receipt(
+            bad_edit_cmd,
+            encode(res_bad_gen),
+            patches_state,
+            known_after_install,
+            coord.reset_items,
+        )
+
+        # 3. Uninstall validates through shared protocol validate_receipt.
+        cmd_un = Command(
+            "uninstall",
+            "tx-un",
+            "tx-un",
+            monotonic() + 30.0,
+            coord.identity,
+            {"patch_id": "p-proto-1"},
+        )
+        res_un = coord.execute_uninstall(cmd_un)
+        assert res_un["code"] == "ok"
+        assert res_un["phase"] == "committed"
+        validate_receipt(
+            cmd_un, encode(res_un), patches_state, known_after_install, coord.reset_items
+        )
+        assert ar_mod.encode_step(2) == 3
+        assert dit_mod.denoise_step(2) == 4
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+

@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass, field
 from time import monotonic
 from typing import Any
 
-from ...patch import PatchSpec, install_specs, module_key
-from ...protocol import BoxError, Command, Identity, decode, identifier, receipt
+from ...patch import PatchSpec, install_specs, install_summary, module_key
+from ...protocol import BoxError, Command, Identity, decode, identifier, receipt, source_hash
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
 MINIMAX_H3_ADMITTED_HTTP_ROUTES: frozenset[tuple[str, str]] = frozenset(
@@ -351,6 +351,12 @@ class MultiStageCoordinator:
         self._validate_enrollment()
         self._baseline_residency: dict[tuple[int, str, int], ResidencyWitness] = {}
         self._applied_stages_by_patch: dict[str, tuple[tuple[int, str], ...]] = {}
+        self._patch_stack: list[str] = []
+        self._reset_items: tuple[str, ...] = ("requests", "stage_buffers", "connectors", "rng")
+
+    @property
+    def reset_items(self) -> tuple[str, ...]:
+        return self._reset_items
 
     def _validate_enrollment(self) -> None:
         expected_keys: set[tuple[int, str, int]] = set()
@@ -455,12 +461,28 @@ class MultiStageCoordinator:
             "connectors": connector_resets,
         }
 
+    def _require_pipeline_identity(self, command: Command) -> None:
+        if command.expected != self.identity:
+            raise BoxError(
+                "stale_instance",
+                f"command expected {command.expected} does not match active pipeline "
+                f"identity {self.identity}",
+            )
+
     def _route_install_edits(
         self, command: Command
     ) -> tuple[str, dict[tuple[int, str], list[PatchSpec]]]:
         patch_id, edits = install_specs(command.payload)
         routed: dict[tuple[int, str], list[PatchSpec]] = {}
         for edit in edits:
+            if edit.instance_id != self.identity.instance_id:
+                raise BoxError("stale_instance", "patch refers to another pipeline instance")
+            if edit.generation != self.identity.generation:
+                raise BoxError(
+                    "base_mismatch",
+                    f"patch generation {edit.generation} does not match active pipeline "
+                    f"generation {self.identity.generation}",
+                )
             if edit.stage_id is None or edit.model_role is None:
                 raise BoxError(
                     "invalid_request",
@@ -469,6 +491,66 @@ class MultiStageCoordinator:
             self.profile.stage_by_address(edit.stage_id, edit.model_role)
             routed.setdefault((edit.stage_id, edit.model_role), []).append(edit)
         return patch_id, routed
+
+    def _collect_module_proofs(
+        self,
+        extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, str]]:
+        """Collect protocol-keyed bindings, source hashes, and structure hashes across stages."""
+        bindings: dict[str, dict[str, Any]] = {}
+        sources: dict[str, str] = {}
+        structures: dict[str, str] = {}
+        for stage in self.profile.stages:
+            address = stage.address
+            participants = self._stage_participants(address)
+            if not participants:
+                continue
+            lead = participants[0]
+            log = getattr(getattr(lead.service, "endpoint", None), "log", None)
+            if log is None:
+                continue
+            role_name = getattr(lead.service, "role", "worker")
+            mod_entries: list[tuple[str, str, Any]] = [
+                (role_name, name, managed) for name, managed in log.modules.items()
+            ]
+            for extra_role, extra_mod in (extra_modules or {}).get(address, ()):
+                if extra_mod not in log.modules:
+                    managed = log.inspect_module(extra_mod)
+                    mod_entries.append((extra_role, extra_mod, managed))
+            for role, mod_name, managed in mod_entries:
+                key = module_key(
+                    role,
+                    mod_name,
+                    stage_id=stage.stage_id,
+                    model_role=stage.model_role,
+                )
+                sources[key] = source_hash(managed.source)
+                structures[key] = managed.fingerprint()
+                bindings[key] = {
+                    target: binding.describe() for target, binding in managed.bindings.items()
+                }
+        return bindings, sources, structures
+
+    def _cancel_prepared(
+        self,
+        prepared: list[tuple[StageParticipant, Command]],
+        *,
+        uncertain: tuple[StageParticipant, Command] | None = None,
+    ) -> list[str]:
+        """Cancel prepared participants (plus an uncertain one) and return cleanup errors."""
+        errors: list[str] = []
+        targets = list(reversed(prepared))
+        if uncertain is not None and all(p.key != uncertain[0].key for p, _ in targets):
+            targets.insert(0, uncertain)
+        for participant, stage_cmd in targets:
+            try:
+                participant.service.cancel_prepare(stage_cmd)
+            except Exception as cancel_exc:
+                errors.append(f"{participant.key}: {cancel_exc}")
+                continue
+            if getattr(participant.service, "prepared", None) is not None:
+                errors.append(f"{participant.key}: worker still holds prepared transaction")
+        return errors
 
     def _stage_participants(self, address: tuple[int, str]) -> list[StageParticipant]:
         return [
@@ -531,6 +613,8 @@ class MultiStageCoordinator:
         failed_participant: StageParticipant | None,
         failed_cmd: Command | None,
         cause: str,
+        started: float,
+        extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
         force_isolate: bool = False,
     ) -> dict[str, Any]:
         rollback_errors: list[str] = []
@@ -554,8 +638,8 @@ class MultiStageCoordinator:
             if rem_participant.key not in rolled_set:
                 try:
                     rem_participant.service.cancel_prepare(rem_cmd)
-                except Exception:
-                    pass
+                except Exception as cancel_exc:
+                    rollback_errors.append(f"{rem_participant.key}: {cancel_exc}")
         if rollback_errors or force_isolate:
             self.isolated = True
             reason = (
@@ -564,21 +648,29 @@ class MultiStageCoordinator:
             details: dict[str, Any] = {
                 "reason": reason,
                 "commit_error": cause,
+                "elapsed_seconds": max(0.0, monotonic() - started),
             }
             if rollback_errors:
                 details["rollback_errors"] = rollback_errors
-            return receipt(command, self.identity, "in_doubt", details=details)
+            return receipt(
+                command, self.identity, "in_doubt", phase="in_doubt", details=details
+            )
         try:
             residency_proof = self.verify_residency()
+            bindings, sources, structures = self._collect_module_proofs(
+                extra_modules=extra_modules
+            )
         except Exception as res_exc:
             self.isolated = True
             return receipt(
                 command,
                 self.identity,
                 "in_doubt",
+                phase="in_doubt",
                 details={
-                    "reason": f"post-rollback residency verification failed: {res_exc}",
+                    "reason": f"post-rollback verification failed: {res_exc}",
                     "commit_error": cause,
+                    "elapsed_seconds": max(0.0, monotonic() - started),
                 },
             )
         next_gen = self.pipeline_generation + 1
@@ -586,34 +678,66 @@ class MultiStageCoordinator:
         self._advance_identity(next_gen, command.transaction_id)
         details = {
             "reason": cause,
+            "restored_request_state": True,
+            "elapsed_seconds": max(0.0, monotonic() - started),
+            "bindings": bindings,
+            "source_hashes": sources,
+            "structure_hashes": structures,
+            "patch_stack": list(self._patch_stack),
             "reset": reset_proof,
             "residency": residency_proof,
         }
         if failed_participant is not None:
             details["failed_stage"] = list(failed_participant.key)
-        return receipt(command, self.identity, "rolled_back", details=details)
+        return receipt(
+            command, self.identity, "rolled_back", phase="rolled_back", details=details
+        )
 
     def execute_install(self, command: Command) -> dict[str, Any]:
         """Atomically install stage-addressed edits across the multi-stage pipeline."""
+        started = monotonic()
         if self.isolated:
             return receipt(
                 command,
                 self.identity,
                 "in_doubt",
-                details={"reason": "multi-stage pipeline is isolated"},
+                phase="in_doubt",
+                details={
+                    "reason": "multi-stage pipeline is isolated",
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                },
             )
         try:
+            self._require_pipeline_identity(command)
             patch_id, routed = self._route_install_edits(command)
         except BoxError as exc:
-            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+            )
         if patch_id in self._applied_stages_by_patch:
             return receipt(
                 command,
                 self.identity,
                 "invalid_request",
-                details={"reason": f"patch_id {patch_id!r} is already installed in pipeline"},
+                phase="rejected",
+                details={
+                    "reason": f"patch_id {patch_id!r} is already installed in pipeline",
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                },
             )
 
+        extra_modules: dict[tuple[int, str], list[tuple[str, str]]] = {
+            address: [
+                (role, edit.module)
+                for edit in edits
+                for role in (("worker", "core") if edit.role == "all" else (edit.role,))
+            ]
+            for address, edits in routed.items()
+        }
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
         committed: list[tuple[StageParticipant, Command]] = []
@@ -625,18 +749,70 @@ class MultiStageCoordinator:
                 edits = routed[address]
                 for participant in self._stage_participants(address):
                     stage_cmd = self._stage_command(command, participant, edits)
-                    prep = participant.service.prepare(stage_cmd)
+                    try:
+                        prep = participant.service.prepare(stage_cmd)
+                    except Exception as prep_exc:
+                        cancel_errors = self._cancel_prepared(
+                            prepared, uncertain=(participant, stage_cmd)
+                        )
+                        if cancel_errors:
+                            self.isolated = True
+                            return receipt(
+                                command,
+                                self.identity,
+                                "in_doubt",
+                                phase="in_doubt",
+                                details={
+                                    "reason": f"prepare cleanup failed after error: {prep_exc}",
+                                    "cleanup_errors": cancel_errors,
+                                    "elapsed_seconds": max(0.0, monotonic() - started),
+                                },
+                            )
+                        if isinstance(prep_exc, TimeoutError):
+                            code = "deadline_exceeded"
+                        elif isinstance(prep_exc, BoxError):
+                            code = prep_exc.code
+                            if code == "in_doubt":
+                                self.isolated = True
+                        else:
+                            code = "conflict"
+                        phase = "in_doubt" if code == "in_doubt" else "rejected"
+                        return receipt(
+                            command,
+                            self.identity,
+                            code,
+                            phase=phase,
+                            details={
+                                "reason": str(prep_exc),
+                                "failed_stage": list(participant.key),
+                                "elapsed_seconds": max(0.0, monotonic() - started),
+                            },
+                        )
                     if "rejection" in prep:
                         rej = decode(prep["rejection"])
-                        for prev_participant, prev_cmd in reversed(prepared):
-                            prev_participant.service.cancel_prepare(prev_cmd)
+                        cancel_errors = self._cancel_prepared(prepared)
+                        if cancel_errors:
+                            self.isolated = True
+                            return receipt(
+                                command,
+                                self.identity,
+                                "in_doubt",
+                                phase="in_doubt",
+                                details={
+                                    "reason": "prepare cancellation failed after stage rejection",
+                                    "cleanup_errors": cancel_errors,
+                                    "elapsed_seconds": max(0.0, monotonic() - started),
+                                },
+                            )
                         return receipt(
                             command,
                             self.identity,
                             rej["code"],
+                            phase="rejected",
                             details={
                                 "reason": rej.get("details", {}).get("reason", "stage rejected"),
                                 "rejected_stage": list(participant.key),
+                                "elapsed_seconds": max(0.0, monotonic() - started),
                             },
                         )
                     prepared.append((participant, stage_cmd))
@@ -658,6 +834,8 @@ class MultiStageCoordinator:
                         failed_participant=participant,
                         failed_cmd=stage_cmd,
                         cause=str(commit_exc),
+                        started=started,
+                        extra_modules=extra_modules,
                     )
                 committed.append((participant, stage_cmd))
 
@@ -672,6 +850,8 @@ class MultiStageCoordinator:
                     failed_participant=None,
                     failed_cmd=None,
                     cause=str(res_exc),
+                    started=started,
+                    extra_modules=extra_modules,
                     force_isolate=True,
                 )
 
@@ -682,12 +862,24 @@ class MultiStageCoordinator:
             reset_proof = self._reset_pipeline_state(next_gen)
             self._advance_identity(next_gen, command.transaction_id)
             self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
+            self._patch_stack.append(patch_id)
+            bindings, sources, structures = self._collect_module_proofs(
+                extra_modules=extra_modules
+            )
+            summary = install_summary(command.payload)
             return receipt(
                 command,
                 self.identity,
                 "ok",
+                phase="committed",
                 details={
-                    "patch_id": patch_id,
+                    **summary,
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                    "bindings": bindings,
+                    "source_hashes": sources,
+                    "structure_hashes": structures,
+                    "reset_items": list(self._reset_items),
+                    "patch_stack": list(self._patch_stack),
                     "stages": [list(addr) for addr in sorted(routed)],
                     "module_keys": [
                         module_key(
@@ -706,36 +898,82 @@ class MultiStageCoordinator:
             )
         except TimeoutError as exc:
             return receipt(
-                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
+                command,
+                self.identity,
+                "deadline_exceeded",
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
             )
         except BoxError as exc:
             if exc.code == "in_doubt":
                 self.isolated = True
-            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="in_doubt" if exc.code == "in_doubt" else "rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+            )
         finally:
             self.draining = False
 
     def execute_uninstall(self, command: Command) -> dict[str, Any]:
         """Atomically uninstall a previously installed patch across its target stages."""
+        started = monotonic()
         if self.isolated:
             return receipt(
                 command,
                 self.identity,
                 "in_doubt",
-                details={"reason": "multi-stage pipeline is isolated"},
+                phase="in_doubt",
+                details={
+                    "reason": "multi-stage pipeline is isolated",
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                },
             )
         try:
-            patch_id = identifier(command.payload.get("patch_id"))
+            self._require_pipeline_identity(command)
+            raw_patch_id = command.payload.get("patch_id")
+            if raw_patch_id is None:
+                if not self._patch_stack:
+                    raise BoxError("invalid_request", "no installed patches to uninstall")
+                patch_id = self._patch_stack[-1]
+            else:
+                patch_id = identifier(raw_patch_id)
         except BoxError as exc:
-            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
-        addresses = self._applied_stages_by_patch.get(patch_id)
-        if not addresses:
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+            )
+        if patch_id not in self._patch_stack:
             return receipt(
                 command,
                 self.identity,
                 "invalid_request",
-                details={"reason": f"unknown installed patch_id {patch_id!r}"},
+                phase="rejected",
+                details={
+                    "reason": f"unknown installed patch_id {patch_id!r}",
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                },
             )
+        index = self._patch_stack.index(patch_id)
+        removed_ids = list(reversed(self._patch_stack[index:]))
+        ordered_addresses = tuple(
+            dict.fromkeys(
+                addr
+                for pid in removed_ids
+                for addr in self._applied_stages_by_patch.get(pid, ())
+            )
+        )
+        # For each address, find the earliest removed patch_id installed on that stage so
+        # each worker unwinds its stack consistently.
+        stage_target_patch: dict[tuple[int, str], str] = {}
+        for pid in self._patch_stack[index:]:
+            for addr in self._applied_stages_by_patch.get(pid, ()):
+                stage_target_patch.setdefault(addr, pid)
 
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
@@ -744,7 +982,8 @@ class MultiStageCoordinator:
             self._drain_pipeline(command.deadline)
             self.verify_residency()
 
-            for address in addresses:
+            for address in ordered_addresses:
+                stage_pid = stage_target_patch[address]
                 for participant in self._stage_participants(address):
                     svc_identity = participant.service.endpoint.identity
                     stage_cmd = Command(
@@ -753,20 +992,72 @@ class MultiStageCoordinator:
                         transaction_id=command.transaction_id,
                         deadline=command.deadline,
                         expected=svc_identity,
-                        payload={"patch_id": patch_id},
+                        payload={"patch_id": stage_pid},
                     )
-                    prep = participant.service.prepare(stage_cmd)
+                    try:
+                        prep = participant.service.prepare(stage_cmd)
+                    except Exception as prep_exc:
+                        cancel_errors = self._cancel_prepared(
+                            prepared, uncertain=(participant, stage_cmd)
+                        )
+                        if cancel_errors:
+                            self.isolated = True
+                            return receipt(
+                                command,
+                                self.identity,
+                                "in_doubt",
+                                phase="in_doubt",
+                                details={
+                                    "reason": f"prepare cleanup failed after error: {prep_exc}",
+                                    "cleanup_errors": cancel_errors,
+                                    "elapsed_seconds": max(0.0, monotonic() - started),
+                                },
+                            )
+                        if isinstance(prep_exc, TimeoutError):
+                            code = "deadline_exceeded"
+                        elif isinstance(prep_exc, BoxError):
+                            code = prep_exc.code
+                            if code == "in_doubt":
+                                self.isolated = True
+                        else:
+                            code = "conflict"
+                        phase = "in_doubt" if code == "in_doubt" else "rejected"
+                        return receipt(
+                            command,
+                            self.identity,
+                            code,
+                            phase=phase,
+                            details={
+                                "reason": str(prep_exc),
+                                "failed_stage": list(participant.key),
+                                "elapsed_seconds": max(0.0, monotonic() - started),
+                            },
+                        )
                     if "rejection" in prep:
                         rej = decode(prep["rejection"])
-                        for prev_participant, prev_cmd in reversed(prepared):
-                            prev_participant.service.cancel_prepare(prev_cmd)
+                        cancel_errors = self._cancel_prepared(prepared)
+                        if cancel_errors:
+                            self.isolated = True
+                            return receipt(
+                                command,
+                                self.identity,
+                                "in_doubt",
+                                phase="in_doubt",
+                                details={
+                                    "reason": "prepare cancellation failed after stage rejection",
+                                    "cleanup_errors": cancel_errors,
+                                    "elapsed_seconds": max(0.0, monotonic() - started),
+                                },
+                            )
                         return receipt(
                             command,
                             self.identity,
                             rej["code"],
+                            phase="rejected",
                             details={
                                 "reason": rej.get("details", {}).get("reason", "stage rejected"),
                                 "rejected_stage": list(participant.key),
+                                "elapsed_seconds": max(0.0, monotonic() - started),
                             },
                         )
                     prepared.append((participant, stage_cmd))
@@ -788,6 +1079,7 @@ class MultiStageCoordinator:
                         failed_participant=participant,
                         failed_cmd=stage_cmd,
                         cause=str(commit_exc),
+                        started=started,
                     )
                 committed.append((participant, stage_cmd))
 
@@ -801,6 +1093,7 @@ class MultiStageCoordinator:
                     failed_participant=None,
                     failed_cmd=None,
                     cause=str(res_exc),
+                    started=started,
                     force_isolate=True,
                 )
 
@@ -810,37 +1103,73 @@ class MultiStageCoordinator:
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
             self._advance_identity(next_gen, command.transaction_id)
-            del self._applied_stages_by_patch[patch_id]
+            for pid in removed_ids:
+                self._applied_stages_by_patch.pop(pid, None)
+            self._patch_stack = self._patch_stack[:index]
+            bindings, sources, structures = self._collect_module_proofs()
             return receipt(
                 command,
                 self.identity,
                 "ok",
+                phase="committed",
                 details={
                     "removed_patch_id": patch_id,
-                    "stages": [list(addr) for addr in addresses],
+                    "removed_patch_ids": removed_ids,
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                    "bindings": bindings,
+                    "source_hashes": sources,
+                    "structure_hashes": structures,
+                    "reset_items": list(self._reset_items),
+                    "patch_stack": list(self._patch_stack),
+                    "stages": [list(addr) for addr in ordered_addresses],
                     "reset": reset_proof,
                     "residency": residency_proof,
                 },
             )
         except TimeoutError as exc:
             return receipt(
-                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
+                command,
+                self.identity,
+                "deadline_exceeded",
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
             )
         except BoxError as exc:
             if exc.code == "in_doubt":
                 self.isolated = True
-            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="in_doubt" if exc.code == "in_doubt" else "rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+            )
         finally:
             self.draining = False
 
     def execute_reset(self, command: Command) -> dict[str, Any]:
         """Drain and reset all stage buffers, KV caches, connectors, and RNG states."""
+        started = monotonic()
         if self.isolated:
             return receipt(
                 command,
                 self.identity,
                 "in_doubt",
-                details={"reason": "multi-stage pipeline is isolated"},
+                phase="in_doubt",
+                details={
+                    "reason": "multi-stage pipeline is isolated",
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                },
+            )
+        try:
+            self._require_pipeline_identity(command)
+        except BoxError as exc:
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
             )
         self.draining = True
         try:
@@ -849,20 +1178,41 @@ class MultiStageCoordinator:
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
             self._advance_identity(next_gen, command.transaction_id)
+            bindings, sources, structures = self._collect_module_proofs()
             return receipt(
                 command,
                 self.identity,
                 "ok",
-                details={"reset": reset_proof, "residency": residency_proof},
+                phase="committed",
+                details={
+                    "elapsed_seconds": max(0.0, monotonic() - started),
+                    "bindings": bindings,
+                    "source_hashes": sources,
+                    "structure_hashes": structures,
+                    "reset_items": list(self._reset_items),
+                    "patch_stack": list(self._patch_stack),
+                    "reset": reset_proof,
+                    "residency": residency_proof,
+                },
             )
         except TimeoutError as exc:
             return receipt(
-                command, self.identity, "deadline_exceeded", details={"reason": str(exc)}
+                command,
+                self.identity,
+                "deadline_exceeded",
+                phase="rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
             )
         except BoxError as exc:
             if exc.code == "in_doubt":
                 self.isolated = True
-            return receipt(command, self.identity, exc.code, details={"reason": str(exc)})
+            return receipt(
+                command,
+                self.identity,
+                exc.code,
+                phase="in_doubt" if exc.code == "in_doubt" else "rejected",
+                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+            )
         finally:
             self.draining = False
 
