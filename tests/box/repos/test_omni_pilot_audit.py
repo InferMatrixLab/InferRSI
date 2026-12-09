@@ -759,6 +759,91 @@ def test_audit_replays_single_rank_archive_without_recorded_topology(tmp_path: P
     report = _audit(tmp_path, media_map)
     assert report["verified"] is True, report["failures"]
     assert report["checks"]["cross_arm_backend_topology"] is True
+    assert report["checks"]["multi_rank_topology_recorded"] is True
+
+
+def test_audit_rejects_multi_rank_bundle_without_recorded_topology(tmp_path: Path):
+    """A multi-rank bundle may not take the legacy missing-topology path.
+
+    Without ``num_gpus`` the independent expected-rank-set check has no
+    expectation, so a four-rank receipt would skip it entirely.
+    """
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    for arm in ("cold-parent-1", "cold-parent-2", "cold-candidate", "hot",
+                "graph-refusal", "fault-isolation"):
+        path = tmp_path / arm / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc.pop("topology")
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["multi_rank_topology_recorded"] is False
+    assert any(
+        "topology" in failure and "multi-rank" in failure for failure in report["failures"]
+    )
+    for arm in ("cold-parent-1", "cold-parent-2", "cold-candidate", "hot",
+                "graph-refusal", "fault-isolation"):
+        assert any(f"arm {arm} " in failure for failure in report["failures"])
+
+
+def test_audit_rejects_multi_rank_bundle_with_one_arm_missing_topology(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-candidate" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.pop("topology")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["multi_rank_topology_recorded"] is False
+    assert any("arm cold-candidate" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_multi_rank_startup_without_recorded_topology(tmp_path: Path):
+    """Single-rank-looking receipts do not earn the legacy path when a startup booted many."""
+    media_map = _write_bundle(tmp_path)
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    worker = doc["startup"]["worker"]
+    doc["startup"]["workers"] = [worker, {**worker, "rank": 1, "pid": worker["pid"] + 1}]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["multi_rank_topology_recorded"] is False
+    assert any("arm cold-parent-1" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_rank_reporting_no_hsdp_groups_under_an_hsdp_arm(tmp_path: Path):
+    """An explicit "I have no HSDP groups" answer contradicts an HSDP topology."""
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["check_receipt"]["details"]["participants"]["stage0/rank1"]["hsdp_groups"] = None
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any(
+        "stage0/rank1 reports no HSDP groups while the arm topology declares HSDP" in failure
+        for failure in report["failures"]
+    )
+
+
+def test_audit_accepts_explicit_no_hsdp_groups_without_an_hsdp_arm(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for participant in doc["check_receipt"]["details"]["participants"].values():
+        participant["hsdp_groups"] = None
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["checks"]["check_receipt_binding"] is True
 
 
 def test_audit_rejects_rank_zero_only_observations_merged_by_any_rank(tmp_path: Path):

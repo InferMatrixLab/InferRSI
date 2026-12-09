@@ -9,12 +9,16 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
 - Multi-rank receipts are validated rank by rank first: every participant rank
   must carry its own witness counts, a distinct PID, the receipt activation and
   operation, and (for an HSDP topology) the frozen ``(shard, replicate)`` group
-  identity; only then is the sum of the rank counts compared to the merged
-  aggregate, and the merged coverage must span every expected rank. A receipt
-  with more than one participant must declare ``witness_policy="all_ranks"``:
-  the ``any_rank`` default lets one rank alone qualify the whole stage.
+  identity the worker reports from its own resolved parallel configuration; only
+  then is the sum of the rank counts compared to the merged aggregate, and the
+  merged coverage must span every expected rank. A receipt with more than one
+  participant must declare ``witness_policy="all_ranks"``: the ``any_rank``
+  default lets one rank alone qualify the whole stage.
 - Every arm records the backend (``device_prefix``) and the frozen topology it
-  was launched with, and all six arms must agree on both.
+  was launched with, and all six arms must agree on both. An archive that records
+  no topology at all replays unchanged only while it is confirmed single-rank:
+  every arm of a multi-rank bundle must carry a verifiable topology, because the
+  independent expected-rank-set check derives its expectation from ``num_gpus``.
 - Mandatory in-process no-op ``install`` -> ``check`` -> ``uninstall`` -> ``check``
   rollback attribution control; if the no-op control fails against ``cold-parent``
   under the derived rule, the rolled-back arm verdict is ``"unattributable"``
@@ -112,12 +116,24 @@ def _participant_hsdp_issues(
     ``_validate_hsdp_topology`` refuses an HSDP stage whose resolved
     ``parallel.world_size`` differs from ``num_gpus``, so the recorded
     ``num_gpus`` is the world size the receipt ranks were booted against.
+
+    The worker reports its own ``(shard, replicate)`` groups from its resolved
+    parallel configuration, and reports ``None`` explicitly when it has none. An
+    absent key is therefore a receipt from a worker that predates the producer,
+    which is tolerated only for a topology that declares no HSDP at all.
     """
-    reported = part.get("hsdp_groups")
     hsdp = isinstance(topology, dict) and topology.get("use_hsdp") is True
-    if reported is None:
+    if "hsdp_groups" not in part:
         if hsdp:
             return [f"{label}: participant {part_label} does not report its HSDP groups"]
+        return []
+    reported = part["hsdp_groups"]
+    if reported is None:
+        if hsdp:
+            return [
+                f"{label}: participant {part_label} reports no HSDP groups while the arm "
+                "topology declares HSDP"
+            ]
         return []
     if not hsdp:
         return [f"{label}: participant {part_label} reports HSDP groups without an HSDP arm"]
@@ -401,7 +417,8 @@ def _cross_arm_consistency(arms: dict[str, dict[str, Any]]) -> list[str]:
     """Require every arm to declare the same backend and frozen topology.
 
     Archives produced before the runner recorded these fields replay unchanged:
-    a field no arm records is not a mismatch.
+    a field no arm records is not a mismatch. ``_multi_rank_topology_issues``
+    separately refuses that compatibility path for a multi-rank bundle.
     """
     issues: list[str] = []
     for key in ("device_prefix", "topology"):
@@ -418,6 +435,75 @@ def _cross_arm_consistency(arms: dict[str, dict[str, Any]]) -> list[str]:
                 f"{key} differs across arms: "
                 + ", ".join(f"{arm}={rendered[arm]}" for arm in sorted(rendered))
             )
+    return issues
+
+
+_HOT_CHECK_STEPS = ("base", "noop", "after_noop_undo", "visible", "restored")
+
+
+def _bundle_check_receipts(arms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every check receipt the bundle carries, across cold arms and hot phases."""
+    receipts: list[dict[str, Any]] = []
+    for doc in arms.values():
+        found = [doc.get("check_receipt")]
+        for step in _HOT_CHECK_STEPS:
+            entry = doc.get(step)
+            found.append(entry.get("receipt") if isinstance(entry, dict) else None)
+        receipts.extend(item for item in found if isinstance(item, dict))
+    return receipts
+
+
+def _is_multi_rank(receipt: dict[str, Any]) -> bool:
+    """True when one receipt proves more than one participating rank."""
+    details = receipt.get("details") or {}
+    if len(details.get("participants") or {}) > 1:
+        return True
+    witnesses = details.get("witnesses")
+    if not isinstance(witnesses, dict):
+        return False
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("expected_ranks"), list)
+        and len(item["expected_ranks"]) > 1
+        for item in witnesses.values()
+    )
+
+
+def _declared_rank_count(doc: dict[str, Any]) -> int:
+    """Ranks one arm's own startup record booted, independent of its receipts."""
+    workers = (doc.get("startup") or {}).get("workers")
+    return len(workers) if isinstance(workers, list) else 0
+
+
+def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
+    """Require a verifiable frozen topology on every arm of a multi-rank bundle.
+
+    The independent expected-rank-set check derives its expectation from
+    ``topology.num_gpus``, so a multi-rank receipt that omits ``topology`` would
+    skip that check entirely. The missing-field compatibility path is therefore
+    allowed only for a bundle confirmed to be a legacy single-rank archive: no
+    receipt may carry more than one participant or expect more than one rank, and
+    no arm may have booted more than one worker.
+    """
+    multi_rank = any(_is_multi_rank(receipt) for receipt in _bundle_check_receipts(arms)) or any(
+        _declared_rank_count(doc) > 1 for doc in arms.values()
+    )
+    if not multi_rank:
+        return []
+    issues: list[str] = []
+    for arm, doc in arms.items():
+        topology = doc.get("topology")
+        if (
+            isinstance(topology, dict)
+            and type(topology.get("num_gpus")) is int
+            and topology["num_gpus"] >= 1
+        ):
+            continue
+        issues.append(
+            f"topology: arm {arm} does not record a verifiable topology (a mapping with a "
+            "positive integer num_gpus) although the bundle is multi-rank; the independent "
+            "expected-rank-set check has no expectation without it"
+        )
     return issues
 
 
@@ -461,6 +547,10 @@ def audit_pilot_bundle(
     consistency_issues = _cross_arm_consistency(arms)
     checks["cross_arm_backend_topology"] = not consistency_issues
     failures.extend(consistency_issues)
+
+    topology_issues = _multi_rank_topology_issues(arms)
+    checks["multi_rank_topology_recorded"] = not topology_issues
+    failures.extend(topology_issues)
 
     # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
     media_bindings = {

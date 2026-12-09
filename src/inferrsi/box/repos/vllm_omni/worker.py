@@ -29,6 +29,7 @@ from ...protocol import (
 from .backend import resolve_diffusion_backend
 from .config import WORKLOADS, VllmOmniConfig, parse_omni_workload, parse_qualified_target
 from .dit_graph import DitDenoiseGraphController, DitReplayWindowStart
+from .graphs import hsdp_rank_groups
 
 
 def _command(data: Command | bytes) -> Command:
@@ -724,6 +725,20 @@ class DiffusionWorkerExtension:
                 }
             }
 
+    def _box_hsdp_groups(self) -> list[int] | None:
+        """Report this rank's own ``(shard group, replicate group)``, or None without HSDP.
+
+        Derived from the worker's own resolved ``od_config.parallel_config`` rather than
+        from a caller-supplied constant, so a receipt proves the mesh position this rank
+        actually booted with. ``validate_worker`` has already refused an unresolved HSDP
+        world size, so an unresolvable mapping fails boot closed instead of being guessed.
+        A rank that genuinely has no HSDP groups reports ``None`` explicitly.
+        """
+        parallel = getattr(getattr(self, "od_config", None), "parallel_config", None)
+        if parallel is None or not bool(getattr(parallel, "use_hsdp", False)):
+            return None
+        return list(hsdp_rank_groups(parallel, self.rank))
+
     def box_verify_boot(self, identity: dict, config_values: dict) -> dict:
         config = self.box_config_cls.from_dict(config_values)
         self.box_backend.validate_worker(self, config)
@@ -772,6 +787,7 @@ class DiffusionWorkerExtension:
             "runner_module": type(self.model_runner).__module__,
             "enforce_eager": bool(getattr(od_config, "enforce_eager", False)),
             "diffusion_use_graph": bool(getattr(od_config, "diffusion_use_graph", False)),
+            "hsdp_groups": self._box_hsdp_groups(),
             "managed_modules": sorted(self.box_service.endpoint.log.modules),
             "observed_versions": self.box_service.observed_versions,
             "observed_paths": self.box_service.observed_paths,
