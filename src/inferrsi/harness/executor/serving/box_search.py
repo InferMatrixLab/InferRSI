@@ -18,7 +18,14 @@ from tokenize import detect_encoding
 from uuid import uuid4
 
 from inferrsi.box.control import Box
-from inferrsi.box.patch import CompoundPatchSpec, PatchSpec, module_key, module_role
+from inferrsi.box.kernel.syntax import check_unstarted_edit
+from inferrsi.box.patch import (
+    CompoundPatchSpec,
+    PatchSpec,
+    module_key,
+    module_role,
+    validate_source,
+)
 from inferrsi.box.protocol import (
     BoxError,
     Identity,
@@ -642,33 +649,42 @@ class CandidateDelta:
     companion_tests: tuple[str, ...]
 
 
-def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=None, sealed=False):
+def _classify_candidate_delta(
+    parent, candidate, spec, deadline, *, includes=None, sealed=False, before_launch=False,
+):
     """Bind every changed Git path before a worker can receive candidate code."""
     outside = (
         "candidate_delta_outside_enrolled_modules" if spec.is_compound
         else "candidate_delta_outside_enrolled_module"
     )
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise BoxSearchError("search deadline expired during candidate admission")
+    git = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", candidate["source_repo"]]
+    options = {}
+
+    def remaining():
+        seconds = deadline - time.time()
+        if seconds <= 0:
+            raise BoxSearchError("search deadline expired during candidate admission")
+        return seconds
+
+    def read_git(*args):
+        return subprocess.check_output(
+            [*git, *args], stderr=subprocess.DEVNULL, timeout=remaining(), **options,
+        )
+
     try:
-        options = {}
         if sealed:
             objects = subprocess.check_output(
                 ["git", "-C", parent["source_repo"], "rev-parse",
                  "--path-format=absolute", "--git-path", "objects"],
-                stderr=subprocess.DEVNULL, timeout=remaining, text=True,
+                stderr=subprocess.DEVNULL, timeout=remaining(), text=True,
             ).rstrip("\n")
             options["env"] = {
                 **private_git_environment(),
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
             }
-            remaining = deadline - time.time()
-        raw = subprocess.check_output(
-            ["git", "--no-replace-objects", "--literal-pathspecs", "-C", candidate["source_repo"],
-             "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
-             parent["revision"], candidate["revision"], "--", *(includes if sealed else ())],
-            stderr=subprocess.DEVNULL, timeout=remaining, **options,
+        raw = read_git(
+            "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
+            parent["revision"], candidate["revision"], "--", *(includes if sealed else ()),
         )
     except subprocess.CalledProcessError:
         return None, outside
@@ -724,6 +740,18 @@ def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=Non
             return None, outside
     if not edits and not creates:
         return None, "candidate_delta_has_no_runtime_change" if spec.is_compound else outside
+    if before_launch:
+        try:
+            for module in edits:
+                old = read_git("cat-file", "blob", f"{parent['revision']}:{module.module_path}")
+                new = read_git("cat-file", "blob", f"{candidate['revision']}:{module.module_path}")
+                check_unstarted_edit(
+                    decode_module_source(old), validate_source(decode_module_source(new)),
+                )
+        except subprocess.CalledProcessError:
+            return None, "cannot_read_enrolled_sources"
+        except subprocess.TimeoutExpired as error:
+            raise BoxSearchError("search deadline expired during candidate admission") from error
     return CandidateDelta(
         tuple(sorted(edits, key=lambda m: m.module_path)),
         tuple(sorted(creates, key=lambda row: row[1])), tuple(sorted(tests)),
@@ -1111,41 +1139,43 @@ class ManagedBoxSearch:
         evidence["restore_seconds"] = time.monotonic() - started
 
     def settle_round(self, evidence, *, keep):
-        """Settle the one provisional layer using native Box receipts."""
+        """Prove the retained cold revision or settle the provisional patch."""
         self.end = time.monotonic() + self._timeout
         self.require_owner()
         if self._current_evidence and self._current_evidence.get("cold_loaded"):
+            if not keep:
+                raise BoxSearchError("An unselected cold service must retire")
             self._snapshot_parent(evidence)
-            return
-        if evidence.get("activation") != self._provenance or self.box.isolated:
-            raise BoxSearchError("Box round settlement does not bind the active revision")
-        patch = evidence.get("patch_id")
-        if keep and not patch:
-            raise BoxSearchError("Cannot retain a round without a settled patch")
-        if patch and not keep:
-            undo = self._receipt(evidence, "uninstall", self.box.uninstall(patch))
-            if undo["patch_stack"] != self.parent_stack or (
-                self.profile.is_compound and undo["source_hashes"] != self.parent_hashes
-            ):
-                raise BoxSearchError("Box uninstall did not prove the retained prefix")
-        reset = self._receipt(evidence, "idle_reset", self.box.reset("state"))
-        if keep:
-            stack = [*self.parent_stack, patch]
-            sources = self._sources(evidence, "source_retained", hashes=self._active_hashes)
-            if any(
-                src["source_hash"] != self._active_hashes[name] or src["patch_stack"] != stack
-                or (self.profile.is_compound and src.get("registered") is not True)
-                for name, src in sources.items()
-            ):
-                raise BoxSearchError("Box source did not prove the retained revision")
-            self.parent_stack = stack
-            self.parent_hashes = self._active_hashes
-            self._parent_sources = sources
-            self._parent_witnesses = self._active_witnesses
-            self.parent_hash = self._provenance["artifact_id"].removeprefix("sha256:")
-            self.parent_revision = self._provenance["revision"]
-        if reset.get("patch_stack", self.parent_stack) != self.parent_stack:
-            raise BoxSearchError("Box reset did not preserve the retained prefix")
+        else:
+            if evidence.get("activation") != self._provenance or self.box.isolated:
+                raise BoxSearchError("Box round settlement does not bind the active revision")
+            patch = evidence.get("patch_id")
+            if keep and not patch:
+                raise BoxSearchError("Cannot retain a round without a settled patch")
+            if patch and not keep:
+                undo = self._receipt(evidence, "uninstall", self.box.uninstall(patch))
+                if undo["patch_stack"] != self.parent_stack or (
+                    self.profile.is_compound and undo["source_hashes"] != self.parent_hashes
+                ):
+                    raise BoxSearchError("Box uninstall did not prove the retained prefix")
+            reset = self._receipt(evidence, "idle_reset", self.box.reset("state"))
+            if keep:
+                stack = [*self.parent_stack, patch]
+                sources = self._sources(evidence, "source_retained", hashes=self._active_hashes)
+                if any(
+                    src["source_hash"] != self._active_hashes[name] or src["patch_stack"] != stack
+                    or (self.profile.is_compound and src.get("registered") is not True)
+                    for name, src in sources.items()
+                ):
+                    raise BoxSearchError("Box source did not prove the retained revision")
+                self.parent_stack = stack
+                self.parent_hashes = self._active_hashes
+                self._parent_sources = sources
+                self._parent_witnesses = self._active_witnesses
+                self.parent_hash = self._provenance["artifact_id"].removeprefix("sha256:")
+                self.parent_revision = self._provenance["revision"]
+            if reset.get("patch_stack", self.parent_stack) != self.parent_stack:
+                raise BoxSearchError("Box reset did not preserve the retained prefix")
         self.require_owner()
         evidence["handoff"] = {
             "retained": keep, "revision": self.parent_revision,

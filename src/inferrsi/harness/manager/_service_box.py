@@ -5,6 +5,8 @@ from dataclasses import asdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
+from inferrsi.box.protocol import BoxError
+
 from .. import evaluator
 from ..executor import execute_service_attempt
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
@@ -58,17 +60,19 @@ def execute(root, directory, plan, state, pending, deadline):
                 and result["assessment"]["verdict"] in ("PASS", "FAIL")
                 and result.get("profile_cleanup_verified") is not False
             ):
-                selected = False
-                if not resident_cold:
-                    record = {**pending, "execution": result, "assessment": result["assessment"]}
-                    reason = evaluator.service_settlement_reason(root, plan, state, record)
-                    selected = not reason and _service_round_choice(plan, state, record)[1]
-                try:
-                    proxy.settle_round(box, keep=selected)
-                    keep_alive = True
-                except (OSError, ValueError, BoxSearchError) as error:
-                    require_recovery = not resident_cold
-                    result["box_handoff_error"] = str(error)
+                record = {**pending, "execution": result, "assessment": result["assessment"]}
+                selected = (
+                    record["assessment"]["verdict"] == "PASS"
+                    and not evaluator.service_settlement_reason(root, plan, state, record)
+                    and _service_round_choice(plan, state, record)[1]
+                )
+                if selected or not resident_cold:
+                    try:
+                        proxy.settle_round(box, keep=selected)
+                        keep_alive = True
+                    except (OSError, ValueError, BoxSearchError) as error:
+                        require_recovery = not resident_cold
+                        result["box_handoff_error"] = str(error)
         finally:
             summary = finish_resident_batch(
                 root, proxy, owner, keep_alive=keep_alive, require_recovery=require_recovery,
@@ -116,11 +120,16 @@ def execute(root, directory, plan, state, pending, deadline):
             "domain_empty": True, "lease_released": True, "instance_id": owner.get("instance_id"),
         } if owner else None
 
+    source_rejection = None
     if supported:
-        delta, reason = _classify_candidate_delta(
-            parent, pending, profile, deadline, includes=plan["candidate_includes"],
-            sealed=is_private_service_snapshot(root, Path(pending["source_repo"])),
-        )
+        try:
+            delta, reason = _classify_candidate_delta(
+                parent, pending, profile, deadline, includes=plan["candidate_includes"],
+                sealed=is_private_service_snapshot(root, Path(pending["source_repo"])),
+                before_launch=read_owner_record(root) is None,
+            )
+        except BoxError as error:
+            reason, source_rejection = error.code, str(error)
     else:
         reason = "box_profile_incompatible_with_current_conditions"
     if reason:
@@ -132,7 +141,10 @@ def execute(root, directory, plan, state, pending, deadline):
                 ),
                 "cleanup_verified": False,
             }
-        return cold(reason, retired(owner))
+        result = cold(reason, retired(owner))
+        if source_rejection:
+            result["box_fallback"]["source_rejection"] = source_rejection
+        return result
     if profile.is_compound:
         pending = {**pending, "box_delta": json.loads(json.dumps(asdict(delta)))}
     proxy, owner = acquire(parent, replace_drifted=False)

@@ -1793,13 +1793,17 @@ def test_native_http_box_search_end_to_end(tmp_path):
     assert cand_box["parent_restored"] is True
 
 
-@pytest.mark.parametrize(("ranks", "select_cold"), [(2, True), (8, True), (2, False)])
-def test_native_formal_cold_round_keeps_worker_group(tmp_path, monkeypatch, capsys, ranks,
-                                                  select_cold):
+@pytest.mark.parametrize(
+    ("ranks", "select_cold", "reject_followup"),
+    [(2, True, False), (8, True, False), (2, False, False), (2, False, True)],
+)
+def test_native_formal_cold_round_handoff(
+    tmp_path, monkeypatch, capsys, ranks, select_cold, reject_followup,
+):
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
-    root, _, (hot, hot_rev), _ = _native_campaign(tmp_path, formal_ranks=ranks)
+    root, baseline, (hot, hot_rev), _ = _native_campaign(tmp_path, formal_ranks=ranks)
     cold = tmp_path / "cand-cold"
     _git(hot, "worktree", "add", "--quiet", "--detach", str(cold), hot_rev)
     jit = (cold / "fake_jit.py").read_text()
@@ -1814,9 +1818,12 @@ def test_native_formal_cold_round_keeps_worker_group(tmp_path, monkeypatch, caps
     _git(hot, "worktree", "add", "--quiet", "--detach", str(followup),
          cold_rev if select_cold else hot_rev)
     source = (followup / "native_fixture.py").read_text()
-    next_rev = _commit(followup, "native_fixture.py", source.replace(
+    source = source.replace(
         "return value + 8" if select_cold else "return value + 6", "return value + 9", 1,
-    ))
+    )
+    if reject_followup:
+        source = source.replace("self.released = False", "self.released = bool(0)", 1)
+    next_rev = _commit(followup, "native_fixture.py", source)
 
     def round_record(number, candidate):
         capsys.readouterr()
@@ -1835,42 +1842,60 @@ def test_native_formal_cold_round_keeps_worker_group(tmp_path, monkeypatch, caps
         first = round_record(1, hot)["execution"]
         assert first["evaluation_path"] == "box"
         second = round_record(2, cold)
-        result = second["execution"]
+        cold_run = second["execution"]
         owner = read_owner_record(root)
         assert second["selected"] is select_cold
-        assert result["evaluation_path"] == "cold" and result["box"]["cold_loaded"]
-        assert result["box_fallback"]["reason"] == "candidate_delta_outside_enrolled_module"
-        assert owner["state"] == "idle_ready" and owner["patch_stack"] == []
-        assert owner["binding"]["parent_revision"] == cold_rev
-        assert owner["service_pid"] != first["resident"]["service_pid"]
-        resident = root / owner["path"]
-        assert not (resident / "stop-called").exists()
-        assert len(result["box"]["workers"]) == ranks
-        receipt = service_io.read(resident / "service-endpoint.json")
-        capture = next(step for step in result["steps"] if step["id"] == "profile")
-        token = capture["box_request_audit"]["stage_id"]
-        with pytest.raises(HTTPError) as rejected:
-            urlopen(Request(receipt["endpoint"] + "/start_profile", data=b"{}",
-                            headers={"X-Inferrsi-Box-Profiler": token}), timeout=3)
-        assert rejected.value.code == 403
+        assert cold_run["evaluation_path"] == "cold" and cold_run["box"]["cold_loaded"]
+        assert cold_run["box_fallback"]["reason"] == "candidate_delta_outside_enrolled_module"
+        cold_pid = cold_run["resident"]["service_pid"]
+        assert cold_pid != first["resident"]["service_pid"]
+        launch = next(step for step in cold_run["steps"] if step["id"] == "service")
+        resident = (root / launch["owner_path"]).parent.parent
+        assert len(cold_run["box"]["workers"]) == ranks
+        if select_cold:
+            assert owner["state"] == "idle_ready" and owner["patch_stack"] == []
+            assert owner["binding"]["parent_revision"] == cold_rev
+            assert cold_run["box"]["handoff"]["retained"] is True
+            assert not (resident / "stop-called").exists()
+            receipt = service_io.read(resident / "service-endpoint.json")
+            capture = next(step for step in cold_run["steps"] if step["id"] == "profile")
+            token = capture["box_request_audit"]["stage_id"]
+            with pytest.raises(HTTPError) as rejected:
+                urlopen(Request(receipt["endpoint"] + "/start_profile", data=b"{}",
+                                headers={"X-Inferrsi-Box-Profiler": token}), timeout=3)
+            assert rejected.value.code == 403
+        else:
+            assert owner is None and cold_run["resident"]["state"] == "absent"
+            assert (resident / "stop-called").is_file()
 
         third = round_record(3, followup)
         result = third["execution"]
         assert third["revision"] == next_rev
         assert third["parent"]["revision"] == (cold_rev if select_cold else hot_rev)
+        started_revisions = [baseline, cold_rev]
         if select_cold:
             assert result["evaluation_path"] == "box" and result["resident"]["reused"]
-            assert result["resident"]["service_pid"] == owner["service_pid"]
+            assert result["resident"]["service_pid"] == cold_pid
             assert result["resident"]["instance_id"] == owner["instance_id"]
-            assert result["box"]["workers"] == second["execution"]["box"]["workers"]
+            assert result["box"]["workers"] == cold_run["box"]["workers"]
             assert result["box"]["activation"]["loaded_revision"] == cold_rev
             assert not (resident / "stop-called").exists()
+        elif reject_followup:
+            assert result["evaluation_path"] == "cold" and result["box"]["cold_loaded"]
+            fallback = result["box_fallback"]
+            assert fallback["reason"] == "restart_required"
+            assert fallback["source_rejection"] == (
+                "constructors of existing classes require restart"
+            )
+            assert "admission_receipt" not in fallback
+            started_revisions.append(next_rev)
         else:
-            assert result["evaluation_path"] == "cold"
-            assert result["box_fallback"]["reason"] == "resident_binding_changed"
-            assert result["resident"]["service_pid"] != owner["service_pid"]
-            assert (resident / "stop-called").is_file()
-        starts = list(root.glob("search/resident-*/service/owner.json"))
-        assert len(starts) == (2 if select_cold else 3)
+            assert result["evaluation_path"] == "box" and not result["resident"]["reused"]
+            assert result["box"]["activation"]["loaded_revision"] == hot_rev
+            assert result["box"]["install"]["code"] == "ok"
+            started_revisions.append(hot_rev)
+        assert sorted(
+            service_io.read(path)["revision"] for path in root.glob("search/*/service/owner.json")
+        ) == sorted(started_revisions)
     finally:
         retire_resident_box(root)

@@ -276,11 +276,18 @@ every rank to its PID and to the owned service.
 The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
 `env` can use retained path replacements such as `{protocol}` and `{candidate}`.
 The frozen project's `service` command handles independent starts. A Box-managed
-cold fallback starts the submitted revision directly and leaves the service idle
-after evaluation and profiling finish. The next `session round` checks whether
-the resident matches its comparison parent and supports the new delta. When it
-does, Box patches the same service. Otherwise the manager retires it and starts
-the next candidate cold.
+cold fallback starts the submitted revision directly. After evaluation and
+profiling, the manager keeps that service if the candidate becomes the new
+comparison parent and retires it otherwise. For a hot round, the manager keeps
+the service and retains or removes the patch according to the round selection.
+
+The next `session round` checks whether the resident matches its comparison
+parent and supports the new delta. When it does, Box patches the same service.
+When there is no resident, the manager checks the profile, changed files and
+source rules that can be decided before launch. An admitted candidate proceeds
+from Box startup directly to the patch transaction. A rejected candidate starts
+cold from its submitted revision. Box can still require a cold fallback when
+the patch transaction encounters a restriction in the live process.
 
 Use the same performance and quality collectors on both paths. Native hot
 rounds check the owned inference proxy's completed request counts for each
