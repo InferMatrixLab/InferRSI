@@ -110,6 +110,9 @@ def compare(args):
         raise ValueError("invalid similarity gate")
     if len(args.baseline) != len(args.candidate) or len(args.baseline) < 2:
         raise ValueError("supply an equal number of repeated timing runs for both arms")
+    block_size = getattr(args, "timing_block_size", None)
+    if block_size is not None and (block_size <= 0 or len(args.baseline) % block_size):
+        raise ValueError("timing block size must be positive and divide the number of timing runs")
     digests = set()
     workload = None
     result = {}
@@ -148,11 +151,28 @@ def compare(args):
             "mean_rtf": statistics.fmean(timings[:-1]),
             **quality,
         }
+    if block_size is not None:
+        blocks = []
+        for start in range(0, len(args.baseline), block_size):
+            stop = start + block_size
+            baseline = statistics.fmean(result["baseline"]["timing_rtfs"][start:stop])
+            candidate = statistics.fmean(result["candidate"]["timing_rtfs"][start:stop])
+            met = candidate <= baseline * (1 - args.min_reduction)
+            blocks.append(
+                {
+                    "baseline_mean_rtf": baseline,
+                    "candidate_mean_rtf": candidate,
+                    "relative_rtf_reduction": 1 - candidate / baseline,
+                    "rtf_gate_met": met,
+                }
+            )
+        result["timing_blocks"] = blocks
     gain = 1 - result["candidate"]["mean_rtf"] / result["baseline"]["mean_rtf"]
     return {
         **result,
         "relative_rtf_reduction": gain,
         "observed_gates_met": quality_ok
+        and all(block["rtf_gate_met"] for block in result.get("timing_blocks", ()))
         and result["candidate"]["mean_rtf"]
         <= result["baseline"]["mean_rtf"] * (1 - args.min_reduction),
     }
@@ -170,6 +190,11 @@ def main():
     parser.add_argument("--max-wer", type=float, required=True)
     parser.add_argument("--min-sim", type=float, required=True)
     parser.add_argument("--min-reduction", type=float, required=True)
+    parser.add_argument(
+        "--timing-block-size",
+        type=int,
+        help="require the RTF gate for each matched block of consecutive timings",
+    )
     args = parser.parse_args()
     try:
         result = compare(args)

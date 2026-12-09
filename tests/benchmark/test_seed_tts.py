@@ -128,6 +128,30 @@ def test_independent_repetitions_and_quality(tmp_path, timing):
     result = compare(args)
     assert result["relative_rtf_reduction"] == pytest.approx(0.25)
     assert result["observed_gates_met"]
+    # Separate service visits can disagree even when the pooled RTF passes.
+    for arm, factor in (("baseline", 1.0), ("candidate", 1.05)):
+        run = deepcopy(timing)
+        for row, stream in zip(
+            run["request_audio_metrics"], run["audio_stream_details"], strict=True
+        ):
+            row["audio_latency_s"] *= factor
+            stream["chunk_arrival_times_s"][0] *= factor
+        run["mean_audio_rtf"] *= factor
+        getattr(args, arm).extend(write(f"{arm}-reverse-{i}", run) for i in range(2))
+    args.min_reduction = 0.05
+    assert compare(args)["observed_gates_met"]
+    args.timing_block_size = 2
+    report = compare(args)
+    assert not report["observed_gates_met"]
+    assert [r["relative_rtf_reduction"] for r in report["timing_blocks"]] == pytest.approx(
+        [0.25, -0.05]
+    )
+    assert [r["rtf_gate_met"] for r in report["timing_blocks"]] == [True, False]
+    for size in (0, -1, 3):
+        args.timing_block_size = size
+        with pytest.raises(ValueError, match="block size"):
+            compare(args)
+    args.timing_block_size = None
     args.min_sim = 0.95
     assert not compare(args)["observed_gates_met"]
     args.candidate[0] = args.baseline[0]

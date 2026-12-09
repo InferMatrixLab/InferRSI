@@ -44,6 +44,12 @@ python -m inferrsi.benchmark.validators.seed_tts \
   --min-reduction "$reduction" --max-wer "$wer" --min-sim "$sim"
 ```
 
+For forward and reverse service orders, list each arm's timings by the same
+logical visit. With two timings per visit, pass `--timing-block-size 2` to
+report both visit means and require the RTF gate in each visit as well as in
+the pooled result. Each arm's separate quality run is scored once. Without
+this option the original pooled gate applies.
+
 The comparison recomputes interval overlap and averages per-request RTFs from
 the last audio packet and the received PCM frame count. Quality rows must cover the ordered manifest. Timing-only client JSON
 omits utterance IDs, so record the dataset hash, ordering, command, server
