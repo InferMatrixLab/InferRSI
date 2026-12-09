@@ -44,8 +44,8 @@ python -m inferrsi.benchmark.validators.seed_tts \
   --min-reduction "$reduction" --max-wer "$wer" --min-sim "$sim"
 ```
 
-The comparison recomputes interval overlap and averages the per-request audio
-RTFs. Quality rows must cover the ordered manifest. Timing-only client JSON
+The comparison recomputes interval overlap and averages per-request RTFs from
+the last audio packet and the received PCM frame count. Quality rows must cover the ordered manifest. Timing-only client JSON
 omits utterance IDs, so record the dataset hash, ordering, command, server
 revision, deployment hash and scorer versions alongside the runs. Exit codes
 are 0 for observed gates met, 1 for a missed gate and 2 for invalid evidence.

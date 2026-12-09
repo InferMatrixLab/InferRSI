@@ -21,6 +21,24 @@ def _mean(values, reported):
     return mean
 
 
+def _audio_rtf(row, stream):
+    arrival = [_number(t) for t in stream["chunk_arrival_times_s"]]
+    sizes = stream["chunk_sizes_bytes"]
+    if not arrival or len(sizes) != len(arrival) or arrival[0] <= 0 or arrival != sorted(arrival):
+        raise ValueError("missing or invalid audio chunk timings")
+    fmt = [stream[k] for k in ("sample_rate", "channels", "sample_width")]
+    if any(type(n) is not int or n <= 0 for n in (*fmt, *sizes)):
+        raise ValueError("invalid PCM stream format or chunk size")
+    if any(size % (fmt[1] * fmt[2]) for size in sizes):
+        raise ValueError("incomplete PCM frame")
+    duration = sum(sizes) / math.prod(fmt)
+    if not math.isclose(duration, _number(row["audio_duration_s"]), rel_tol=1e-6):
+        raise ValueError("audio duration differs from the received PCM length")
+    if not math.isclose(arrival[-1], _number(row["audio_latency_s"]), rel_tol=1e-6):
+        raise ValueError("audio latency differs from the last received packet")
+    return arrival[-1] / duration
+
+
 def _timing(run, count, concurrency):
     counts = ("num_prompts", "completed", "request_count", "successful_audio_requests")
     if any(run[k] != count for k in counts) or run["max_concurrency"] != concurrency:
@@ -31,18 +49,17 @@ def _timing(run, count, concurrency):
         raise ValueError("missing or failed request results")
     starts, durations = run["start_times"], run["request_latencies_s"]
     audio = run["request_audio_metrics"]
-    if any(len(rows) != count for rows in (starts, durations, audio)):
+    streams = run["audio_stream_details"]
+    if any(len(rows) != count for rows in (starts, durations, audio, streams)):
         raise ValueError("incomplete timings")
     events, rtfs = [], []
-    for start, duration, row in zip(starts, durations, audio, strict=True):
+    for start, duration, row, stream in zip(starts, durations, audio, streams, strict=True):
         start, duration = _number(start), _number(duration)
-        audio_latency = _number(row["audio_latency_s"])
-        audio_duration = _number(row["audio_duration_s"])
-        if min(duration, audio_latency, audio_duration) <= 0:
+        if duration <= 0:
             raise ValueError("nonpositive request or audio timing")
         # Tuple ordering retires requests before admitting others at the same instant.
         events.extend(((start, 1), (_number(start + duration), -1)))
-        rtfs.append(audio_latency / audio_duration)
+        rtfs.append(_audio_rtf(row, stream))
     active = peak = 0
     for _, delta in sorted(events):
         active += delta
@@ -135,7 +152,9 @@ def compare(args):
     return {
         **result,
         "relative_rtf_reduction": gain,
-        "observed_gates_met": quality_ok and gain >= args.min_reduction,
+        "observed_gates_met": quality_ok
+        and result["candidate"]["mean_rtf"]
+        <= result["baseline"]["mean_rtf"] * (1 - args.min_reduction),
     }
 
 

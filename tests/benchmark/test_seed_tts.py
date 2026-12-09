@@ -26,6 +26,16 @@ def timing():
             {"audio_duration_s": 1, "audio_latency_s": 2},
             {"audio_duration_s": 3, "audio_latency_s": 3},
         ],
+        "audio_stream_details": [
+            {
+                "chunk_sizes_bytes": [n],
+                "sample_rate": 1,
+                "channels": 1,
+                "sample_width": 1,
+                "chunk_arrival_times_s": [arrival],
+            }
+            for n, arrival in ((2, 1), (1, 2), (3, 3))
+        ],
         "mean_audio_rtf": 3.5 / 3,
         "backend": "openai-chat-omni",
         "endpoint_type": "chat",
@@ -110,6 +120,8 @@ def test_independent_repetitions_and_quality(tmp_path, timing):
         run = deepcopy(timing)
         for row in run["request_audio_metrics"]:
             row["audio_latency_s"] *= factor
+        for stream in run["audio_stream_details"]:
+            stream["chunk_arrival_times_s"][0] *= factor
         run["mean_audio_rtf"] *= factor
         setattr(args, arm, [write(f"{arm}{i}", run) for i in range(2)])
         setattr(args, arm + "_quality", write(arm + "-quality", scored(timing)))
@@ -121,3 +133,9 @@ def test_independent_repetitions_and_quality(tmp_path, timing):
     args.candidate[0] = args.baseline[0]
     with pytest.raises(ValueError, match="reused"):
         compare(args)
+
+
+def test_rejects_audio_duration_inconsistent_with_pcm(timing):
+    timing["audio_stream_details"][0]["chunk_sizes_bytes"] = [1]
+    with pytest.raises(ValueError, match="PCM length"):
+        _timing(timing, 3, 2)
