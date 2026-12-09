@@ -89,7 +89,12 @@ def _publish_cache(staging: Path, root: Path) -> bool:
 def cache_runtime(
     manifest_bytes: bytes, launcher: bytes, content: dict[str, bytes], *, codex: bool,
 ) -> Path:
-    """Publish verified files privately and verify existing caches before reuse."""
+    """Publish verified files privately and verify existing caches before reuse.
+
+    The Windows Codex cache inherits permissions under the default profile
+    Temp. Custom Windows temporary directories use private staging with mode
+    0o700, which can deny access to a restricted Codex process.
+    """
     inherit_temp_acl = False
     if codex:
         # Codex workspace-write permits the temporary directory on each platform.
