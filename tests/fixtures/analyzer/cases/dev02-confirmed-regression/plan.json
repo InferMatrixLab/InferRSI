@@ -1,0 +1,10 @@
+{
+  "profiler": {
+    "scopes": [
+      "attn",
+      "kv-sync",
+      "norm"
+    ],
+    "workload": "load"
+  }
+}

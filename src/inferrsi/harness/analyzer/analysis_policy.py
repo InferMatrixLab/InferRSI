@@ -7,8 +7,9 @@ statistics, coverage-gap refusal, and the non-formal evidence boundary remain
 fixed in code and cannot be overridden by any rule configuration.
 
 This module delivers offline rule-slot policy/space primitives for paired
-stage-hotspot ranking only; live-session Manager freezing and agent adoption
-tracking remain deferred to a later slice.
+stage-hotspot ranking only; ``resolve_frozen_analysis_policy`` has no live
+managed-session production caller yet. Live-session Manager freeze/resume
+wiring and agent adoption tracking remain deferred to a later slice.
 """
 
 from __future__ import annotations
@@ -277,7 +278,9 @@ def resolve_frozen_analysis_policy(
 ) -> AnalysisPolicy:
     """Verify and rebuild the frozen Analyzer rule from a plan or campaign manifest.
 
-    Follows the four mode-specific rule-slot record shapes:
+    This resolver is verified against the four mode-specific P0 rule-slot record
+    shapes, but has no live managed-session production caller yet (live freeze
+    and resume wiring is deferred to Slice 3 after Manager contract sign-off):
     - Legacy / omitted: no ``analysis_policy`` and no ``analysis_policy_source`` -> H0.
     - Ordinary named: ``analysis_policy`` equals registered ``policy.receipt()``.
     - Ordinary candidate: ``analysis_policy_source == "configuration"`` and

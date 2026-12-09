@@ -924,6 +924,11 @@ def main(
 
                 _print(indexer_compare_command(args, bundled_seal=bundled_seal))
                 return 0
+            if args.benchmark_action == "analyzer-compare":
+                from ..workflows.analyzer_comparison import analyzer_compare_command
+
+                _print(analyzer_compare_command(args))
+                return 0
             if args.benchmark_action == "indexer-evolve":
                 from ..workflows.indexer_evolution import indexer_evolve_command
 
