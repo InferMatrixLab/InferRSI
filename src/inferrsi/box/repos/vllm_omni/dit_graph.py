@@ -722,6 +722,7 @@ class DitReplayWindowStart:
     pool_epoch: int
     pool_id: Any | None
     code_epoch: int
+    guard_id: int | None = None
 
 
 class DitDenoiseGraphController:
@@ -1135,6 +1136,7 @@ class DitDenoiseGraphController:
             pool_epoch=self.pool_epoch,
             pool_id=self._active_pool_id,
             code_epoch=self.guard.code_epoch,
+            guard_id=id(self.guard),
         )
 
     def finish_replay_window(
@@ -1301,7 +1303,7 @@ def evaluate_dit_replay_witness(
     worker: Any,
     profile: DitGraphProfile,
     *,
-    before: Mapping[str, int] | None = None,
+    before: Mapping[str, Any] | DitReplayWindowStart | None = None,
     require_replay: bool = True,
     expected_cache_key: Any = None,
 ) -> DitReplayWitness:
@@ -1324,7 +1326,19 @@ def evaluate_dit_replay_witness(
             reason=load_state["reason"],
         )
     graph_runner = getattr(worker.model_runner.pipeline, profile.graph_hook)
-    base = before or {}
+    if isinstance(before, DitReplayWindowStart):
+        base: Mapping[str, Any] = {
+            "replays": before.replays,
+            "captures": before.captures,
+            "eager_calls": before.eager_calls,
+            "guard_replays": before.guard_replays,
+            "pool_epoch": before.pool_epoch,
+            "pool_id": before.pool_id,
+            "code_epoch": before.code_epoch,
+            **({"guard_id": before.guard_id} if before.guard_id is not None else {}),
+        }
+    else:
+        base = before or {}
     captures = int(getattr(graph_runner, "captures", 0)) - int(base.get("captures", 0))
     eager_calls = int(getattr(graph_runner, "eager_calls", 0)) - int(base.get("eager_calls", 0))
     pool = _runner_pool(graph_runner)
@@ -1370,10 +1384,25 @@ def evaluate_dit_replay_witness(
             unattributed_reason = (
                 "enrolled replay guard changed during observation window"
             )
-        elif "guard_replays" in base:
-            replays = total_guard_replays - int(base["guard_replays"])
-        elif "bucket_replays" in base:
-            replays = total_guard_replays - int(base["bucket_replays"])
+        elif "guard_replays" in base or "bucket_replays" in base:
+            start_replays = (
+                int(base["guard_replays"])
+                if "guard_replays" in base
+                else int(base["bucket_replays"])
+            )
+            delta = total_guard_replays - start_replays
+            if delta > 0 and (
+                pool_id is None
+                or base.get("pool_id") is None
+                or base.get("guard_id") is None
+            ):
+                replays = 0
+                unattributed_reason = (
+                    "positive replay delta requires matching start pool_id and "
+                    "guard_id in before baseline"
+                )
+            else:
+                replays = delta
         elif total_guard_replays == 0:
             replays = 0
         else:
@@ -1390,7 +1419,19 @@ def evaluate_dit_replay_witness(
                 "captured graph entry was evicted or replaced during observation window"
             )
         elif "bucket_replays" in base:
-            replays = entry_counter - int(base["bucket_replays"])
+            delta = entry_counter - int(base["bucket_replays"])
+            if delta > 0 and (
+                pool_id is None
+                or base.get("pool_id") is None
+                or base.get("entry_id") is None
+            ):
+                replays = 0
+                unattributed_reason = (
+                    "positive replay delta requires matching start pool_id and "
+                    "entry_id in before baseline"
+                )
+            else:
+                replays = delta
         elif entry_counter == 0:
             replays = 0
         else:

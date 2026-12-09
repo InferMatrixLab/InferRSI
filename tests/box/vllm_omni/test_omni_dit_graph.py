@@ -890,12 +890,14 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
     assert w_raw_other.replays == 0
 
     # With an enrolled controller, direct helper rejects opposite-expert replay and
-    # passes when the enrolled expert itself replays with a guard baseline.
+    # passes when the enrolled expert itself replays with a bound guard baseline.
     ctrl_before = {
         "replays": runner_both.replays,
         "captures": runner_both.captures,
         "eager_calls": runner_both.eager_calls,
         "guard_replays": ctrl.guard.replay_buckets.get(profile_t1.bucket.bucket_id, 0),
+        "pool_id": ctrl.active_pool_id,
+        "guard_id": id(ctrl.guard),
     }
     assert runner_both.replay_step(key_t2) == "t2"
     w_ctrl_other = evaluate_dit_replay_witness(
@@ -1223,6 +1225,53 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     assert w_entry_pos.state == "graph_replayed"
     assert w_entry_pos.passed is True
     assert w_entry_pos.replays == 1
+
+    # Missing start pool_id or entry_id/guard_id must fail closed even when counter delta > 0.
+    for incomplete_entry_before in (
+        {"bucket_replays": 1},
+        {"bucket_replays": 2, "entry_id": id(entry_obj)},
+        {"bucket_replays": 2, "pool_id": [0, 81]},
+    ):
+        w_inc_entry = evaluate_dit_replay_witness(
+            entry_worker,
+            profile_t1,
+            before=incomplete_entry_before,
+            expected_cache_key=real_t1_key,
+        )
+        assert w_inc_entry.state == "no_graph_replay"
+        assert w_inc_entry.passed is False
+        assert w_inc_entry.replays == 0
+
+    for incomplete_guard_before in (
+        {"guard_replays": pre_count},
+        {"guard_replays": pre_count, "guard_id": id(ctrl.guard)},
+        {"guard_replays": pre_count, "pool_id": ctrl.active_pool_id},
+    ):
+        w_inc_guard = evaluate_dit_replay_witness(
+            worker_real,
+            profile_t1,
+            before=incomplete_guard_before,
+            expected_cache_key=real_t1_key,
+        )
+        assert w_inc_guard.state == "no_graph_replay"
+        assert w_inc_guard.passed is False
+        assert w_inc_guard.replays == 0
+
+    # Controller DitReplayWindowStart snapshot works directly with evaluate_dit_replay_witness.
+    snap_start = ctrl.begin_replay_window()
+    w_snap_idle = evaluate_dit_replay_witness(
+        worker_real, profile_t1, before=snap_start, expected_cache_key=real_t1_key
+    )
+    assert w_snap_idle.state == "no_graph_replay"
+    assert w_snap_idle.passed is False
+    assert w_snap_idle.replays == 0
+    assert runner_real.replay_step(real_t1_key) == "t1-real"
+    w_snap_pos = evaluate_dit_replay_witness(
+        worker_real, profile_t1, before=snap_start, expected_cache_key=real_t1_key
+    )
+    assert w_snap_pos.state == "graph_replayed"
+    assert w_snap_pos.passed is True
+    assert w_snap_pos.replays == 1
 
 
 def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_path, monkeypatch):
