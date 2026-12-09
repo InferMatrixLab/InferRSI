@@ -58,6 +58,7 @@ Path("torch_npu.py").touch()
 """
 
 _INCREMENTAL_SETUP = f"""
+assert not Path.cwd().parent.name.startswith("."), "CANN skips hidden host object paths"
 leaf = Path({native_build._LEAF.as_posix()!r}).resolve()
 obj = Path({native_build._LEAF_OBJECT!r})
 build = Path("build/temp.fixture").resolve()
@@ -238,7 +239,7 @@ def test_incremental_build_falls_back_for_unverified_reuse(
     if change == "shared_header":
         header = "changed shared header"
     elif change == "missing_object":
-        seed = Path(config["native_root"]) / ".native-incremental/source/build/temp.fixture"
+        seed = Path(config["native_root"]) / "native-incremental/source/build/temp.fixture"
         (seed / native_build._LEAF_OBJECT).unlink()
     elif change == "changed_toolchain":
         pins = config["native_build_cache"]["toolchain_files"]["compiler"]

@@ -486,7 +486,8 @@ def _native_artifacts(request, workspace, attempt, phase):
             if seed_key is not None:
                 seed_lock = resources.enter_context((root / ".native-incremental.lock").open("a"))
                 fcntl.flock(seed_lock, fcntl.LOCK_EX)
-                seed = root / ".native-incremental"
+                # CANN's host-object glob skips hidden components copied from the build path.
+                seed = root / "native-incremental"
                 if reason != "invalid_artifacts":
                     validation_started = monotonic()
                     previous_files, reason = _incremental_seed(seed, seed_key, fingerprint)
