@@ -1073,3 +1073,88 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
 
+
+def test_multistage_reenrollment_rejects_mismatched_connector_generation(tmp_path, monkeypatch):
+    """Re-enrolling at generation > 0 rejects a generation-0 connector and isolates stale chunks."""
+    pkg = "omni_multistage_reenroll_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+
+    try:
+        profile = minimax_h3_disaggregated_profile()
+        svc0 = _make_service(0, pkg)
+        svc1 = _make_service(1, pkg)
+        state0 = StageResetState(0, "ar_encoder", has_kv_cache=True)
+        state1 = StageResetState(1, "dit_diffusion", has_kv_cache=False)
+        p0 = StageParticipant(
+            0,
+            "ar_encoder",
+            0,
+            svc0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 5000, "ar-1", "wt-0"),
+            state0,
+        )
+        p1 = StageParticipant(
+            1,
+            "dit_diffusion",
+            0,
+            svc1,
+            lambda: ResidencyWitness(1, "dit_diffusion", 0, 5001, "dit-1", "wt-1"),
+            state1,
+        )
+        conn0 = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        coord = MultiStageCoordinator(
+            profile,
+            [p0, p1],
+            [conn0],
+            Identity("pipe-re", "lease-re", "pipeline", 0, "act-0"),
+        )
+        coord.boot()
+
+        pre_reset_chunk = conn0.send({"latent": "gen0-payload"})
+        assert pre_reset_chunk.generation == 0
+
+        res_reset = coord.execute_reset(
+            Command("reset_state", "tx-r1", "tx-r1", monotonic() + 30.0, coord.identity, {})
+        )
+        assert res_reset["code"] == "ok"
+        gen1_identity = coord.identity
+        assert gen1_identity.generation == 1
+        assert state0.generation == 1 and state1.generation == 1
+
+        # Fresh connector defaulting to generation 0 must be rejected at enrollment.
+        stale_conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1
+        )
+        assert stale_conn.generation == 0
+        with pytest.raises(BoxError) as exc_info:
+            MultiStageCoordinator(profile, [p0, p1], [stale_conn], gen1_identity)
+        assert exc_info.value.code == "restart_required"
+        assert "generation" in str(exc_info.value)
+
+        # Connector initialized at generation 1 enrolls and isolates on the delayed gen-0 chunk.
+        synced_conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=1
+        )
+        coord_re = MultiStageCoordinator(profile, [p0, p1], [synced_conn], gen1_identity)
+        boot_re = coord_re.boot()
+        assert boot_re["generation"] == 1
+        with pytest.raises(BoxError) as stale_exc:
+            coord_re.deliver_connector_chunk("shm_stage0_to_stage1", pre_reset_chunk)
+        assert stale_exc.value.code == "in_doubt"
+        assert coord_re.isolated is True
+    finally:
+        for name in (pkg, f"{pkg}.ar"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+

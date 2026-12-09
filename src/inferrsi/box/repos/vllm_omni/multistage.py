@@ -380,6 +380,13 @@ class MultiStageCoordinator:
                 f"enrolled connectors {sorted(self._connectors)} do not match profile "
                 f"{sorted(expected_connectors)}",
             )
+        for cid, conn in sorted(self._connectors.items()):
+            if conn.generation != self.pipeline_generation:
+                raise BoxError(
+                    "restart_required",
+                    f"connector {cid!r} generation {conn.generation} does not match pipeline "
+                    f"generation {self.pipeline_generation}",
+                )
 
     def boot(self) -> dict[str, Any]:
         """Capture and freeze baseline residency witnesses for all enrolled stages and ranks."""
