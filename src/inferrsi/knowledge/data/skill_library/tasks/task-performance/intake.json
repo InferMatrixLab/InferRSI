@@ -352,10 +352,9 @@
       "maps_to": "campaign-protocol",
       "batch": 3,
       "type": "choice",
-      "question": "Enable Box hot reload for managed session rounds?",
+      "question": "Should candidate screening opt into Box hot-reload (search_only) while keeping independent cold baseline and final mandatory?",
       "options": [
         {"value": "off", "hint": "disable Box screening and run standard cold evaluations only"},
-        {"value": "on", "hint": "use a qualified registered profile for formal managed rounds; final remains independent"},
         {"value": "screen_only", "hint": "opt into Box hot-reload screening for search_only candidates; cold baseline, round confirmation and final remain mandatory"}
       ],
       "required_before": ["candidate_search"]

@@ -27,8 +27,13 @@ def execute(root, directory, plan, state, pending, deadline):
 
     parent = pending["parent"]
     config = plan["box_round"]
-    profile = read_round_profile(root, config["registration"])
-    supported = profile.supports(root, plan, parent, (pending,), formal=True)
+    try:
+        profile = read_round_profile(root, config["registration"])
+    except (OSError, ValueError):
+        profile = None
+    supported = profile is not None and profile.supports(
+        root, plan, parent, (pending,), formal=True,
+    )
     lease = (
         DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
         if supported else None
@@ -130,6 +135,8 @@ def execute(root, directory, plan, state, pending, deadline):
             )
         except BoxError as error:
             reason, source_rejection = error.code, str(error)
+    elif profile is None:
+        reason = "invalid_frozen_box_round_profile"
     else:
         reason = "box_profile_incompatible_with_current_conditions"
     if reason:

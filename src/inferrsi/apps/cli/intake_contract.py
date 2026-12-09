@@ -311,6 +311,9 @@ def _typed_value(field: dict, value: object) -> object:
         raise IntakeError("invalid_value", f"{field['path']} must be an integer")
     if kind == "choice":
         allowed = [option["value"] for option in field.get("options", [])]
+        # Managed Box is an execution mode of the session CLI, including with older sealed schemas.
+        if field["path"] == HOT_RELOAD_BOX and "on" not in allowed:
+            allowed.append("on")
         if value not in allowed:
             raise IntakeError(
                 "invalid_value", f"{field['path']} must be one of {', '.join(allowed)}")
@@ -550,9 +553,12 @@ def _question(record: dict, field: dict) -> dict:
         dependencies.append(when["field"])
     for dep in dependencies:
         snapshot[dep] = _entry(record, dep).get("value")
+    question = field["question"]
     options = field.get("options", [])
     if field["path"] == HOT_RELOAD_BOX and record.get("ask_managed_box") is True:
-        options = [item for item in options if item["value"] in ("off", "on")]
+        question = "Enable Box hot reload for managed session rounds?"
+        options = [item for item in options if item["value"] == "off"]
+        options.append({"value": "on", "hint": "use a qualified profile for formal managed rounds"})
     entry = _entry(record, field["path"])
     if entry["status"] == "assumed":
         suggestion = {"value": entry["value"], "hint": f"suggested by {entry['source']}"}
@@ -564,7 +570,7 @@ def _question(record: dict, field: dict) -> dict:
     card = {
         "field": field["path"],
         "batch": field.get("batch", 1),
-        "question": field["question"],
+        "question": question,
         "options": options,
         "fallback": "unknown",
         "depends_on": snapshot,

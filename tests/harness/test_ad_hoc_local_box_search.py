@@ -1836,7 +1836,10 @@ def test_native_formal_cold_round_handoff(
         record_path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
         record = service_io.read(record_path / "observation.json")
         assert status == 0, (record["assessment"], output.err)
-        assert record["profiling"]["available"], record["profiling"]
+        assert record["profiling"]["available"], next(
+            (step for step in record["execution"]["steps"] if step["id"] == "profile"),
+            record["execution"]["steps"],
+        )
         return record
 
     try:

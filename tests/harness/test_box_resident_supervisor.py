@@ -19,7 +19,11 @@ import pytest
 
 from inferrsi.apps.workflows.session import run
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
-from inferrsi.harness.executor.serving.box_resident import read_owner_record, retire_resident_box
+from inferrsi.harness.executor.serving.box_resident import (
+    ROUND_PROFILE_PATH,
+    read_owner_record,
+    retire_resident_box,
+)
 from inferrsi.harness.executor.serving.box_search import (
     BoxSearchProfile,
     conditions_digest,
@@ -221,7 +225,10 @@ def _run_cli_round(root, candidate):
 
 
 @pytest.mark.parametrize(
-    "second", ["reject", "preflight", "runtime", "static", "ambiguous", "cleanup"],
+    "second", [
+        "reject", "preflight", "runtime", "static", "ambiguous", "cleanup",
+        "missing_profile", "invalid_profile",
+    ],
 )
 def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, second):
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
@@ -244,6 +251,10 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
         assert owner["state"] == "idle_ready"
         assert owner["patch_stack"] == [run["box"]["patch_id"]]
 
+        if second == "missing_profile":
+            (root / ROUND_PROFILE_PATH).unlink()
+        elif second == "invalid_profile":
+            atomic_write_json(root / ROUND_PROFILE_PATH, {})
         completed, view = _run_cli_round(root, candidates[1][0])
         second_path = next((root / "rounds/round-02").glob("attempt-*"))
         rejection = service_io.read(second_path / "observation.json")
@@ -276,6 +287,18 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
             assert view["comparison_parent"]["revision"] == first_revision
             assert rejection["profiling"]["available"]
             assert read_owner_record(root)["patch_stack"] == owner["patch_stack"]
+        elif second in ("missing_profile", "invalid_profile"):
+            assert execution["evaluation_path"] == "cold"
+            assert execution["box_fallback"] == {
+                "reason": "invalid_frozen_box_round_profile",
+                "retirement": {
+                    "domain_empty": True, "lease_released": True,
+                    "instance_id": owner["instance_id"],
+                },
+            }
+            assert execution["cleanup_verified"] is True
+            assert read_owner_record(root) is None
+            assert rejection["profiling"]["available"]
         else:
             assert execution["evaluation_path"] == "cold"
             assert execution["box_fallback"]["retirement"]["domain_empty"]

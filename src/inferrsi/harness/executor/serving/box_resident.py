@@ -175,12 +175,15 @@ ROUND_PROFILE_PATH = "frozen/box-round-profile.json"
 
 def read_round_profile(root, registration):
     path = service_io.safe_path(root, ROUND_PROFILE_PATH)
-    if path.stat().st_size > 65536 or not path.is_file():
+    if not path.is_file() or path.stat().st_size > 65536:
         raise ValueError("Invalid frozen Box round profile")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Invalid frozen Box round profile")
-    profile = _reconstruct_spec("compound_profile" if "modules" in data else "profile", data)
+    try:
+        profile = _reconstruct_spec("compound_profile" if "modules" in data else "profile", data)
+    except (KeyError, TypeError) as error:
+        raise ValueError("Invalid frozen Box round profile") from error
     if profile.registration != registration or not profile.round_qualification:
         raise ValueError("Frozen Box round profile differs from the approved registration")
     return profile

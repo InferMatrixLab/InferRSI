@@ -1869,6 +1869,25 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
         assert box.close() is True
 
 
+def test_unavailable_profiling_endpoint_allows_next_inference_stage(tmp_path: Path):
+    lab, box = _launch_http(tmp_path, fixture_flags={"missing_routes": ["/start_profile"]})
+    try:
+        assert lab.begin_inference_stage("profile", allow_profiler=True)
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
+            conn.request("POST", "/start_profile", headers={"X-Inferrsi-Box-Profiler": "profile"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 404
+        assert lab.finish_inference_stage("profile") == 0
+        assert not lab.isolated
+        assert lab.begin_inference_stage("measure")
+        assert _tokens(lab) == [1, 2]
+        assert lab.finish_inference_stage("measure") == 1
+    finally:
+        assert box.close() is True
+
+
 def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
     """Verify owner-only UDS control boundary and 403 blocking of control APIs on base_url."""
     lab, box = _launch_http(tmp_path, "Ascend", ranks=1)
