@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from ...protocol import BoxError
 from .config import DEFAULT_DISTRIBUTIONS, DEFAULT_MODULE_PREFIXES, WORKER_EXTENSION_CLS
+from .dit_graph import AscendDenoiseGraphOps
 from .graphs import validate_eager_diffusion_worker
 
 
@@ -50,7 +51,11 @@ class AscendDiffusionBackend:
             visible_device_count=self.npu.device_count(),
             expected_device_prefix=self.device_prefix,
             hsdp_admitted=self.hsdp_admitted,
+            admitted_profile=config.dit_graph_profile,
         )
+
+    def denoise_graph_ops(self) -> AscendDenoiseGraphOps:
+        return AscendDenoiseGraphOps(self)
 
     @contextmanager
     def device_context(self, worker):
@@ -95,6 +100,11 @@ class CudaDiffusionBackend:
             raise BoxError(
                 "restart_required",
                 "worker must be a vllm_omni DiffusionWorker instance or subclass",
+            )
+        if config.dit_graph_profile is not None:
+            raise BoxError(
+                "restart_required",
+                "CUDA Graph recapture is not admitted in this slice; interface only",
             )
         args = config.effective_engine_args(self.device_prefix)
         validate_eager_diffusion_worker(

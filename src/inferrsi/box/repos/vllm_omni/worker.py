@@ -28,6 +28,7 @@ from ...protocol import (
 )
 from .backend import resolve_diffusion_backend
 from .config import WORKLOADS, VllmOmniConfig, parse_omni_workload, parse_qualified_target
+from .dit_graph import DitDenoiseGraphController, DitReplayWindowStart
 
 
 def _command(data: Command | bytes) -> Command:
@@ -69,6 +70,7 @@ class _Observation:
     bindings: dict[str, dict]
     observe_targets: tuple[str, ...]
     registered: tuple[str, ...]
+    dit_window: DitReplayWindowStart | None = None
 
 
 class DiffusionWorkerService:
@@ -81,12 +83,14 @@ class DiffusionWorkerService:
         config: VllmOmniConfig,
         identity: Identity,
         *,
+        dit_graphs: DitDenoiseGraphController | None = None,
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
     ):
         self.worker = worker
         self.backend = backend
         self.config = config
+        self.dit_graphs = dit_graphs
         self.role = "worker"
         self.sync_sequence = 0
         self.runner = worker.model_runner
@@ -228,15 +232,43 @@ class DiffusionWorkerService:
 
     def _validate_target_policy(self, command: Command) -> None:
         if command.operation == "uninstall":
-            rebuild, _ = uninstall_rebuild(command.payload)
-            if rebuild:
-                raise BoxError("restart_required", "eager diffusion pilot does not support rebuild")
+            rebuild, sizes = uninstall_rebuild(command.payload)
+            if self.dit_graphs is None:
+                if rebuild:
+                    raise BoxError(
+                        "restart_required", "eager diffusion pilot does not support rebuild"
+                    )
+            else:
+                if not rebuild:
+                    raise BoxError(
+                        "restart_required",
+                        "DiT graph profile uninstall requires rebuild=['recapture']",
+                    )
+                if sizes is not None:
+                    raise BoxError(
+                        "invalid_request",
+                        "DiT graph profile uses a single declared bucket; omit sizes",
+                    )
             return
         if command.operation != "install":
             return
-        rebuild, _, release_old = install_rebuild(command.payload)
-        if rebuild or release_old:
-            raise BoxError("restart_required", "eager diffusion pilot does not support rebuild")
+        rebuild, sizes, release_old = install_rebuild(command.payload)
+        if self.dit_graphs is None:
+            if rebuild or release_old:
+                raise BoxError(
+                    "restart_required", "eager diffusion pilot does not support rebuild"
+                )
+        else:
+            if not rebuild:
+                raise BoxError(
+                    "restart_required",
+                    "DiT graph profile edits require rebuild=['recapture']",
+                )
+            if sizes is not None:
+                raise BoxError(
+                    "invalid_request",
+                    "DiT graph profile uses a single declared bucket; omit sizes",
+                )
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 raise BoxError(
@@ -263,6 +295,8 @@ class DiffusionWorkerService:
 
     def verify_runtime(self) -> None:
         self.backend.validate_worker(self.worker, self.config)
+        if self.dit_graphs is not None:
+            self.dit_graphs.verify_runtime()
         if self.worker.model_runner is not self.runner:
             raise BoxError("binding_mismatch", "diffusion worker model_runner instance changed")
         self.endpoint.log.verify()
@@ -289,21 +323,36 @@ class DiffusionWorkerService:
         command = _command(data)
         if self.prepared is not None or self.observation is not None:
             raise BoxError("in_doubt", "worker cannot prepare overlapping work")
+        graph_prep: dict[str, Any] | None = None
         try:
             self.verify_runtime()
             self._validate_target_policy(command)
-            plan = self.endpoint.preflight_mutation(command)
+            plan = self.endpoint.preflight_mutation(command, role=self.role)
+            if self.dit_graphs is not None:
+                graph_prep = self.dit_graphs.prepare()
             self.synchronize()
         except BoxError as exc:
             return self._rejection(command, exc)
         self.prepared, self.plan = command, plan
-        return {"authorized": command.transaction_id}
+        result: dict[str, Any] = {"authorized": command.transaction_id}
+        if graph_prep is not None:
+            result["dit_graph"] = graph_prep
+        return result
 
     def cancel_prepare(self, data: Command | bytes) -> bool:
         if self.prepared == _command(data):
             self._clear_mutation_state()
             return True
         return False
+
+    def _plan_targets(self) -> tuple[str, ...]:
+        if self.plan is None:
+            return ()
+        return tuple(
+            f"{change.module.module.__name__}:{target}"
+            for change in self.plan[0]
+            for target in (*change.plan.codes, *change.plan.additions)
+        )
 
     def group_commit(self, data: Command | bytes) -> bytes:
         command = _command(data)
@@ -317,18 +366,48 @@ class DiffusionWorkerService:
         self.state.drained = True
         try:
             self.verify_runtime()
-            self.pending_reversal = (command, self.endpoint.log.checkpoint(self.plan[0]))
+            checkpoint = self.endpoint.log.checkpoint(self.plan[0])
+            self.pending_reversal = (command, checkpoint)
             self.prepared = None
-            raw = self.endpoint.apply_prepared(
-                command,
-                self.plan,
-                checkpoint=self.pending_reversal[1],
-            )
+            graph_proof: dict[str, Any] | None = None
+            if self.dit_graphs is not None:
+                targets = self._plan_targets()
+
+                def _swap() -> bytes:
+                    applied = self.endpoint.apply_prepared(
+                        command,
+                        self.plan,
+                        checkpoint=checkpoint,
+                    )
+                    parsed = decode(applied)
+                    if parsed["code"] != "ok":
+                        raise BoxError(
+                            "rebuild_failed",
+                            parsed.get("details", {}).get(
+                                "reason",
+                                f"patch swap did not commit ({parsed['code']})",
+                            ),
+                        )
+                    return applied
+
+                raw, graph_proof = self.dit_graphs.release_and_recapture(
+                    targets=targets,
+                    swap_code=_swap,
+                    reason=f"box_{command.operation}",
+                )
+            else:
+                raw = self.endpoint.apply_prepared(
+                    command,
+                    self.plan,
+                    checkpoint=checkpoint,
+                )
             self.synchronize()
             reply = decode(raw)
             if reply["code"] in {"ok", "rolled_back"}:
                 details = reply["details"]
                 details["stage_id"] = self.stage_id
+                if graph_proof is not None:
+                    details["dit_graph"] = graph_proof
                 encoded = encode(reply)
                 self.endpoint._journal[command.operation_id] = (command.wire(), encoded)
                 return encoded
@@ -347,13 +426,29 @@ class DiffusionWorkerService:
                 checkpoint = self.endpoint.log.checkpoint(self.plan[0])
             else:
                 raise BoxError("in_doubt", "rollback has no matching preflight")
-            details = self.endpoint.log.reverse(checkpoint)
+            if self.dit_graphs is not None:
+                try:
+                    details, graph_proof = self.dit_graphs.rollback_after_teardown(
+                        targets=self._plan_targets(),
+                        restore_code=lambda: self.endpoint.log.reverse(checkpoint),
+                        reason=f"box_{command.operation}_rollback",
+                    )
+                except BoxError as exc:
+                    if exc.code == "in_doubt":
+                        self.endpoint._isolated = True
+                    raise
+                details["dit_graph"] = graph_proof
+            else:
+                details = self.endpoint.log.reverse(checkpoint)
             self.synchronize()
             details["elapsed_seconds"] = 0.0
             return self.endpoint.settle_reversal(command, details)
         finally:
             self.state.drained = False
-            self.group_finalize(command)
+            if self.endpoint._isolated:
+                self._clear_mutation_state()
+            else:
+                self.group_finalize(command)
 
     def cancel_arm(self, data: Command | bytes) -> bool:
         command = _command(data)
@@ -372,6 +467,8 @@ class DiffusionWorkerService:
         command = _command(data)
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "settlement refers to another transaction")
+        if self.dit_graphs is not None:
+            self.dit_graphs.finalize()
         self._clear_mutation_state()
         return True
 
@@ -431,10 +528,13 @@ class DiffusionWorkerService:
             for target, binding in module.bindings.items()
         }
         bindings = {key: binding.describe() for key, binding in targets.items()}
-        window = WitnessWindow(tuple(bindings), track_graphs=False)
+        window = WitnessWindow(tuple(bindings), track_graphs=self.dit_graphs is not None)
+        dit_window = (
+            self.dit_graphs.begin_replay_window() if self.dit_graphs is not None else None
+        )
         req_id = external_id or f"box-{uuid4().hex}"
         self.observation = _Observation(
-            command, req_id, window, bindings, observe_targets, tuple(pending)
+            command, req_id, window, bindings, observe_targets, tuple(pending), dit_window
         )
         return {
             "external_id": req_id,
@@ -555,6 +655,12 @@ class DiffusionWorkerService:
         }
         if active.observe_targets:
             details["observed_targets"] = list(active.observe_targets)
+        if self.dit_graphs is not None and active.dit_window is not None:
+            dit_witness = self.dit_graphs.finish_replay_window(
+                active.dit_window,
+                require_replay=workload_name == "video_sync",
+            )
+            details["dit_graph_witness"] = dit_witness.to_dict()
         return details
 
 
@@ -616,6 +722,21 @@ class DiffusionWorkerExtension:
     def box_verify_boot(self, identity: dict, config_values: dict) -> dict:
         config = self.box_config_cls.from_dict(config_values)
         self.box_backend.validate_worker(self, config)
+        dit_graphs: DitDenoiseGraphController | None = None
+        if config.dit_graph_profile is not None:
+            ops_factory = getattr(self.box_backend, "denoise_graph_ops", None)
+            if not callable(ops_factory):
+                raise BoxError(
+                    "restart_required",
+                    "backend does not provide denoise_graph_ops for dit_graph_profile",
+                )
+            dit_graphs = DitDenoiseGraphController(
+                self,
+                config.dit_graph_profile,
+                ops_factory(),
+                recapture_bucket=getattr(self, "box_recapture_dit_bucket", None),
+                verify_replay=getattr(self, "box_verify_dit_replay", None),
+            )
         observed_versions = config.check_versions()
         observed_paths = config.check_source_roots(sys.modules)
         expected = Identity.parse(identity)
@@ -624,13 +745,14 @@ class DiffusionWorkerExtension:
             self.box_backend,
             config,
             expected,
+            dit_graphs=dit_graphs,
             observed_versions=observed_versions,
             observed_paths=observed_paths,
         )
         self.box_service.verify_runtime()
         self.box_service.synchronize()
         od_config = getattr(self, "od_config", None)
-        return {
+        boot = {
             "identity": asdict(expected),
             "pid": os.getpid(),
             "stage_id": self.box_service.stage_id,
@@ -647,6 +769,9 @@ class DiffusionWorkerExtension:
             "observed_versions": self.box_service.observed_versions,
             "observed_paths": self.box_service.observed_paths,
         }
+        if dit_graphs is not None:
+            boot["dit_graph"] = dit_graphs.describe()
+        return boot
 
     def box_group_rpc(self, action: str, data: bytes, *args: Any) -> dict:
         return group_frame(self.box_service, action, data, *args)
