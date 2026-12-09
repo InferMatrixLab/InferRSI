@@ -35,7 +35,11 @@ _CUSTOM_OPS_ROOT = Path("_cann_ops_custom")
 _CUSTOM_OPS = _CUSTOM_OPS_ROOT / "vendors/custom_transformer"
 _KERNEL_LIBS = ("libvllm_ascend_kernels.so", "lib64/libvllm_ascend_kernels.so")
 _EXTENSION_TARGET = "vllm_ascend_C"
-_NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"}
+_CXX_SOURCES = {".c", ".cc", ".cpp", ".cxx"}
+_CXX_INPUTS = _CXX_SOURCES | {".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"}
+_CXX_INCLUDE = re.compile(
+    rb'(?m)^[ \t]*#[ \t]*(?:include(?:_next)?|import)\b[ \t]*(?:[<"]([^>"\r\n]+)[>"]|[^\r\n]*)'
+)
 _KERNEL_ROOT = _CUSTOM_OPS / "op_impl/ai_core/tbe/kernel"
 
 
@@ -74,6 +78,24 @@ def _runtime_only(config):
     ):
         raise ValueError("runtime_only_python requires exact package-relative Python paths")
     return frozenset(paths)
+
+
+def _incremental_sources(workspace, inputs):
+    sources = {}
+    included = set()
+    for name, value in inputs.items():
+        path = Path(name)
+        if value is None or not name.startswith("csrc/") or path.suffix not in _CXX_INPUTS:
+            continue
+        content = (workspace / path).read_bytes().replace(b"\\\r\n", b"").replace(b"\\\n", b"")
+        for include in _CXX_INCLUDE.findall(content):
+            if not include:
+                return {}
+            included.add(os.fsdecode(include.rsplit(b"/", 1)[-1]))
+        if path.suffix in _CXX_SOURCES:
+            sources[name] = value[0]
+    # A C++ source may also be textually included and hidden from the generated graph.
+    return {name: digest for name, digest in sources.items() if Path(name).name not in included}
 
 
 def _fingerprint(config, workspace, catlass_digest, env, excluded):
@@ -119,15 +141,11 @@ def _fingerprint(config, workspace, catlass_digest, env, excluded):
         seed_key = None
         native_sources = {}
         if cache.get("incremental_native_build") is True:
-            for name, value in inputs.items():
-                if (
-                    value is not None
-                    and name.startswith("csrc/")
-                    and Path(name).suffix in _NATIVE_SUFFIXES
-                ):
-                    native_sources[name] = value[0]
-                    inputs[name] = [None, value[1]]
-            seed_key = hashlib.sha256(_json(identity).encode()).hexdigest()
+            native_sources = _incremental_sources(workspace, inputs)
+            if native_sources:
+                for name in native_sources:
+                    inputs[name] = [None, inputs[name][1]]
+                seed_key = hashlib.sha256(_json(identity).encode()).hexdigest()
         return fingerprint, runtime_only, seed_key, native_sources
     except (OSError, ValueError, TypeError):
         return None, frozenset(), None, {}

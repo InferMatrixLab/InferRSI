@@ -83,6 +83,9 @@ if not (build / extension).exists():
 }]))
 link = build / "CMakeFiles/vllm_ascend_C.dir/link.txt"
 link.write_text(f"c++ -shared {obj} -o {extension}")
+link.with_name("build.make").write_text(
+    f"{obj}: {Path('csrc/shared.h').resolve()} {Path('csrc/included.cpp').resolve()}\n"
+)
 shutil.copy2(build / extension, package / extension)
 
 opp = Path("csrc/build").resolve()
@@ -223,7 +226,11 @@ def incremental_task(task, tmp_path, monkeypatch):
     config["native_build_cache"]["incremental_native_build"] = True
     repo = tmp_path / "project"
     (repo / "setup.py").write_text(_SETUP + _INCREMENTAL_SETUP)
-    sources = {"host": repo / "csrc/host_operator.cpp"}
+    sources = {
+        "host": repo / "csrc/host_operator.cpp",
+        "included": repo / "csrc/included.cpp",
+    }
+    (repo / "csrc/consumer.hpp").write_text('#include "included.cpp"\n')
     for name in ("rotary", "norm"):
         sources[name] = repo / f"csrc/attention/{name}/op_kernel/kernel.cpp"
         sources[name].parent.mkdir(parents=True)
@@ -299,7 +306,8 @@ def test_aclnn_rebuild_uses_the_device_dependency_graph(incremental_task, operat
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ("shared_header", "incremental_build_failed"),
+        ("shared_header", "incremental_inputs_changed"),
+        ("included_source", "incremental_inputs_changed"),
         ("missing_object", "invalid_incremental_state"),
         ("changed_toolchain", "incremental_inputs_changed"),
         ("failed_rebuild", "incremental_build_failed"),
@@ -314,8 +322,11 @@ def test_incremental_build_falls_back_for_unverified_reuse(
     config, snapshot, trace = incremental_task
     native_build.ensure_native_build(*snapshot("baseline", "int leaf = 1;"))
     header = None
+    operator = "host"
     if change == "shared_header":
         header = "changed shared header"
+    elif change == "included_source":
+        operator = "included"
     elif change == "missing_object":
         seed = Path(config["native_root"]) / "native-incremental/source/build/temp.fixture"
         (seed / "CMakeFiles/vllm_ascend_C.dir/csrc/host_operator.cpp.o").unlink()
@@ -335,7 +346,7 @@ def test_incremental_build_falls_back_for_unverified_reuse(
         monkeypatch.setattr(native_build, "_ascend_command", fail_rebuild)
 
     result = native_build.ensure_native_build(
-        *snapshot("candidate", "int leaf = 2;", header=header)
+        *snapshot("candidate", "int leaf = 2;", header=header, operator=operator)
     )
     assert result["build_mode"] == "full_build"
     assert result["build_reason"] == reason
