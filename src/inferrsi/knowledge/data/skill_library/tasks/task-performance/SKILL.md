@@ -155,6 +155,19 @@ diagnosis and evidence as a handoff for the next authorized step.
 
 ## Acceptance and handoff
 
+### Functional delivery of a new native operator
+
+Complete the functional handoff when the authorized build succeeds at the
+pinned target revision with the selected toolchain, numerical checks pass
+against the reference under the frozen contract, and a replay exercises the
+intended caller and registered path. Retain the ACLNN caller or vLLM-Ascend
+Torch dispatch results, including applicable graph and fallback checks. If
+authorization or the target environment is missing, record the checks actually
+run and leave the remaining checks pending. A functional request with no
+performance target uses these criteria to close the task.
+
+### Delivery against an approved performance target
+
 Finish when the selected candidate meets the user's metric and quality criteria on an independent end-to-end replay. If trials disagree, identify a targeted control such as an unchanged repeat to separate run variance from the candidate effect. Retain the best verified baseline if budget expires.
 If the allowed search space or budget is exhausted, record the blocker, the
 evidence already obtained and the smallest remaining discriminating test.
