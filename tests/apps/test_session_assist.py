@@ -240,25 +240,31 @@ def test_knowledge_rechecks_diagnosis_after_advice(session, capsys, assist):
     assert "scope changed" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("role", ["knowledge", "analysis"])
 @pytest.mark.parametrize(("options", "model", "effort"), [
     ([], "gpt-6.2-sol", "high"),
     (["--model", "other-codex-model"], "other-codex-model", None),
     (["--model", "other-codex-model", "--effort", "low"], "other-codex-model", "low"),
 ])
-def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, effort):
+def test_cli_selects_codex_model(session, capsys, monkeypatch, role, options, model, effort):
+    actions = iter(["cgroupv2", 0, None] if role == "knowledge" else [None])
+
     def fake_run(args, *, cwd, deadline, **kwargs):
         assert 0 < deadline - time.monotonic() <= 180
         assert args[args.index("--model") + 1] == model
         settings = [arg for arg in args if arg.startswith("model_reasoning_effort=")]
         expected = [] if effort is None else ["model_reasoning_effort=" + json.dumps(effort)]
         assert settings == expected
-        (cwd / "reply.json").write_text('{"action": null}', encoding="utf-8")
+        (cwd / "reply.json").write_text(json.dumps({"action": next(actions)}), encoding="utf-8")
         return ""
 
     monkeypatch.setattr(session_assist, "_run_until", fake_run)
-    assert main(["session", "assist", "analysis", "--session", str(session), "--question", "Why?",
-                 "--measurement", "No trace.", *options]) == 0
+    args = ["session", "assist", role, "--session", str(session), "--question", "Why?", *options]
+    if role == "analysis":
+        args.extend(["--measurement", "No trace."])
+    assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
+    assert list(actions) == []
 
 
 @pytest.mark.parametrize("stage", ["query", "select", "advise"])
@@ -291,7 +297,8 @@ def test_codex_jsonl_preserves_unicode_line_separator_in_quote(monkeypatch):
 
 
 @pytest.mark.parametrize("role", ["knowledge", "analysis"])
-def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
+@pytest.mark.parametrize("effort", [None, "low"])
+def test_cli_uses_compatible_endpoint_for_every_stage(role, effort, session, capsys):
     calls = []
     actions = iter(["cgroupv2", 0, None] if role == "knowledge" else [None])
 
@@ -312,7 +319,9 @@ def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
                     "--provider-base-url", f"http://127.0.0.1:{server.server_port}/v1",
                     "--model", "my-deployed-model"]
             if role == "analysis":
-                args.extend(["--measurement", "No trace.", "--effort", "low"])
+                args.extend(["--measurement", "No trace."])
+            if effort is not None:
+                args.extend(["--effort", effort])
             assert main(args) == 0
         finally:
             server.shutdown()
@@ -322,7 +331,7 @@ def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
     for path, auth, body in calls:
         assert path == "/v1/chat/completions" and auth is None
         assert body["model"] == "my-deployed-model"
-        assert body.get("reasoning_effort") == ("low" if role == "analysis" else None)
+        assert body.get("reasoning_effort") == effort
 
 
 @pytest.mark.parametrize("role", ["analysis", "knowledge"])
