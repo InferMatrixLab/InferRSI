@@ -787,7 +787,7 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
             return ("dict", tuple((str(k), _sig(v)) for k, v in sorted(val.items())))
         if isinstance(val, tuple):
             return ("tuple", tuple(_sig(v) for v in val))
-        return (type(val).__name__, val)
+        return ("value", type(val).__name__, val)
 
     key_t1 = (
         _sig(None),
@@ -869,6 +869,48 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
     assert w_right.state == "graph_replayed"
     assert w_right.passed is True
     assert w_right.replays == 1
+
+    # Direct helper: capturing both experts at the same shape and replaying only
+    # transformer_2 must NOT pass for transformer (both with and without controller).
+    raw_both = _FakeGraphedForward(enabled=True, pool=(0, 51))
+    raw_both.capture(key_t1, "g-raw-t1", lambda: "t1-out")
+    raw_both.capture(key_t2, "g-raw-t2", lambda: "t2-out")
+    worker_raw_both = _graph_worker(raw_both)
+    raw_before = {
+        "replays": raw_both.replays,
+        "captures": raw_both.captures,
+        "eager_calls": raw_both.eager_calls,
+    }
+    assert raw_both.replay_step(key_t2) == "t2-out"
+    w_raw_other = evaluate_dit_replay_witness(
+        worker_raw_both, profile_t1, before=raw_before
+    )
+    assert w_raw_other.state == "no_graph_replay"
+    assert w_raw_other.passed is False
+    assert w_raw_other.replays == 0
+
+    # With an enrolled controller, direct helper rejects opposite-expert replay and
+    # passes when the enrolled expert itself replays with a guard baseline.
+    ctrl_before = {
+        "replays": runner_both.replays,
+        "captures": runner_both.captures,
+        "eager_calls": runner_both.eager_calls,
+        "guard_replays": ctrl.guard.replay_buckets.get(profile_t1.bucket.bucket_id, 0),
+    }
+    assert runner_both.replay_step(key_t2) == "t2"
+    w_ctrl_other = evaluate_dit_replay_witness(
+        worker_both, profile_t1, before=ctrl_before
+    )
+    assert w_ctrl_other.state == "no_graph_replay"
+    assert w_ctrl_other.passed is False
+    assert w_ctrl_other.replays == 0
+    assert runner_both.replay_step(key_t1) == "t1"
+    w_ctrl_own = evaluate_dit_replay_witness(
+        worker_both, profile_t1, before=ctrl_before
+    )
+    assert w_ctrl_own.state == "graph_replayed"
+    assert w_ctrl_own.passed is True
+    assert w_ctrl_own.replays == 1
 
     # 4. Read-only (pybind-like __slots__=()) graph handle still gets guarded via entry proxy.
     class _ReadOnlyGraph:

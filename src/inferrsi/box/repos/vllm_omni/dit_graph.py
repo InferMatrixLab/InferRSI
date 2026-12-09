@@ -326,10 +326,13 @@ def _runner_entries(graph_runner: Any) -> dict[Any, Any]:
 
 def _unwrap_sig_value(value: Any) -> Any:
     """Unwrap scalar values from upstream ``cuda_graph.kwargs_signature``."""
-    if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str):
-        tag, inner = value
-        if tag in {"str", "int", "float", "bool", "literal"}:
-            return inner
+    if isinstance(value, tuple):
+        if len(value) == 3 and value[0] == "value":
+            return value[2]
+        if len(value) == 2 and isinstance(value[0], str):
+            tag, inner = value
+            if tag in {"str", "int", "float", "bool", "literal"}:
+                return inner
     return value
 
 
@@ -413,14 +416,12 @@ def _key_matches_profile(
             if fields[name] != expected:
                 return False
             present_dims += 1
-    if "height" in fields and "width" in fields:
+    if present_dims == len(dim_specs):
         return True
 
     # Allow variant element to carry the canonical dimension prefix or dimension tuple.
     variant = _unwrap_sig_value(key[0]) if key else None
     if variant in (_bucket_dim_prefix(bucket), bucket.bucket_id, expected_dims):
-        return True
-    if present_dims == len(dim_specs):
         return True
     return False
 
@@ -693,6 +694,17 @@ class DitDenoiseGraphController:
         self._active_graph = self._install_entry_replay_wrapper(self.graph_runner, entry, graph)
         self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph)
         self._attached_runner = self.graph_runner
+        self._register_runner_guard(self.graph_runner)
+
+    def _register_runner_guard(self, runner: Any) -> None:
+        guards = getattr(runner, "_inferrsi_dit_guards", None)
+        if not isinstance(guards, dict):
+            try:
+                guards = {}
+                setattr(runner, "_inferrsi_dit_guards", guards)
+            except Exception:
+                return
+        guards[self.profile.bucket.bucket_id] = self.guard
 
     def _install_entry_replay_wrapper(self, runner: Any, entry: Any, graph: object) -> object:
         if getattr(graph, "_inferrsi_guarded", False):
@@ -1177,11 +1189,77 @@ def evaluate_dit_replay_witness(
         )
     graph_runner = getattr(worker.model_runner.pipeline, profile.graph_hook)
     base = before or {}
-    replays = int(getattr(graph_runner, "replays", 0)) - int(base.get("replays", 0))
     captures = int(getattr(graph_runner, "captures", 0)) - int(base.get("captures", 0))
     eager_calls = int(getattr(graph_runner, "eager_calls", 0)) - int(base.get("eager_calls", 0))
     pool = _runner_pool(graph_runner)
     pool_id = _pool_token_json(_pool_fingerprint(pool))
+    try:
+        _key, entry, graph = _resolve_profile_entry(graph_runner, profile)
+    except BoxError as exc:
+        return DitReplayWitness(
+            state="no_graph_replay",
+            passed=False,
+            bucket_id=profile.bucket.bucket_id,
+            diffusion_use_graph=True,
+            runner_present=True,
+            runner_enabled=True,
+            replays=0,
+            captures=captures,
+            eager_calls=eager_calls,
+            pool_epoch=int(base.get("pool_epoch", 0)),
+            pool_id=pool_id,
+            code_epoch=int(base.get("code_epoch", 0)),
+            reason=str(exc),
+        )
+
+    entries = _runner_entries(graph_runner)
+    runner_replays = int(getattr(graph_runner, "replays", 0)) - int(base.get("replays", 0))
+    guards = getattr(graph_runner, "_inferrsi_dit_guards", None)
+    enrolled_guard = (
+        guards.get(profile.bucket.bucket_id) if isinstance(guards, Mapping) else None
+    )
+    entry_counter = getattr(entry, "replays", getattr(graph, "replays", None))
+    unattributed_reason: str | None = None
+    if enrolled_guard is not None:
+        total_guard_replays = int(
+            enrolled_guard.replay_buckets.get(profile.bucket.bucket_id, 0)
+        )
+        if "guard_replays" in base:
+            replays = total_guard_replays - int(base["guard_replays"])
+        elif "bucket_replays" in base:
+            replays = total_guard_replays - int(base["bucket_replays"])
+        elif total_guard_replays == 0:
+            replays = 0
+        elif len(entries) <= 1:
+            replays = min(runner_replays, total_guard_replays)
+        else:
+            replays = 0
+            unattributed_reason = (
+                "multi-entry denoise runner requires guard_replays/bucket_replays in "
+                "before baseline to attribute replays to the declared bucket"
+            )
+    elif isinstance(entry_counter, int):
+        if "bucket_replays" in base:
+            replays = entry_counter - int(base["bucket_replays"])
+        elif entry_counter == 0:
+            replays = 0
+        elif len(entries) <= 1:
+            replays = min(runner_replays, entry_counter)
+        else:
+            replays = 0
+            unattributed_reason = (
+                "multi-entry denoise runner requires bucket_replays in before baseline "
+                "to attribute replays to the declared bucket"
+            )
+    elif len(entries) <= 1:
+        replays = runner_replays
+    else:
+        replays = 0
+        unattributed_reason = (
+            f"denoise runner holds {len(entries)} captured entries without per-entry replay "
+            "attribution; runner-wide replays cannot prove the declared bucket replayed"
+        )
+
     if eager_calls > 0:
         return DitReplayWitness(
             state="eager_fallback",
@@ -1197,6 +1275,22 @@ def evaluate_dit_replay_witness(
             pool_id=pool_id,
             code_epoch=int(base.get("code_epoch", 0)),
             reason="denoise steps fell back to eager execution",
+        )
+    if unattributed_reason is not None:
+        return DitReplayWitness(
+            state="no_graph_replay",
+            passed=False,
+            bucket_id=profile.bucket.bucket_id,
+            diffusion_use_graph=True,
+            runner_present=True,
+            runner_enabled=True,
+            replays=0,
+            captures=captures,
+            eager_calls=eager_calls,
+            pool_epoch=int(base.get("pool_epoch", 0)),
+            pool_id=pool_id,
+            code_epoch=int(base.get("code_epoch", 0)),
+            reason=unattributed_reason,
         )
     if replays <= 0:
         if require_replay:
