@@ -226,7 +226,7 @@ def run_session(
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
-                    **state._service_execution_policy(
+                    **service_io.attempt_execution_policy(
                         settings["evaluation_settings"].get("reference_guard")
                     ),
                     **({"allow_final_continuation": True} if request.allow_final_continuation
@@ -429,7 +429,9 @@ def run_session(
         or getattr(request, "cleanup_receipt", None)
         or getattr(request, "repair_protocol", None)
     ):
-        raise ValueError("Service lifecycle/retry requires a per-attempt service instance")
+        raise ValueError(
+            "Service lifecycle/retry operations require a per-attempt service instance"
+        )
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
     indexer.resolve_frozen_ranking(

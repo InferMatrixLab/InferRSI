@@ -111,8 +111,9 @@ def _control(root):
     manifest_header = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
     if service_io.is_service_record(plan) or service_io.is_service_record(manifest_header):
         manifest = service_io.read(root / "campaign.json")
-        if (plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA
-                or "ranking_policy" in manifest or "ranking_policy" in plan):
+        if plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA:
+            service_io.require_frozen_ranking_configuration(plan, manifest)
+        elif "ranking_policy" in manifest or "ranking_policy" in plan:
             indexer.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
@@ -135,13 +136,7 @@ def _control(root):
             raise ValueError("Incompatible service campaign records")
         if manifest.get("ranking_policy_source") != plan.get("ranking_policy_source"):
             raise ValueError("Frozen ranking policy source differs between campaign records")
-        execution_policy = _execution_plan_view(plan)
-        guard = plan["evaluation_settings"].get("reference_guard")
-        if execution_policy != _execution_plan_view(manifest) or (
-            (execution_policy or guard is not None)
-            and execution_policy != _service_execution_policy(guard)
-        ):
-            raise ValueError("Incompatible frozen service execution policy")
+        service_io.require_frozen_execution_policy(plan, manifest)
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
         return plan, state
@@ -322,20 +317,6 @@ def _integrity_status(root, control):
             **({"cleanup_unconfirmed": gate} if gate is not None else {})}
 
 
-def _execution_plan_view(plan):
-    return {key: plan[key] for key in ("comparison", "service_lifetime") if key in plan}
-
-
-def _service_execution_policy(guard=None):
-    return {
-        "comparison": {
-            "protocol": "reference_then_candidate",
-            **({"reference_guard": guard} if guard is not None else {}),
-        },
-        "service_lifetime": {"scope": "attempt"},
-    }
-
-
 def _ordinary_status(root, plan, state):
     next_action = (
         "record_bottleneck_diagnosis" if plan.get("diagnosis_required") and not _diagnosis(state)
@@ -376,7 +357,7 @@ def _ordinary_status(root, plan, state):
     )
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
-        **_execution_plan_view(plan),
+        **service_io.execution_plan_view(plan),
         "completed_rounds": len(state["rounds"]), "round_limit": plan["round_limit"],
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
@@ -2176,7 +2157,7 @@ def _service_initialize(root, plan):
             **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
             **({"box_round": plan["box_round"]} if "box_round" in plan else {}),
-            **_execution_plan_view(plan),
+            **service_io.execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
             **({"ranking_policy_source": plan["ranking_policy_source"]}
                if "ranking_policy_source" in plan else {}),
@@ -2545,7 +2526,7 @@ def _service_status(root, plan, state):
     return {
         "session": str(root),
         "evaluation_mode": "service_reuse",
-        **_execution_plan_view(plan),
+        **service_io.execution_plan_view(plan),
         "state": state["state"],
         "next_action": next_action,
         **({"blocked_action": blocked_action} if blocked_action is not None else {}),
@@ -2609,7 +2590,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         "task": plan["task"],
         "condition": plan["condition"],
         "state": state["state"],
-        **_execution_plan_view(plan),
+        **service_io.execution_plan_view(plan),
         **_service_guard_view(state),
         **stage,
         "planned_rounds": plan["round_limit"],

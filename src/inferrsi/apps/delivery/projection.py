@@ -294,6 +294,9 @@ def _service_campaign(snapshot, result, plan, state, campaign, *, plan_ref, stat
     protocol, protocol_ref = snapshot.object("frozen/evaluation.json", "protocol", required=True)
     if protocol != settings:
         raise ValueError("Retained service protocol and plan disagree")
+    if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+        service_io.require_frozen_execution_policy(plan, campaign)
+        service_io.require_frozen_ranking_configuration(plan, campaign)
     result["campaign"].update(
         id=campaign.get("campaign_id"), task_kind=plan.get("task_source"), task=plan.get("task"),
         plan_ref=plan_ref,
@@ -402,7 +405,7 @@ def _service_campaign(snapshot, result, plan, state, campaign, *, plan_ref, stat
 
 def _reference_policy(plan, state):
     policy = {
-        **{key: plan[key] for key in ("comparison", "service_lifetime") if key in plan},
+        **service_io.execution_plan_view(plan),
         **{key: state[key] for key in ("reference_epoch", "reference_guard_state",
                                       "reference_block_reason", "terminal_inconclusive")
            if key in state},

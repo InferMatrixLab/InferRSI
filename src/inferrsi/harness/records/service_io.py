@@ -10,6 +10,30 @@ ATTEMPT_PLAN_SCHEMA = 5
 _LEGACY_MODE = "service_reuse"
 
 
+def execution_plan_view(record):
+    return {key: record[key] for key in ("comparison", "service_lifetime") if key in record}
+
+
+def attempt_execution_policy(guard=None):
+    return {
+        "comparison": {
+            "protocol": "reference_then_candidate",
+            **({"reference_guard": guard} if guard is not None else {}),
+        },
+        "service_lifetime": {"scope": "attempt"},
+    }
+
+
+def require_frozen_execution_policy(plan, manifest):
+    execution_policy = execution_plan_view(plan)
+    guard = plan["evaluation_settings"].get("reference_guard")
+    if execution_policy != execution_plan_view(manifest) or (
+        (execution_policy or guard is not None)
+        and execution_policy != attempt_execution_policy(guard)
+    ):
+        raise ValueError("Incompatible frozen service execution policy")
+
+
 def is_attempt_execution(record: dict) -> bool:
     comparison = record.get("comparison")
     lifetime = record.get("service_lifetime")
@@ -39,7 +63,6 @@ def service_record_versions_match(plan: dict, state: dict, manifest: dict) -> bo
     return (
         schema == ATTEMPT_PLAN_SCHEMA
         and manifest.get("managed_optimization") is True
-        and isinstance(plan.get("ranking_policy"), dict)
         and "evaluation_mode" not in plan and "evaluation_mode" not in manifest
         and is_attempt_execution(plan)
         and all(manifest.get(key) == plan[key] for key in ("comparison", "service_lifetime"))
@@ -84,6 +107,26 @@ def no_fingerprints(value):
             no_fingerprints(item)
     elif isinstance(value, float) and not math.isfinite(value):
         raise ValueError("Nonfinite JSON value")
+
+
+def require_frozen_ranking_configuration(plan, manifest):
+    for policy in (plan.get("ranking_policy"), manifest.get("ranking_policy")):
+        if (
+            not isinstance(policy, dict)
+            or policy.keys() != {"id", "version", "weights"}
+            or not isinstance(policy["id"], str) or not policy["id"]
+            or type(policy["version"]) is not int
+            or not isinstance(policy["weights"], dict) or not policy["weights"]
+            or not all(
+                finite_number(weight) and weight >= 0 for weight in policy["weights"].values()
+            )
+        ):
+            raise ValueError(
+                "Frozen ranking policy changed or is incomplete, use its original runtime"
+            )
+        no_fingerprints(policy)
+    if plan["ranking_policy"] != manifest["ranking_policy"]:
+        raise ValueError("Frozen ranking policy differs between campaign and plan")
 
 
 def _read(path, *, allow_raw_sha256: bool = False):

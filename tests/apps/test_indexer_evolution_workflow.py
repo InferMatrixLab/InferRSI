@@ -310,8 +310,20 @@ def test_indexer_ingests_scoped_captures_from_new_attempt_plan(campaign, tmp_pat
     assert "evaluation_mode" not in trace
     assert trace["comparison"] == {"protocol": "reference_then_candidate"}
     assert trace["service_lifetime"] == {"scope": "attempt"}
+    assert trace["ranking_policy"] == DEFAULT_RANKING_POLICY.configuration()
     assert [query["entrypoint"] for query in trace["knowledge_queries"]] == ["find", "read"]
     assert [path.read_bytes() for path in captures] == retained
+
+    for name, ranking in (
+        ("empty-policy", {}),
+        ("ordinary-receipt", DEFAULT_RANKING_POLICY.receipt()),
+    ):
+        _write_json(root / "plan.json", {**plan, "ranking_policy": ranking})
+        _write_json(root / "campaign.json", {**manifest, "ranking_policy": ranking})
+        output = tmp_path / name
+        with pytest.raises(ValueError, match="Frozen ranking policy"):
+            collect_session_trace_evidence([root], output_dir=output)
+        assert not output.exists()
 
 
 def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):
