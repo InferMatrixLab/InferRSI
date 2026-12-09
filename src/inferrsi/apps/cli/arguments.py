@@ -1137,6 +1137,23 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     delivery.add_argument("--agent-job", type=Path,
                           help="Retained native Agent job supplying Benchmark terminal usage")
 
+    upstream = commands.add_parser("upstream", help="Contribute a verified optimization to GitHub")
+    upstream_actions = upstream.add_subparsers(dest="upstream_action", required=True)
+    review = upstream_actions.add_parser("review", help="Prepare a local contribution preview")
+    review.add_argument("--session", type=Path, required=True, help="Retained optimization session")
+    review.add_argument("--target", required=True, help="Public upstream GitHub OWNER/REPO")
+    review.add_argument("--base", required=True, help="Upstream base branch")
+    review.add_argument("--title", required=True, help="Proposed PR title")
+    review.add_argument("--body-file", type=Path, required=True, help="Proposed UTF-8 PR body")
+    review.add_argument("--repo", type=Path, default=Path("."), help="Git checkout (default: cwd)")
+    review.add_argument("--candidate", help="Full optimization commit ID (default: HEAD)")
+    review.add_argument("--account", help="GitHub login (default: active gh account)")
+    review.add_argument("--fork", help="Personal GitHub OWNER/REPO (default: ACCOUNT/REPO)")
+
+    publish = upstream_actions.add_parser("publish", help="Open a draft PR from an approved review")
+    publish.add_argument("--session", type=Path, required=True, help="Retained session")
+    publish.add_argument("--approved-review", required=True, help="Approved preview's review_id")
+
     dashboard = commands.add_parser(
         "dashboard", help="Export an offline dashboard for one run or recorded campaign"
     )
