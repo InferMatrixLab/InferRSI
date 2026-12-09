@@ -309,13 +309,18 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
     lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
-    find_instruction = lookup.index('find "<question>" --json')
-    assert find_instruction < lookup.index("`read_args` exactly as returned")
     assert "skills enter" not in lookup
-    search_ref = "references/knowledge-search.md"
-    if f"]({search_ref})" in lookup:
-        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
-    assert "`next_read_args`" in lookup
+    if (distribution / "manifest.json").is_file():
+        assert lookup.index("`inferrsi_find`") < lookup.index("`inferrsi_read`")
+        assert "`read.target`" in lookup and "`next_read.target`" in lookup
+        assert "inferrsi_runtime_info" not in lookup and "<launcher>" not in lookup
+    else:
+        find_instruction = lookup.index('find "<question>" --json')
+        assert find_instruction < lookup.index("`read_args` exactly as returned")
+        search_ref = "references/knowledge-search.md"
+        if f"]({search_ref})" in lookup:
+            lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+        assert "`next_read_args`" in lookup
 
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',

@@ -6,6 +6,7 @@ import json
 import sys
 import uuid
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 async def rendered_launcher(plugin: Path, workspace: Path) -> str:
@@ -69,6 +70,27 @@ async def rendered_launcher(plugin: Path, workspace: Path) -> str:
         assert rejected["success"] is False
         unpinned = await model_text("inferrsi_read", {"target": "package:a?layer=L0"})
         assert json.loads(unpinned).get("error")
+        entry = "diffusers.cuda.diffusion.group_offload_transfer_overlap"
+        found = json.loads(await model_text("inferrsi_find", {
+            "query": "用 InferRSI 查一下 Diffusers 分组卸载怎样让传输和计算重叠",
+        }))
+        assert found["no_match"] is False
+        hit = next(item for item in found["matches"] if item["id"] == entry)
+        address = urlsplit(hit["read"]["target"])
+        revision, = parse_qs(address.query)["revision"]
+        assert revision.startswith("sha256:")
+        material = json.loads(await model_text("inferrsi_read", hit["read"]))
+        assert material["id"] == entry and material["revision"] == revision
+        content = material["content"].lower()
+        assert "stream" in content and "prefetch" in content
+
+        card = json.loads(await model_text("inferrsi_read", {
+            "target": f"package:{entry}?revision={revision}&layer=L1",
+        }))
+        assert card["revision"] == revision
+        continued = json.loads(await model_text("inferrsi_read", card["next_read"]))
+        assert continued["id"] == entry and continued["revision"] == revision
+        assert continued["content"] == material["content"]
         assert len(await agent.unload_extension(record)) == len(record.refs)
         record = None
         assert all(agent.ability_manager.get(name) is None for name in tools)

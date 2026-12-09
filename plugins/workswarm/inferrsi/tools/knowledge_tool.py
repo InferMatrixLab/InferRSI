@@ -20,6 +20,8 @@ INVALID_TARGET = "Copy the target returned by InferRSI exactly."
 
 def _pack_read(command: list[str]) -> dict[str, str]:
     """Turn the CLI's pinned read arguments into a single tool argument."""
+    if not isinstance(command, list) or not all(isinstance(part, str) for part in command):
+        raise ValueError(INVALID_TARGET)
     verb, ref, *options = command
     if verb != "read":
         raise ValueError("Expected a pinned InferRSI read.")
@@ -92,16 +94,21 @@ def _run(args: list[str]) -> dict:
 def _find(query: str) -> dict:
     result = _run(["find", "--no-external", "--limit", "3", "--json", "--", query.strip()])
     matches = []
+    omissions = [{"id": item["id"], "reason": item["reason"]}
+                 for item in result.get("omissions", [])]
     for item in result["items"]:
-        if "read_args" not in item:
-            continue
         identifier, kind = item["id"], item["kind"]
+        try:
+            read = _pack_read(item["read_args"])
+        except (KeyError, StopIteration, ValueError):
+            omissions.append({"id": identifier, "reason": "no_pinned_read"})
+            continue
         # Skill titles in the index contain the full skill description.
         title = identifier if kind == "skill" else item.get("title") or identifier
-        matches.append({
-            "id": identifier, "title": title, "kind": kind, "read": _pack_read(item["read_args"]),
-        })
-    output = {"matches": matches}
+        matches.append({"id": identifier, "title": title, "kind": kind, "read": read})
+    output = {"matches": matches, "no_match": result["no_match"]}
+    if omissions:
+        output["omissions"] = omissions
     if matches:
         output["next_step"] = "Call inferrsi_read with the matching read.target before answering."
     if "knowledge_generation" in result:

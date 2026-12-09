@@ -2,9 +2,12 @@
 
 import io
 import json
+import runpy
 import shutil
+import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +20,35 @@ NATIVE_TOOLS = {
     ("tools/knowledge_tool.py", "InferRSIFindTool"),
     ("tools/knowledge_tool.py", "InferRSIReadTool"),
 }
+
+
+def test_find_preserves_readable_matches_and_reports_omissions(monkeypatch):
+    monkeypatch.setitem(sys.modules, "openjiuwen.core.foundation.tool",
+                        SimpleNamespace(Tool=object, ToolCard=None, ToolExposure=None))
+    adapter = runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
+    find, read_argv = adapter["_find"], adapter["_read_argv"]
+    revision = "sha256:" + "a" * 64
+    good = ["read", "package:readable", "--revision", revision]
+    result = {
+        "items": [
+            {"id": "unpinned", "kind": "record", "read_args": ["read", "package:unpinned"]},
+            {"id": "readable", "kind": "record", "read_args": good},
+        ],
+        "omissions": [{"id": "filtered", "reason": "filters", "detail": "not public"}],
+        "no_match": False,
+    }
+    monkeypatch.setitem(find.__globals__, "_run", lambda _args: result)
+    found = find("inference memory")
+    hit, = found["matches"]
+    assert hit["id"] == "readable"
+    assert read_argv(hit["read"]["target"]) == ["read", f"--revision={revision}", "--",
+                                                 "package:readable"]
+    assert found["no_match"] is False and "next_step" in found
+    assert found["omissions"] == [{"id": "filtered", "reason": "filters"},
+                                  {"id": "unpinned", "reason": "no_pinned_read"}]
+
+    result.update(items=[], omissions=[], no_match=True)
+    assert find("no matching knowledge") == {"matches": [], "no_match": True}
 
 
 @pytest.mark.parametrize("invalid", [
