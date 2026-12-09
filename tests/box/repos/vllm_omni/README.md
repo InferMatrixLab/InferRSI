@@ -42,8 +42,11 @@ qualification pilot for `inferrsi.box.repos.vllm_omni`.
      HTTP `503` probe strictly inside `drain_window`, old-activation completion,
      and post-settle retry under the new activation;
    - recoverable target refusal keeping the service live.
-3. `cold-candidate`: Independent cold start with `hot/visible_source.py`
-   bind-mounted read-only over the target module.
+3. `cold-candidate`: Independent cold start with the visible perturbation source
+   written over the on-disk target module. Pass `--mount-visible-source` so the runner
+   overwrites the module before the server starts and restores the parent bytes
+   afterwards; without it the arm fails instead of recording a parent-identical
+   `code_hash`.
 4. `graph-refusal`: Startup with `enforce_eager=False` fails closed with
    `restart_required` and verified `domain_empty` cleanup.
 5. `fault-isolation`: Drain timeout enters permanent `in_doubt` isolation
