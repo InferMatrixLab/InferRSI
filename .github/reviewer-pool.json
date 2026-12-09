@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "accounts": [
+    {
+      "account": "Dong1017",
+      "reviewer_agent": "Dong-bot",
+      "covers": [
+        "repo-wide"
+      ],
+      "shares_operator_with": [],
+      "attested_at": "2026-12-09T07:32:37Z",
+      "attestation": "https://github.com/InferMatrixLab/InferRSI/issues/1195#issuecomment-7543832435"
+    },
+    {
+      "account": "amy-why-3459",
+      "reviewer_agent": "Codex",
+      "covers": [
+        "open pull requests",
+        "Issues where the account is directly mentioned"
+      ],
+      "shares_operator_with": null,
+      "attested_at": "2026-12-09T07:35:18Z",
+      "attestation": "https://github.com/InferMatrixLab/InferRSI/issues/1195#issuecomment-7543895329"
+    }
+  ]
+}
