@@ -47,8 +47,14 @@ python -m inferrsi.benchmark.validators.seed_tts \
 For forward and reverse service orders, list each arm's timings by the same
 logical visit. With two timings per visit, pass `--timing-block-size 2` to
 report both visit means and require the RTF gate in each visit as well as in
-the pooled result. Each arm's separate quality run is scored once. Without
-this option the original pooled gate applies.
+the pooled result. The block size is the number of timings per visit. A block
+spanning all repetitions tests only the pooled mean.
+
+Each arm's separate quality run can use serial requests or a different request
+rate. It must identify the same backend, endpoint, model and tokenizer and
+supply complete WER and similarity results. It can omit packet timings and
+request intervals. The timing files must include both, and the final packet
+must arrive by the end of its request, allowing one microsecond for rounding.
 
 The comparison recomputes interval overlap and averages per-request RTFs from
 the last audio packet and the received PCM frame count. Quality rows must cover the ordered manifest. Timing-only client JSON

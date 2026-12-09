@@ -63,6 +63,14 @@ def test_rejects_incomplete_or_inconsistent_timing(timing, field, value):
         _timing(timing, 3, 2)
 
 
+def test_last_packet_must_arrive_within_request(timing):
+    timing["request_latencies_s"][0] -= 0.0000005
+    assert _timing(timing, 3, 2) == pytest.approx(3.5 / 3)
+    timing["request_latencies_s"][0] -= 0.01
+    with pytest.raises(ValueError, match="last audio packet"):
+        _timing(timing, 3, 2)
+
+
 def scored(timing):
     run = deepcopy(timing)
     for key in (
@@ -97,6 +105,14 @@ def test_quality_checks_manifest_and_finiteness(timing):
         _quality(run, list("abc"), "en")
 
 
+def test_quality_only_report_and_reported_serving_errors(timing):
+    run = {key: value for key, value in scored(timing).items() if key.startswith("seed_tts_")}
+    assert _quality(run, list("abc"), "en") == {"wer": 0, "sim": 0.9}
+    run["timed_out_requests"] = 1
+    with pytest.raises(ValueError, match="timed_out_requests"):
+        _quality(run, list("abc"), "en")
+
+
 def test_independent_repetitions_and_quality(tmp_path, timing):
     import json
 
@@ -124,13 +140,25 @@ def test_independent_repetitions_and_quality(tmp_path, timing):
             stream["chunk_arrival_times_s"][0] *= factor
         run["mean_audio_rtf"] *= factor
         setattr(args, arm, [write(f"{arm}{i}", run) for i in range(2)])
-        setattr(args, arm + "_quality", write(arm + "-quality", scored(timing)))
+        quality = scored(timing)
+        quality["max_concurrency"] = 1
+        quality["request_rate"] = 1
+        for key in (
+            "start_times",
+            "request_latencies_s",
+            "request_audio_metrics",
+            "audio_stream_details",
+            "mean_audio_rtf",
+        ):
+            del quality[key]
+        setattr(args, arm + "_quality", write(arm + "-quality", quality))
     result = compare(args)
     assert result["relative_rtf_reduction"] == pytest.approx(0.25)
     assert result["observed_gates_met"]
-    # Separate service visits can disagree even when the pooled RTF passes.
     for arm, factor in (("baseline", 1.0), ("candidate", 1.05)):
         run = deepcopy(timing)
+        run["start_times"] = [start * factor for start in run["start_times"]]
+        run["request_latencies_s"] = [latency * factor for latency in run["request_latencies_s"]]
         for row, stream in zip(
             run["request_audio_metrics"], run["audio_stream_details"], strict=True
         ):
@@ -154,6 +182,14 @@ def test_independent_repetitions_and_quality(tmp_path, timing):
     args.timing_block_size = None
     args.min_sim = 0.95
     assert not compare(args)["observed_gates_met"]
+    original_quality = args.candidate_quality
+    args.candidate_quality = write("wrong-model-quality", {**scored(timing), "model_id": "other"})
+    with pytest.raises(ValueError, match="workload differs"):
+        compare(args)
+    args.candidate_quality = args.baseline_quality
+    with pytest.raises(ValueError, match="reused"):
+        compare(args)
+    args.candidate_quality = original_quality
     args.candidate[0] = args.baseline[0]
     with pytest.raises(ValueError, match="reused"):
         compare(args)

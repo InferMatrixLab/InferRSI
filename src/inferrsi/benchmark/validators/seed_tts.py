@@ -21,7 +21,7 @@ def _mean(values, reported):
     return mean
 
 
-def _audio_rtf(row, stream):
+def _audio_rtf(row, stream, request_latency):
     arrival = [_number(t) for t in stream["chunk_arrival_times_s"]]
     sizes = stream["chunk_sizes_bytes"]
     if not arrival or len(sizes) != len(arrival) or arrival[0] <= 0 or arrival != sorted(arrival):
@@ -36,17 +36,33 @@ def _audio_rtf(row, stream):
         raise ValueError("audio duration differs from the received PCM length")
     if not math.isclose(arrival[-1], _number(row["audio_latency_s"]), rel_tol=1e-6):
         raise ValueError("audio latency differs from the last received packet")
+    if arrival[-1] > request_latency + 1e-6:
+        raise ValueError("last audio packet arrives after the request ends")
     return arrival[-1] / duration
 
 
+def _check_completion(run, count, *, required):
+    expected = {
+        "num_prompts": count,
+        "completed": count,
+        "request_count": count,
+        "successful_audio_requests": count,
+        "failed": 0,
+        "timed_out_requests": 0,
+        "cancelled_after_timeout_requests": 0,
+    }
+    for key, value in expected.items():
+        if (required or key in run) and run.get(key) != value:
+            raise ValueError(f"missing or inconsistent serving count: {key}")
+    if required or "errors" in run:
+        if len(run["errors"]) != count or any(run["errors"]):
+            raise ValueError("missing or failed request results")
+
+
 def _timing(run, count, concurrency):
-    counts = ("num_prompts", "completed", "request_count", "successful_audio_requests")
-    if any(run[k] != count for k in counts) or run["max_concurrency"] != concurrency:
-        raise ValueError("request count or configured concurrency differs from the workload")
-    if any(run[k] for k in ("failed", "timed_out_requests", "cancelled_after_timeout_requests")):
-        raise ValueError("serving errors")
-    if len(run["errors"]) != count or any(run["errors"]):
-        raise ValueError("missing or failed request results")
+    _check_completion(run, count, required=True)
+    if run["max_concurrency"] != concurrency:
+        raise ValueError("configured concurrency differs from the workload")
     starts, durations = run["start_times"], run["request_latencies_s"]
     audio = run["request_audio_metrics"]
     streams = run["audio_stream_details"]
@@ -57,9 +73,8 @@ def _timing(run, count, concurrency):
         start, duration = _number(start), _number(duration)
         if duration <= 0:
             raise ValueError("nonpositive request or audio timing")
-        # Tuple ordering retires requests before admitting others at the same instant.
         events.extend(((start, 1), (_number(start + duration), -1)))
-        rtfs.append(_audio_rtf(row, stream))
+        rtfs.append(_audio_rtf(row, stream, duration))
     active = peak = 0
     for _, delta in sorted(events):
         active += delta
@@ -70,6 +85,7 @@ def _timing(run, count, concurrency):
 
 
 def _quality(run, ids, locale):
+    _check_completion(run, len(ids), required=False)
     if run["seed_tts_content_metric"] != "wer":
         raise ValueError("expected a WER scoring run")
     for key in ("content_evaluated", "sim_evaluated"):
@@ -104,8 +120,10 @@ def compare(args):
         raise ValueError("manifest must contain the expected number of unique utterances")
     if not 1 <= args.concurrency <= args.count:
         raise ValueError("invalid concurrency")
-    if not 0 <= _number(args.min_reduction) < 1 or _number(args.max_wer) < 0:
-        raise ValueError("invalid reduction or WER gate")
+    if not 0 <= _number(args.min_reduction) < 1:
+        raise ValueError("invalid reduction gate")
+    if _number(args.max_wer) < 0:
+        raise ValueError("invalid WER gate")
     if not -1 <= _number(args.min_sim) <= 1:
         raise ValueError("invalid similarity gate")
     if len(args.baseline) != len(args.candidate) or len(args.baseline) < 2:
@@ -115,40 +133,40 @@ def compare(args):
         raise ValueError("timing block size must be positive and divide the number of timing runs")
     digests = set()
     workload = None
+
+    def read_result(path):
+        nonlocal workload
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in digests:
+            raise ValueError("a result file was reused in the comparison")
+        digests.add(digest)
+        run = json.loads(raw)
+        identity = tuple(run[k] for k in ("backend", "endpoint_type", "model_id", "tokenizer_id"))
+        if workload is None:
+            workload = identity
+        elif identity != workload:
+            raise ValueError("benchmark workload differs between runs")
+        return run
+
     result = {}
     quality_ok = True
+    traffic = None
     for arm in ("baseline", "candidate"):
-        paths = [*getattr(args, arm), getattr(args, arm + "_quality")]
         timings = []
-        for path in paths:
-            raw = path.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            if digest in digests:
-                raise ValueError("a result file was reused in the comparison")
-            digests.add(digest)
-            run = json.loads(raw)
-            identity = tuple(
-                run[k]
-                for k in (
-                    "backend",
-                    "endpoint_type",
-                    "model_id",
-                    "tokenizer_id",
-                    "request_rate",
-                    "burstiness",
-                )
-            )
-            if workload is None:
-                workload = identity
-            if identity != workload:
-                raise ValueError("benchmark workload differs between runs")
+        for path in getattr(args, arm):
+            run = read_result(path)
+            load = (run["request_rate"], run["burstiness"])
+            if traffic is None:
+                traffic = load
+            elif traffic != load:
+                raise ValueError("request traffic differs between timing runs")
             timings.append(_timing(run, args.count, args.concurrency))
-        # Scoring is an independent full run and contributes no timing repetition.
-        quality = _quality(run, ids, args.locale)
+        quality = _quality(read_result(getattr(args, arm + "_quality")), ids, args.locale)
         quality_ok &= quality["wer"] <= args.max_wer and quality["sim"] >= args.min_sim
         result[arm] = {
-            "timing_rtfs": timings[:-1],
-            "mean_rtf": statistics.fmean(timings[:-1]),
+            "timing_rtfs": timings,
+            "mean_rtf": statistics.fmean(timings),
             **quality,
         }
     if block_size is not None:
