@@ -39,6 +39,14 @@ _INDEXER_METRICS = (
 )
 
 
+DEFAULT_FIND_LIMIT = 5
+
+
+def _add_find_limit(command, *, default=DEFAULT_FIND_LIMIT):
+    command.add_argument("--limit", type=int, default=default,
+                         help=f"Maximum number of Find hits (default: {DEFAULT_FIND_LIMIT})")
+
+
 def _final_score(value: str) -> int | float:
     try:
         return int(value)
@@ -1175,7 +1183,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                              "base URL (requires --model)")
         consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                              "(default: OPENAI_API_KEY)")
-        if role == "analysis":
+        if role == "knowledge":
+            _add_find_limit(consult)
+        else:
             consult.add_argument("--measurement", required=True, help="Up to 64 KiB of UTF-8 text. "
                                  "The assistant receives at most the first 4 KiB.")
 
@@ -1266,7 +1276,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                       help="Run a standalone MindIE JSON request under the project grant")
     find.add_argument("--decision-cards", action="store_true",
                       help="Add pinned L1 read commands and their UTF-8 card sizes")
-    find.add_argument("--limit", type=int, default=5 if historical else None)
+    _add_find_limit(find, default=DEFAULT_FIND_LIMIT if historical else None)
     find.add_argument(
         "--kinds", default="case,skill,record",
         help="Comma-separated subset of case,skill,record; default is all three",

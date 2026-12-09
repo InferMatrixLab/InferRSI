@@ -74,7 +74,7 @@ def _research(root, question, provider, find, read, check_scope):
     query = _text(provider("query", {"question": question}), 512)
     check_scope()
     found = find(root, query)
-    hits = [hit for hit in found["items"] if hit.get("read_args")][:5]
+    hits = [hit for hit in found["items"] if hit.get("read_args")]
     previews = [{"title": h["title"][:256], "summary": (h.get("summary") or "")[:512]}
                 for h in hits]
     check_scope()
