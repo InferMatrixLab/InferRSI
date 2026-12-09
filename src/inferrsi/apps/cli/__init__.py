@@ -21,6 +21,7 @@ from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
 from .arguments import (
+    DEFAULT_FIND_LIMIT,
     SUPPLIED,
     _read_parser,
     _session_parser,
@@ -192,8 +193,13 @@ def _session_assist(args, argument_parser):
         return consult_session(args.session, args.question, provider=provider,
                                measurement=args.measurement)
 
+    from ...knowledge.atomic.knowledge_find import require_find_limit
+
+    require_find_limit(args.limit)
+
     def find(session, query):
-        argv = ["find", "--session", str(session), "--no-external", "--limit", "5", "--", query]
+        argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
+                "--", query]
         return _session_find(argument_parser.parse_args(argv))
 
     def read(argv):
@@ -1101,7 +1107,7 @@ def main(
             if args.input is not None and args.limit is not None:
                 raise ValueError("Supply the native MindIE limit in the --input JSON")
             if args.limit is None:
-                args.limit = 5
+                args.limit = DEFAULT_FIND_LIMIT
             if args.session is not None:
                 result = _session_find(args)
             else:

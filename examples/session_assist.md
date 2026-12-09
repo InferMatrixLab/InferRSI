@@ -4,7 +4,7 @@ An optimization Agent can delegate one question and keep working in the same ses
 
 | Helper | When the caller asks | What Manager gives the helper | What comes back |
 | --- | --- | --- | --- |
-| Knowledge | After diagnosis in a project that allows knowledge. “Where is CPU quota documented?” | The question. The helper proposes a query, sees up to five local Find previews and selects a hit. Manager runs the pinned Read supplied by that Find. | A suggestion citing bytes from a delivered resource, its revision and the session Read receipt. |
+| Knowledge | After diagnosis in a project that allows knowledge. “Where is CPU quota documented?” | The question. The helper proposes a query, sees the readable local Find previews and selects one hit. Manager runs the pinned Read supplied by that Find. | A suggestion citing bytes from a delivered resource, its revision and the session Read receipt. |
 | Analysis | When the caller has a measurement summary. “Copy took 8 ms and compute took 2 ms. What should I measure next?” | The question and up to the first 4 KiB of the supplied measurement. The helper can suggest checking overlap and point to the observation it used. | A suggestion citing bytes from that input and its digest. The caller decides whether to record a diagnosis through the existing workflow. |
 
 ```mermaid
@@ -41,6 +41,8 @@ inferrsi session assist analysis --session "$SESSION" \
   --question "What should I measure before optimizing copies?" \
   --measurement "Copy occupied 8 ms and compute occupied 2 ms. Overlap was not recorded."
 ```
+
+Knowledge consultation uses the same `--limit N` as Find (default 5). For example, `--limit 50` lets the helper consider up to 50 previews and choose one source to read.
 
 To use another Codex model, pass `--model MODEL_ID` on either command. To use a hosted model or your own inference server, supply its OpenAI-compatible Chat Completions base URL and the model ID registered there. For example:
 

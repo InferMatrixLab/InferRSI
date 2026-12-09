@@ -39,6 +39,40 @@ def test_direct_client_needs_no_provider():
     assert consult_session(None, "Why?", measurement="summary") == {"status": "disabled"}
 
 
+@pytest.mark.parametrize("options", [[], ["--limit", "50"]], ids=["default", "explicit"])
+def test_knowledge_assistant_uses_find_limit(session, monkeypatch, capsys, options):
+    query = "inference"
+    assert main(["find", query, "--session", str(session), "--no-external", *options]) == 0
+    hits = [hit for hit in json.loads(capsys.readouterr().out)["items"] if hit.get("read_args")]
+    assert len(hits) > 5 if options else len(hits) == 5
+    stages = []
+
+    def provider(stage, payload, *, deadline):
+        stages.append(stage)
+        if stage == "query":
+            return query
+        if stage == "select":
+            assert payload["hits"] == [{"title": h["title"][:256],
+                                        "summary": (h.get("summary") or "")[:512]} for h in hits]
+            return len(hits) - 1
+        return {"excerpt": 0, "quote": payload["excerpts"][0][:10], "suggestion": "Read on."}
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **kwargs: provider)
+    assert main(["session", "assist", "knowledge", "--session", str(session),
+                 "--question", "Which source?", *options]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["citation"]["revision"] == hits[-1]["revision"]
+    assert stages == ["query", "select", "advise"]
+
+
+def test_invalid_knowledge_limit_rejected_before_model_call(capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["session", "assist", "knowledge", "--session", ".", "--question", "Why?",
+              "--limit", "0"])
+    assert error.value.code == 2
+    assert "limit must be a positive integer" in capsys.readouterr().err
+
+
 def test_research_returns_a_quote_from_the_scoped_read(session, assist):
     stages = []
 
