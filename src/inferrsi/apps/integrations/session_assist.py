@@ -22,6 +22,12 @@ _ADVICE = {
     "additionalProperties": False,
 }
 _STAGES = {
+    "plan": ("Propose three distinct, complementary short queries for the installed knowledge "
+             "corpus. Choose all three from the question alone, in priority order.",
+             {"type": "array", "items": _TEXT, "minItems": 3, "maxItems": 3}),
+    "shortlist": ("Choose exactly count distinct hits that best answer the question. Return their "
+                  "integer index values in order of relevance, best first.",
+                  {"type": "array", "items": {"type": "integer"}}),
     "query": ("Choose one short search query for the installed knowledge corpus.", _TEXT),
     "select": ("Select the most relevant preview by zero-based index, or null to abstain.",
                {"type": ["integer", "null"]}),

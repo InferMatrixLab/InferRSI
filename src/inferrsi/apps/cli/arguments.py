@@ -1275,7 +1275,10 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
-    _add_find_limit(consult)
+    consult.add_argument("--limit", type=int, default=20,
+                         help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--advice", action="store_true",
+                         help="Read one source and return a suggestion with a verified quote")
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)

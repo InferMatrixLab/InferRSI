@@ -1,6 +1,6 @@
 # Ask a knowledge question inside one optimization session
 
-In a project with knowledge enabled, a caller can ask a question after diagnosis. Manager lets the helper propose a query and select one readable local Find result. It then runs the pinned Read. The returned suggestion cites the source revision, receipt, resource and exact UTF-8 byte range. The caller decides whether to act on it.
+In a project with knowledge enabled, a caller can ask a question after diagnosis. The helper proposes three distinct search queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
 
 ## Try the knowledge helper
 
@@ -17,7 +17,7 @@ inferrsi session assist knowledge --session "$SESSION" \
   --question "Which cgroup v2 files show CPU quota or throttling?"
 ```
 
-Knowledge consultation uses the same `--limit N` as Find (default 5). For example, `--limit 50` lets the helper consider up to 50 previews and choose one source to read.
+Each search returns at most 20 hits by default. Set `--limit N` (1–20) to reduce that per-query limit. Overlapping hits appear once in the ranked list. A `shortlist` response contains the three Find receipt references and an ordered `items` array. An empty array means the searches returned no readable hits.
 
 To use another Codex model, pass `--model MODEL_ID`. To use a hosted model or your own inference server, supply its OpenAI-compatible Chat Completions base URL and the model ID registered there. For example:
 
@@ -28,13 +28,13 @@ inferrsi session assist knowledge --session "$SESSION" --question "Which source 
 
 The HTTPS adapter reads the credential from the named environment variable (default `OPENAI_API_KEY`). An unauthenticated loopback HTTP server also works; omit `--api-key-env` there. A compatible endpoint must return a JSON object containing the requested action. For another model, reasoning effort uses the provider's default unless the caller passes `--effort`.
 
-The [model adapters](../src/inferrsi/apps/integrations/session_assist.py) use a fresh ephemeral Codex invocation or a Chat Completions request per call, with a maximum of 180 seconds per model call. All calls share the session cutoff for starting final evaluation. The host stops waiting and terminates the local provider process at the earlier deadline, including when an HTTP response is still streaming. The Manager supplies each turn’s inputs and retains the search and read handles. The knowledge adapter handles three calls. For `query` it returns search text. For `select` it receives an ordered list of previews and returns a zero-based index or `None`. For `advise`, the helper receives the question and a list of excerpt strings. It returns `None` to abstain, or an object such as:
+The [model adapters](../src/inferrsi/apps/integrations/session_assist.py) use a fresh ephemeral Codex invocation or a Chat Completions request per call, with a maximum of 180 seconds per model call. All calls share the session cutoff for starting final evaluation. The host stops waiting and terminates the local provider process at the earlier deadline, including when an HTTP response is still streaming. The Manager supplies each turn’s inputs and retains the search and read handles. The default path uses `plan` to propose queries and `shortlist` to choose preview indices. With `--advice`, the helper instead runs one search, opens one source and returns a suggestion with a byte-verified citation. For `query` it returns search text. For `select` it receives an ordered list of previews and returns a zero-based index or `None`. For `advise`, the helper receives the question and a list of excerpt strings. It returns `None` to abstain, or an object such as:
 
 ```json
 {"excerpt": 0, "quote": "cpu.max", "suggestion": "Check the CPU quota recorded for this cgroup."}
 ```
 
-The CLI invokes the selected model only on an explicit `session assist` request. An explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
+The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
 
 ## Scope of the draft
 

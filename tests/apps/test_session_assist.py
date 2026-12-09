@@ -24,7 +24,8 @@ def assist(monkeypatch, capsys):
             return lambda stage, payload, *, deadline: provider(stage, payload)
 
         monkeypatch.setattr(session_assist, "make_provider", make_provider)
-        args = ["session", "assist", "knowledge", "--session", str(session), "--question", question]
+        args = ["session", "assist", "knowledge", "--advice", "--session", str(session),
+                "--question", question]
         assert main(args) == 0
         return json.loads(capsys.readouterr().out)
     return run
@@ -34,12 +35,13 @@ def test_direct_client_needs_no_provider():
     assert consult_session(None, "Which source?") == {"status": "disabled"}
 
 
-@pytest.mark.parametrize("options", [[], ["--limit", "50"]], ids=["default", "explicit"])
+@pytest.mark.parametrize("options", [[], ["--limit", "3"]], ids=["default", "explicit"])
 def test_knowledge_assistant_uses_find_limit(session, monkeypatch, capsys, options):
     query = "inference"
-    assert main(["find", query, "--session", str(session), "--no-external", *options]) == 0
+    assert main(["find", query, "--session", str(session), "--no-external",
+                 *(options or ["--limit", "20"])]) == 0
     hits = [hit for hit in json.loads(capsys.readouterr().out)["items"] if hit.get("read_args")]
-    assert len(hits) > 5 if options else len(hits) == 5
+    assert len(hits) == (3 if options else 20)
     stages = []
 
     def provider(stage, payload, *, deadline):
@@ -53,19 +55,107 @@ def test_knowledge_assistant_uses_find_limit(session, monkeypatch, capsys, optio
         return {"excerpt": 0, "quote": payload["excerpts"][0][:10], "suggestion": "Read on."}
 
     monkeypatch.setattr(session_assist, "make_provider", lambda **kwargs: provider)
-    assert main(["session", "assist", "knowledge", "--session", str(session),
+    assert main(["session", "assist", "knowledge", "--advice", "--session", str(session),
                  "--question", "Which source?", *options]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["citation"]["revision"] == hits[-1]["revision"]
     assert stages == ["query", "select", "advise"]
 
 
-def test_invalid_knowledge_limit_rejected_before_model_call(capsys):
+def test_default_returns_five_pinned_hits_from_three_finds(session, monkeypatch, capsys):
+    from inferrsi.apps import cli
+
+    queries = ["inference", "cache", "kernel"]
+    results = []
+    find = cli._session_find
+
+    def observe(args):
+        assert args.limit == 20 and args.query == queries[len(results)]
+        result = find(args)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(cli, "_session_find", observe)
+    expected = []
+
+    def provider(stage, payload, *, deadline):
+        if stage == "plan":
+            assert not results
+            return queries
+        assert stage == "shortlist" and len(results) == 3
+        unique = {}
+        for result in results:
+            for hit in result["items"]:
+                if hit.get("read_args"):
+                    key = (hit["authority"], hit["kind"], hit["id"], hit["revision"])
+                    unique.setdefault(key, hit)
+        picks = list(range(len(unique) - 1, len(unique) - 6, -1))
+        assert len(payload["hits"]) == len(unique)
+        assert payload["count"] == 5
+        for i in picks:
+            hit = list(unique.values())[i]
+            assert payload["hits"][i]["index"] == i
+            expected.append(hit["read_args"])
+        return picks
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    assert main(["session", "assist", "knowledge", "--session", str(session),
+                 "--question", "Which sources should I read?"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["status"] == "shortlist"
+    assert answer["references"] == [r["reference"] for r in results]
+    assert [hit["read_args"] for hit in answer["items"]] == expected
+    assert main(expected[0]) == 0
+
+
+@pytest.mark.parametrize("picks", [[], [0, 0], [0, 2], [True, 0]])
+def test_shortlist_rejects_invalid_picks(picks):
+    from inferrsi.harness.manager._session_assist import _shortlist
+
+    hits = [{"kind": "record", "id": k, "title": k, "read_args": ["read", k]} for k in ("a", "b")]
+    def find(root, query):
+        return {"reference": query, "items": hits}
+
+    def provider(stage, payload):
+        return ["a", "b", "c"] if stage == "plan" else picks
+
+    with pytest.raises(ValueError, match="Expected 2 distinct"):
+        _shortlist(None, "What should I read?", provider, find, lambda: None)
+
+
+def test_no_readable_hits_skips_ranking():
+    from inferrsi.harness.manager._session_assist import _shortlist
+
+    def provider(stage, payload):
+        assert stage == "plan"
+        return ["a", "b", "c"]
+
+    def find(root, query):
+        return {"reference": query, "items": [{"id": "hidden"}]}
+
+    result = _shortlist(None, "What should I read?", provider, find, lambda: None)
+    assert result == {"status": "shortlist", "references": ["a", "b", "c"], "items": []}
+
+
+@pytest.mark.parametrize("plan", [["a"], ["a", "b", " C ", "d"], ["A", " a ", "b"],
+                                  ["a", "b", " "], ["a", "b", "x" * 513]])
+def test_invalid_plan_creates_no_find_receipts(session, monkeypatch, capsys, plan):
+    from inferrsi.apps import cli
+
+    monkeypatch.setattr(cli, "_session_find", lambda *_: pytest.fail("invalid plan reached Find"))
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: lambda *a, **k: plan)
+    with pytest.raises(SystemExit):
+        main(["session", "assist", "knowledge", "--session", str(session), "--question", "Why?"])
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("limit", "message"), [("0", "positive integer"), ("21", "at most 20")])
+def test_invalid_knowledge_limit_rejected_before_model_call(capsys, limit, message):
     with pytest.raises(SystemExit) as error:
         main(["session", "assist", "knowledge", "--session", ".", "--question", "Why?",
-              "--limit", "0"])
+              "--limit", limit])
     assert error.value.code == 2
-    assert "limit must be a positive integer" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 def test_research_returns_a_quote_from_the_scoped_read(session, assist):
@@ -162,7 +252,7 @@ def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, e
         return ""
 
     monkeypatch.setattr(session_assist, "_run_until", fake_run)
-    assert main(["session", "assist", "knowledge", "--session", str(session),
+    assert main(["session", "assist", "knowledge", "--advice", "--session", str(session),
                  "--question", "Why?", *options]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
 
@@ -214,7 +304,7 @@ def test_cli_uses_compatible_endpoint_for_every_stage(effort, session, capsys):
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            args = ["session", "assist", "knowledge", "--session", str(session),
+            args = ["session", "assist", "knowledge", "--advice", "--session", str(session),
                     "--question", "Why?",
                     "--provider-base-url", f"http://127.0.0.1:{server.server_port}/v1",
                     "--model", "my-deployed-model"]
@@ -269,7 +359,7 @@ def test_knowledge_stages_share_the_pre_reserve_deadline(session, capsys, monkey
 
     monkeypatch.setattr(session_assist, "_run_until", capture)
     before = time.monotonic()
-    assert main(["session", "assist", "knowledge", "--session", str(session),
+    assert main(["session", "assist", "knowledge", "--advice", "--session", str(session),
                  "--question", "Which control?"]) == 0
     assert stages == ["query", "select", "advise"]
     assert len(set(deadlines)) == 1

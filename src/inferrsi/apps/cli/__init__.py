@@ -190,6 +190,8 @@ def _session_assist(args, argument_parser):
                              api_key_env=args.api_key_env)
 
     require_find_limit(args.limit)
+    if args.limit > 20:
+        raise ValueError("Knowledge consultation allows at most 20 hits per query")
 
     def find(session, query):
         argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
@@ -202,7 +204,8 @@ def _session_assist(args, argument_parser):
             raise ValueError("Expected a scoped Read from Find")
         return _session_read(argument_parser.parse_args(argv))
 
-    return consult_session(args.session, args.question, provider=provider, find=find, read=read)
+    return consult_session(args.session, args.question, provider=provider, find=find, read=read,
+                           advice=args.advice)
 
 
 def _session_request(args):
