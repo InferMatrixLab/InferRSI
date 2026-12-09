@@ -593,13 +593,22 @@ class _LiveParser(argparse.ArgumentParser):
         return super().parse_known_args(words, namespace)
 
 
-def parser(*, parser_class=argparse.ArgumentParser, historical=False,
-           entry_protocol: str | None = None) -> argparse.ArgumentParser:
-    """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
+class _ReadParser(_LiveParser):
+    """Build the complete root usage only when Read needs to report an error."""
+
+    def error(self, message):
+        complete = parser(entry_protocol=self.entry_protocol)
+        complete.prog = self.prog
+        complete.error(message)
+
+
+def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
+                 entry_protocol: str | None = None, read_only=False):
     default_live = not historical and parser_class is argparse.ArgumentParser
     description = "CLI-first reproducible experiments and tuning knowledge"
     if default_live:
-        root = _LiveParser(
+        live_parser = _ReadParser if read_only else _LiveParser
+        root = live_parser(
             entry_protocol=entry_protocol,
             description=description,
             epilog=(
@@ -612,6 +621,22 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         root = parser_class(description=description)
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    return root, commands
+
+
+def _read_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build fresh Read arguments while retaining the live entry protocol checks."""
+    root, commands = _parser_root(entry_protocol=entry_protocol, read_only=True)
+    _read_arguments(commands)
+    return root
+
+
+def parser(*, parser_class=argparse.ArgumentParser, historical=False,
+           entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
+    root, commands = _parser_root(
+        parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
+    )
     from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
     from .profile import add_parser as add_profile_parser
@@ -1370,6 +1395,34 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     _read_sources(collect)
     collect.add_argument("--json", action="store_true")
 
+    _read_arguments(commands)
+
+    resource = commands.add_parser(
+        "resource",
+        help="Write one raw bundle resource of an exact revision to --output",
+    )
+    resource.add_argument("id")
+    resource.add_argument("path")
+    resource.add_argument(
+        "--revision", required=True, help="Exact revision returned by find, collect, or read"
+    )
+    _read_sources(resource)
+    resource.add_argument("--output", type=Path, required=True, help="File receiving the raw bytes")
+
+    context = commands.add_parser(
+        "context", help="Export selected package IDs or a filtered catalog to cited Markdown"
+    )
+    if historical:
+        context.add_argument("query", nargs="?", default="")
+    context.add_argument("--id", action="append", dest="ids", help="Package record to export")
+    _catalog_filters(context)
+    context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
+    context.add_argument("--output", help="Write a Markdown context file instead of stdout")
+    return root
+
+
+def _read_arguments(commands) -> None:
+    """Register the same Read grammar for complete and command-specific parsers."""
     read = commands.add_parser(
         "read",
         help="Read one bundle from the package, a skill library, or a store",
@@ -1400,29 +1453,6 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     read.add_argument("--resource",
                       help="Read a UTF-8 bundle key or a link relative to the primary body")
     _read_sources(read)
-
-    resource = commands.add_parser(
-        "resource",
-        help="Write one raw bundle resource of an exact revision to --output",
-    )
-    resource.add_argument("id")
-    resource.add_argument("path")
-    resource.add_argument(
-        "--revision", required=True, help="Exact revision returned by find, collect, or read"
-    )
-    _read_sources(resource)
-    resource.add_argument("--output", type=Path, required=True, help="File receiving the raw bytes")
-
-    context = commands.add_parser(
-        "context", help="Export selected package IDs or a filtered catalog to cited Markdown"
-    )
-    if historical:
-        context.add_argument("query", nargs="?", default="")
-    context.add_argument("--id", action="append", dest="ids", help="Package record to export")
-    _catalog_filters(context)
-    context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
-    context.add_argument("--output", help="Write a Markdown context file instead of stdout")
-    return root
 
 
 def device_ids(args: argparse.Namespace) -> tuple[str, ...]:
