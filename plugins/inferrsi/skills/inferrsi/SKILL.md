@@ -25,8 +25,8 @@ For a question about how something works, a fact check or a request for sources,
 run `find "<question>" --json`. Use technical terms from the stack and mechanism.
 Choose a relevant hit and run its `read_args` exactly as returned through the
 same launcher. Answer from the material and cite its source. Follow the
-[search and read details](references/knowledge-search.md) for missing matches,
-attachments and partial reads.
+[search and read details](references/knowledge-search.md) for missing matches
+and partial reads.
 
 ## Check a task without starting it
 
@@ -167,7 +167,7 @@ For a Codex search capture, record its starting line in a separate tool call
 before the first search.
 Open references as needed.
 
-- [Search, pinned reads and attachments](references/knowledge-search.md)
+- [Search, pinned reads and resources](references/knowledge-search.md)
 - [MindIE for unresolved Ascend questions](references/mindie-lookup.md)
 - [Research receipts and Codex search capture](references/evidence-and-attribution.md)
 
