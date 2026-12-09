@@ -440,6 +440,18 @@ def _validate_bound_key_expert(key: Any, profile: DitGraphProfile) -> None:
                 f"bound cache key {key!r} does not match declared expert {expert!r}",
             )
         return
+    if (
+        isinstance(key, tuple)
+        and len(key) == 5
+        and all(type(v) is int for v in key[:4])
+        and isinstance(key[4], str)
+    ):
+        if key[4] != expert:
+            raise BoxError(
+                "restart_required",
+                f"bound cache key expert {key[4]!r} does not match declared expert {expert!r}",
+            )
+        return
     fields: dict[str, Any] = {}
     _extract_sig_fields(key, fields)
     component = fields.get("component", fields.get("expert"))
@@ -1320,23 +1332,32 @@ def evaluate_dit_replay_witness(
     )
     entry_counter = getattr(entry, "replays", getattr(graph, "replays", None))
     unattributed_reason: str | None = None
-    if enrolled_guard is not None:
+    if "pool_id" in base and base["pool_id"] != pool_id:
+        replays = 0
+        unattributed_reason = (
+            "denoise graph pool identity changed during observation window"
+        )
+    elif enrolled_guard is not None:
         total_guard_replays = int(
             enrolled_guard.replay_buckets.get(profile.bucket.bucket_id, 0)
         )
-        if "guard_replays" in base:
+        if "guard_id" in base and base["guard_id"] != id(enrolled_guard):
+            replays = 0
+            unattributed_reason = (
+                "enrolled replay guard changed during observation window"
+            )
+        elif "guard_replays" in base:
             replays = total_guard_replays - int(base["guard_replays"])
         elif "bucket_replays" in base:
             replays = total_guard_replays - int(base["bucket_replays"])
         elif total_guard_replays == 0:
             replays = 0
-        elif before is None:
-            replays = total_guard_replays
         else:
             replays = 0
             unattributed_reason = (
-                "before baseline must include guard_replays or bucket_replays to attribute "
-                "replays to the declared bucket without runner-wide fallback"
+                "observation window requires a bound before baseline (guard_replays or "
+                "bucket_replays); unbaselined lifetime count "
+                f"({total_guard_replays}) cannot prove a new replay"
             )
     elif isinstance(entry_counter, int):
         if "entry_id" in base and base["entry_id"] != id(entry):
@@ -1348,12 +1369,11 @@ def evaluate_dit_replay_witness(
             replays = entry_counter - int(base["bucket_replays"])
         elif entry_counter == 0:
             replays = 0
-        elif before is None:
-            replays = entry_counter
         else:
             replays = 0
             unattributed_reason = (
-                "before baseline must include bucket_replays to attribute per-entry replays"
+                "observation window requires a bound before baseline (bucket_replays); "
+                f"unbaselined lifetime count ({entry_counter}) cannot prove a new replay"
             )
     else:
         replays = 0

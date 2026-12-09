@@ -1115,6 +1115,87 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     assert w_missing_base.passed is False
     assert w_missing_base.replays == 0
 
+    # Unbaselined lifetime replay count (before=None) must NOT pass an idle observation window
+    # for either an enrolled guard or a per-entry counter.
+    pre_count = ctrl.guard.replay_buckets.get(profile_t1.bucket.bucket_id, 0)
+    assert pre_count >= 1
+    w_unbaselined_guard = evaluate_dit_replay_witness(
+        worker_real, profile_t1, before=None, expected_cache_key=real_t1_key
+    )
+    assert w_unbaselined_guard.state == "no_graph_replay"
+    assert w_unbaselined_guard.passed is False
+    assert w_unbaselined_guard.replays == 0
+
+    # Same-window idle control with bound baseline -> no_graph_replay; +1 replay -> graph_replayed.
+    bound_before = {
+        "guard_replays": pre_count,
+        "guard_id": id(ctrl.guard),
+        "pool_id": ctrl.active_pool_id,
+        "captures": runner_real.captures,
+        "eager_calls": runner_real.eager_calls,
+    }
+    w_idle_bound = evaluate_dit_replay_witness(
+        worker_real, profile_t1, before=bound_before, expected_cache_key=real_t1_key
+    )
+    assert w_idle_bound.state == "no_graph_replay"
+    assert w_idle_bound.passed is False
+    assert w_idle_bound.replays == 0
+
+    assert runner_real.replay_step(real_t1_key) == "t1-real"
+    w_pos_bound = evaluate_dit_replay_witness(
+        worker_real, profile_t1, before=bound_before, expected_cache_key=real_t1_key
+    )
+    assert w_pos_bound.state == "graph_replayed"
+    assert w_pos_bound.passed is True
+    assert w_pos_bound.replays == 1
+
+    # Pool identity mismatch fails closed even when replay delta is positive.
+    w_pool_mismatch = evaluate_dit_replay_witness(
+        worker_real,
+        profile_t1,
+        before={**bound_before, "pool_id": [999, 999]},
+        expected_cache_key=real_t1_key,
+    )
+    assert w_pool_mismatch.state == "no_graph_replay"
+    assert w_pool_mismatch.passed is False
+    assert w_pool_mismatch.replays == 0
+
+    # Per-entry counter without enrolled guard: 3 prior replays with before=None must NOT pass;
+    # with start=3 (idle) -> no_graph_replay; with start=2 (+1 in window) -> graph_replayed.
+    entry_runner = _FakeGraphedForward(enabled=True, pool=(0, 81))
+    entry_runner.capture(real_t1_key, "g-entry-t1", lambda: "t1")
+    entry_obj = entry_runner._entries[real_t1_key]
+    entry_obj.replays = 3
+    bind_dit_profile_cache_key(entry_runner, profile_t1, real_t1_key)
+    entry_worker = _graph_worker(entry_runner)
+
+    w_entry_unbaselined = evaluate_dit_replay_witness(
+        entry_worker, profile_t1, before=None, expected_cache_key=real_t1_key
+    )
+    assert w_entry_unbaselined.state == "no_graph_replay"
+    assert w_entry_unbaselined.passed is False
+    assert w_entry_unbaselined.replays == 0
+
+    w_entry_idle = evaluate_dit_replay_witness(
+        entry_worker,
+        profile_t1,
+        before={"bucket_replays": 3, "entry_id": id(entry_obj), "pool_id": [0, 81]},
+        expected_cache_key=real_t1_key,
+    )
+    assert w_entry_idle.state == "no_graph_replay"
+    assert w_entry_idle.passed is False
+    assert w_entry_idle.replays == 0
+
+    w_entry_pos = evaluate_dit_replay_witness(
+        entry_worker,
+        profile_t1,
+        before={"bucket_replays": 2, "entry_id": id(entry_obj), "pool_id": [0, 81]},
+        expected_cache_key=real_t1_key,
+    )
+    assert w_entry_pos.state == "graph_replayed"
+    assert w_entry_pos.passed is True
+    assert w_entry_pos.replays == 1
+
 
 def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_path, monkeypatch):
     from inferrsi.box.repos.vllm_omni import AscendDiffusionWorkerExtension
