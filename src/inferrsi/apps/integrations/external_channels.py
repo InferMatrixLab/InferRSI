@@ -29,8 +29,10 @@ def external_read(
             locator, page=page, expected_sha256=expected_sha256,
             expected_revision=expected_revision,
         )
-    result = project.read(locator, page=page, expected_sha256=expected_sha256,
-                          expected_revision=expected_revision)
+    result = project.read(
+        locator.removeprefix("cannbot://"), page=page,
+        expected_sha256=expected_sha256, expected_revision=expected_revision,
+    )
     if result.get("has_more"):
         result["next_read_args"] = list(read_arguments(
             result["locator"], result["card_sha256"], result["revision"], page=page + 1,

@@ -254,7 +254,9 @@ def test_read_binds_all_pages_to_search_digest(upstream):
     assert changed.returncode != 0
     assert "changed since the search" in changed.stderr
     assert not changed.stdout
-    current = json.loads(cli("read", "--locator", "cannbot://ops/card").stdout)
+    bookmarked = cli("read", "--locator", "cannbot://ops/card")
+    assert bookmarked.returncode == 0, bookmarked.stderr
+    current = json.loads(bookmarked.stdout)
     assert current["card_sha256"] == hashlib.sha256(card.read_bytes()).hexdigest()
 
 
