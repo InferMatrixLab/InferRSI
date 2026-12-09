@@ -60,7 +60,30 @@ def run_stage(source, binding, directory, stage, argv, *, protocol, launch, dead
         raise ValueError("Generation source changed during execution")
 
 
-def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None):
+def generate_request(plan, protocol, source, directory, binding, request, *, launch, deadline,
+                     python=None):
+    """One frozen request; completed receipts resume without redispatch."""
+    directory.mkdir(parents=True, exist_ok=True)
+    identity_path = directory / "identity.json"
+    if identity_path.exists() and vbench.read(identity_path) != binding:
+        raise ValueError("Cannot reuse another quality execution identity")
+    write_json(identity_path, binding)
+    path = directory / ("generate-" + request["id"] + ".json")
+    payload = {**request, "generation": plan["generation"], "identity": binding,
+               "output": str((directory / request["media"]).resolve())}
+    if path.exists() and vbench.read(path) != payload:
+        raise ValueError("Frozen generation request changed")
+    write_json(path, payload)
+    (directory / request["media"]).parent.mkdir(parents=True, exist_ok=True)
+    run_stage(source, binding, directory, "generate-" + request["id"],
+              [python or sys.executable, str(protocol / "adapter/generate.py"), "--candidate",
+               str(source), "--request", str(path), "--result", "{result}"],
+              protocol=protocol, launch=launch, deadline=deadline,
+              environment={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+
+
+def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None,
+            completion_fields=None):
     """Execute only this identity's pending stages; unknown launches are not retried.
 
     Harness supervises every call. A completed baseline can be reused only after
@@ -112,7 +135,8 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
     evidence = vbench.files_identity(directory)
     # Bind every media file, request, raw score and execution receipt before
     # publishing a completion; a crash before this commit is never a PASS.
-    atomic_write_json(directory / "completed.json", {"identity": binding, "evidence": evidence})
+    atomic_write_json(directory / "completed.json", {"identity": binding, "evidence": evidence,
+                                                    **(completion_fields or {})})
     vbench.inspect_run(plan, directory, binding)
 
 
@@ -135,6 +159,13 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     if (phase == "baseline"
             and candidate_binding["source_sha256"] != baseline_binding["source_sha256"]):
         raise ValueError("A baseline-side quality check requires the same baseline source")
+    if plan.get("quality_mode") == "gates":
+        from . import video_quality_gates
+
+        return video_quality_gates.evaluate(
+            plan, protocol, candidate, baseline, directory, cache, phase=phase,
+            baseline_binding=baseline_binding, candidate_binding=candidate_binding,
+            launch=launch, deadline=deadline, python=python, force_full=force_full)
     probe = directory / "context-probes" / uuid.uuid4().hex
     probe_context(plan, protocol, probe,
                   launch=launch, deadline=deadline)

@@ -1,15 +1,22 @@
 """Managed, single-process full-target scorer; optional VBench dependencies load here."""
 
 import argparse
+import importlib
+import shutil
 import sys
 from pathlib import Path
 
 from inferrsi.benchmark.artifacts import write_json
-from inferrsi.benchmark.validators import vbench, vbench_context
+from inferrsi.benchmark.validators import vbench, vbench_color, vbench_context
 from inferrsi.benchmark.validators.video import MediaContract, _contract_errors, load_clip
 
 
 def setup(protocol, plan):
+    if plan.get("quality_mode") == "gates":
+        if any(shutil.which(name) is None for name in ("ffmpeg", "ffprobe")):
+            raise ValueError("Output gates require ffmpeg and ffprobe before preparation")
+        importlib.import_module("numpy")
+        importlib.import_module("skimage.metrics")
     bindings, artifacts = vbench_context.fixed_bindings(plan, protocol)
     sys.path.insert(0, str(protocol / "scorer"))
     from vbench import (
@@ -64,21 +71,35 @@ def score(protocol, directory, scope_path=None):
         clip = load_clip(directory / request["media"], {})
         if _contract_errors(clip, contract):
             raise ValueError("Generated media violates the frozen media contract")
-    results = {}
+    results, statuses, conditional = {}, {}, {}
     for name, module in zip(vbench.DIMENSIONS, modules):
         if scope is not None and name not in scope["dimensions"]:
+            continue
+        partial = plan.get("missing_dimension_policy") == "baseline_available"
+        if partial and not vbench.expected_dimension_requests(plan, name):
+            results[name] = [None, []]
+            statuses[name] = "not_in_target"
             continue
         compute = getattr(module, "compute_" + name)
         # Each upstream reducer sees the complete selected metadata at once.
         # This retains frame-count weighting and metadata-specific annotations.
         metadata = directory / "metadata.json" if scope is None else scope_path.with_suffix(
             ".metadata.json")
-        results[name] = compute(str(metadata), plan["device"],
-                                submodules[name])
+        if partial and name == "color":
+            if not vbench_color.audited(module):
+                raise ValueError("Unsupported conditional-color reducer; audit its source first")
+            results[name], conditional[name] = vbench_color.score(
+                module, metadata, plan["device"], submodules[name])
+            statuses[name] = ("no_eligible_videos" if results[name][0] is None else "scored")
+        else:
+            results[name] = compute(str(metadata), plan["device"], submodules[name])
+            statuses[name] = "scored"
     if setup(protocol, plan)[2] != context:
         raise ValueError("Scoring runtime/artifacts changed during execution")
     return {"identity": binding, "media_contract_passed": True, "dimensions": results,
-            "scoring_context": context}
+            "scoring_context": context,
+            **({"dimension_status": statuses, "conditional_coverage": conditional}
+               if plan.get("missing_dimension_policy") else {})}
 
 
 def main():

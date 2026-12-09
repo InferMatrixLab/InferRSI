@@ -10,11 +10,30 @@ from pathlib import Path
 
 def prepare(args):
     from ...benchmark.artifacts import write_json
-    from ...benchmark.validators import vbench, vbench_context, vbench_worker
+    from ...benchmark.validators import vbench, vbench_context, vbench_worker, video_rules
     from ...benchmark.video_quality import probe_context
     from ...harness.executor.trials.external import execute_trial
 
     output = args.output.resolve()
+    # Programmatic callers without the new field retain their legacy protocol.
+    mode = getattr(args, "quality_mode", "full")
+    if mode not in ("gates", "full"):
+        raise ValueError("Unknown video quality mode")
+    gates = None
+    if mode == "gates":
+        if getattr(args, "risk_pct", None) is not None:
+            raise ValueError("Rule gates do not use --risk-pct or confidence sequences")
+        from dataclasses import asdict
+
+        gates = asdict(video_rules.OutputGates(**{name: getattr(args, name, None) for name in (
+            "min_psnr_db", "min_ssim", "min_sharpness_ratio", "max_style_distance",
+            "output_dtype")}, black_level=getattr(args, "black_level", 0.0)))
+    loss = getattr(args, "max_loss_pct", None)
+    threshold_source = "explicit_user"
+    if loss is None:
+        if mode != "gates":
+            raise ValueError("Full mode requires an explicit --max-loss-pct")
+        loss, threshold_source = 1, "rule_gates_default"
     adapter, upstream = args.adapter.resolve(), args.vbench_root.resolve()
     if output.exists() or any(output.is_relative_to(p) for p in (adapter, upstream)):
         raise ValueError("Use a new output directory outside the input resources")
@@ -34,10 +53,14 @@ def prepare(args):
     plan = vbench.make_plan(
         vbench.read(metadata), vbench.normalization(constants.read_text(encoding="utf-8")),
         prompt_count=args.prompt_count, seed_count=args.seed_count, first_seed=args.first_seed,
-        selection_seed=args.selection_seed, max_loss_pct=args.max_loss_pct,
+        selection_seed=args.selection_seed, max_loss_pct=loss,
         generation=profile["generation"], media_contract=profile["media_contract"],
         provenance=profile["provenance"],
+        allow_missing_dimensions=mode == "gates",
     )
+    if gates is not None:
+        plan.update(quality_mode=mode, output_gates=gates,
+                    assessment_basis=video_rules.VERSION, threshold_source=threshold_source)
     if getattr(args, "risk_pct", None) is not None:
         from ...benchmark.validators.vbench_sequential import configure
 
@@ -67,6 +90,8 @@ def prepare(args):
     shutil.copytree(adapter, output / "adapter", ignore=ignore)
     shutil.copytree(upstream / "vbench", output / "scorer/vbench", ignore=ignore)
     shutil.copyfile(vbench_worker.__file__, output / "score.py")
+    if gates is not None:
+        shutil.copyfile(video_rules.__file__, output / "screen.py")
     shutil.copyfile(constants, output / "normalization-source.py")
     shutil.copyfile(metadata, output / "source-metadata.json")
     (output / "quality.py").write_text(
@@ -94,7 +119,8 @@ def prepare(args):
     return {"protocol": str(output), "target_sha256": vbench.digest(plan),
             "evaluation_scope": plan["evaluation_scope"], "prompt_count": plan["prompt_count"],
             "seed_count": plan["seed_count"], "videos": len(plan["requests"]),
-            "max_loss_pct": plan["max_loss_pct"], "threshold_source": "explicit_user",
+            "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
+            "quality_mode": mode, "output_gates": gates,
             "quality_order": "after_performance", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
             "quality_command": ('"{python}" "{protocol}/quality.py" --candidate "{candidate}" '
@@ -159,7 +185,7 @@ def run(args, protocol):
         result = {"verdict": "INCONCLUSIVE", "quality_passed": None,
                   "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error),
                   "dataset": "vbench-fixed-target-v1",
-                  "assessment_basis": "full_target_measurement",
+                  "assessment_basis": plan["assessment_basis"],
                   "evaluation_scope": "custom_vbench_target",
                   "target_sha256": vbench.digest(plan),
                   "planned": {"videos": len(plan["requests"]), "dimensions": 16},
@@ -180,7 +206,7 @@ def script_main():
 def register(commands):
     parser = commands.add_parser("video-quality", help="Freeze and run a custom VBench target")
     actions = parser.add_subparsers(dest="video_quality_action", required=True)
-    freeze = actions.add_parser("prepare", help="Freeze a full-target quality protocol")
+    freeze = actions.add_parser("prepare", help="Freeze a selected-target quality protocol")
     for name in ("adapter", "vbench-root", "profile", "output"):
         freeze.add_argument("--" + name, type=Path, required=True)
     freeze.add_argument("--metadata", type=Path)
@@ -190,7 +216,15 @@ def register(commands):
     freeze.add_argument("--seed-count", type=int, default=1)
     freeze.add_argument("--first-seed", type=int, default=0)
     freeze.add_argument("--selection-seed", type=int, required=True)
-    freeze.add_argument("--max-loss-pct", type=float, required=True)
+    freeze.add_argument("--quality-mode", choices=("gates", "full"), default="gates")
+    freeze.add_argument("--max-loss-pct", type=float,
+                        help="Relative VBench loss budget (gates default: 1 percent)")
+    for name in ("min-psnr-db", "min-ssim", "min-sharpness-ratio", "max-style-distance"):
+        freeze.add_argument("--" + name, type=float,
+                            help="Explicit frozen task threshold, required in gates mode")
+    freeze.add_argument("--output-dtype", choices=("uint8", "float16", "float32", "float64"))
+    freeze.add_argument("--black-level", type=float, default=0,
+                        help="Maximum RGB value for whole-black output (default: exact black)")
     freeze.add_argument("--risk-pct", type=float,
                         help="Enable sequential quality with an explicit whole-session error risk")
     freeze.add_argument("--batch-size", type=int, default=16,
