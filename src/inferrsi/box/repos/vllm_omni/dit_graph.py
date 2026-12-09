@@ -426,6 +426,83 @@ def _key_matches_profile(
     return False
 
 
+def _validate_bound_key_expert(key: Any, profile: DitGraphProfile) -> None:
+    """Refuse a bound cache key whose structured expert disagrees with ``profile.bucket``."""
+    expert = profile.bucket.expert
+    if expert is None:
+        return
+    if isinstance(key, str):
+        parts = key.replace("/", ":").replace(",", ":").split(":")
+        other = tuple(e for e in _VALID_WAN22_EXPERTS if e != expert)
+        if any(e in parts for e in other) or expert not in parts:
+            raise BoxError(
+                "restart_required",
+                f"bound cache key {key!r} does not match declared expert {expert!r}",
+            )
+        return
+    fields: dict[str, Any] = {}
+    _extract_sig_fields(key, fields)
+    component = fields.get("component", fields.get("expert"))
+    if component != expert:
+        raise BoxError(
+            "restart_required",
+            f"bound cache key component {component!r} does not match declared expert {expert!r}",
+        )
+
+
+def bind_dit_profile_cache_key(
+    graph_runner: Any, profile: DitGraphProfile, cache_key: Any
+) -> Any:
+    """Bind an observed runner cache key to ``profile`` after verifying presence and expert."""
+    entries = _runner_entries(graph_runner)
+    if cache_key not in entries:
+        raise BoxError(
+            "restart_required",
+            f"cache key {cache_key!r} is not present in pipeline.{profile.graph_hook}",
+        )
+    _validate_bound_key_expert(cache_key, profile)
+    bound = getattr(graph_runner, "_inferrsi_bound_keys", None)
+    if not isinstance(bound, dict):
+        bound = {}
+        setattr(graph_runner, "_inferrsi_bound_keys", bound)
+    bound[profile.bucket.bucket_id] = cache_key
+    return cache_key
+
+
+def capture_dit_profile_key(
+    worker: Any,
+    profile: DitGraphProfile,
+    capture_fn: Callable[[Any, DitGraphProfile], Any],
+) -> Any:
+    """Run ``capture_fn`` for the frozen request and bind the single newly captured cache key."""
+    load_state = inspect_denoise_graph_load_state(worker, profile)
+    if load_state["state"] != "runner_ready":
+        raise BoxError("restart_required", load_state["reason"])
+    graph_runner = getattr(worker.model_runner.pipeline, profile.graph_hook)
+    before_keys = list(_runner_entries(graph_runner).keys())
+    returned = capture_fn(worker, profile)
+    after_keys = list(_runner_entries(graph_runner).keys())
+    added = [k for k in after_keys if k not in before_keys]
+    if returned is not None and returned in _runner_entries(graph_runner):
+        chosen = returned
+    elif len(added) == 1:
+        chosen = added[0]
+    else:
+        raise BoxError(
+            "restart_required",
+            f"capture for bucket {profile.bucket.bucket_id!r} must produce one identifiable "
+            f"cache key (added={len(added)})",
+        )
+    return bind_dit_profile_cache_key(graph_runner, profile, chosen)
+
+
+def _bound_cache_key(graph_runner: Any, profile: DitGraphProfile) -> Any | None:
+    bound = getattr(graph_runner, "_inferrsi_bound_keys", None)
+    if isinstance(bound, Mapping):
+        return bound.get(profile.bucket.bucket_id)
+    return None
+
+
 def _resolve_profile_entry(
     graph_runner: Any,
     profile: DitGraphProfile,
@@ -433,10 +510,17 @@ def _resolve_profile_entry(
     expected_cache_key: Any = None,
 ) -> tuple[Any, Any, object]:
     """Find the single captured graph entry matching ``profile.bucket``; fail closed otherwise."""
+    effective_expected = (
+        expected_cache_key
+        if expected_cache_key is not None
+        else _bound_cache_key(graph_runner, profile)
+    )
+    if effective_expected is not None:
+        _validate_bound_key_expert(effective_expected, profile)
     entries = _runner_entries(graph_runner)
     matches: list[tuple[Any, Any, object]] = []
     for key, entry in entries.items():
-        if not _key_matches_profile(key, profile, expected_cache_key=expected_cache_key):
+        if not _key_matches_profile(key, profile, expected_cache_key=effective_expected):
             continue
         graph = getattr(entry, "graph", entry)
         if graph is not None:
@@ -627,6 +711,7 @@ class DitDenoiseGraphController:
         *,
         recapture_bucket: Callable[[Any, DitGraphProfile], Any] | None = None,
         verify_replay: Callable[[Any, DitGraphProfile], Any] | None = None,
+        expected_cache_key: Any = None,
         allow_reuse_graph_pool: Any = None,
     ):
         if allow_reuse_graph_pool is not None:
@@ -651,6 +736,7 @@ class DitDenoiseGraphController:
         self.device_ops = device_ops
         self._recapture_bucket = recapture_bucket
         self._verify_replay = verify_replay
+        self._expected_cache_key = expected_cache_key
         self.descriptor = _BucketDescriptor(profile.bucket.bucket_id)
         self.guard = GraphReplayGuard()
         self.pool_epoch = 0
@@ -681,7 +767,11 @@ class DitDenoiseGraphController:
         return self._torn_down
 
     def _enroll_live_runner(self) -> None:
-        key, entry, graph = _resolve_profile_entry(self.graph_runner, self.profile)
+        key, entry, graph = _resolve_profile_entry(
+            self.graph_runner,
+            self.profile,
+            expected_cache_key=self._expected_cache_key,
+        )
         pool = _runner_pool(self.graph_runner)
         if pool is None:
             raise BoxError(
@@ -691,6 +781,8 @@ class DitDenoiseGraphController:
         self._active_pool = pool
         self._active_pool_id = _pool_fingerprint(pool)
         self._active_key = key
+        self._expected_cache_key = key
+        bind_dit_profile_cache_key(self.graph_runner, self.profile, key)
         self._active_graph = self._install_entry_replay_wrapper(self.graph_runner, entry, graph)
         self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph)
         self._attached_runner = self.graph_runner
@@ -778,7 +870,11 @@ class DitDenoiseGraphController:
         if _pool_fingerprint(current_pool) in self._retired_pool_ids:
             raise BoxError("in_doubt", "DiT denoise graph reused a retired graph pool")
         try:
-            key, _entry, graph = _resolve_profile_entry(self.graph_runner, self.profile)
+            key, _entry, graph = _resolve_profile_entry(
+                self.graph_runner,
+                self.profile,
+                expected_cache_key=self._expected_cache_key,
+            )
         except BoxError as exc:
             raise BoxError("in_doubt", str(exc)) from exc
         if key != self._active_key or graph is not self._active_graph:
@@ -885,7 +981,9 @@ class DitDenoiseGraphController:
 
         try:
             new_key, new_entry, new_graph = _resolve_profile_entry(
-                self.graph_runner, self.profile
+                self.graph_runner,
+                self.profile,
+                expected_cache_key=self._expected_cache_key,
             )
         except BoxError as exc:
             raise BoxError("rebuild_failed", str(exc)) from exc
@@ -893,6 +991,7 @@ class DitDenoiseGraphController:
         self._active_pool = fresh_pool
         self._active_pool_id = fresh_pool_id
         self._active_key = new_key
+        bind_dit_profile_cache_key(self.graph_runner, self.profile, new_key)
         self._active_graph = self._install_entry_replay_wrapper(
             self.graph_runner, new_entry, new_graph
         )
@@ -1168,8 +1267,9 @@ def evaluate_dit_replay_witness(
     *,
     before: Mapping[str, int] | None = None,
     require_replay: bool = True,
+    expected_cache_key: Any = None,
 ) -> DitReplayWitness:
-    """Stateless evaluator that also catches load-time ``flag_requested_no_runner``."""
+    """Stateless evaluator that requires per-entry replay attribution (never runner-wide deltas)."""
     load_state = inspect_denoise_graph_load_state(worker, profile)
     if load_state["state"] != "runner_ready":
         return DitReplayWitness(
@@ -1194,7 +1294,9 @@ def evaluate_dit_replay_witness(
     pool = _runner_pool(graph_runner)
     pool_id = _pool_token_json(_pool_fingerprint(pool))
     try:
-        _key, entry, graph = _resolve_profile_entry(graph_runner, profile)
+        _key, entry, graph = _resolve_profile_entry(
+            graph_runner, profile, expected_cache_key=expected_cache_key
+        )
     except BoxError as exc:
         return DitReplayWitness(
             state="no_graph_replay",
@@ -1212,8 +1314,6 @@ def evaluate_dit_replay_witness(
             reason=str(exc),
         )
 
-    entries = _runner_entries(graph_runner)
-    runner_replays = int(getattr(graph_runner, "replays", 0)) - int(base.get("replays", 0))
     guards = getattr(graph_runner, "_inferrsi_dit_guards", None)
     enrolled_guard = (
         guards.get(profile.bucket.bucket_id) if isinstance(guards, Mapping) else None
@@ -1230,34 +1330,37 @@ def evaluate_dit_replay_witness(
             replays = total_guard_replays - int(base["bucket_replays"])
         elif total_guard_replays == 0:
             replays = 0
-        elif len(entries) <= 1:
-            replays = min(runner_replays, total_guard_replays)
+        elif before is None:
+            replays = total_guard_replays
         else:
             replays = 0
             unattributed_reason = (
-                "multi-entry denoise runner requires guard_replays/bucket_replays in "
-                "before baseline to attribute replays to the declared bucket"
+                "before baseline must include guard_replays or bucket_replays to attribute "
+                "replays to the declared bucket without runner-wide fallback"
             )
     elif isinstance(entry_counter, int):
-        if "bucket_replays" in base:
+        if "entry_id" in base and base["entry_id"] != id(entry):
+            replays = 0
+            unattributed_reason = (
+                "captured graph entry was evicted or replaced during observation window"
+            )
+        elif "bucket_replays" in base:
             replays = entry_counter - int(base["bucket_replays"])
         elif entry_counter == 0:
             replays = 0
-        elif len(entries) <= 1:
-            replays = min(runner_replays, entry_counter)
+        elif before is None:
+            replays = entry_counter
         else:
             replays = 0
             unattributed_reason = (
-                "multi-entry denoise runner requires bucket_replays in before baseline "
-                "to attribute replays to the declared bucket"
+                "before baseline must include bucket_replays to attribute per-entry replays"
             )
-    elif len(entries) <= 1:
-        replays = runner_replays
     else:
         replays = 0
         unattributed_reason = (
-            f"denoise runner holds {len(entries)} captured entries without per-entry replay "
-            "attribution; runner-wide replays cannot prove the declared bucket replayed"
+            "denoise runner lacks per-entry replay attribution (enroll "
+            "DitDenoiseGraphController or expose per-entry replays); runner-wide deltas "
+            "cannot prove the declared bucket replayed across LRU evictions"
         )
 
     if eager_calls > 0:
@@ -1351,6 +1454,8 @@ __all__ = [
     "DitReplayWindowStart",
     "DitReplayWitness",
     "PINNED_VLLM_OMNI_REVISION",
+    "bind_dit_profile_cache_key",
+    "capture_dit_profile_key",
     "evaluate_dit_replay_witness",
     "inspect_denoise_graph_load_state",
 ]

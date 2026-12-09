@@ -941,6 +941,181 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
     assert w_ro.replays == 1
 
 
+def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkeypatch):
+    """Real vllm-omni 06a28821 Wan2.2 predict_noise keys lack height/width/num_frames/steps."""
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key, capture_dit_profile_key
+
+    profile_t1 = _wan22_profile("transformer")
+    ops = _FakeNpuDeviceOps()
+
+    def _sig(val):
+        if isinstance(val, dict):
+            return ("dict", tuple((str(k), _sig(v)) for k, v in sorted(val.items())))
+        if isinstance(val, tuple):
+            return ("tuple", tuple(_sig(v) for v in val))
+        return ("value", type(val).__name__, val)
+
+    # Exact shape of GraphedForward.__call__ key from pipeline_wan2_2.py:1625-1636:
+    # variant=None, kwargs={attention_kwargs, component, current_model, encoder_hidden_states,
+    # hidden_states, return_dict, timestep}.
+    real_t1_key = (
+        _sig(None),
+        _sig(
+            {
+                "attention_kwargs": None,
+                "component": "transformer",
+                "current_model": "high_noise",
+                "encoder_hidden_states": ("tensor", (1, 512, 4096), "bfloat16", "npu:0"),
+                "hidden_states": ("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),
+                "return_dict": False,
+                "timestep": ("tensor", (1,), "int64", "npu:0"),
+            }
+        ),
+    )
+    real_t2_key = (
+        _sig(None),
+        _sig(
+            {
+                "attention_kwargs": None,
+                "component": "transformer_2",
+                "current_model": "low_noise",
+                "encoder_hidden_states": ("tensor", (1, 512, 4096), "bfloat16", "npu:0"),
+                "hidden_states": ("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),
+                "return_dict": False,
+                "timestep": ("tensor", (1,), "int64", "npu:0"),
+            }
+        ),
+    )
+    real_t1_other_shape = (
+        _sig(None),
+        _sig(
+            {
+                "attention_kwargs": None,
+                "component": "transformer",
+                "current_model": "high_noise",
+                "encoder_hidden_states": ("tensor", (1, 512, 4096), "bfloat16", "npu:0"),
+                "hidden_states": ("tensor", (1, 16, 5, 60, 208), "bfloat16", "npu:0"),
+                "return_dict": False,
+                "timestep": ("tensor", (1,), "int64", "npu:0"),
+            }
+        ),
+    )
+
+    # Without capture-time key binding, real Wan2.2 forward-kwargs keys still fail closed.
+    runner_unbound = _FakeGraphedForward(enabled=True, pool=(0, 70))
+    runner_unbound.capture(real_t1_key, "g-real-t1", lambda: "t1-real")
+    worker_unbound = _graph_worker(runner_unbound)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_unbound])
+    with pytest.raises(BoxError) as unbound_exc:
+        DitDenoiseGraphController(
+            worker_unbound,
+            profile_t1,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+        )
+    assert unbound_exc.value.code == "restart_required"
+
+    # Binding opposite expert is rejected even when explicitly passed.
+    runner_opp = _FakeGraphedForward(enabled=True, pool=(0, 71))
+    runner_opp.capture(real_t2_key, "g-real-t2", lambda: "t2-real")
+    with pytest.raises(BoxError) as opp_exc:
+        bind_dit_profile_cache_key(runner_opp, profile_t1, real_t2_key)
+    assert opp_exc.value.code == "restart_required"
+
+    # Capture-time binding enrolls the real Wan2.2 key, rejects other-shape replays,
+    # and recaptures on a fresh pool.
+    runner_real = _FakeGraphedForward(enabled=True, pool=(0, 72))
+    worker_real = _graph_worker(runner_real)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_real])
+
+    def _capture_t1(w, _p):
+        w.model_runner.pipeline._denoise_graph_runner.capture(
+            real_t1_key, f"g-real-{runner_real.captures + 1}", lambda: "t1-real"
+        )
+
+    bound = capture_dit_profile_key(worker_real, profile_t1, _capture_t1)
+    assert bound == real_t1_key
+    runner_real.capture(real_t2_key, "g-real-t2", lambda: "t2-real")
+    runner_real.capture(real_t1_other_shape, "g-real-wide", lambda: "t1-wide")
+
+    def _recapture_real(w, _p):
+        ops.capturing = True
+        try:
+            _capture_t1(w, _p)
+        finally:
+            ops.capturing = False
+
+    ctrl = DitDenoiseGraphController(
+        worker_real,
+        profile_t1,
+        ops,
+        recapture_bucket=_recapture_real,
+        verify_replay=lambda w, _p: w.model_runner.pipeline._denoise_graph_runner.replay_step(
+            real_t1_key
+        ),
+    )
+    ctrl.verify_runtime()
+
+    win_other_shape = ctrl.begin_replay_window()
+    assert runner_real.replay_step(real_t1_other_shape) == "t1-wide"
+    assert runner_real.replay_step(real_t2_key) == "t2-real"
+    w_other = ctrl.finish_replay_window(win_other_shape)
+    assert w_other.state == "no_graph_replay"
+    assert w_other.passed is False
+    assert w_other.replays == 0
+
+    win_exact = ctrl.begin_replay_window()
+    assert runner_real.replay_step(real_t1_key) == "t1-real"
+    w_exact = ctrl.finish_replay_window(win_exact)
+    assert w_exact.state == "graph_replayed"
+    assert w_exact.passed is True
+    assert w_exact.replays == 1
+
+    # Fresh-pool recapture re-resolves the bound real Wan2.2 key cleanly.
+    _, proof = ctrl.release_and_recapture(targets=(), swap_code=lambda: None)
+    assert proof["fresh_pool_allocated"] is True
+    assert ctrl.pool_epoch == 1
+
+    # 1-slot LRU eviction negative control: an unattributed runner with 1 entry whose
+    # cumulative runner.replays increased via an evicted other key must NOT pass.
+    lru_runner = _FakeGraphedForward(enabled=True, pool=(0, 80))
+    lru_runner.capture(real_t1_key, "g-lru-t1", lambda: "t1")
+    bind_dit_profile_cache_key(lru_runner, profile_t1, real_t1_key)
+    lru_worker = _graph_worker(lru_runner)
+    before_lru = {
+        "replays": lru_runner.replays,
+        "captures": lru_runner.captures,
+        "eager_calls": lru_runner.eager_calls,
+    }
+    # Simulate 1-slot LRU eviction: evict t1, capture+replay t2, then re-capture t1 without replay.
+    lru_runner._entries.clear()
+    lru_runner.capture(real_t2_key, "g-lru-t2", lambda: "t2")
+    assert lru_runner.replay_step(real_t2_key) == "t2"
+    lru_runner._entries.clear()
+    lru_runner.capture(real_t1_key, "g-lru-t1-new", lambda: "t1-new")
+    assert len(lru_runner._entries) == 1
+    assert lru_runner.replays - before_lru["replays"] == 1
+    w_lru = evaluate_dit_replay_witness(
+        lru_worker, profile_t1, before=before_lru, expected_cache_key=real_t1_key
+    )
+    assert w_lru.state == "no_graph_replay"
+    assert w_lru.passed is False
+    assert w_lru.replays == 0
+
+    # Also test enrolled controller with missing guard_replays baseline under 1-slot runner:
+    # must refuse unattributed runner-wide fallback instead of passing on evicted replays.
+    w_missing_base = evaluate_dit_replay_witness(
+        worker_real,
+        profile_t1,
+        before={"replays": 0, "captures": 0, "eager_calls": 0},
+        expected_cache_key=real_t1_key,
+    )
+    assert w_missing_base.state == "no_graph_replay"
+    assert w_missing_base.passed is False
+    assert w_missing_base.replays == 0
+
+
 def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_path, monkeypatch):
     from inferrsi.box.repos.vllm_omni import AscendDiffusionWorkerExtension
 

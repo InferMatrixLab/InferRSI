@@ -742,6 +742,7 @@ class DiffusionWorkerExtension:
                 ops_factory(),
                 recapture_bucket=recapture_cb,
                 verify_replay=verify_cb,
+                expected_cache_key=getattr(self, "box_dit_cache_key", None),
             )
         observed_versions = config.check_versions()
         observed_paths = config.check_source_roots(sys.modules)

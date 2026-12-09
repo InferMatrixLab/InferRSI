@@ -20,6 +20,8 @@ from .dit_graph import (
     DitGraphProfile,
     DitReplayWindowStart,
     DitReplayWitness,
+    bind_dit_profile_cache_key,
+    capture_dit_profile_key,
     evaluate_dit_replay_witness,
     inspect_denoise_graph_load_state,
 )
@@ -62,6 +64,8 @@ __all__ = [
     "VllmOmniConfig",
     "WORKER_EXTENSION_CLS",
     "WORKLOADS",
+    "bind_dit_profile_cache_key",
+    "capture_dit_profile_key",
     "detect_diffusion_graph_mode",
     "diffusion_parallel_dimensions",
     "encode_multipart_form",
