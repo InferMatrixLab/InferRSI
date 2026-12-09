@@ -18,6 +18,9 @@ without `--material`, `--resource` or `--omit-resources`.
 `content_resource`. For exact bytes, use `resource` with the same source flag
 and revision.
 
+When a Read response includes `next_read_args`, pass those arguments to the
+same launcher exactly as returned to continue reading at the same revision.
+
 A ranked hit is not a substitute for reading the repository. `find` supplies
 what re-reading current source cannot: directions already tried, why they were
 dropped, and the cohort each observation belongs to. Keep searching the tree

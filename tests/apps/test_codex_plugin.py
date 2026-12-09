@@ -304,12 +304,17 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
 
 
 def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
-    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
+    skill_dir = distribution / "skills/inferrsi"
+    entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
     lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
     find_instruction = lookup.index('find "<question>" --json')
     assert find_instruction < lookup.index("`read_args` exactly as returned")
     assert "skills enter" not in lookup
+    search_ref = "references/knowledge-search.md"
+    if f"]({search_ref})" in lookup:
+        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+    assert "`next_read_args`" in lookup
 
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
@@ -324,7 +329,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     assert {command.split()[-1] for command in rows.values()} == required
     assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
-        assert (distribution / "skills/inferrsi" / rel_link).is_file()
+        assert (skill_dir / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
