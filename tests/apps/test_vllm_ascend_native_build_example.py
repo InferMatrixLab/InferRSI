@@ -69,6 +69,7 @@ extension = "vllm_ascend_C.test.so"
 (build / obj).parent.mkdir(parents=True, exist_ok=True)
 if not (build / obj).exists():
     (build / obj).write_bytes(leaf.read_bytes())
+if not (build / extension).exists():
     (build / extension).write_bytes((build / obj).read_bytes())
 (build / "CMakeCache.txt").write_text(
     "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
@@ -86,9 +87,11 @@ shutil.copy2(build / extension, package / extension)
 
 opp = Path("csrc/build").resolve()
 opp.mkdir(exist_ok=True)
+(package / "_cann_ops_custom/config/.gitkeep").touch()
 compat = opp / "compat.so"
 if not compat.is_symlink():
     compat.symlink_to("optional/compat/not-built.so")
+(opp / "cann-ops-transformer-fixture.run").touch()
 commands = []
 graph = ['digraph ninja {', '"package" [label="package"]']
 for op in ("rotary", "norm"):
@@ -230,6 +233,16 @@ def incremental_task(task, tmp_path, monkeypatch):
     program.write_text(_NINJA)
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    ascend_command = native_build._ascend_command
+
+    def build_fixture(argv, **kwargs):
+        if argv[:2] == ["cmake", "--install"]:
+            return
+        if argv[:2] == ["cmake", "--build"] or Path(argv[0]).match("cann-ops-transformer*.run"):
+            argv = [sys.executable, "setup.py", "build_ext", "--inplace"]
+        return ascend_command(argv, **kwargs)
+
+    monkeypatch.setattr(native_build, "_ascend_command", build_fixture)
 
     def candidate(label, text, *, operator="host", **kwargs):
         sources[operator].write_text(text)
@@ -315,10 +328,7 @@ def test_incremental_build_falls_back_for_unverified_reuse(
         ascend_command = native_build._ascend_command
 
         def fail_rebuild(argv, **kwargs):
-            if (
-                argv[1:3] == ["setup.py", "build_ext"]
-                and (kwargs["source"] / "csrc/build/build.ninja").exists()
-            ):
+            if argv[:2] == ["cmake", "--build"]:
                 raise subprocess.CalledProcessError(1, argv)
             return ascend_command(argv, **kwargs)
 

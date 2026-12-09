@@ -515,6 +515,51 @@ def _check_incremental_package(previous, current, dirty):
         raise ValueError("The incremental build did not preserve the complete native bundle")
 
 
+def _rebuild_aclnn_package(source, env, log, jobs):
+    build = source / "csrc/build"
+    (installer,) = build.glob("cann-ops-transformer*.run")
+    if installer.is_symlink() or not installer.is_file():
+        raise ValueError("Cannot verify the ACLNN package installer")
+    installer.unlink()
+    # Reconfiguring CANN recreates external-project inputs such as protobuf.
+    _ascend_command(
+        ["cmake", "--build", build, "--parallel", jobs, "--target", "package"],
+        source=source,
+        env={**env, "LD_LIBRARY_PATH": str(build) + ":" + env.get("LD_LIBRARY_PATH", "")},
+        log=log,
+    )
+    if installer.is_symlink() or not installer.is_file():
+        raise ValueError("Ninja did not produce the expected ACLNN package")
+    custom = source / "vllm_ascend" / _CUSTOM_OPS_ROOT
+    for path in custom.iterdir():
+        if path.name != ".gitkeep":
+            _remove(path)
+    installer.chmod(installer.stat().st_mode | 0o100)
+    _ascend_command([installer, f"--install-path={custom}"], source=source, env=env, log=log)
+    scripts = source / "vllm_ascend" / _CUSTOM_OPS / "scripts"
+    if scripts.is_dir():
+        scripts.chmod(scripts.stat().st_mode | 0o200)
+
+
+def _resume_build(source, build, attempt, env, *, aclnn, clean_extension):
+    jobs = str(max(1, int(env.get("MAX_JOBS", len(os.sched_getaffinity(0))))))
+    with (attempt / "native-build.log").open("ab") as log:
+        if aclnn:
+            _rebuild_aclnn_package(source, env, log, jobs)
+        # The AscendC preprocess step rewrites some external-project objects in place.
+        target = _EXTENSION_TARGET + "/fast"
+        if clean_extension:
+            for directory in build.glob("*-prefix/src/*-build"):
+                _remove(directory)
+                directory.mkdir()
+            target = _EXTENSION_TARGET
+        command = ["cmake", "--build", build, "--parallel", jobs, "--target", target]
+        if clean_extension:
+            command.append("--clean-first")
+        _ascend_command(command, source=source, env=env, log=log)
+        _ascend_command(["cmake", "--install", build], source=source, env=env, log=log)
+
+
 def _incremental_build(workspace, source, artifacts, attempt, env, state, native_sources):
     started = monotonic()
     changed = {
@@ -538,15 +583,15 @@ def _incremental_build(workspace, source, artifacts, attempt, env, state, native
     package = source / "vllm_ascend"
     for path in package.glob(f"{_EXTENSION_TARGET}*.so"):
         path.unlink()
-    if reset_extension or aclnn_sources:
-        _remove(build.parent)
+    clean_extension = reset_extension or bool(aclnn_sources)
+    if clean_extension:
         for name in _KERNEL_LIBS:
             (package / name).unlink()
-    else:
-        for path in objects | set(build.glob(f"{_EXTENSION_TARGET}*.so")):
-            path.unlink()
-
-    _setup_build(source, attempt, env)
+    for path in objects | set(build.glob(f"{_EXTENSION_TARGET}*.so")):
+        path.unlink()
+    _resume_build(
+        source, build, attempt, env, aclnn=bool(aclnn_sources), clean_extension=clean_extension
+    )
     if any(not path.is_file() for path in copies | affected.keys() | objects):
         raise ValueError("The toolchain did not rebuild every invalidated target")
     if any(path.stat().st_mtime_ns != stamp for path, stamp in unaffected.items()):

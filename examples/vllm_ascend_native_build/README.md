@@ -44,7 +44,9 @@ build environment to enable reuse. Configure `native_build_cache` with:
   edits with known dependencies, the adapter reads Ninja's source-copy
   commands and target graph to rebuild affected ACLNN device variants. It
   also uses the CMake compile database and build rules to rebuild extension
-  sources. The existing pipeline publishes a complete verified bundle.
+  sources. It runs the retained package and extension targets directly.
+  Extension-only edits reuse the ACLNN package. The adapter verifies and
+  publishes the complete bundle.
 
 Unavailable pins or an implicit SoC use a clean build. Cache lookups verify the
 complete file manifest under a per-key lock. A corrupt bundle is replaced only
