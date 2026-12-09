@@ -5,6 +5,17 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 
 # InferRSI in WorkSwarm
 
+## Look up knowledge
+
+For questions about how something works, fact checks and source requests, call
+`inferrsi_find` with the engine and feature or symptom. Call `inferrsi_read`
+with the exact `read.target` from a relevant result before answering. Continue
+a partial read with `next_read.target` when needed. Use the opened material
+and cite its source. These tools use the installed bundle and its pinned
+knowledge. They can be called directly from a chat with the plugin enabled.
+
+## Launch the CLI for a Task or setup
+
 Open this Skill with the host reader when only its discovery description is
 visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolute
 `launcher` path and the user's target workspace as cwd. Run
@@ -12,14 +23,6 @@ visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolut
 `--plugin-info` and `--help` and report readiness for the intended workspace.
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
-
-## Look up knowledge
-
-For a question about how something works, a fact check or a request for sources,
-run `find "<question>" --json`. Use technical terms from the stack and mechanism.
-Choose a relevant hit and run its `read_args` exactly as returned through the
-same launcher. Answer from the material and cite its source. Continue a partial
-read with its returned `next_read_args`.
 
 ## Check a task without starting it
 
@@ -137,8 +140,9 @@ round data and observed usage.
 
 ## Gather evidence for a Task
 
-Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
-questions. Add `--kinds case` for past observations. Browse sealed libraries
+For Task evidence outside a managed round, run `find "<question>" --json`
+through the CLI and open the selected hit with its returned `read_args`.
+Add `--kinds case` for past observations. Browse sealed libraries
 with `knowledge navigation` and source builds with `knowledge list`.
 Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
 <key>` to read one. Use `resource` at the same source and revision for exact

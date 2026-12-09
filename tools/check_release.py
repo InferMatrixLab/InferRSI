@@ -380,19 +380,29 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                     raise ValueError(f"Codex {field} must reference a file in the plugin ZIP")
             identity = metadata["name"]
         else:
+            expected = {
+                "tools/runtime_info_tool.py": {"InferRSIRuntimeInfoTool"},
+                "tools/knowledge_tool.py": {"InferRSIFindTool", "InferRSIReadTool"},
+            }
+            expected_tools = {(file, name) for file, names in expected.items() for name in names}
+            tools = metadata.get("tools")
             if (metadata.get("package_type") != "plugin"
                     or metadata.get("skills") != [{"dir": "./skills/inferrsi", "mode": "all"}]
-                    or len(metadata.get("tools", [])) != 1
-                    or metadata["tools"][0].get("file") != "tools/runtime_info_tool.py"
-                    or metadata["tools"][0].get("class") != "InferRSIRuntimeInfoTool"):
-                raise ValueError("WorkSwarm manifest must declare the native skill and locator")
-            try:
-                locator = ast.parse(archive.read(f"{plugin}/tools/runtime_info_tool.py"))
-            except (SyntaxError, ValueError) as error:
-                raise ValueError("WorkSwarm locator must be valid Python") from error
-            if not any(isinstance(node, ast.ClassDef) and node.name == "InferRSIRuntimeInfoTool"
-                       for node in locator.body):
-                raise ValueError("WorkSwarm locator must define the declared tool class")
+                    or not isinstance(tools, list) or len(tools) != len(expected_tools)
+                    or not all(isinstance(tool, dict) and isinstance(tool.get("file"), str)
+                               and isinstance(tool.get("class"), str) for tool in tools)
+                    or {(tool["file"], tool["class"]) for tool in tools} != expected_tools):
+                raise ValueError("WorkSwarm manifest must declare the native skill and three tools")
+            for file, expected_classes in expected.items():
+                try:
+                    module = ast.parse(archive.read(f"{plugin}/{file}"))
+                except (SyntaxError, ValueError) as error:
+                    raise ValueError(
+                        f"WorkSwarm tool module {file} must be valid Python"
+                    ) from error
+                classes = {node.name for node in module.body if isinstance(node, ast.ClassDef)}
+                if not expected_classes <= classes:
+                    raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
             identity = metadata["id"]
         archive.getinfo(f"{plugin}/skills/inferrsi/SKILL.md")
         archive.getinfo(f"{plugin}/README.md")

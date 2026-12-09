@@ -38,7 +38,9 @@ async def rendered_launcher(plugin: Path, workspace: Path) -> str:
         ))
         await agent.ensure_initialized()
         record = await agent.load_plugin(str(plugin))
-        assert sorted(ref.kind.value for ref in record.refs) == ["skill", "tool"]
+        tools = ("inferrsi_find", "inferrsi_read", "inferrsi_runtime_info")
+        assert sorted(ref.kind.value for ref in record.refs) == ["skill", "tool", "tool", "tool"]
+        assert all(agent.ability_manager.get(name) is not None for name in tools)
         session = create_agent_session(
             session_id=identity, card=agent.card, close_stream_on_post_run=False,
         )
@@ -55,7 +57,7 @@ async def rendered_launcher(plugin: Path, workspace: Path) -> str:
             return results[0][1].content
 
         skill = await model_text("skill_tool", {"skill_name": "inferrsi"})
-        assert "inferrsi_runtime_info" in skill
+        assert all(name in skill for name in tools)
         assert str(plugin) not in skill
         visible_location = await model_text("inferrsi_runtime_info", {})
         location = json.loads(visible_location)
@@ -65,9 +67,11 @@ async def rendered_launcher(plugin: Path, workspace: Path) -> str:
         assert launcher.resolve().is_relative_to(plugin.resolve())
         rejected = json.loads(await model_text("inferrsi_runtime_info", {"command": "unused"}))
         assert rejected["success"] is False
+        unpinned = await model_text("inferrsi_read", {"target": "package:a?layer=L0"})
+        assert json.loads(unpinned).get("error")
         assert len(await agent.unload_extension(record)) == len(record.refs)
         record = None
-        assert agent.ability_manager.get("inferrsi_runtime_info") is None
+        assert all(agent.ability_manager.get(name) is None for name in tools)
         return visible_location
     finally:
         if session is not None:

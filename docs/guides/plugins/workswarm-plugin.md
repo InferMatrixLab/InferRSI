@@ -27,6 +27,7 @@ exactly one native package root:
 inferrsi/
   manifest.json
   tools/runtime_info_tool.py
+  tools/knowledge_tool.py
   skills/inferrsi/SKILL.md
   skills/inferrsi/scripts/inferrsi.py
   runtime/manifest.json
@@ -37,9 +38,9 @@ inferrsi/
 ```
 
 The native manifest declares `package_type: plugin`, `id: inferrsi`, one
-skill with `mode: all` and the read-only `inferrsi_runtime_info` tool. Codex
-uses a different installation manifest; use the
-archive built for your host. Both builders copy the same canonical runtime,
+skill with `mode: all`, the `inferrsi_find` and `inferrsi_read` tools for
+standalone knowledge, and the read-only `inferrsi_runtime_info` locator. Use
+the archive built for your host. Both builders copy the same canonical runtime,
 knowledge, resource notices and shared launcher. WorkSwarm keeps that runtime
 tree inside `runtime/payload.zip`, so its importer never copies deep resource
 paths. The entry bootstrap verifies every payload file, its content identity
@@ -71,9 +72,18 @@ Core knowledge operations need no InferRSI pip install. PyYAML is optional for
 filesystem skill operations; image validators and target engines retain their
 own dependencies. The host's model connection is still required for chat.
 
+## Look up knowledge
+
+After selecting InferRSI in your conversation, ask a question such as
+“Use InferRSI to explain how Diffusers group offloading overlaps transfers
+with compute.” WorkSwarm exposes `inferrsi_find` and `inferrsi_read` to its
+model. Find calls the bundled CLI and returns up to three hits with their
+pinned `read.target` values. Read opens a selected hit at that exact revision.
+Both tools use WorkSwarm's Python runtime and the bundle's integrity checks.
+
 ## First task and execution
 
-Open your target repository and ask:
+To prepare a managed comparison, open your target repository and ask:
 
 > Use InferRSI to research this engine's memory bottleneck. Cite relevant
 > knowledge and prepare a comparison without starting an experiment.
