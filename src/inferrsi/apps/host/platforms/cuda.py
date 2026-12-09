@@ -35,15 +35,19 @@ def inspect_devices(*, device_ids, device_model, command):
         for row in rows
         if not device_ids or row["index"] in device_ids or row["uuid"] in device_ids
     ]
-    device["selection_verified"] = bool(selected) and len(selected) == (
+    selection_complete = bool(selected) and len(selected) == (
         len(device_ids) if device_ids else len(rows)
     )
-    if not device["selection_verified"]:
+    if not selection_complete:
         device["status"] = "unavailable"
-    elif device_model and any(not _names_model(row["name"], device_model) for row in selected):
+    elif device_model and (
+        not device_model.strip()
+        or any(not _names_model(row["name"], device_model) for row in selected)
+    ):
         device["status"] = "device_model_mismatch"
     else:
         device["status"] = "available"
+        device["selection_verified"] = True
     return device
 
 
