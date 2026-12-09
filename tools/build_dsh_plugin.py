@@ -92,7 +92,7 @@ def build_bundle(output: Path) -> dict:
         manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
         count = bundle_runtime(
             source, package / "runtime", plugin_version=manifest["version"],
-            runtime_version=runtime_version,
+            runtime_version=runtime_version, include_generation=True,
         )
         protocol = manifest["inferrsiRemoteRuntime"]
         remote_path = package / "remote-runtime.zip"

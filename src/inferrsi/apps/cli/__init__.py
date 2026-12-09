@@ -853,6 +853,19 @@ def main(
                                      agent_job=args.agent_job)
             _print(delivery)
             return 0 if delivery["status"] == "published" else 2
+        if args.command == "upstream":
+            from ..workflows.upstream import prepare_review, publish_review
+
+            if args.upstream_action == "review":
+                result = prepare_review(
+                    args.session, args.repo, target=args.target, base=args.base,
+                    account=args.account, fork=args.fork, candidate=args.candidate,
+                    title=args.title, body_file=args.body_file,
+                )
+            else:
+                result = publish_review(args.session, args.approved_review)
+            _print(result)
+            return 0
         if args.command == "mindie":
             from ..integrations.mindie.project import dispatch
 

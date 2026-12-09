@@ -29,6 +29,49 @@ and retained records after termination. A busy writer returns an explicit retry
 error. It never starts a missing final, executes a validator, recovers an attempt,
 fetches a reference, or changes selection/control state.
 
+## Contribute a verified project optimization upstream
+
+Opt in to upstream contribution in the host chat. The InferRSI Skill uses the
+given repository and branch, asks for missing destination details, and prepares
+a local preview when `session final` returns PASS with accepted delivery and an
+improvement. Review the exact patch, evidence, target, account and public PR
+text, then confirm whether to create a draft PR. The host runs both commands.
+
+For direct CLI use, work from a framework checkout with one candidate commit
+directly on the measured baseline. Follow the target project's contribution
+guide and prepare a UTF-8 PR body with public validation and reproduction steps.
+
+```bash
+inferrsi upstream review --session "/path/to/session" \
+  --target vllm-project/vllm-omni --base main \
+  --title "[Core] Optimize the inference path" --body-file pr.md
+inferrsi upstream publish --session "/path/to/session" --approved-review REVIEW_ID
+```
+
+Review defaults to the current checkout's `HEAD` and the active `gh` login.
+Use `--repo`, `--candidate`, or `--account` to supply those explicitly, and `--fork`
+if the personal fork uses a different repository name. The local preview includes
+the complete `patch` from the pinned Git commits, the PR body and the evidence.
+Run `publish` after approving the returned `review_id`. To change what will be
+posted, generate and approve a new preview. Each session keeps the current
+preview in `upstream-review.json`.
+
+Publishing uses a writable personal fork of a public GitHub repository. Before
+pushing, the host verifies the active account, fork, upstream base history and
+an active branch ruleset covering `inferrsi/*` on the fork. Leave branch creation
+available and restrict updates and deletions with an empty bypass list and branch
+syncing disabled. Keep the ruleset active throughout publication. The workflow
+uses an existing ruleset and keeps the review local if it cannot verify these
+protections. GitHub's draft creation API resolves a branch name to a commit when
+the request is made.
+Retry with the same `review_id` to resume after an interrupted push or return
+the existing PR URL. The checkout, preview, and retained evidence stay local
+while the exact reviewed commit and PR text are submitted.
+
+Review supports retained project directory snapshots with a verified
+fingerprint binding. The captured source bytes must match the Git blobs,
+including line endings. Use a POSIX host for changes to executable bits.
+
 ## Design decisions and authority
 
 This is the implementation contract for [RFC #468](https://github.com/InferMatrixLab/InferRSI/issues/468).

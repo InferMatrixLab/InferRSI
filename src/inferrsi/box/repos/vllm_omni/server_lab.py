@@ -164,6 +164,7 @@ class NativeOmniServeLab(OwnedLab):
     def _verify_diffusion_worker(self, worker: dict, expected: Identity, *, rank: int) -> bool:
         device = worker.get("device")
         prefix = worker.get("device_prefix")
+        graph_mode = self.config.dit_graph_profile is not None
         return (
             Identity.parse(worker["identity"]) == expected
             and worker.get("stage_id") == self.config.stage_id
@@ -174,8 +175,8 @@ class NativeOmniServeLab(OwnedLab):
             and device.split(":", 1)[0] == prefix
             and type(worker.get("device_sync_sequence")) is int
             and worker["device_sync_sequence"] >= 1
-            and worker.get("enforce_eager") is True
-            and worker.get("diffusion_use_graph") is False
+            and worker.get("enforce_eager") is (not graph_mode)
+            and worker.get("diffusion_use_graph") is graph_mode
         )
 
     def _validate_readiness_pids(self, host_pid: int, worker_pids: tuple[int, ...]) -> bool:
