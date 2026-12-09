@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "kind": "external_optimization_record",
+  "backend": "ascend",
+  "protocol": "MiniMax-H3 T2VA full HTTP end-to-end RTF",
+  "candidate_id": "r38",
+  "metrics": [
+    {
+      "name": "5-second-http-e2e-historical-median",
+      "unit": "s",
+      "samples": [],
+      "aggregate": 4.075,
+      "aggregation": "historical_median",
+      "baseline": 4.717,
+      "target": 5.0
+    },
+    {
+      "name": "15-second-http-e2e-historical-median",
+      "unit": "s",
+      "samples": [],
+      "aggregate": 13.407,
+      "aggregation": "historical_median",
+      "baseline": 15.062,
+      "target": 15.0
+    },
+    {
+      "name": "r38-profiler-request-diagnostic",
+      "unit": "s",
+      "samples": [
+        20.91
+      ],
+      "aggregate": 20.91,
+      "aggregation": "single_profiled_request",
+      "scope": "diagnostic_only_with_profiler_overhead"
+    }
+  ],
+  "events": [
+    {
+      "id": "r38-recorded-result",
+      "stage": "validation",
+      "category": "historical_reconstruction",
+      "summary": "R38 retained tile 288 and enabled MP4 pre-encoding; recorded medians were below the 5-second and 15-second durations."
+    },
+    {
+      "id": "r38-quality-limit",
+      "stage": "review",
+      "category": "historical_reconstruction",
+      "summary": "Performance was historically labeled PASS while quality remained INCONCLUSIVE."
+    }
+  ],
+  "performance_verdict": "INCONCLUSIVE",
+  "quality": {
+    "verdict": "INCONCLUSIVE"
+  },
+  "environment": {
+    "device_layout": "8 logical Ascend 950PR devices"
+  },
+  "state": "completed",
+  "note": "Public historical projection. The original managed-run context and raw evidence were not retained."
+}

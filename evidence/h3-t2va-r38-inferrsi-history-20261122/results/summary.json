@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "campaign_id": "h3-t2va-r38-inferrsi-history-20261122",
+  "verdict": "INCONCLUSIVE",
+  "observation_rows": 38,
+  "decision_counts": {
+    "adopted": 15,
+    "no_gain": 5,
+    "rejected": 16,
+    "rolled_back": 2
+  },
+  "historical_performance_label_counts": {
+    "FAIL": 23,
+    "INCONCLUSIVE": 13,
+    "PASS": 2
+  },
+  "historical_quality_label_counts": {
+    "FAIL": 6,
+    "INCONCLUSIVE": 23,
+    "NOT_RUN": 9
+  },
+  "rows_with_recorded_metrics": 24,
+  "r38_recorded_performance": {
+    "five_second_e2e_median_s": 4.075,
+    "five_second_rtf": 0.8150000000000001,
+    "fifteen_second_e2e_median_s": 13.407,
+    "fifteen_second_rtf": 0.8938,
+    "r36_to_r38_five_second_improvement_pct": 13.610345558617757,
+    "r36_to_r38_fifteen_second_improvement_pct": 10.987916611339791,
+    "scope": "historically recorded HTTP end-to-end medians; raw samples unavailable"
+  },
+  "quality": {
+    "verdict": "INCONCLUSIVE",
+    "note": "No frozen cross-content L3 quality protocol or complete raw quality outputs are retained."
+  },
+  "limitations": [
+    "Historical reconstruction, not a native managed InferRSI campaign export.",
+    "No public acceptance issue froze gates before candidate search.",
+    "Original prompts, complete agent context, search attribution, run.lock, status, and evaluation records are unavailable.",
+    "Raw per-request metric samples, media, logs, source snapshots, profiler bytes, and complete environment identity are unavailable.",
+    "Historical PASS and FAIL labels are retained only as source observations."
+  ]
+}

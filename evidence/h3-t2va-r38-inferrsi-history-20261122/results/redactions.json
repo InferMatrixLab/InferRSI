@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "projection": "public_compact_historical_record",
+  "excluded_categories": [
+    "private network addresses and hostnames",
+    "usernames and user-specific absolute paths",
+    "credentials and authentication material",
+    "raw prompts and conversation transcripts",
+    "raw service logs and process arguments",
+    "generated media and full profiler output",
+    "model and cache payloads"
+  ],
+  "retained_public_fields": [
+    "public project and pull-request identifiers",
+    "round titles and decisions",
+    "historically recorded metric summaries",
+    "technical configuration without private locations",
+    "trace digest, diagnostic counts, and availability gaps"
+  ],
+  "review_limit": "Unavailable original bytes were not privacy-reviewed and are not declared public artifacts."
+}
