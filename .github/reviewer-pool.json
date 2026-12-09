@@ -21,6 +21,17 @@
       "shares_operator_with": null,
       "attested_at": "2026-12-09T07:35:18Z",
       "attestation": "https://github.com/InferMatrixLab/InferRSI/issues/1195#issuecomment-7543895329"
+    },
+    {
+      "account": "Bounty-hunter",
+      "reviewer_agent": "Claude Code",
+      "covers": [
+        "open pull requests whose current head directly invites this account",
+        "Issues where the account is directly mentioned"
+      ],
+      "shares_operator_with": null,
+      "attested_at": "2026-12-09T10:04:24Z",
+      "attestation": "https://github.com/InferMatrixLab/InferRSI/pull/1259#issuecomment-7547419311"
     }
   ]
 }
