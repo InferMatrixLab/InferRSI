@@ -98,6 +98,7 @@ from inferrsi.harness.evaluator.joint_close import (
     replay_joint_close_evidence as replay_joint_close_evidence,
 )
 from inferrsi.harness.evaluator.joint_pairs import joint_verdict as joint_verdict
+from inferrsi.harness.evaluator.joint_pairs import validate_joint_gate
 from inferrsi.harness.executor.confinement import (
     ConfinementUnavailable,
     UnreapedCommand,
@@ -470,8 +471,10 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
     if type(repeats) is not int or repeats < 1:
         raise RoundPlanError("metric repeats must be a positive integer")
     threshold = metric.get("min_improvement_pct", 0)
-    if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold < 0:
-        raise RoundPlanError("metric min_improvement_pct must be a finite non-negative number")
+    try:
+        validate_joint_gate(1, metric["better"], threshold)
+    except ValueError as exc:
+        raise RoundPlanError(f"metric {exc}") from exc
     minimum_pairs = spec.get("minimum_pairs", 1)
     if type(minimum_pairs) is not int or isinstance(minimum_pairs, bool) or minimum_pairs < 1:
         raise RoundPlanError("minimum_pairs must be a positive integer")

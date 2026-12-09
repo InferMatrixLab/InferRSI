@@ -140,9 +140,14 @@ class TestPortableParallelRound:
             ({"spread": 1}, "metric needs"),
             ({"min_improvement_pct": -1}, "min_improvement_pct"),
             ({"min_improvement_pct": float("nan")}, "min_improvement_pct"),
+            ({"min_improvement_pct": 10**400}, "min_improvement_pct"),
+            ({"min_improvement_pct": -(10**400)}, "min_improvement_pct"),
         ):
+            bad_round = tmp_path / "round-metric"
             with pytest.raises(RoundPlanError, match=message):
-                prepare(_spec(metric={**base, **extra}), incumbent, tmp_path / "round-metric")
+                prepare(_spec(metric={**base, **extra}), incumbent, bad_round)
+            assert not (bad_round / "round-plan.json").exists()
+            assert not (bad_round / "close.json").exists()
         for timeout in (0, -1, "30", float("inf")):
             with pytest.raises(RoundPlanError, match="command_timeout_seconds"):
                 prepare(_spec(command_timeout_seconds=timeout), incumbent, tmp_path / "round-t")
