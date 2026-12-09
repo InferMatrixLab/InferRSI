@@ -3308,6 +3308,13 @@ def test_load_ledger_and_serve_reject_mismatched_round_lane_or_cap(tmp_path):
         serve_ticket(round_dir, ticket, incumbent, backend=MustNotRun(), now=WHEN)
     assert not (round_dir / "results" / f"{ticket}.json").exists()
 
+    ledger_path.write_bytes(b"\xff\xfe\x00\x80")
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        parallel_round._load_ledger(round_dir, plan, lane)
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        serve_ticket(round_dir, ticket, incumbent, backend=MustNotRun(), now=WHEN)
+    assert not (round_dir / "results" / f"{ticket}.json").exists()
+
     ledger_path.write_text(json.dumps(baseline_doc), encoding="utf-8")
     measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
     assert measured["status"] == "measured"

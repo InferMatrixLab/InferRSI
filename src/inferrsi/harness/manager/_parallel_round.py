@@ -751,7 +751,7 @@ def _load_ledger(round_dir: Path, plan: dict, lane: dict) -> Ledger:
         return empty_ledger(expected_key.round_digest, expected_key.lane_id, expected_cap)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
         raise BudgetError("Invalid ledger JSON") from exc
     if not isinstance(raw, dict):
         raise BudgetError("Invalid ledger document")
