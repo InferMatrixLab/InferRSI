@@ -6,8 +6,10 @@ import dis
 import importlib.util
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from types import ModuleType
 from uuid import uuid4
 
@@ -15,7 +17,14 @@ import pytest
 
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule, _code_hash, discover_targets
-from inferrsi.box.kernel.witness import HIT_HOOK, WitnessWindow, observe
+from inferrsi.box.kernel.witness import (
+    HIT_HOOK,
+    WitnessWindow,
+    capture_scope,
+    observe,
+    record_hit,
+    request_witness_scope,
+)
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 
@@ -164,6 +173,56 @@ def test_ast_witness_multithreaded_accuracy_without_setprofile(tmp_path, monkeyp
 
     observed = observe(run_threads, None, {key: managed.bindings["compute"]})
     assert observed["witnesses"][key] == {"hit": True, "calls": 400}
+
+
+def test_request_witness_scope_isolates_concurrent_worker_threads(tmp_path, monkeypatch):
+    name = f"request_witness_{uuid4().hex[:8]}"
+    monkeypatch.setitem(sys.modules, name, None)
+    source = "def first():\n    pass\n\ndef second():\n    pass\n"
+    module = _load_temp_module(tmp_path, name, source)
+    ManagedModule(tmp_path, module, {"first": (), "second": ()})
+    barrier = Barrier(2, timeout=5)
+
+    def run_request(function):
+        with request_witness_scope() as hits:
+            barrier.wait()
+            function()
+            barrier.wait()
+        return hits
+
+    first, second = f"{name}:first", f"{name}:second"
+    window = WitnessWindow([first, second])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run_request, (module.first, module.second))) == [
+            {first: 1}, {second: 1},
+        ]
+    assert window.finish()[1] == {key: {"calls": 1, "hit": True} for key in (first, second)}
+
+
+def test_request_witness_scope_propagation_and_restoration():
+    with request_witness_scope() as parent, ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(record_hit, "unscoped-child").result()
+        pool.submit(copy_context().run, record_hit, "copied-child").result()
+        with pytest.raises(RuntimeError, match="abort"), request_witness_scope() as nested:
+            record_hit("nested")
+            raise RuntimeError("abort")
+        with capture_scope():
+            record_hit("capture")
+        record_hit("parent")
+    record_hit("after-exit")
+    assert parent == {"copied-child": 1, "parent": 1}
+    assert nested == {"nested": 1}
+
+
+def test_copied_context_stops_counting_when_request_exits():
+    window = WitnessWindow(["target"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with request_witness_scope() as hits:
+            child = copy_context()
+            pool.submit(child.run, record_hit, "target").result()
+        pool.submit(child.run, record_hit, "target").result()
+    assert hits == {"target": 1}
+    assert window.finish()[1]["target"] == {"hit": True, "calls": 2}
 
 
 def test_ast_witness_rejects_live_code_tampering_and_hook_spoofing(tmp_path, monkeypatch):

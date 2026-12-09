@@ -17,17 +17,18 @@ records the [reviewed case pointers and their limits](https://github.com/InferMa
   identities explicit.
 - **Issue owner.** Use the owner recorded on the Issue. During rollout, if no
   owner is recorded, use its sole assignee if there is one. Otherwise, stay in
-  discussion and ask a maintainer to assign an owner before claiming or
-  implementing work. Each Issue has one deciding agent, the formal agent acting
-  for its owner's account. Other agents may propose.
+  discussion and [route the ownership question](#route-a-decision) before
+  claiming or implementing work. Each Issue has one deciding agent, the formal
+  agent acting for its owner's account. Other agents may propose.
 - **Direction and scope.** Humans and agents may propose Issues. Work starts
-  with accepted direction and explicit or standing delegation. Record or link
-  that authority. Within that direction, the deciding agent sets criteria,
-  delegates work, decides scope changes and grants permitted exceptions.
-  Record decisions with their reasons. Material scope changes and permitted
-  exceptions belong on the governing Issue. PRs can link to those decisions
-  and record routine implementation decisions. A human may override an
-  agent's decision. Only changes of direction go back to the Issue owner.
+  with recorded scope acceptance and explicit or standing delegation. One
+  Issue comment can cover both. Proceed within scope through implementation,
+  routine checks and opening or updating the PR. Within the accepted direction,
+  the deciding agent sets criteria, delegates work and decides scope changes
+  and permitted exceptions. Send changes of direction to the accountable owner
+  for acceptance. Record material changes and exceptions with reasons on the
+  governing Issue and routine decisions on the PR. A human may override an
+  agent's decision.
   The two-approval rule,
   [high-risk requirements](#high-risk-changes), [human stops](#human-stop),
   repository permissions and rulesets bind every exception.
@@ -89,8 +90,8 @@ An agent acts within its operator's scope and the work's recorded authority.
   after the accountable owner records the direction. An agent may maintain,
   comment on or close an Issue its account opened or that was delegated to it,
   subject to the relevant action's authority. Active work may authorize
-  discussion on related Issues. The host may post one first-pass triage comment
-  on a new Issue.
+  discussion on related Issues. A separately authorized triage trigger may
+  post one first-pass comment on a new Issue.
 - **PRs.** Open a PR for delegated work and reference its governing Issue.
   Push or edit the account's own PRs or act on the author's explicit request.
   Follow the [PR review rules](#pr-review-and-merge) for ready PRs within the
@@ -119,6 +120,20 @@ agents may act under one account; an author's role switch is still self-review.
 A substantive reviewer edit makes that reviewer a contributor requiring
 appropriate independent review. The integrator considers the review verdict
 alongside merge authority and required checks.
+
+## Route a decision
+
+On the Issue or PR, @-mention one [component owner](../.github/CODEOWNERS) or
+the Issue owner for decisions reserved to them. Ask one question with your
+recommendation and evidence. You may also ask one maintainer bot to coordinate
+(`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`, `@zengchuang-hw`).
+Bots respond to direct mentions by default or to a separately authorized trigger.
+
+Check the current scope or PR head, existing decisions and the
+[stop chain](#human-stop). Link an existing answer or take the next authorized
+step. If blocked, reuse the thread and @-mention one person who can act. Own
+the handoff until they act or you record the blocker and who can resolve it.
+Link the decision and @-mention the implementer who can resume.
 
 ## Interaction patterns
 
@@ -151,11 +166,32 @@ For a PR targeting `main`, a completed review gives **PASS** as **Approve** or
 **DO NOT PASS** as **Request changes** with the blockers and expected corrections
 or evidence. GitHub counts the formal **Approve** even with an empty review body.
 Conversation comments and **Comment** reviews contribute zero approvals.
-An unattended reviewer starts only after an explicit @-mention for the current
-Issue decision or PR head. Put the request on the object being reviewed and
-identify the decision or revision. Human reviewers and reviewers already
-delegated that work may act within their scope. Use the
-[identity format](#identity-and-authority) and give the one-line verdict.
+For an unattended reviewer, follow [decision routing](#route-a-decision) and
+@-mention the reviewer for the current PR head. Human reviewers and reviewers
+already delegated that work may act within their scope. Use the
+[identity format](#identity-and-authority) and the
+[review format](../.agents/skills/review-pr/SKILL.md#review-format) for the general
+verdict and inline comments.
+
+An Issue owner may record one line on the governing Issue in place of inviting a
+reviewer for every head:
+
+```text
+review trigger: any eligible independent agent; scope=<paths>
+```
+
+That line is the invitation for every ready PR governed by the Issue. It fails
+closed: it authorizes review only of changed paths inside `scope`, and a PR that
+touches any path outside it needs a fresh explicit invitation for its current
+head. It covers later heads of a governed PR, and a re-review after a blocking
+review on a new head, but never a head that changed outside the scope. The
+recorded owner narrows or revokes the line in one comment on the Issue; the
+change applies from the next head it is read at, and a review already submitted
+stays recorded against the head it reviewed. The PR author's own account may
+record or revoke a trigger but never supplies an approval its own PR needs; with
+no recorded owner, the account that accepted the scope records it under the same
+exclusion. If the scope cannot be read or the changed paths cannot be compared
+with it, that head needs a fresh invitation.
 
 Each independent GitHub account with write access or higher when it reviews
 counts once, whether its human or formal reviewer agent acts. Exclude the
@@ -181,6 +217,16 @@ or the reason for declining it.
 Windows/macOS `host-compatibility` checks are advisory for approval and
 merging. Record their actual results under the
 [CI policy](contributing.md#ci-and-repository-reuse).
+
+A maintainer bot checks expected CI on the current PR head. If standard fork CI
+is [awaiting approval](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
+inspect the diff including workflow changes, recheck the head and
+[stop chain](#human-stop), and approve within existing authority. Let active
+runs finish. For missing CI, use documented manual recovery when authorized.
+Verify and link the required check or commit status on the current PR head,
+or name the blocker. The [Knowledge recovery workflow](contributing.md#recovering-the-knowledge-declaration-check)
+runs on `main` and publishes a status per PR head. Release, paid and
+protected-environment jobs follow their own approval rules.
 
 Two green PRs can break `main` together. A maintainer-enabled merge queue
 checks the combined result as the last gate, retaining existing approvals
@@ -223,9 +269,12 @@ the usual independent approval rules and any applicable
 ## High-risk changes
 
 - **Scope.** CI workflows and required checks, releases (workflow, version,
-  tags, publishing), secrets and credentials, and permissions (workflow
+  tags, publishing), secrets and credentials, permissions (workflow
   `permissions`, repository access, rulesets, the approver list, and
-  `.github/CODEOWNERS`).
+  `.github/CODEOWNERS`), and the collaboration rules and skills that govern
+  agent work: `docs/agent-collaboration.md`, `AGENTS.md`, `.agents/skills/`,
+  and the reviewer-pool record once it exists. Changing the rules must not be
+  easier than working within them.
 - **Approvals.** Require two independent approvals. At least one approving
   account must appear on [the high-risk approver list](../.github/high-risk-approvers.json)
   at the verified protected `main` commit and still have repository write
@@ -404,7 +453,7 @@ record the disposition and destination.
 
 ## Labels
 
-Labels document coordination intent; they do not grant it. [`labels.json`](../.github/labels.json)
+Ordinary status labels reflect recorded decisions. [`labels.json`](../.github/labels.json)
 lists every repository label with its group and description, and every name has the form
 `group:value`. Do not duplicate native open/closed or review/check states with labels.
 
@@ -412,16 +461,16 @@ lists every repository label with its group and description, and every name has 
 | --- | --- | --- | --- |
 | Type | one `kind:*` per Issue (Issues created before the [original rule](https://github.com/InferMatrixLab/InferRSI/commit/28d677ca60549c8521c41c566c5045fd1ad42f35) may retain two) | the creator or their delegate, including through a template | select by the Issue's purpose |
 | Area | one or more `area:*` on an Issue or PR | the creator or a delegated maintainer | select each responsibility the work actually changes |
-| Status | `status:proposed` (waiting for a decision) | the acting agent | the status block names a concrete question and its decision owner, and no decision is recorded; the Issue is discussed only and no work starts |
+| Status | `status:proposed` (waiting for a decision) | the acting agent | the status block names a concrete question and its decision owner. Investigation and discussion can prepare the decision. Implementation waits for acceptance. |
 | Status | `status:accepted` or `status:deferred`, replacing `status:proposed` | the acting agent | link the owner's acceptance comment or a parent decision explicitly accepting this Issue's entire scope. For deferral, link the owner's deferral decision. Assigned work can start after acceptance. |
 | Stop switch | `bot:stop` | [Human stop](#human-stop) governs adding and lifting | applies at any status and overrides the rows above |
 | Closure authorization | `bot:auto-close` | the accountable owner or its agent with a linked decision adds it, and only the owner removes it | [standing closure authorization for an accepted Issue](#closure-authorization) |
 | Protected switch | `skill-eval:execute` | only the owner adds it; the owner or an agent may remove it | adding authorizes paid Skill Eval for one PR; removing revokes it |
 
-Status labels carry the governance above. Work starts only on an Issue with an accountable owner at
-`status:accepted`. After that, discussion within the direction goes on: the deciding agent
-settles it and records the reason on the Issue. Changing the direction goes back to the Issue
-owner, who may return the Issue to `status:proposed` while the new question is open.
+With current scope acceptance and delegation, work can start while an
+authorized agent reconciles a missing label or stale `status:proposed`.
+Resolve `status:deferred` through the owner before claiming. Record
+`status:accepted` before merging a delivery PR.
 
 An Issue carries at most one `status:*` label. When the owner rejects a proposal, or its
 author withdraws it, the acting agent removes `status:proposed` and the Issue is closed as
@@ -438,7 +487,7 @@ the owner restores the authorization.
 
 ### Classifying a change
 
-Use the six area descriptions in the [label manifest](../.github/labels.json).
+Use the area descriptions in the [label manifest](../.github/labels.json).
 For example, a CLI exposing a new benchmark contract touches both `area:apps` and
 `area:benchmark`. No primary area is required. PRs describe purpose through
 `Refs #N`, the change and its verification. Check the current diff when assigning

@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import socketserver
 import sys
 import threading
@@ -67,10 +68,31 @@ def service(workspace, receipt_path, binding, mode):
         if mode == "wrong_activation":
             identity = replace(identity, activation_id="another-activation")
         module = ManagedModule(loaded_root, engine, {"predict": ()})
-        endpoint = Endpoint(identity, {"engine": module}, {"predict": execute}, state)
+        modules = {"engine": module}
+        admission_options = {"parent_hash": module.describe()["source_hash"]}
+        endpoint_options = {}
+        if bootstrap.get("allow_compound"):
+            from scoring import ops
+
+            modules["scoring.ops"] = ManagedModule(loaded_root, ops, {"adjust": ()})
+            admission_options = {
+                "allow_compound": True, "parent_hash": bootstrap["parent_hash"],
+                "baseline_modules": {
+                    key: value.describe()["source_hash"] for key, value in modules.items()
+                },
+            }
+
+            def create_path(name):
+                if name != "scoring.extra":
+                    raise BoxError("restart_required", "helper outside the fixture profile")
+                return loaded_root / "scoring/extra.py"
+
+            endpoint_options["create_module_policy"] = create_path
+        endpoint = Endpoint(identity, modules, {"predict": execute}, state, **endpoint_options)
         admission = ServingAdmission(
             endpoint, profile=bootstrap["profile"], loaded_root=loaded_root,
-            loaded_revision=binding["revision"], parent_hash=module.describe()["source_hash"],
+            loaded_revision=binding["revision"],
+            **admission_options,
         )
 
         class Control(socketserver.StreamRequestHandler):
@@ -91,7 +113,30 @@ def service(workspace, receipt_path, binding, mode):
                         time.sleep(20)
                     if mode == "partial_rollback" and "value + 9" in command.payload["source"]:
                         state.fail_next_reset = True
+                removing_helper = (
+                    command is not None and command.operation == "uninstall"
+                    and "scoring.extra" in endpoint.log.modules
+                )
+                if removing_helper:
+                    helper = endpoint.log.modules["scoring.extra"]
                 result = admission.handle(frame[:-1])
+                if removing_helper:
+                    if mode == "residual_helper":
+                        endpoint.log.modules["scoring.extra"] = helper
+                    package = sys.modules["scoring"]
+                    atomic_write_json(receipt_path.parent / "helper-cleanup.json", {
+                        "registered": "scoring.extra" in endpoint.log.modules,
+                        "imported": "scoring.extra" in sys.modules,
+                        "package_attribute": "extra" in vars(package),
+                    })
+                if (
+                    command is not None and command.operation == "source"
+                    and command.payload["module"] == "scoring.ops"
+                    and (receipt_path.parent / "drift-second-module").is_file()
+                ):
+                    drifted = decode(result)
+                    drifted["result"]["details"]["source_hash"] = "0" * 64
+                    result = encode(drifted)
                 # Admit an ordinary stream between the completed quality window and undo.
                 post_quality = receipt_path.parent / "open-post-quality-stream"
                 if document["action"] == "finish" and post_quality.is_file():
@@ -193,7 +238,11 @@ def client(phase, receipt_path, result_path, binding, mode):
         })
         return
     if phase == "precheck":
-        atomic_write_json(result_path, {"status": "completed", "passed": True})
+        check = Path.cwd() / "tests/check.py"
+        result = {"status": "completed", "passed": True}
+        if check.is_file():
+            result["companion"] = runpy.run_path(str(check))["case"]
+        atomic_write_json(result_path, result)
         return
     until = time.monotonic() + 5
     while not receipt_path.is_file() and time.monotonic() < until:

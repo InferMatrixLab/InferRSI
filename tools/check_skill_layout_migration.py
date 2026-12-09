@@ -9,8 +9,11 @@ PROJECT = Path(__file__).resolve().parents[1]
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
 sys.path.insert(0, str(PROJECT / "src"))
 
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader, RevisionConflict  # noqa: E402
-from inferrsi.knowledge.skill_catalog import skill_registrations  # noqa: E402
+from inferrsi.knowledge.atomic.knowledge_operations import (  # noqa: E402
+    KnowledgeReader,
+    RevisionConflict,
+)
+from inferrsi.knowledge.atomic.skill_catalog import skill_registrations  # noqa: E402
 
 
 def verify_snapshot(checkout, rows, side):

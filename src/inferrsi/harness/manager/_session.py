@@ -48,6 +48,12 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("Choose valid project evaluation settings")
     comparison = comparison or ("abba" if mode == "abba" else "reference_then_candidate")
     managed = request.evaluation_config is not None
+    if request.quality_order not in ("before_performance", "after_performance"):
+        raise ValueError("Choose a supported quality order")
+    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
+        raise ValueError("Quality after performance currently requires one-shot AB/BA")
+    if managed and request.device_scope is not None:
+        raise ValueError("Use service conditions for device scope in service reuse")
     if comparison == "abba" and managed:
         if mode == "abba":
             raise ValueError("AB/BA does not accept --evaluation-config")
@@ -62,8 +68,11 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("One-shot projects require metric, quality, command and sampling options")
     if comparison != "abba" and (request.decision != "point" or request.require_explanation):
         raise ValueError("--decision paired and --require-explanation apply to AB/BA campaigns")
-    if request.allow_final_continuation and (not managed or request.round_mode != "up_to"):
-        raise ValueError("Final continuation requires an up-to-budget service-reuse campaign")
+    if request.allow_final_continuation and (
+        request.round_mode != "up_to" or (not managed and comparison != "abba")
+    ):
+        raise ValueError("Final continuation requires an up-to-budget project using AB/BA "
+                         "or service reuse")
     limit = request.cumulative_regression_limit
     if not service_io.finite_number(limit) or limit < 0:
         raise ValueError("An explicit finite nonnegative cumulative regression limit is required")
@@ -95,6 +104,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
     task_source: Path | None = None,
+    knowledge_reader=None, assemble_text=None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
     complete_project=None,
@@ -144,7 +154,7 @@ def run_session(
             initialize = partial(_l1_manifest.freeze, manifest=manifest, source_root=source_root,
                                  initialize=initialize)
         from inferrsi.harness.executor import prepare_task_protocol
-        from inferrsi.harness.executor.candidates import identity, retain
+        from inferrsi.harness.executor.candidates import identity, retain, stage_frozen_inputs
         from inferrsi.harness.records.artifact_primitives import sha256
 
         budgets = (request.max_minutes, request.evaluation_timeout_seconds)
@@ -191,11 +201,16 @@ def run_session(
                     f"Use {replacement}.{detail}", DeprecationWarning, stacklevel=2,
                 )
             if lifetime == "attempt":
+                from inferrsi.harness.evaluator.project_objectives import review_service_targets
                 from inferrsi.harness.executor import prepare_service
 
                 runtime_identity = session_runtime_digest()
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
+                    review_targets=partial(
+                        review_service_targets, request.target_review,
+                        python=request.python, evaluation_prefix=evaluation_prefix,
+                    ),
                 )
                 plan = {
                     "schema_version": 3,
@@ -220,6 +235,7 @@ def run_session(
                     **settings,
                 }
                 result = initialize(root, plan)
+                result["target_review"] = plan["target_review"]
                 result["instructions"] = (
                     "Run session baseline before candidate search. Record the measured "
                     "bottleneck with session diagnose before knowledge or rounds. "
@@ -234,7 +250,11 @@ def run_session(
             repo = request.repo.resolve()
             if not repo.is_dir() or root.is_relative_to(repo):
                 raise ValueError("Campaign output must be outside the editable project")
-            identity(repo, request.include)  # Reject invalid inputs before preparation writes.
+            from ..evaluator.project_objectives import review_one_shot_targets
+
+            baseline = identity(repo, request.include)
+            if not request.device_scope or not request.device_scope.strip():
+                raise ValueError("--device-scope requires a device and topology description")
             specification = {key: getattr(request, key) for key in (
                 "metric_key", "metric_unit", "quality_key", "quality_benchmark",
                 "scope", "direction",
@@ -242,14 +262,25 @@ def run_session(
                 "require_explanation")}
             specification.update(measure_command=shlex.split(request.measure_command),
                                  quality_command=shlex.split(request.quality_command))
+            if request.quality_order != "before_performance":
+                specification["quality_order"] = request.quality_order
             if guard is not None:
                 specification["cumulative_regression_limit"] = request.cumulative_regression_limit
-            settings = prepare_project(root / "frozen", request.protocol.resolve(),
-                                       request.instructions.resolve(), specification,
-                                       reference_guard=guard)
-            retain(repo, root / "frozen/baseline", request.include)
-            settings["frozen_files"].update({p.relative_to(root / "frozen").as_posix(): sha256(p)
-                for p in (root / "frozen/baseline").rglob("*") if p.is_file()})
+            with stage_frozen_inputs(root) as frozen:
+                settings = prepare_project(frozen, request.protocol.resolve(),
+                                           request.instructions.resolve(), specification,
+                                           reference_guard=guard)
+                settings["target_review"] = review_one_shot_targets(
+                    request.target_review, settings, baseline=baseline,
+                    device_scope=request.device_scope, comparison=comparison,
+                    python=request.python, evaluation_prefix=evaluation_prefix,
+                )
+                if retain(repo, frozen / "baseline", request.include) != baseline:
+                    raise ValueError("Reviewed baseline changed during campaign freeze")
+                settings["frozen_files"].update({
+                    p.relative_to(frozen).as_posix(): sha256(p)
+                    for p in (frozen / "baseline").rglob("*") if p.is_file()
+                })
             candidate = {"task": "project:" + repo.name, "task_source": "project",
                          "candidate_kind": "directory", "candidate_name": "candidate",
                          "candidate_includes": request.include, "baseline_path": "frozen/baseline",
@@ -291,12 +322,16 @@ def run_session(
             plan["comparison"].update(decision=request.decision,
                                       require_explanation=request.require_explanation)
         plan["service_lifetime"] = {"scope": "task_protocol"}
+        if project and request.allow_final_continuation:
+            plan["allow_final_continuation"] = True
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
             plan["external_knowledge_project"] = external_project
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
         result = initialize(root, plan)
+        if project:
+            result["target_review"] = plan["target_review"]
         result["instructions"] = (
             "Read the frozen TASK.md. Record the measured bottleneck with session "
             "diagnose first. When knowledge is permitted, use find with --session, "
@@ -344,6 +379,8 @@ def run_session(
                         "status": "failed", "stage": "campaign", "message": message,
                     },
                 }
+        if request.action == "knowledge-select":
+            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
         if request.action == "knowledge-read":
             raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
         if getattr(request, "mechanism_file", None) is not None:
@@ -351,7 +388,8 @@ def run_session(
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
-        if getattr(request, "knowledge_ref", None) is not None:
+        if (getattr(request, "knowledge_ref", None) is not None
+                and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
         if request.action in ("round", "recover"):
@@ -375,7 +413,9 @@ def run_session(
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
-            return state.record_diagnosis(root, request.bottleneck, request.evidence)
+            return state.record_diagnosis(
+                root, request.bottleneck, request.evidence, request.step_results,
+            )
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
@@ -388,8 +428,6 @@ def run_session(
         or getattr(request, "repair_reason", None)
         or getattr(request, "cleanup_receipt", None)
         or getattr(request, "repair_protocol", None)
-        or getattr(request, "continue_after_final", None) is not None
-        or getattr(request, "continuation_reason", None) is not None
     ):
         raise ValueError("Service lifecycle/retry operations require a service-reuse campaign")
     if plan["runtime_identity"] != session_runtime_identity():
@@ -400,7 +438,16 @@ def run_session(
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":
-        return state.record_diagnosis(root, request.bottleneck, request.evidence)
+        return state.record_diagnosis(root, request.bottleneck, request.evidence,
+                                      request.step_results)
+    if request.action == "knowledge-select":
+        if knowledge_reader is None or assemble_text is None:
+            raise ValueError("A pinned knowledge reader and text assembler are required")
+        return state.capture_selection(
+            root, knowledge_reader, assemble_text=assemble_text,
+            reference=request.reference, revision=request.revision, layer=request.layer,
+            max_bytes=request.max_bytes, context=request.context, finding=request.finding,
+        )
     if request.action == "knowledge-read":
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
@@ -440,5 +487,7 @@ def run_session(
         selection_reason=getattr(request, "selection_reason", None),
         knowledge_refs=getattr(request, "knowledge_ref", None),
         mechanism=mechanism,
+        continue_after_final=getattr(request, "continue_after_final", None),
+        continuation_reason=getattr(request, "continuation_reason", None),
     )
     return state.continue_static_round(root, result, assess) if not final else result

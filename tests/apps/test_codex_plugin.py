@@ -18,13 +18,15 @@ import pytest
 import yaml
 
 from inferrsi.knowledge.catalog import _split_skill_metadata
+from plugins._shared.compact_runtime import cache_runtime
 from tests.apps import test_project_optimization
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_codex_plugin import build_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.check_release import check_plugin
+from tools.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 from tools.plugin_bundle import PROJECT, _io_path, _version
 
 try:
@@ -49,11 +51,39 @@ def distribution(tmp_path_factory, request):
 
 def invoke(distribution, cwd, *args):
     launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
+    cache_base = distribution.parent / "runtime-cache"
+    cache_base.mkdir(exist_ok=True)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
-        env=dict(os.environ, LOCALAPPDATA=str(distribution.parent / "runtime-cache")),
+        env=dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
+                 TEMP=str(cache_base), TMP=str(cache_base)),
     )
+
+
+def test_bundle_file_and_stdin_preview_match_the_public_cli(distribution, tmp_path):
+    assert_preview_contract(
+        distribution / "skills/inferrsi/scripts/inferrsi.py",
+        distribution / "runtime/manifest.json", tmp_path / "workspace with spaces",
+    )
+
+
+def test_capabilities_use_the_actual_bundle_identity_without_optional_dependencies(
+    distribution, tmp_path,
+):
+    manifest = json.loads((distribution / "runtime/manifest.json").read_text(encoding="utf-8"))
+    before = invoke(distribution, tmp_path, "--plugin-info")
+    result = invoke(distribution, tmp_path, "plugin", "capabilities", "--json")
+    assert result.returncode == 0, result.stderr
+    document = json.loads(result.stdout)
+    assert document["runtime_version"] == manifest["runtime_version"]
+    assert document["content_sha256"] == manifest["content_sha256"]
+    operation, = document["operations"]
+    assert operation["id"] == "task.preview" and operation["effect"] == "read_only"
+    assert not operation["available"] and operation["reason_code"] == "missing_pyyaml"
+    after = invoke(distribution, tmp_path, "--plugin-info")
+    assert before.returncode == after.returncode == 0
+    assert json.loads(before.stdout) == json.loads(after.stdout)
 
 
 def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_project):
@@ -105,7 +135,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     approved = cli(*intake, "answer", *record_args, "--question",
                    prepared["task_brief"]["id"], "--value", "approve")
     assert approved["brief_review"] == "approved"
-    assert cli(*launch, "--warmups", "2", expected=2)["reason"] == "launch_changed"
+    drift = invoke(distribution, repo, *launch, "--warmups", "2")
+    assert drift.returncode == 2 and "not comparable" in drift.stderr
+    assert cli(*launch, "--final-reserve-seconds", "25", expected=2)["reason"] == "launch_changed"
     assert not campaign.exists()
     started = cli(*launch)
     assert started["intake"]["gate"] == "ready"
@@ -140,8 +172,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     assert result["completed_rounds"] == 1
     latest = result["latest_observation"]
     assert latest["assessment"]["quality_passed"] is True
-    observation = json.loads((campaign / latest["path"] / "observation.json").read_bytes())
-    assert observation["knowledge_refs"] == [citation]
+    observation = (campaign / latest["path"] / "observation.json").read_bytes()
+    assert json.loads(observation)["knowledge_refs"] == [citation]
+    assert latest["observation_sha256"] == hashlib.sha256(observation).hexdigest()
 
     state = campaign / "state.json"
     previous = state.read_bytes()
@@ -212,7 +245,10 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if name.startswith((
             "inferrsi/knowledge/data/", "inferrsi/resources/repo_packs/",
             "inferrsi/benchmark/tasks/",
-        )) or (
+        )) or name in (
+            "inferrsi/benchmark/validators/veriserve_observer/LICENSE",
+            "inferrsi/benchmark/validators/veriserve_observer/upstream-NOTICE",
+        ) or (
             name.startswith("inferrsi/apps/views/") and name.endswith(".html")
         ) or name.startswith("inferrsi/apps/cli/task-input/")
     }
@@ -268,24 +304,33 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
-def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
-    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
-    # Inspect the actual distributed entry, including the instructions before the
-    # task table. Moving a plain Find or Collect example above it must fail.
+def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
+    skill_dir = distribution / "skills/inferrsi"
+    entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
+    lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
+    find_instruction = lookup.index('find "<question>" --json')
+    assert find_instruction < lookup.index("`read_args` exactly as returned")
+    assert "skills enter" not in lookup
+    search_ref = "references/knowledge-search.md"
+    if f"]({search_ref})" in lookup:
+        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+    assert "`next_read_args`" in lookup
+
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
-                             entry, flags=re.MULTILINE)
+                             task_workflow, flags=re.MULTILINE)
     assert first_search
+    before_search = task_workflow[:first_search.start()]
     rows = dict(re.findall(r"^\| ([^|]+) \| `(skills enter [\w-]+)` \|$",
-                           entry[:first_search.start()], flags=re.MULTILINE))
+                           before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
     assert len(rows) == len(required)
     assert {command.split()[-1] for command in rows.values()} == required
-    before_search = " ".join(entry[:first_search.start()].split())
-    assert "before the first evidence search" in before_search
+    assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
-        assert (distribution / "skills/inferrsi" / rel_link).is_file()
+        assert (skill_dir / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
@@ -464,6 +509,11 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
         names = archive.namelist()
         assert {Path(name).parts[0] for name in names} == {"inferrsi"}
         assert "inferrsi/plugin.json" in names
+        assert len(names) <= CODEX_MAX_ZIP_ENTRIES
+        assert {name for name in names if name.startswith("inferrsi/runtime/")} == {
+            "inferrsi/runtime/manifest.json", "inferrsi/runtime/payload.zip",
+            "inferrsi/runtime/launcher.py",
+        }
         readme = archive.read("inferrsi/README.md")
         assert readme == (PROJECT / "docs/guides/plugins/codex-plugin.md").read_bytes()
         for target in re.findall(r"\[[^\]]*\]\(([^\s)]+)\)", readme.decode("utf-8")):
@@ -489,8 +539,79 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
             ).read_bytes()
     info = invoke(output, tmp_path, "--plugin-info")
     assert info.returncode == 0, info.stderr
+    assert len(list((tmp_path / "runtime-cache").glob("inferrsi-codex-runtime*"))) == 1
     manifest = json.loads((output / "runtime/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["host"] == "codex"
     assert json.loads(info.stdout)["content_sha256"] == manifest["content_sha256"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex cache ACL")
+def test_codex_cache_inherits_windows_user_temp_acl(tmp_path, monkeypatch):
+    temp = tmp_path / "Temp"
+    legacy = temp / "inferrsi-codex-runtime"
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+
+    real_mkdir = os.mkdir
+
+    def sandbox_mkdir(path, mode=0o777, *, dir_fd=None):
+        if mode == 0o700:
+            raise PermissionError("A restricted Codex process cannot use this directory")
+        return real_mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", sandbox_mkdir)
+    args = b"manifest bytes", b"launcher bytes", {"inferrsi/__init__.py": b"runtime bytes"}
+    entry = cache_runtime(*args, codex=True)
+    assert entry.read_bytes() == args[1]
+    assert entry.parents[4].samefile(temp / "inferrsi-codex-runtime-windows")
+    assert list(legacy.iterdir()) == []
+    assert cache_runtime(*args, codex=True) == entry
+    cached_package = entry.parents[3] / "runtime/inferrsi/__init__.py"
+    cached_package.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="Runtime cache verification failed"):
+        cache_runtime(*args, codex=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex read-only cache")
+def test_codex_read_only_reuses_and_verifies_only_the_matching_runtime(tmp_path, monkeypatch):
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    launcher = b"launcher bytes"
+    content = {"inferrsi/__init__.py": b"runtime bytes"}
+    entry = cache_runtime(b"warm manifest", launcher, content, codex=True)
+    cache_parent = entry.parents[4]
+    assert cache_parent.samefile(temp / "inferrsi-codex-runtime-windows")
+
+    def unavailable_temp():
+        raise FileNotFoundError("No usable temporary directory found")
+
+    def reject_mkdir(*args, **kwargs):
+        pytest.fail("A read-only launch must not try to create directories")
+
+    monkeypatch.setattr("tempfile.gettempdir", unavailable_temp)
+    monkeypatch.setattr(Path, "mkdir", reject_mkdir)
+    with pytest.raises(ValueError, match="Run InferRSI once in a writable Codex session"):
+        cache_runtime(b"cold manifest", launcher, content, codex=True)
+    assert list(cache_parent.iterdir()) == [entry.parents[3]]
+
+    assert cache_runtime(b"warm manifest", launcher, content, codex=True) == entry
+    cached_file = entry.parents[3] / "runtime/inferrsi/__init__.py"
+    cached_file.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="Runtime cache verification failed"):
+        cache_runtime(b"warm manifest", launcher, content, codex=True)
+
+
+def test_release_rejects_codex_zip_above_entry_limit(tmp_path):
+    archive_path = tmp_path / "over-limit.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for index in range(CODEX_MAX_ZIP_ENTRIES + 1):
+            archive.writestr(f"inferrsi/runtime/inferrsi/item-{index}.txt", b"")
+    with pytest.raises(ValueError, match="exceeds the 5,000-entry limit"):
+        check_plugin(archive_path, "v0.2.0")
 
 
 def test_codex_grilling_bundle_has_explicit_entry_and_resolvable_handoff(distribution, tmp_path):
@@ -533,10 +654,7 @@ def test_codex_grilling_bundle_has_explicit_entry_and_resolvable_handoff(distrib
     launcher = (grilling / "../inferrsi/scripts/inferrsi.py").resolve()
     assert launcher == (distribution / "skills/inferrsi/scripts/inferrsi.py").resolve()
     (tmp_path / "inferrsi.py").write_text("raise RuntimeError('wrong import')", encoding="utf-8")
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), "--plugin-info"],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=45,
-    )
+    result = invoke(distribution, tmp_path, "--plugin-info")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["runtime"] == "bundled"
 
@@ -546,7 +664,7 @@ def release_distribution(tmp_path_factory, request):
     host = request.param
     root = tmp_path_factory.mktemp(host + "-release")
     project = root / "source"
-    directories = ["src/inferrsi", "plugins/inferrsi"]
+    directories = ["src/inferrsi", "plugins/inferrsi", "plugins/_shared"]
     if host == "workswarm":
         directories.append("plugins/workswarm/inferrsi")
     for directory in directories:

@@ -58,7 +58,7 @@ def validate_reference_guard(raw, *, allow_disabled_without_intake=False):
     return raw
 
 
-def evaluate_reference_guard_precheck(guard, state, *, now):
+def evaluate_reference_guard_precheck(guard, state, *, now, check_rounds=True):
     if not guard or guard.get("disabled"):
         return None
     if state is None:
@@ -69,7 +69,7 @@ def evaluate_reference_guard_precheck(guard, state, *, now):
             return REFERENCE_CHECK_UNAVAILABLE
         if now - established > guard["max_age_seconds"]:
             return REFERENCE_AGE_EXCEEDED
-    if "max_rounds_without_refresh" in guard:
+    if check_rounds and "max_rounds_without_refresh" in guard:
         rounds = state.get("settled_rounds_in_epoch")
         if type(rounds) is not int or rounds < 0:
             return REFERENCE_CHECK_UNAVAILABLE

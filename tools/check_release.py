@@ -16,6 +16,8 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
+CODEX_MAX_ZIP_ENTRIES = 5_000
+
 
 def release_version(tag: str) -> str:
     number = r"(?:0|[1-9][0-9]*)"
@@ -126,6 +128,164 @@ def check_sdist(path: Path) -> None:
                 raise ValueError("Source distribution includes repository-only material")
 
 
+def _reject_unsealed_knowledge_member(name: str, package: str) -> None:
+    if not name.startswith(package):
+        return
+    relative = name.removeprefix(package).rstrip("/")
+    for root, kind in (
+        ("knowledge/data/skill_library", "legacy"),
+        ("data/skill_library", "legacy"),
+        ("knowledge/atoms", "unsealed"),
+        ("knowledge/compositions", "unsealed"),
+        ("knowledge/skill-registry.json", "unsealed"),
+    ):
+        if relative == root or relative.startswith(root + "/"):
+            raise ValueError(f"Atomic release contains {kind} Knowledge: {name}")
+
+
+def _sdist_generation(path: Path, pin_file: str, *, stock_free: bool) -> dict[str, str]:
+    files = {}
+    prefix = "src/inferrsi/_atomic"
+    package_root = None
+    with tarfile.open(path) as archive:
+        for member in archive:
+            package, _, name = member.name.partition("/")
+            if stock_free:
+                _reject_unsealed_knowledge_member(name, "src/inferrsi/")
+            is_pin = name == f"src/inferrsi/{pin_file}"
+            if not is_pin and name != prefix and not name.startswith(prefix + "/"):
+                continue
+            if package_root is None:
+                package_root = package
+            if package != package_root:
+                raise ValueError("Multiple Knowledge roots in source distribution")
+            if member.isdir() and not is_pin:
+                continue
+            name = name.removeprefix("src/inferrsi/")
+            if not member.isfile() or name in files:
+                raise ValueError(f"Invalid Knowledge entry in source distribution: {member.name}")
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise ValueError(
+                    f"Unreadable Knowledge entry in source distribution: {member.name}"
+                )
+            with stream:
+                files[name] = hashlib.sha256(stream.read()).hexdigest()
+    return files
+
+
+def _zip_generation(
+    archive: zipfile.ZipFile, package: str, pin_file: str, *, stock_free: bool,
+) -> dict[str, str]:
+    files = {}
+    prefix = package + "_atomic/"
+    for entry in archive.infolist():
+        if stock_free:
+            _reject_unsealed_knowledge_member(entry.filename, package)
+        is_pin = entry.filename.rstrip("/") == package + pin_file
+        if not is_pin and not entry.filename.startswith(prefix):
+            continue
+        mode = stat.S_IFMT(entry.external_attr >> 16)
+        if entry.is_dir() and not is_pin and mode in (0, stat.S_IFDIR):
+            continue
+        name = entry.filename.removeprefix(package)
+        if entry.is_dir() or mode not in (0, stat.S_IFREG) or name in files:
+            raise ValueError(f"Invalid ZIP Knowledge entry: {entry.filename}")
+        files[name] = hashlib.sha256(archive.read(entry)).hexdigest()
+    return files
+
+
+def _plugin_generation(
+    path: Path, pin_file: str, *, stock_free: bool, allow_expanded: bool = False,
+) -> dict[str, str]:
+    prefix = "inferrsi/runtime/"
+    with zipfile.ZipFile(path) as archive:
+        if allow_expanded and prefix + "payload.zip" not in archive.namelist():
+            return _zip_generation(archive, prefix + "inferrsi/", pin_file, stock_free=stock_free)
+        with zipfile.ZipFile(io.BytesIO(archive.read(prefix + "payload.zip"))) as runtime:
+            return _zip_generation(runtime, "inferrsi/", pin_file, stock_free=stock_free)
+
+
+def check_generation(
+    source: Path, sdist: Path, wheel: Path, codex: Path, workswarm: Path,
+    *, expected_generation: str | None = None,
+) -> str | None:
+    """Check the sealed Knowledge files and the opted-in Intake pin in every artifact."""
+    from inferrsi.knowledge.atomic.generation import (
+        RELEASE_INTAKE_PIN,
+        SEAL,
+        InstalledGeneration,
+        filesystem_root,
+        owned_path,
+    )
+
+    generation = None
+    expected = {}
+    root = filesystem_root(source)
+    if source.exists() or source.is_symlink():
+        if root.is_symlink() or root.resolve() != root:
+            raise ValueError("Linked Knowledge generation root")
+        generation = InstalledGeneration(root, allow_install_cache=False).generation
+        seal = owned_path(root, SEAL).read_bytes()
+        expected = {f"_atomic/{name}": sha for name, sha in json.loads(seal)["files"].items()}
+        expected[f"_atomic/{SEAL}"] = hashlib.sha256(seal).hexdigest()
+    if expected_generation is not None and generation != expected_generation:
+        raise ValueError(
+            f"Release source is missing the planned Knowledge generation {expected_generation}"
+        )
+
+    stock_free = expected_generation is not None
+    pin = _check_intake_pin(root.parent, expected_generation)
+    if pin is not None:
+        expected[RELEASE_INTAKE_PIN] = hashlib.sha256(pin).hexdigest()
+    with zipfile.ZipFile(wheel) as archive:
+        wheel_files = _zip_generation(
+            archive, "inferrsi/", RELEASE_INTAKE_PIN, stock_free=stock_free,
+        )
+    codex_files = _plugin_generation(
+        codex, RELEASE_INTAKE_PIN, stock_free=stock_free, allow_expanded=True,
+    )
+    workswarm_files = _plugin_generation(workswarm, RELEASE_INTAKE_PIN, stock_free=stock_free)
+    sdist_files = _sdist_generation(sdist, RELEASE_INTAKE_PIN, stock_free=stock_free)
+    artifacts = (
+        ("Source distribution", sdist_files),
+        ("Wheel", wheel_files), ("Codex ZIP", codex_files), ("WorkSwarm ZIP", workswarm_files),
+    )
+    for label, files in artifacts:
+        if files != expected:
+            raise ValueError(f"{label} differs from the sealed Knowledge generation")
+    return generation
+
+
+def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
+    from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN, owned_path
+
+    marker = owned_path(package, RELEASE_INTAKE_PIN)
+    if expected is None:
+        if marker.exists():
+            raise ValueError("Unexpected release Intake generation pin")
+        return None
+    pin = f"{expected}\n".encode("ascii")
+    if not marker.is_file() or marker.read_bytes() != pin:
+        raise ValueError("Release Intake pin differs from the planned Knowledge generation")
+    return pin
+
+
+def check_installed_generation(source: Path, expected: str | None) -> None:
+    """Open the installed wheel's Knowledge with the same generation pin as its archives."""
+    from inferrsi.knowledge.atomic.generation import InstalledGeneration, filesystem_root
+
+    root = filesystem_root(source)
+    if root.is_symlink() or root.resolve() != root:
+        raise ValueError("Linked installed Knowledge generation root")
+    _check_intake_pin(root.parent, expected)
+    if expected is None:
+        if root.exists():
+            raise ValueError("Unexpected Knowledge generation in installed wheel")
+        return
+    InstalledGeneration(root, expected=expected)
+
+
 def _standalone_entries(archive: zipfile.ZipFile) -> list[str]:
     names = archive.namelist()
     if len(names) != len(set(names)):
@@ -157,11 +317,48 @@ def _standalone_entries(archive: zipfile.ZipFile) -> list[str]:
     return names
 
 
+def _check_comparison_reads(invoke, generation: str | None) -> None:
+    """Exercise the navigation and pinned criteria reads in the host guides."""
+    criteria = "references/acceptance-criteria.md"
+    if generation is None:
+        if not invoke("knowledge", "list", "--limit", "1", "--json"):
+            raise ValueError("Source plugin inventory is empty")
+        body = invoke("read", "inferrsi.common.skills.performance_ceiling_analysis", "--material")
+        attachment = invoke("read", body["ref"], "--revision", body["revision"],
+                            "--material", "--resource", criteria)
+        if (not body.get("content") or not attachment.get("content")
+                or attachment.get("revision") != body["revision"]):
+            raise ValueError("Source plugin did not deliver the pinned comparison criteria")
+        return
+
+    navigation = invoke("knowledge", "navigation")
+    if navigation.get("knowledge_generation") != generation:
+        raise ValueError("Plugin navigation and Collect used different generations")
+    ref = "checkout:performance-ceiling-analysis"
+    entry = next((item for group in navigation["materials"] for item in group["items"]
+                  if item["ref"] == ref), None)
+    if entry is None:
+        raise ValueError("Plugin navigation is missing the comparison playbook")
+    revision = entry["revision"]
+    read = ("read", ref, "--revision", revision)
+    body = invoke(*read, "--layer", "L2")
+    resource = f"playbooks/measurement/performance-ceiling-analysis/{criteria}"
+    attachment = invoke(*read, "--layer", "L3", "--resource", resource)
+    if any(result.get("status") != "delivered" or result.get("revision") != revision
+           or result.get("knowledge_generation") != generation for result in (body, attachment)):
+        raise ValueError("Plugin comparison reads lost their navigation pin")
+    if (not body.get("bodies") or attachment.get("content_resource") != resource
+            or not attachment.get("content")):
+        raise ValueError("Plugin did not deliver the comparison playbook and criteria")
+
+
 def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
     version = release_version(tag)
     if host not in {"codex", "workswarm"}:
         raise ValueError("Unknown plugin host")
     with zipfile.ZipFile(path) as archive:
+        if host == "codex" and len(archive.infolist()) > CODEX_MAX_ZIP_ENTRIES:
+            raise ValueError(f"Codex plugin ZIP exceeds the {CODEX_MAX_ZIP_ENTRIES:,}-entry limit")
         names = _standalone_entries(archive)
         plugin = "inferrsi"
         metadata_file = "plugin.json" if host == "codex" else "manifest.json"
@@ -207,7 +404,8 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
         actual = {name[len(prefix):] for name in names
                   if name.startswith(prefix) and name != prefix + "manifest.json"
                   and not name.endswith("/")}
-        if host == "workswarm":
+        compact = host == "workswarm" or "payload.zip" in actual
+        if compact:
             if actual != {"payload.zip", "launcher.py"}:
                 raise ValueError("Unexpected file outside the bundled runtime package")
             payload_bytes = archive.read(prefix + "payload.zip")
@@ -244,14 +442,19 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             archive.extractall(destination)
             launcher = destination / plugin / "skills/inferrsi/scripts/inferrsi.py"
             command = [sys.executable, "-I", "-S", "-X", "utf8", str(launcher)]
+            cache_base = destination / "runtime-cache"
+            cache_base.mkdir()
+            env = dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
+                       TEMP=str(cache_base), TMP=str(cache_base))
+            env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
+            # A sealed compact package can materialize thousands of files on its first launch.
+            timeout = 120 if compact and os.name == "nt" else 45
 
             def invoke(*args):
                 try:
                     result = subprocess.run(command + list(args), cwd=staging, check=True,
                                             capture_output=True, text=True, encoding="utf-8",
-                                            timeout=45,
-                                            env=dict(os.environ, LOCALAPPDATA=str(
-                                                destination / "runtime-cache")))
+                                            timeout=timeout, env=env)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                     raise ValueError(
                         f"Extracted {host} plugin failed isolated validation"
@@ -262,13 +465,26 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             check_versions(tag, info["plugin_version"], info["runtime_version"])
             if info["runtime"] != "bundled" or info["content_sha256"] != manifest["content_sha256"]:
                 raise ValueError("Plugin launcher did not select the verified bundled runtime")
-            items = invoke("collect", "--limit", "1", "--json")["items"]
+            collected = invoke("collect", "--limit", "1", "--json")
+            items = collected["items"]
             if not items:
                 raise ValueError("Plugin has no bundled knowledge")
             item = items[0]
-            material = invoke("read", item["ref"], "--revision", item["revision"], "--material")
+            read = ["read", item["ref"], "--revision", item["revision"]]
+            if generation := collected.get("knowledge_generation"):
+                read += ["--layer", "L0"]
+                if item.get("read_args") != read or item.get("knowledge_generation") != generation:
+                    raise ValueError("Plugin Collect lost its installed generation read locator")
+                material = invoke(*read)
+                if (material.get("knowledge_generation") != generation
+                        or material.get("receipt") != item.get("receipt")
+                        or material.get("status") != "delivered"):
+                    raise ValueError("Plugin Collect and Read used different generation receipts")
+            else:
+                material = invoke(*read, "--material")
             if material["revision"] != item["revision"]:
                 raise ValueError("Plugin knowledge read lost its revision identity")
+            _check_comparison_reads(invoke, generation)
 
 
 def main() -> None:
@@ -288,6 +504,10 @@ def main() -> None:
     plugin.add_argument("path", type=Path)
     plugin.add_argument("--tag", required=True)
     plugin.add_argument("--host", choices=("codex", "workswarm"), default="codex")
+    generation = commands.add_parser("generation")
+    generation.add_argument("--expected-generation")
+    for name in ("source", "sdist", "wheel", "codex", "workswarm"):
+        generation.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "plan":
@@ -312,6 +532,18 @@ def main() -> None:
             check_sdist(args.path)
         elif args.command == "plugin":
             check_plugin(args.path, args.tag, args.host)
+        elif args.command == "generation":
+            from inferrsi import __file__ as installed_package
+
+            identifier = check_generation(
+                args.source, args.sdist, args.wheel, args.codex, args.workswarm,
+                expected_generation=args.expected_generation,
+            )
+            check_installed_generation(Path(installed_package).parent / "_atomic", identifier)
+            if identifier is None:
+                print("Release artifacts have no staged Knowledge generation")
+            else:
+                print(f"Release artifacts share Knowledge generation {identifier}")
         else:
             from importlib.metadata import version
 
@@ -319,7 +551,7 @@ def main() -> None:
 
             check_versions(args.tag, version("inferrsi"), __version__)
             print("Installed release versions agree")
-    except (ValueError, KeyError, OSError, zipfile.BadZipFile,
+    except (ValueError, KeyError, OSError, tarfile.TarError, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release validation failed: {error}\n")
 

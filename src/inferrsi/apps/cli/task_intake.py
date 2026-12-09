@@ -11,13 +11,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import uuid
 from importlib.resources import files
 from pathlib import Path
 
+from ...knowledge.atomic.generation import InstalledGeneration
+from ...knowledge.atomic.reader import AtomicReader
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
+
+_SCHEMA_RESOURCE = "references/intake.json"
+_TASKS_SOURCE = "src/inferrsi/knowledge/data/skill_library/tasks/"
 
 
 def _spec_root() -> Path:
@@ -28,7 +34,40 @@ def spec_path(task: str) -> Path:
     return _spec_root() / task / "intake.json"
 
 
+def _sealed_spec(task: str, generation: InstalledGeneration) -> dict:
+    reference = generation.tasks.get(task)
+    if reference is None:
+        raise intake.IntakeError("unknown_task", f"No installed task composition for {task}")
+    reader = AtomicReader(generation, permits=lambda _pin, operation: operation == "read")
+    delivery = reader.read_selection(
+        reference, revision=generation.compositions[reference]["revision"], layer="L3",
+        resource=_SCHEMA_RESOURCE, max_bytes=sys.maxsize, context={},
+    )
+    if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
+        raise intake.IntakeError("unavailable_spec", f"No sealed intake schema for {task}")
+    (body,) = delivery.bodies
+    (receipt,) = delivery.receipt["delivered"]
+    if (receipt["source_path"] != f"{_TASKS_SOURCE}{task}/intake.json"
+            or receipt["source_range_verification"] != "verified_at_build"
+            or receipt["source_byte_range"] != [0, len(body)]
+            or receipt["source"]["sha256"] != receipt["sha256"]):
+        raise intake.IntakeError("unavailable_spec", f"Unverified sealed intake schema for {task}")
+    try:
+        spec = intake.load_spec(json.loads(body))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise intake.IntakeError("invalid_spec", f"{task}/intake.json: {exc}") from exc
+    if spec["task"] != task:
+        raise intake.IntakeError("invalid_spec", f"Sealed intake schema belongs to {spec['task']}")
+    return spec
+
+
 def load_spec(task: str) -> dict:
+    try:
+        generation = InstalledGeneration.from_package(release_default=True)
+    except (KeyError, OSError, ValueError) as exc:
+        raise intake.IntakeError("unavailable_generation", str(exc)) from exc
+    if generation is not None:
+        return _sealed_spec(task, generation)
     path = spec_path(task)
     if not path.is_file():
         raise intake.IntakeError("unknown_task", f"No intake spec is packaged for {task}")
@@ -76,16 +115,22 @@ def write_record(path: Path, record: dict) -> str:
 
 def frozen_values(path: Path) -> dict:
     """Acceptance values stated by a frozen gate task file, keyed by spec path."""
+    values, _ = _frozen_snapshot(path)
+    return values
+
+
+def _frozen_snapshot(path: Path) -> tuple[dict, str]:
     from . import task_input
 
-    preview = task_input.preview(path)
+    preview = task_input.preview(path, include_source_digest=True)
     if not preview["valid"]:
         first = preview["errors"][0]
         raise intake.IntakeError(
             "invalid_frozen", f"frozen gate record: {first['field']} {first['message']}")
     acceptance = preview["task"]["acceptance"]
-    return {f"acceptance.{name}": value for name, value in acceptance.items()
-            if name != "reference" and preview["sources"][f"acceptance.{name}"] == "yaml"}
+    values = {f"acceptance.{name}": value for name, value in acceptance.items()
+              if name != "reference" and preview["sources"][f"acceptance.{name}"] == "yaml"}
+    return values, preview["source_sha256"]
 
 
 def parse_sets(items: list[str]) -> dict:
@@ -117,11 +162,11 @@ def _evaluate_gate(record: dict, spec: dict, frozen_path: Path | None,
         selected_path = Path(record.get("selected_gate_file", snapshot["reference"]))
     if frozen_path is None:
         frozen_path = selected_path
-    frozen = frozen_values(frozen_path) if frozen_path else None
+    frozen, source_digest = _frozen_snapshot(frozen_path) if frozen_path else (None, None)
     reference = intake.selected_reference(record)
     reference_path = selected_path or (Path(reference) if reference else None)
     if frozen_path and reference and reference_path.resolve() == frozen_path.resolve():
-        snapshot = {"reference": reference, "values": frozen}
+        snapshot = {"reference": reference, "values": frozen, "sha256": source_digest}
         if selecting_reference:
             record["selected_gate"] = snapshot
             record["selected_gate_file"] = str(frozen_path.resolve())
@@ -147,10 +192,12 @@ def _evaluate_gate(record: dict, spec: dict, frozen_path: Path | None,
 
 
 def _evaluate_and_save(path: Path, record: dict, spec: dict, frozen_path: Path | None,
-                       *, selecting_reference: bool) -> dict:
+                       *, selecting_reference: bool, require_approved_brief: bool = False) -> dict:
     record, frozen = _evaluate_gate(record, spec, frozen_path,
                                     selecting_reference=selecting_reference)
     view = intake.evaluate(record, spec, frozen=frozen)
+    if require_approved_brief and view["brief_review"] != "approved":
+        raise intake.IntakeError("stale_answer", "Present the current task brief before answering")
     _persist(path, record, view)
     return view
 
@@ -194,10 +241,18 @@ def answer_command(args) -> dict:
     record_path = Path(args.record)
     record = read_record(record_path)
     spec = load_spec(record["task"])
+    approving_file_brief = (
+        args.value == "approve" and not args.unknown
+        and args.question.startswith(intake.BRIEF_QUESTION_PREFIX)
+        and record.get("selected_gate") is not None
+    )
     record = intake.answer(record, spec, question_id=args.question,
                            value=args.value, unknown=bool(args.unknown))
     selected = record["fields"].get(intake.REFERENCE, {}).get("source") == f"answer:{args.question}"
-    return _evaluate_and_save(record_path, record, spec, args.frozen, selecting_reference=selected)
+    # The approval applies to the gate already selected in the brief.
+    frozen_path = None if approving_file_brief else args.frozen
+    return _evaluate_and_save(record_path, record, spec, frozen_path, selecting_reference=selected,
+                              require_approved_brief=approving_file_brief)
 
 
 def summary_command(args) -> dict:
@@ -266,9 +321,26 @@ def _render_brief(view: dict) -> list[str]:
     brief = view["task_brief"]
     if not brief:
         return []
+    candidate_lines = []
+    for stage in brief.get("candidate_stages", [brief]):
+        if "stage_id" in stage:
+            candidate_lines.append(f"Stage {stage['stage_id']}")
+        if "candidate_gains" in stage:
+            gains = ", ".join(stage["candidate_gains"])
+            candidate_lines.append(f"Candidate gain (at least one): {gains}")
+        if "candidate_prefilter" in stage:
+            candidate_lines.append(
+                f"Additional candidate prefilter: {stage['candidate_prefilter']}"
+            )
     return [f"Task brief (revision {brief['revision']}, {view['brief_review']})",
             f"Performance target: {brief['performance_target']}",
+            *(f"Required for final retest: {minimum}" for minimum in brief.get("final_minima", [])),
+            *candidate_lines,
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
+            *([f"Box screening: {brief['box_screening']['summary']}"]
+              if "box_screening" in brief else []),
+            *([f"Frozen gate SHA-256 {brief['frozen_gate_sha256']}"]
+              if "frozen_gate_sha256" in brief else []),
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]
               if "campaign_launch" in brief else [])]

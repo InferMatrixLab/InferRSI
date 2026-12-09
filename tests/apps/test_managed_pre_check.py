@@ -7,7 +7,9 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +22,6 @@ from inferrsi.harness.manager import (
     EvaluateSessionRound,
     RecoverSession,
     StartBenchmarkSession,
-    StartProjectSession,
     _l1_worker,
     _round_worker,
     _static_round,
@@ -34,6 +35,7 @@ from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
+from tests.fixtures.target_review import calibrated_request
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="Pre-check uses Git snapshots")
 
@@ -300,7 +302,7 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
     include = ["operators", "kernels", "models", "scheduler"]
 
     run_session(
-        StartProjectSession(
+        calibrated_request(
             session=sess, repo=repo, include=include, protocol=protocol,
             instructions=instructions, rounds=4, max_minutes=5,
             evaluation_timeout_seconds=15, condition="c",
@@ -333,7 +335,7 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
 
     # 1) A+B candidate with L0 BLOCK -> immediate FAIL, 0 L1 calls, 0 downstream calls, 1 round.
     (repo / "kernels/reduce.cu").write_text(
-        "__global__ void k(int seq_len) { if (seq_len == 463) {} }\n", encoding="utf-8"
+        "__global__ void k(int seq_len) { if (seq_len == 463) { return; } }\n", encoding="utf-8"
     )
     (repo / "models/layer.py").write_text("def forward(x):\n    return x + 1\n", encoding="utf-8")
     assert main([
@@ -345,14 +347,32 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
     assert r1["latest_observation"]["assessment"]["verdict"] == "FAIL"
     assert not l1_calls and not downstream_calls
     att1 = sess / r1["latest_observation"]["path"]
-    rep1 = json.loads((att1 / "pre_check_report.json").read_bytes())
+    report_path = att1 / "pre_check_report.json"
+    report_bytes = report_path.read_bytes()
+    rep1 = json.loads(report_bytes)
     assert set(rep1) == {"candidate_pre_check", "verdict", "feedback"}
     assert rep1["candidate_pre_check"] == "l1" and rep1["verdict"] == "FAIL"
     assert not (att1 / "static-check.json").exists()
     assert not list(att1.glob("static-report-*.json"))
-    # Recover must still leave L1/downstream calls at zero.
-    assert main(["session", "recover", "--session", str(sess)]) == 0
+    attempt_id = r1["latest_observation"]["attempt_id"]
+    audit = _static_round.read_private_audit(sess, attempt_id)
+    l0_receipt = json.loads(_static_round.private_l0_handoff_path(sess, attempt_id).read_bytes())
+    assert audit["handoff"] == l0_receipt["handoff"]
+    assert audit["basis"] == "l0_reject" and audit["device_executed"] is False
+    assert "probe_receipt" not in audit
+    assert ("CPP_SHAPE_MAGIC_BRANCH", "BLOCK") in {
+        (finding["rule_id"], finding["severity"]) for finding in audit["handoff"]["findings"]
+    }
+
+    # Recover from retained evidence without rescanning or dispatching.
+    report_path.unlink()
+    with monkeypatch.context() as hook:
+        hook.setattr(
+            _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+        )
+        assert main(["session", "recover", "--session", str(sess)]) == 0
     capsys.readouterr()
+    assert report_path.read_bytes() == report_bytes
     assert not l1_calls and not downstream_calls
 
     # 2) Python syntax error at L0 -> exact diagnostic in pre_check_report.json, 0 L1 calls.
@@ -422,8 +442,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
     sess = tmp_path / "bench-l1"
     _start_benchmark_cli(
         task, sess, capsys,
-        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/reduce.cpp",
-         "--static-check-timeout-seconds", "0.5", "--l1-probe-timeout-seconds", "1.0"],
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/reduce.cpp"],
     )
 
     # 1) Compile error at L1 -> FAIL with exact diagnostic, 0 downstream calls, no private leak.
@@ -652,12 +671,19 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
 ):
     # Service-reuse path: L1 enabled, R3 classified file hits missing_assets -> INCONCLUSIVE -> DS!
     _setup_service_classified_r3(campaign)
-    campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "0.5"]
+    campaign["start"] += ["--candidate-pre-check", "l1"]
     begin(campaign)
     root = campaign["root"]
     repo = campaign["repo"]
     (repo / "models/layer.py").write_text(
-        "CONFIG = {'version': 'r3-missing-assets', 'a': 80, 'b': 80, 'quality': 1}\n",
+        "CONFIG = {'version': 'r3-missing-assets', 'a': 80, 'b': 80, 'quality': 1}\n"
+        "def general(x):\n    return (x * 2, None)\n"
+        "def fast(x):\n    return (x + x, None)\n"
+        "def forward(x, num_tokens):\n"
+        "    output = general(x)\n"
+        "    if num_tokens in {16, 64}:\n"
+        "        return fast(x)[0]\n"
+        "    return output[0]\n",
         encoding="utf-8",
     )
     r1 = call(campaign, "round", "--candidate", repo, "--hypothesis", "R3 missing assets")
@@ -669,6 +695,20 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     assert row1["assessment"]["verdict"] == "PASS"
     rep1_path = root / row1["path"] / "pre_check_report.json"
     rep1_bytes = rep1_path.read_bytes()
+    attempt_id = row1["attempt_id"]
+    audit = _static_round.read_private_audit(root, attempt_id)
+    l0_receipt = json.loads(_static_round.private_l0_handoff_path(root, attempt_id).read_bytes())
+    assert audit["handoff"] == l0_receipt["handoff"]
+    assert ("PY_SHAPE_MAGIC_SET", "WARN") in {
+        (finding["rule_id"], finding["severity"]) for finding in audit["handoff"]["findings"]
+    }
+    assert audit["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    probe_receipt = audit["probe_receipt"]
+    assert probe_receipt == json.loads((rep1_path.parent / _l1_worker.FINISHED).read_bytes())
+    assert probe_receipt["attempt_id"] == l0_receipt["attempt_id"] == attempt_id
+    assert probe_receipt["snapshot_id"] == l0_receipt["snapshot_id"]
+    assert probe_receipt["evidence"]["status"] == "missing_assets"
+    assert probe_receipt["evidence"]["device_executed"] is False
 
     # Public summary.json, observation.json, and exported Dashboard HTML must not leak private data.
     summary_raw = (root / "summary.json").read_text(encoding="utf-8")
@@ -754,6 +794,8 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
         pending_ds = call(
             campaign, "round", "--candidate", repo, "--hypothesis", "ds accepted before sync"
         )["pending"]
+    assert pending_ds["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert pending_ds["pre_check"]["downstream_status"] == "下游评测进行中"
     assert len(ds_dispatches) == 1
     rep_ds_path = root / pending_ds["path"] / "pre_check_report.json"
     rep_ds_bytes = rep_ds_path.read_bytes()
@@ -769,6 +811,79 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     assert rep_ds_path.read_bytes() == rep_ds_bytes
     assert call(campaign, "recover")["latest_observation"] == rec_ds["latest_observation"]
     assert rep_ds_path.read_bytes() == rep_ds_bytes
+
+
+def test_live_l1_worker_lock_defers_downstream_until_timeout_receipt_releases(
+    campaign, monkeypatch  # noqa: F811
+):
+    _setup_service_classified_r3(campaign)
+    campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "5"]
+    begin(campaign)
+    repo = campaign["repo"]
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r3-live-l1-lock', 'a': 70, 'b': 70, 'quality': 1}\n",
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+    ds_dispatches: list[str] = []
+    with ExitStack() as stack:
+        def hold_live_l1_lock(root_dir, pending, l1_deadline, eval_deadline):
+            directory = root_dir / pending["path"]
+            stack.enter_context(file_lock(directory / _l1_worker.LOCK))
+            captured.update(
+                directory=directory,
+                attempt_id=pending["attempt_id"],
+                snapshot_id=pending["pre_check"]["snapshot_id"],
+                l1_deadline=l1_deadline,
+            )
+            return "running", None
+
+        with monkeypatch.context() as hook:
+            hook.setattr(_l1_worker, "dispatch", hold_live_l1_lock)
+            hook.setattr(
+                _round_worker, "dispatch",
+                lambda *a: ds_dispatches.append("ds") or "running",
+            )
+            pending_view = call(
+                campaign, "round", "--candidate", repo, "--hypothesis", "live l1 lock"
+            )
+            assert pending_view["pending"]["pre_check"]["verdict"] == "waiting"
+            assert pending_view["pending"]["pre_check"]["pre_check_status"] == "预检进行中"
+            assert pending_view["pending"]["pre_check"]["downstream_status"] == "未开始"
+            assert not ds_dispatches
+            hook.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
+            hook.setattr(
+                _l1_worker, "time", SimpleNamespace(time=lambda: captured["l1_deadline"] + 0.01)
+            )
+            still_waiting = call(campaign, "recover")
+            assert still_waiting["pending"]["pre_check"]["verdict"] == "waiting"
+            assert not ds_dispatches
+
+    atomic_write_json(captured["directory"] / _l1_worker.FINISHED, {
+        "attempt_id": captured["attempt_id"],
+        "snapshot_id": captured["snapshot_id"],
+        "status": _l1_worker.TIMEOUT,
+        "cleanup_verified": True,
+        "finished_at": captured["l1_deadline"] + 0.01,
+        "evidence": {"status": "timeout", "cleanup_verified": True},
+    })
+    orig_ds = _round_worker.dispatch
+    with monkeypatch.context() as hook:
+        hook.setattr(
+            _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+        )
+        hook.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
+        hook.setattr(
+            _round_worker, "dispatch",
+            lambda *a: ds_dispatches.append("ds") or orig_ds(*a),
+        )
+        recovered = call(campaign, "recover")
+    assert len(ds_dispatches) == 1
+    obs = recovered["latest_observation"]
+    assert obs["pre_check"]["verdict"] == "timeout"
+    assert obs["pre_check"]["pre_check_status"] == "预检超时"
+    assert obs["pre_check"]["downstream_status"] == "下游评测通过"
+    assert obs["assessment"]["verdict"] == "PASS"
 
 
 def test_ordinary_l1_probe_timeout_outer_cutoff_and_uncommitted_report_guard(
@@ -1049,7 +1164,7 @@ def test_default_one_shot_sequential_project_supports_l0_and_l1_cli_and_python(
         quality_cmd = '"{python}" "{protocol}/quality.py" "{candidate}" "{result}"'
         if via_python:
             start_out = run_session(
-                StartProjectSession(
+                calibrated_request(
                     session=sess, repo=repo, include=["scheduler"],
                     protocol=protocol, instructions=instructions,
                     rounds=2, max_minutes=5, evaluation_timeout_seconds=15,
@@ -1148,10 +1263,11 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
 
     # 1) Candidate budget (evaluation_timeout_seconds) exceeded during pre-check -> 0 downstream!
     sess_budget = tmp_path / "bench-budget"
+    evaluation_budget = 0.30
     assert main([
         "benchmarks", "session", "start", task.name,
         "--session", str(sess_budget), "--rounds", "2", "--max-minutes", "5",
-        "--evaluation-timeout-seconds", "0.30", "--condition", "budget-test",
+        "--evaluation-timeout-seconds", str(evaluation_budget), "--condition", "budget-test",
         "--evaluation-args", "", "--candidate-pre-check", "l1",
         "--candidate-target-path", "kernels/op.py",
         "--static-check-timeout-seconds", "0.10", "--l1-probe-timeout-seconds", "0.10",
@@ -1161,12 +1277,19 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
     capsys.readouterr()
 
     ds_budget: list[str] = []
+    now = time.time()
+    evaluation_deadline = now + evaluation_budget
     with monkeypatch.context() as hook:
-        def slow_scan(*args, **kwargs):
-            time.sleep(0.35)
+        def expire_during_scan(*args, **kwargs):
+            nonlocal now
+            now = evaluation_deadline
             return None
 
-        hook.setattr(_static_round, "scan_handoff", slow_scan)
+        # Keep the L0 deadline from elapsing before the simulated scan starts.
+        hook.setattr(optimization, "time", SimpleNamespace(
+            time=lambda: now, monotonic=time.monotonic, sleep=time.sleep,
+        ))
+        hook.setattr(_static_round, "scan_handoff", expire_during_scan)
         hook.setattr(_round_worker, "dispatch", lambda *a: ds_budget.append("ds"))
         (sess_budget / "work/candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
         assert main([
@@ -1174,6 +1297,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
             "--candidate", str(sess_budget / "work/candidate.py"), "--hypothesis", "over budget",
         ]) == 0
         out_budget = json.loads(capsys.readouterr().out)
+    assert now == evaluation_deadline
     assert not ds_budget
     assert out_budget["completed_rounds"] == 0
     assert out_budget["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"

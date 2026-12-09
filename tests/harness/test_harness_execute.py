@@ -55,12 +55,13 @@ NEW_H_CLOSURE = {
     "inferrsi.harness",
     "inferrsi.contracts", "inferrsi.contracts.runspec",
 }
-# The static walk follows lazy exports for Executor protocols and Records profile evidence.
+# The static walk follows lazy Executor protocols, including serving profile validation and replay.
 # Importing execute_attempt in a fresh process is checked against the smaller H01/H02 set above.
 OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.evaluator",
     "inferrsi.harness.evaluator.measurement",
     "inferrsi.harness.evaluator.project",
+    "inferrsi.harness.evaluator.project_replay",
     "inferrsi.harness.evaluator.reference_guard",
     "inferrsi.harness.evaluator.service",
     "inferrsi.harness.evaluator.service_evidence",
@@ -81,6 +82,15 @@ OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.executor.serving._stage_plan",
     "inferrsi.harness.executor.trials",
     "inferrsi.harness.executor.trials.external",
+    "inferrsi.harness.profiler",
+    "inferrsi.harness.profiler.decoders",
+    "inferrsi.harness.profiler.decoders.kineto",
+    "inferrsi.harness.profiler.summary",
+    "inferrsi.harness.profiler.plan",
+    "inferrsi.harness.profiler.capture",
+    "inferrsi.harness.profiler.wrap",
+    "inferrsi.harness.profiler.decoders.nsys",
+    "inferrsi.harness.profiler.decoders.archive",
     "inferrsi.harness.records.artifact_primitives",
     "inferrsi.harness.records.evidence",
     "inferrsi.harness.records.optimization_log",

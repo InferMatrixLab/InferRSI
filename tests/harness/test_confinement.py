@@ -19,7 +19,10 @@ from inferrsi.harness.executor.confinement import (
     UnshareBackend,
     _elf_interpreter,
     _kill_group,
+    _run_local,
+    _shared_libraries,
     confined_execute,
+    enter_namespace,
     minimal_environment,
     namespace_plan,
     namespaces_available,
@@ -582,6 +585,221 @@ def test_unshare_gpu_trial_sees_only_the_held_device(tmp_path):
     assert "COUNT 1" in lines
     assert f"SUM {256.0 * 256 * 256}" in lines
     assert f"NODES ['nvidia{device}']" in lines
+
+
+def test_run_local_timeout_decodes_flushed_stdout_and_stderr_bytes(tmp_path, monkeypatch):
+    script = (
+        "import sys, time\n"
+        "sys.stdout.buffer.write(b'flushed-out\\xff\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.stderr.buffer.write(b'flushed-err\\n')\n"
+        "sys.stderr.buffer.flush()\n"
+        "time.sleep(30)\n"
+    )
+    record = _run_local(
+        (sys.executable, "-c", script),
+        tmp_path,
+        time.monotonic() + 0.5,
+        minimal_environment(),
+    )
+    assert record["status"] == "timeout"
+    assert record["returncode"] is None
+    assert isinstance(record["stdout"], str)
+    assert isinstance(record["stderr"], str)
+    assert record["stdout"] == "flushed-out\ufffd\n"
+    assert record["stderr"] == "flushed-err\n"
+
+    def fake_run(*args, **kwargs):
+        del args, kwargs
+        raise subprocess.TimeoutExpired(["cmd"], 1, output="already-text", stderr=None)
+
+    monkeypatch.setattr(confinement.subprocess, "run", fake_run)
+    preserved = _run_local(("cmd",), tmp_path, time.monotonic() + 5, minimal_environment())
+    assert preserved == {
+        "status": "timeout",
+        "returncode": None,
+        "stdout": "already-text",
+        "stderr": "",
+    }
+
+
+def test_confined_execute_resolves_symlinked_cwd_before_calling_backend(tmp_path):
+    real_work = tmp_path / "real-work"
+    real_work.mkdir()
+    link_work = tmp_path / "link-work"
+    link_work.symlink_to(real_work)
+    seen = {}
+
+    class Recording:
+        name = "recording"
+
+        def run(self, argv, cwd, writable, readable, deadline, **extras):
+            seen["argv"] = argv
+            seen["cwd"] = cwd
+            seen["writable"] = writable
+            seen["readable"] = readable
+            del deadline, extras
+            return {"status": "completed", "returncode": 0, "stdout": "", "stderr": ""}
+
+    record = confined_execute(
+        (sys.executable, "-c", "pass"),
+        link_work,
+        (link_work,),
+        (link_work,),
+        time.monotonic() + 5,
+        backend=Recording(),
+    )
+    assert record["status"] == "completed"
+    expected = real_work.resolve()
+    assert seen["cwd"] == expected
+    assert seen["writable"] == (expected,)
+    assert seen["readable"] == (expected,)
+
+
+def test_enter_namespace_rejects_relative_cwd_before_arming_and_chdirs_root_after_chroot(
+    tmp_path, monkeypatch
+):
+    events: list[tuple[str, object]] = []
+    monkeypatch.setattr(
+        confinement.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+    monkeypatch.setattr(confinement.os, "chroot", lambda path: events.append(("chroot", path)))
+    monkeypatch.setattr(confinement.os, "chdir", lambda path: events.append(("chdir", path)))
+    monkeypatch.setattr(
+        confinement.os,
+        "execvpe",
+        lambda file, args, env: events.append(("execvpe", file)),
+    )
+
+    for index, bad_cwd in enumerate(("relative/work", ".", "")):
+        marker = tmp_path / f"marker-bad-{index}"
+        config = tmp_path / f"config-bad-{index}.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "argv": ["/bin/true"],
+                    "cwd": bad_cwd,
+                    "result_marker": str(marker),
+                    "mounts": [],
+                    "env": {},
+                    "proc": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(SystemExit, match="non-absolute cwd"):
+            enter_namespace(str(config))
+        assert events == []
+        assert not marker.exists()
+
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    fake_jail = tmp_path / "fake-jail"
+    fake_jail.mkdir()
+    marker = tmp_path / "marker-ok"
+    config = tmp_path / "config-ok.json"
+    config.write_text(
+        json.dumps(
+            {
+                "argv": ["/bin/true"],
+                "cwd": str(work),
+                "result_marker": str(marker),
+                "mounts": [],
+                "env": {},
+                "proc": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    armed_at_exec: list[str] = []
+    opened_fds: list[int] = []
+    real_open = os.open
+
+    def tracking_open(path, flags, mode=0o777):
+        fd = real_open(path, flags, mode)
+        opened_fds.append(fd)
+        return fd
+
+    def fake_execvpe(file, args, env):
+        del args, env
+        armed_at_exec.append(marker.read_text(encoding="utf-8"))
+        events.append(("execvpe", file))
+
+    monkeypatch.setattr(confinement.tempfile, "mkdtemp", lambda prefix="": str(fake_jail))
+    monkeypatch.setattr(confinement.os, "open", tracking_open)
+    monkeypatch.setattr(confinement.os, "execvpe", fake_execvpe)
+    try:
+        enter_namespace(str(config))
+    finally:
+        for fd in opened_fds:
+            os.close(fd)
+
+    assert events == [
+        ("chroot", fake_jail),
+        ("chdir", "/"),
+        ("chdir", str(work)),
+        ("execvpe", "/bin/true"),
+    ]
+    assert armed_at_exec == ["armed\n"]
+
+
+def test_unshare_backend_relative_cwd_fails_unarmed_as_unavailable(tmp_path, monkeypatch):
+    rel_work = tmp_path / "rel"
+    rel_work.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
+    real_popen = subprocess.Popen
+
+    def direct_supervisor(argv, **kwargs):
+        if argv and argv[0] == "unshare":
+            argv = argv[argv.index("--") + 1 :]
+        return real_popen(argv, **kwargs)
+
+    monkeypatch.setattr(confinement.subprocess, "Popen", direct_supervisor)
+    with pytest.raises(ConfinementUnavailable, match="non-absolute cwd"):
+        UnshareBackend().run(
+            (sys.executable, "-c", "print('should-not-run')"),
+            Path("rel"),
+            (rel_work.resolve(),),
+            (),
+            time.monotonic() + 10,
+        )
+
+
+def test_shared_libraries_raises_unavailable_when_ldd_missing_and_ignores_malformed_lines(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / "python"
+
+    def missing_ldd(*args, **kwargs):
+        del args, kwargs
+        raise FileNotFoundError(2, "No such file or directory", "ldd")
+
+    monkeypatch.setattr(confinement.subprocess, "run", missing_ldd)
+    with pytest.raises(ConfinementUnavailable, match="ldd unavailable"):
+        _shared_libraries(target)
+
+    sample = (
+        "\n"
+        "   \n"
+        "\tlinux-vdso.so.1 (0x00007fff00000000)\n"
+        "\tlibfoo.so =>\n"
+        "\tlibbar.so =>   \n"
+        "\tlibmissing.so => not found\n"
+        "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0000000000)\n"
+        "\t/lib64/ld-linux-x86-64.so.2 (0x00007f0000001000)\n"
+    )
+    monkeypatch.setattr(
+        confinement.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, sample, ""),
+    )
+    assert _shared_libraries(target) == (
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib64/ld-linux-x86-64.so.2",
+    )
 
 
 def test_namespace_plan_preserves_nested_mode_transitions_parent_before_child(

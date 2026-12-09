@@ -2,7 +2,20 @@
 
 from pathlib import Path
 
-__all__ = ["diagnosis_draft", "measurement_fields", "replay_profile"]
+__all__ = [
+    "ANALYSIS_VERSION",
+    "DEFAULT_ANALYSIS_POLICY",
+    "DEFAULT_ANALYSIS_WEIGHTS",
+    "MANAGED_ANALYSIS_POLICIES",
+    "AnalysisPolicy",
+    "AnalysisSpace",
+    "diagnosis_draft",
+    "load_analysis_policy_file",
+    "managed_analysis_policy",
+    "measurement_fields",
+    "replay_profile",
+    "resolve_frozen_analysis_policy",
+]
 
 _EVIDENCE_FIELDS = (
     ("metric_and_scope", "Metric and scope (unit, endpoints, useful work, quality)"),
@@ -14,11 +27,28 @@ _EVIDENCE_FIELDS = (
 )
 
 
+_POLICY_EXPORTS = frozenset({
+    "ANALYSIS_VERSION",
+    "DEFAULT_ANALYSIS_POLICY",
+    "DEFAULT_ANALYSIS_WEIGHTS",
+    "MANAGED_ANALYSIS_POLICIES",
+    "AnalysisPolicy",
+    "AnalysisSpace",
+    "load_analysis_policy_file",
+    "managed_analysis_policy",
+    "resolve_frozen_analysis_policy",
+})
+
+
 def __getattr__(name):
     if name == "replay_profile":
         from .profile import replay_profile
 
         return replay_profile
+    if name in _POLICY_EXPORTS:
+        from . import analysis_policy
+
+        return getattr(analysis_policy, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -56,7 +86,7 @@ def diagnosis_draft(bottleneck: str, evidence: Path) -> dict:
     summary = raw.decode("utf-8").strip()
     if not summary or "\x00" in summary:
         raise ValueError("Diagnosis evidence must contain a nonempty UTF-8 measurement summary")
-    draft = {"bottleneck": bottleneck, "measurement_summary": summary}
+    draft = {"source": "caller_supplied", "bottleneck": bottleneck, "measurement_summary": summary}
     fields = measurement_fields(summary)
     if fields is not None:
         draft["measurement_fields"] = fields

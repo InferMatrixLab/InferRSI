@@ -31,6 +31,7 @@ def build_plugin(
         output, project=project, release_version=release_version,
         template_path="plugins/inferrsi", metadata_file="plugin.json",
         readme="docs/guides/plugins/codex-plugin.md", readme_replacement=readme_replacement,
+        compact_runtime=True,
     )
 
 

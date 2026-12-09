@@ -67,8 +67,17 @@ def main(*, launcher_path: Path | None = None) -> int:
     os.environ["INFERRSI_LAUNCHER"] = json.dumps([sys.executable, "-X", "utf8", str(launcher)])
 
     from inferrsi.apps.cli import main as cli_main
+    from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal
 
-    return cli_main(args)
+    try:
+        bundled_seal = bundled_knowledge_seal(manifest["files"])
+    except (KeyError, TypeError, ValueError) as exc:
+        print(f"InferRSI plugin bundle is incomplete: {exc}.", file=sys.stderr)
+        return 2
+    return cli_main(args, bundled_seal=bundled_seal, bundle_identity={
+        "runtime_version": manifest["runtime_version"],
+        "content_sha256": manifest.get("content_sha256"),
+    })
 
 
 if __name__ == "__main__":

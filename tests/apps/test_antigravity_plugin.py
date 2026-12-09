@@ -12,7 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.plugin_references import assert_packaged_skill_references
+from tests.fixtures.plugin_references import (
+    assert_packaged_skill_references,
+    assert_relative_links_resolve,
+)
 from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
 from tools.plugin_bundle import PROJECT, _io_path
 
@@ -56,6 +59,8 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
             PROJECT / "plugins/inferrsi/skills/inferrsi/SKILL.md"
         ).read_bytes()
         expected_refs = {
+            "comparison.md": "# Controlled comparison",
+            "dsh-remote.md": "# DSH remote execution",
             "knowledge-search.md": "# Knowledge search and read details",
             "mindie-lookup.md": "### Consult MindIE for unresolved Ascend questions",
             "evidence-and-attribution.md": "### Record research and campaign evidence",
@@ -118,6 +123,29 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
     entered = json.loads(enter_run.stdout)
     assert entered["name"] == "task-performance"
     assert entered["instructions"]
+
+
+@pytest.mark.parametrize(
+    ("link", "error"),
+    [
+        ("[Guide](guide.md#setup)", None),
+        ("[Guide][setup]\n\n[setup]: <guide.md#setup>", None),
+        ("[Guide](guide.md#missing)", "Missing packaged link anchor"),
+        ("[Guide][setup]\n\n[setup]: missing.md", "Missing packaged link target"),
+    ],
+)
+def test_packaged_reference_checks_links_inside_references(tmp_path, link, error):
+    (tmp_path / "SKILL.md").write_text("[Procedure](references/procedure.md)\n", encoding="utf-8")
+    references = tmp_path / "references"
+    references.mkdir()
+    (references / "procedure.md").write_text(link + "\n", encoding="utf-8")
+    (references / "guide.md").write_text("# Setup\n", encoding="utf-8")
+
+    if error is None:
+        assert_relative_links_resolve(tmp_path)
+    else:
+        with pytest.raises(AssertionError, match=error):
+            assert_relative_links_resolve(tmp_path)
 
 
 def test_antigravity_build_counts_raw_crlf_body_bytes(tmp_path):

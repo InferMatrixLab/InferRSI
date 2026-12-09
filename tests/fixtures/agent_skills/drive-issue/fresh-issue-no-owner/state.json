@@ -1,0 +1,23 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "fresh-issue-no-owner",
+  "issue": {
+    "number": 1201,
+    "labels": [
+      "kind:task",
+      "status:proposed"
+    ],
+    "owner": null,
+    "progress": {
+      "current_state": "proposed",
+      "decision_needed": "who owns and accepts this Issue, from none",
+      "next_action": "discuss direction"
+    }
+  },
+  "claims": [],
+  "pull_requests": [],
+  "stop": {
+    "labels": [],
+    "comments": []
+  }
+}

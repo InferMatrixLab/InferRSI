@@ -6,8 +6,8 @@ import sys
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.harness import indexer
 from inferrsi.knowledge import ranking_policy
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.apps import test_optimization_session as benchmark
 from tests.apps import test_project_optimization as project_cli
 from tests.apps.test_optimization_session import session as session  # noqa: F401
@@ -96,19 +96,18 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
     capsys.readouterr()
 
     # Delivery receipt mismatch is rejected without writing or registering a context.
-    real_find = KnowledgeReader.find
+    check = indexer.check_find_return
 
-    def drifted_find(*args, **kwargs):
-        result = real_find(*args, **kwargs)
+    def drifted_find(plan, result, **request):
         result["ranking_policy"] = {
             **result["ranking_policy"],
             "weights": {**result["ranking_policy"]["weights"], "body": 9.0},
         }
-        return result
+        check(plan, result, **request)
 
     before_find = files(root)
     with monkeypatch.context() as reader:
-        reader.setattr(KnowledgeReader, "find", drifted_find)
+        reader.setattr(indexer, "check_find_return", drifted_find)
         with pytest.raises(SystemExit) as find_error:
             main(["find", "cgroupv2", "--session", str(root), "--limit", "1"])
     assert find_error.value.code == 2

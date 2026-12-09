@@ -3,7 +3,16 @@
 import platform
 import re
 
+from .ascend import (
+    _NPU_HEALTH_VALUES,
+    _framed_cells,
+    _is_npu_process_header,
+    _npu_smi_records,
+)
+from .ascend import inspect_devices as inspect_ascend
+from .ascend import qualify_devices as qualify_ascend
 from .cuda import inspect_devices as inspect_cuda
+from .cuda import qualify_devices as qualify_cuda
 from .mlx import inspect_devices as inspect_mlx
 
 
@@ -14,32 +23,6 @@ def tool_facts(probe: dict) -> dict:
         "selection_verified": False,
         "note": "Raw tool output is not a model/backend compatibility certification",
     }
-
-
-def _framed_cells(line: str) -> list[str] | None:
-    """Split one row of a pipe-framed table into stripped cells."""
-    stripped = line.strip()
-    if not stripped.startswith("|") or not stripped.endswith("|"):
-        return None
-    return [cell.strip() for cell in stripped[1:-1].split("|")]
-
-
-def _npu_smi_records(stdout: str) -> list[dict]:
-    """Read one record per NPU row of the framed `npu-smi info` table.
-
-    Each NPU row is "<id> <name>" (for example "0 910B3"). Its chip row repeats
-    the NPU ID followed by the chip index, and process rows carry a PID, so only
-    the two-token row with an alphabetic name identifies a device.
-    """
-    records = []
-    for line in stdout.splitlines():
-        cells = _framed_cells(line)
-        if cells is None:
-            continue
-        head = cells[0].split()
-        if len(head) == 2 and head[0].isdigit() and re.search(r"[A-Za-z]", head[1]):
-            records.append({"id": head[0], "name": head[1]})
-    return records
 
 
 def _rocminfo_records(stdout: str) -> list[dict]:
@@ -122,16 +105,6 @@ def inspect_rocm(*, command, device_ids=(), device_model=None, **kwargs):
     )
 
 
-def inspect_ascend(*, command, device_ids=(), device_model=None, **kwargs):
-    return parsed_tool_facts(
-        command(["npu-smi", "info"]),
-        device_ids=device_ids,
-        device_model=device_model,
-        tokens="npu-smi",
-        records=_npu_smi_records,
-    )
-
-
 # Extend platform discovery here; scheduling, process ownership and verdicts
 # do not branch on backend names. Discovery does not certify compatibility.
 PLATFORM_PROBES = {
@@ -142,6 +115,24 @@ PLATFORM_PROBES = {
     "mlx": inspect_mlx,
 }
 
+# Qualification and exclusive-reservation registry, kept separate from PLATFORM_PROBES.
+PLATFORM_QUALIFIERS = {
+    "cuda": qualify_cuda,
+    "ascend": qualify_ascend,
+}
+
+# Official per-backend reservation environment variables (no legacy aliases).
+PLATFORM_RESERVATION_ENV = {
+    "cuda": "CUDA_VISIBLE_DEVICES",
+    "ascend": "ASCEND_RT_VISIBLE_DEVICES",
+}
+
+
+def get_platform_qualifier(backend: str):
+    if backend not in PLATFORM_QUALIFIERS:
+        raise ValueError(f"Device qualification is not supported for backend: {backend}")
+    return PLATFORM_QUALIFIERS[backend], PLATFORM_RESERVATION_ENV[backend]
+
 
 def inspect_device(backend, *, device_ids, device_model, command):
     if backend not in PLATFORM_PROBES:
@@ -151,3 +142,25 @@ def inspect_device(backend, *, device_ids, device_model, command):
         device_model=device_model,
         command=command,
     )
+
+
+__all__ = [
+    "PLATFORM_PROBES",
+    "PLATFORM_QUALIFIERS",
+    "PLATFORM_RESERVATION_ENV",
+    "_NPU_HEALTH_VALUES",
+    "_framed_cells",
+    "_is_npu_process_header",
+    "_npu_smi_records",
+    "get_platform_qualifier",
+    "inspect_ascend",
+    "inspect_cpu",
+    "inspect_cuda",
+    "inspect_device",
+    "inspect_mlx",
+    "inspect_rocm",
+    "parsed_tool_facts",
+    "qualify_ascend",
+    "qualify_cuda",
+    "tool_facts",
+]

@@ -73,6 +73,8 @@ Each primary task owns an `intake.json` next to its `SKILL.md`. A field declares
 | `required_when` | Conditional applicability, e.g. service reuse fields |
 | `required_before` | Stages this field blocks while it is not settled |
 | `user_choice` | Repository-derived values for this decision become suggestions for the user |
+| `optional` | Omitted optional fields stay unasked, out of `unknown` and out of the brief until opted in |
+| `default` | Effective default when an `optional` field is omitted |
 
 `task-day-0` fields map to `day0-spec` and stay in the record and the summary.
 They do not enter a `task-input/v1` file, which rejects unknown keys.
@@ -164,6 +166,19 @@ The final brief repeats the choice. For managed services, enable
 every stage for `no`. With standalone commands, the operator follows the choice
 and keeps diagnostic runs separate from timed measurements.
 
+Box hot-reload screening (`protocol.hot_reload_box`) is an optional `user_choice`
+field defaulting to `off`. When omitted (no Box intent), non-Box question cards,
+`summary()["unknown"]`, `task_brief.conditions`, the brief hash (`brief.id`) and
+campaign startup stay completely unchanged. Non-user sources (such as
+`repo_inspection`) cannot silently enable `screen_only`; any non-user proposal
+remains `assumed` and blocks until the user explicitly answers. When the user
+explicitly chooses `protocol.hot_reload_box=screen_only`, intake requires
+`protocol.box_enrollment_mode` (`registered_profile` or
+`ad_hoc_local_search_only`) and adds a `box_screening` disclosure to the
+read-back brief (`qualification: search_only`, `no_silent_downgrade: true`,
+`cold_baseline_required: true`, `cold_final_required: true`, and the chosen
+enrollment mode).
+
 Once all applicable fields and acceptance sources are settled, `evaluate` or
 the last field `answer` returns a `task_brief`, `brief_review:
 awaiting_confirmation` and one revision-specific question. Read the **whole**
@@ -225,10 +240,34 @@ To use the new default, update the comparison and guard and approve a new brief.
 For paired measurements choose `protocol.comparison=abba` and start with
 `--comparison abba`, without a reference guard.
 
+For Box screening, campaign preparation and startup inspect Box settings across
+both the initial stage and every stage in `stage_transitions`. When
+`protocol.hot_reload_box` is omitted or `off`, any frozen stage (initial or
+transition) configuring Box settings (`box_search_profile`,
+`box_enrollment_mode`, `box_local_spec` or `box_resident`) is rejected with
+`launch_conflict`. When `protocol.hot_reload_box=screen_only`, the initial
+managed-service stage must configure the approved `protocol.box_enrollment_mode`
+(transition-stage-only Box configuration is rejected), and any transition stage
+that configures Box must match that approved mode without silent downgrade or
+mode swapping (`registered_profile` vs `ad_hoc_local_search_only`); cold-only
+transition stages remain allowed. Once approved, `inferrsi session
+screen-candidates` screens `>= 1` committed single-module candidates under an
+absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
+`--box-lease-dir` for `registered_profile`; frozen `box_local_spec` without
+`--box-profile` for `ad_hoc_local_search_only`). Screening records remain
+`search_only`; independent cold `session baseline`, `session round` and
+`session final` remain mandatory.
+
 Start rechecks the selected gate and the approved launch before creating the
 campaign. Missing, stale and mismatched approval exits with status 2. A matching
 preapproval starts unattended. The frozen `plan.json` references a receipt in
 `plan/` with the SHA-256 and revision of the retained `intake.json`.
+
+For a local frozen gate, the brief and retained intake record include the
+SHA-256 of the selected file. Approval and campaign publication check the
+selected file against that digest. If the bytes differ, select the gate again,
+prepare the launch and approve the updated brief. Apply the same sequence to
+older intake records with a selected gate and no digest.
 
 For AB/BA the two approved measurement commands describe the same script with
 the candidate path supplied at execution. For a scored quality check, the

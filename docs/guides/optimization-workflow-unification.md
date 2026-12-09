@@ -167,7 +167,9 @@ New project sessions measure A once per reference epoch, then measure B, C and
 later candidates in submission order. Run `baseline` before `diagnose`. Each
 round checks the retained parent and initial A. Only a passing, strictly better
 candidate becomes the next parent. Final is a new evaluation of the retained
-winner against its recorded acceptance parent and A.
+winner against its recorded acceptance parent and A. Final passes the same
+reference checks as a round, except the completed round limit, before it
+measures the winner.
 
 Use one-shot commands for `service_lifetime.scope = "task_protocol"` or
 `--evaluation-config` for an [attempt-scoped managed service](service-reuse-campaigns.md).
@@ -181,8 +183,14 @@ against A for one-shot campaigns. Its default is zero.
 Use `refresh-references --drift --reason <text>` to remeasure A and the parent
 after a stale or drifted reference, then record a new diagnosis. A refresh keeps
 the remeasured parent as incumbent. Final requires a new candidate to beat it
-in the current epoch. Use `--retry-of <attempt-id>` to repeat a failed refresh
-or retry a candidate whose short check was unavailable. An unqualified round
+in the current epoch. One exception follows a final that stopped on a stale,
+drifted or unavailable reference. The first passing refresh after the last
+round may run even when the round budget is spent. Final can then follow
+directly and is judged against the remeasured A. After a later reference stop,
+a refresh needs a remaining round and an accepted round before final.
+Otherwise close with `final --end-search`. Use
+`--retry-of <attempt-id>` to repeat a failed refresh, or to retry a candidate
+or final whose short check was unavailable. An unqualified round
 keeps its slot on explicit retry or when reused after a reference refresh.
 After `resume` abandons an unresolved candidate, a new submission takes the
 next logical slot. Use `final --end-search --reason <text>` to close an
@@ -194,8 +202,7 @@ structured `terminal_inconclusive` code and the caller's `stop_reason`.
 | `--evaluation-mode abba` | `--comparison abba` for paired one-shot samples |
 | `--evaluation-mode service_reuse` | `--evaluation-config <json>` with an approved `reference_guard` |
 
-Do not combine old and new selectors. Existing sessions continue under their
-frozen plans, and deprecated options warn on stderr.
+Do not combine old and new selectors. Deprecated options warn on stderr.
 
 无需先登记成题库任务。Agent 准备一个协议目录，包含测量、质量脚本以及要固定的输入/配置，再调用 `session start project --help` 按实际项目填写参数。
 
@@ -206,7 +213,8 @@ frozen plans, and deprecated options warn on stderr.
 ```bash
 inferrsi session start project --intake <approved-record.json> --directory <campaign-dir-outside-project> \
   --repo <editable-project> --include <source-dir> --include <config-file> \
-  --protocol <acceptance-dir> --instructions <task.md> \
+  --protocol <acceptance-dir> --instructions <task.md> --target-review <review.json> \
+  --device-scope <device-model-and-topology> \
   --reference-guard <approved-guard.json> \
   --measure-command '"{python}" "{protocol}/measure.py" --project "{candidate}" --result "{result}"' \
   --quality-command '"{python}" "{protocol}/quality.py" --project "{candidate}" --reference "{baseline}" --result "{result}"' \
@@ -217,6 +225,56 @@ inferrsi session start project --intake <approved-record.json> --directory <camp
   --rounds <limit> --round-mode up_to --max-minutes <total-budget> \
   --evaluation-timeout-seconds <per-evaluation-budget> --knowledge on
 ```
+
+#### Performance target review
+
+每个新项目在冻结前都要检查目标是否合理，包括用户明确给出的数值和准备实验时推导的数值。先按同一硬件、模型、请求、计时边界与质量约束运行基线多次，再根据同条件实测或经实测校准的关键路径估算，给出保守可达的端到端指标值。只测了单算子提速时，还要量出它在端到端关键路径上的占比。原始测量、假设和目标选择依据应可在引用的记录中复核。
+
+目标声明与校准记录使用两个 JSON 文件。以下数值仅用于演示。命令行的目标、指标、单位、方向与声明必须一致。`review.json` 区分用户指定的门槛（`user`）和有依据的推导（`derived`）。
+
+```json
+{
+  "calibration": "calibration.json",
+  "objectives": {
+    "latency": {"source": "derived", "target": 3, "target_reference": "Synthetic plan, latency section"}
+  }
+}
+```
+
+`calibration.json` 由基线测量和可达性分析产生。路径相对于 `review.json`。以下示例的 `baseline_snapshot` 需要替换为测量时实际源码的标识。可用 `inferrsi.harness.executor.candidates.identity(Path(repo), includes)` 获取，`includes` 与 `--include` 相同。`scope` 与 `device_scope` 分别对应 `--scope` 和 `--device-scope`。
+
+```json
+{
+  "context": {
+    "baseline_snapshot": "<measured-source-identity>",
+    "scope": "single-image latency after warmup", "device_scope": "two synthetic accelerators",
+    "protocol_files": {"measure.py": "<sha256>", "quality.py": "<sha256>"},
+    "comparison": "abba", "decision": "point",
+    "measure_command": ["{python}", "{protocol}/measure.py", "{candidate}", "{result}"],
+    "quality_command": ["{python}", "{protocol}/quality.py", "{candidate}", "{result}"],
+    "quality_benchmark": "synthetic-v1/test", "quality_key": "correct",
+    "python": "python", "evaluation_prefix": [], "repetitions": 12, "warmups": 1
+  },
+  "objectives": {
+    "latency": {
+      "metric": "latency", "unit": "s/image", "direction": "minimize",
+      "threshold_type": "relative_percent", "method": "calibrated_projection",
+      "baseline_samples": [50, 50.25, 50.5], "attainable_value": 47,
+      "calibration_evidence": "Synthetic trace T1 and matched component replay C1: removing 3.25 s of exposed work leaves 47 s at the median."
+    }
+  }
+}
+```
+
+一次性命令模式（AB/BA 或顺序比较）的校准记录应列出协议目录下每个文件的相对路径和 SHA-256，包括脚本读取的配置及数据。命令按拆分后的 argv 记录，保留占位符。记录测量时实际用的解释器（默认值是启动 CLI 的 Python 路径）、执行前缀、比较与判定模式、质量数据集、质量字段和采样次数。上述任一项改变，都要用新协议的校准记录。
+
+历史 AB/BA 与注册题库的冻结计划仍沿用创建时的评估约定。查看旧记录可调用 `inferrsi.harness.manager.read_session_records(path)` 或 `inspect_session_status(path)`。统一入口 `session status` 会以只读方式显示旧记录，并提示 `restore_frozen_runtime`。执行 `session recover` 或继续实验前会核对运行时身份。请用创建计划时的 wheel 恢复操作。新运行时不会为旧记录补算目标评估。
+
+校准方法可选 `workload_measurement`（相同负载下的已知可达结果）或 `calibrated_projection`（用同负载实测校准的保守推算）。给出记录位置和假设。已达到的收益可以支持目标；更高的目标只说明当前证据不足以支持它。程序校验声明、来源匹配及算术，校准材料本身的真实性由实验记录和评审核实。
+
+样本和可达值使用指标原单位。评估器根据指标方向，将基线最大值与最小值之差换算为观测波动，将基线中位数到可达值的变化换算为可达收益，两者与目标使用同一种改变量单位。观测波动用于准备实验，不提供置信区间。
+
+缺少校准数据、目标高于可达收益、或正的观测波动大于等于目标时，启动失败且不会创建实验目录。零门槛只适用于观测波动为零且有正收益空间的情况。找不到合适目标时保留用户的原始要求，补齐证据或重新协商。通过时，启动输出和冻结计划保留 `target_review` 及每项目标的判断。实际收益和质量仍由 round 与独立 final 评估。
 
 `{candidate}` 在基线步骤指向留存基线，在候选步骤指向本轮快照；`{baseline}` 始终是基线。`{protocol}` 指向冻结协议，`{result}` 是本步骤输出文件。脚本需从这些路径读取项目和条件；已有 editable 安装、绝对导入或外部服务不会被自动改成候选版本。Agent 必须验证脚本确实测到指定版本。
 
@@ -261,6 +319,27 @@ profile 或测量确定瓶颈，提交包含 workload 和观测值的 UTF-8 摘�
 Python 调用者从 `inferrsi.harness.analyzer` 导入 `diagnosis_draft`，从
 `inferrsi.harness.indexer` 导入 `resolve_frozen_ranking`。此前后者位于
 `inferrsi.harness.optimization`。[组件接口与会话时序](../../src/inferrsi/harness/README.md#managed-session-interfaces)
+
+### 独立验收失败后继续搜索
+
+普通项目可在 `session start project --comparison abba --round-mode up_to` 时加上
+`--allow-final-continuation`。独立 `final` 完成并得出 `FAIL` 后，`session status`
+会报告 `can_continue` 和 `current_final_attempt_id`。若仍有轮次和搜索时间，每个会话
+可提交一次显式续跑。固定轮次模式在独立终评前已用完全部轮次，因此不支持续跑。
+
+```bash
+campaign_dir='<campaign-dir>'
+editable_project='<editable-project>'
+final_attempt_id='<current-final-attempt-id>'
+
+inferrsi session round --directory "$campaign_dir" --candidate "$editable_project" \
+  --hypothesis '<what-and-why>' --continue-after-final "$final_attempt_id" \
+  --continuation-reason '<why-search-continues>'
+```
+
+续跑沿用原冻结协议、截止时间、轮次上限和 `final` 预留。状态、摘要、看板和导出保留
+每次独立 `final` 的证据。最近一次确定判定仍是当前结果，直至得到新的确定判定。
+正常完成的 `INCONCLUSIVE` 终评会结束会话。终评中断或发生基础设施故障时，交付仍为未完成。
 
 ### 用 profile 解释改进（可选）
 

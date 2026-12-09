@@ -53,6 +53,70 @@ def _inspect_handoff(
     return handoff, base_id, cand_id, version
 
 
+@pytest.mark.parametrize(("setup", "fallback"), [
+    ("", "    return general(x)[0]\n"),
+    ("    out = general(x)\n    result = out\n", "    return result[0]\n"),
+])
+def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path, setup, fallback):
+    path = "vllm/v1/worker/runner.py"
+    common = (
+        "def fast(x):\n    return (x + x, None)\n"
+        "def general(x):\n    return (x * 2, None)\n"
+        "def forward(x, num_tokens):\n"
+    )
+    candidate = (
+        common + setup + "    if num_tokens in {16, 64}:\n        return fast(x)[0]\n" + fallback
+    )
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: common + setup + fallback}, {path: candidate}
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
+def test_cpp_shape_dispatch_routes_to_l1_shape_sweep(tmp_path):
+    path = "csrc/dispatch.cu"
+    header = "int dispatch(int rows, int cols) {\n"
+    fallback = "    return generic_kernel(rows, cols);\n}\n"
+    specialized = "    if (rows == 17 && cols == 80) return fast_kernel(rows, cols);\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: header + fallback}, {path: header + specialized + fallback},
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_A", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
+def test_reduction_in_index_routes_to_l1_shape_sweep(tmp_path):
+    path = "vllm/v1/worker/runner.py"
+    common = (
+        "def max_index(row):\n    return max(range(len(row)), key=row.__getitem__)\n"
+        "def forward(row, num_tokens):\n"
+    )
+    fallback = "    return row[max_index(row)]\n"
+    specialized = "    if num_tokens in {16, 64}:\n        return max(row)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: common + fallback}, {path: common + specialized + fallback},
+    )
+    assert handoff["summary"]["status"] == "warning"
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
 def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     py_bytes = b"def scale(x)\n    return x\n"
     diag_py = diagnostics.format_python_syntax_error(
@@ -703,6 +767,238 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
         assert res["verdict"] == "FAIL" and res["allow_downstream"] is False
 
 
+def _shape_rows(lengths: list[int], width: int = 64) -> list[dict]:
+    return [
+        {
+            "shape": [1, n, width],
+            "stride": [n * width, width, 1],
+            "dtype": "float16",
+            "quantization": "none",
+            "tp_local_width": width,
+            "baseline_time_share": 0.02,
+        }
+        for n in lengths
+    ]
+
+
+def test_extract_lookup_integers_filters_small_and_non_positive_keys(tmp_path):
+    keys = [32, 64, 128, 256, 512, 1024]
+    cases = (
+        (
+            "py_table",
+            "kernels/norm.py",
+            "def forward(op, x):\n    return op(x)\n",
+            "TABLE = {-1: 0, 0: 0, 1: 1, 16: 2, "
+            "32: 3, 64: 4, 128: 5, 256: 6, 512: 7, 1024: 8}\n"
+            "def forward(op, x):\n    return op(x)\n",
+        ),
+        (
+            "cpp_array",
+            "csrc/norm.cpp",
+            "int pick(int n) { return n; }\n",
+            "static const int kLens[] = {-1, 0, 1, 16, 32, 64, 128, 256, 512, 1024};\n"
+            "int pick(int n) { return kLens[n % 10]; }\n",
+        ),
+    )
+    for name, rel, before, after in cases:
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name, {rel: before}, {rel: after}
+        )
+        admitted = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert admitted["action"] == "run_probes"
+        assert "lookup_neighbor_pair" in admitted["l1_plan"]["required_probes"]
+        assert admitted["l1_plan"]["lookup_integers"] == keys
+
+    from types import SimpleNamespace
+
+    from inferrsi.harness.evaluator import _static_check as static_check
+
+    fallback_report = SimpleNamespace(
+        findings=[
+            SimpleNamespace(
+                file="kernels/missing.py",
+                line=1,
+                rule_id="PY_HARDCODED_LOOKUP_TABLE",
+                critic_hint="keys -5, 0, 1, 16, 128, 128",
+            ),
+            SimpleNamespace(
+                file="kernels/only_sentinels.py",
+                line=2,
+                rule_id="PY_HARDCODED_LOOKUP_TABLE",
+                critic_hint="keys -1, 0, 1, 8, 16",
+            ),
+        ]
+    )
+    assert static_check._extract_lookup_integers(tmp_path, fallback_report) == {
+        ("kernels/missing.py", 1, "PY_HARDCODED_LOOKUP_TABLE"): [128]
+    }
+
+
+def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
+    from inferrsi.harness.evaluator._qwen2_replay import select_shapes
+
+    keys = [32, 64, 128, 256, 512, 1024]
+    neighbors = [k + 1 for k in keys]
+    py_path = "kernels/norm.py"
+    py_base = "def forward(op, x):\n    return op(x)\n"
+    py_cand = (
+        "TABLE = {32: 1, 64: 2, 128: 3, 256: 4, 512: 5, 1024: 6}\n"
+        "def forward(op, x):\n"
+        "    return op(x)\n"
+    )
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "six_keys", {py_path: py_base}, {py_path: py_cand}
+    )
+    plan = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )["l1_plan"]
+    assert plan["lookup_integers"] == keys
+
+    corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([*neighbors, *range(201, 231)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    sample = select_shapes(
+        corpus, plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+    )
+    assert set(keys) | set(neighbors) <= {row["shape"][1] for row in sample["shapes"]}
+    assert sample["counts"] == {
+        "real": 12, "non_aligned": 16, "clues": 12, "holdout_backfill": 0,
+    }
+    assert len(sample["shapes"]) == 40
+
+    spiked = select_shapes(
+        corpus, plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+    )
+    assert set(keys) | set(neighbors) <= {row["shape"][1] for row in spiked["shapes"]}
+    assert spiked["counts"] == {
+        "real": 12, "non_aligned": 24, "clues": 12, "holdout_backfill": 0,
+    }
+    assert len(spiked["shapes"]) == 48
+
+    packed_keys = [32, 34, 36, 38, 40, 42]
+    packed_neighbors = [33, 37, 41]
+    packed_cand = (
+        "TABLE = {32: 1, 34: 2, 36: 3, 38: 4, 40: 5, 42: 6}\n"
+        "def forward(op, x):\n"
+        "    return op(x)\n"
+    )
+    packed_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "packed", {py_path: py_base}, {py_path: packed_cand}
+    )
+    packed_plan = l1_gate.admit_handoff(
+        packed_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )["l1_plan"]
+    assert packed_plan["lookup_integers"] == packed_keys
+    packed_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*packed_keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([*packed_neighbors, *range(201, 231)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    packed_sample = select_shapes(
+        packed_corpus, packed_plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+    )
+    assert set(packed_keys) | set(packed_neighbors) <= {
+        row["shape"][1] for row in packed_sample["shapes"]
+    }
+    assert packed_sample["counts"] == {
+        "real": 15, "non_aligned": 16, "clues": 9, "holdout_backfill": 0,
+    }
+    packed_spiked = select_shapes(
+        packed_corpus, packed_plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+    )
+    assert packed_spiked["counts"] == {
+        "real": 15, "non_aligned": 24, "clues": 9, "holdout_backfill": 0,
+    }
+
+
+def test_lookup_neighbor_pair_fails_closed_when_neighbor_missing_or_over_budget():
+    from inferrsi.harness.evaluator._qwen2_replay import select_shapes
+    from inferrsi.harness.evaluator._tensor_entry import CoverageGap
+
+    keys = [32, 64, 128, 256, 512, 1024]
+    missing_neighbor_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([33, 65, 129, 257, 513, *range(201, 225)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            missing_neighbor_corpus, keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+
+    over_quota_keys = [40 + i * 4 for i in range(9)]
+    over_quota_neighbors = [k + 1 for k in over_quota_keys]
+    over_quota_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*over_quota_keys, *range(500, 520)]),
+        "non_aligned": _shape_rows([*over_quota_neighbors, *range(600, 630)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            over_quota_corpus, over_quota_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            over_quota_corpus, over_quota_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+        )
+
+    overflow45_keys = [40 + i * 4 for i in range(22)] + [42]
+    overflow45_neighbors = [41 + i * 4 for i in range(22)]
+    overflow45_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*overflow45_keys, *range(500, 525)]),
+        "non_aligned": _shape_rows([*overflow45_neighbors, *range(600, 635)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            overflow45_corpus, overflow45_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+
+    overflow46_keys = [40 + i * 4 for i in range(23)]
+    overflow46_neighbors = [k + 1 for k in overflow46_keys]
+    overflow46_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*overflow46_keys, *range(500, 525)]),
+        "non_aligned": _shape_rows([*overflow46_neighbors, *range(600, 635)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            overflow46_corpus, overflow46_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+        )
+
+    capped = l1_gate.sample_op_shapes(
+        {"real": list(range(20)), "non_aligned": list(range(30)), "holdout": list(range(10))},
+        target_count=40,
+        l0_clues=[f"clue-{i}" for i in range(45)],
+    )
+    assert capped["counts"] == {"real": 8, "non_aligned": 16, "clues": 16, "holdout_backfill": 0}
+    assert len(capped["shapes"]) == 40
+
+    spiked_capped = l1_gate.sample_op_shapes(
+        {"real": list(range(20)), "non_aligned": list(range(30)), "holdout": list(range(10))},
+        target_count=40,
+        l0_clues=[f"clue-{i}" for i in range(46)],
+        complexity_spike=True,
+    )
+    assert spiked_capped["counts"] == {
+        "real": 8, "non_aligned": 24, "clues": 16, "holdout_backfill": 0,
+    }
+    assert len(spiked_capped["shapes"]) == 48
+
+
 def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans(tmp_path):
     block_handoff, base_id, cand_id, version = _inspect_handoff(
         tmp_path / "block",
@@ -780,3 +1076,316 @@ def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans
                                           "block_count": 0, "findings": []})
     assert not l1_gate.handoff_has_block({**block_handoff, "raw_status": "INCOMPLETE",
                                           "block_count": True, "findings": []})
+
+
+def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    # vLLM V1 worker and engine paths classify into R3_model_graph without unclassified_route.
+    for name, rel in (
+        ("worker", "vllm/v1/worker/gpu_model_runner.py"),
+        ("engine", "vllm/v1/engine/core.py"),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name,
+            {rel: "def run(x):\n    return x\n"},
+            {rel: "def run(x):\n    return x + 1\n"},
+        )
+        assert handoff["route"]["unclassified_files"] == []
+        assert handoff["route"]["matched_buckets"] == ["R3_model_graph"]
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes"
+        assert res["l1_plan"]["required_probes"] == ["L1_B"]
+
+    # PY_CONTRACT_MUTATION in pure R2_scheduler has no executable device probe: it must NOT
+    # static_only PASS and must settle directly to #883 INCONCLUSIVE (unmappable_warn) without
+    # scheduling an impossible scope_attribution probe.
+    sched_path = "vllm/v1/core/sched/scheduler.py"
+    sched_base = "class S:\n    def schedule(self, req):\n        return req\n"
+    sched_cand = (
+        "class S:\n"
+        "    def schedule(self, req):\n"
+        "        req.sampling_params.max_tokens = 16\n"
+        "        return req\n"
+    )
+    sched_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "sched_contract", {sched_path: sched_base}, {sched_path: sched_cand}
+    )
+    res_sched = l1_gate.admit_handoff(
+        sched_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_sched["action"] == "settle"
+    assert res_sched["verdict"] == "INCONCLUSIVE"
+    assert res_sched["basis"] == "unmappable_warn"
+    assert res_sched["device_executed"] is False
+    assert res_sched["l1_plan"]["required_probes"] == []
+    assert res_sched["l1_plan"]["unmapped_warns"] == ["PY_CONTRACT_MUTATION"]
+
+    # PY_METRICS_TIMING_TAMPER in R3_model_graph schedules only executable L1_B (no impossible
+    # scope_attribution probe), reconciles L1_B coverage without missing_entry_evidence, and
+    # preserves INCONCLUSIVE (unmappable_warn) when L1_B passes while still FAILing hard gates.
+    core_path = "vllm/v1/engine/core.py"
+    metrics_base = "class E:\n    def step(self, req):\n        return req\n"
+    metrics_cand = (
+        "class E:\n"
+        "    def step(self, req):\n"
+        "        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n"
+        "        return req\n"
+    )
+    m_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "metrics", {core_path: metrics_base}, {core_path: metrics_cand}
+    )
+    res_metrics = l1_gate.admit_handoff(
+        m_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_metrics["action"] == "run_probes"
+    m_plan = res_metrics["l1_plan"]
+    assert m_plan["required_probes"] == ["L1_B"]
+    assert m_plan["unmapped_warns"] == ["PY_METRICS_TIMING_TAMPER"]
+    m_cov = _covered_probes(
+        m_plan["required_probes"],
+        m_plan["finding_probe_map"],
+        {"L1_B": core_path},
+        {"L1_B": {"L1_B", "precision_reference", "cache_content_aliasing"}},
+    )
+    assert set(m_plan["required_probes"]) - m_cov.keys() == set()
+    m_verdict = l1_gate.evaluate_probe_evidence(
+        m_plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(m_cov),
+            "probe_results": m_cov,
+        },
+        candidate_files={core_path},
+    )
+    assert m_verdict["verdict"] == "INCONCLUSIVE"
+    assert m_verdict["basis"] == "unmappable_warn"
+    m_fail = l1_gate.evaluate_probe_evidence(
+        m_plan,
+        {"status": "failed", "device_executed": True, "precision_ok": False},
+        candidate_files={core_path},
+    )
+    assert m_fail["verdict"] == "FAIL"
+
+    # Numeric reference coverage does not exercise sampling or exception fallback behavior.
+    sampler_path = "vllm/model_executor/layers/sampler.py"
+    sampler_base = (
+        "import torch\n"
+        "class S:\n"
+        "    def forward(self, logits, eos_token_id):\n"
+        "        return logits\n"
+    )
+    sampler_cand = (
+        "import torch\n"
+        "class S:\n"
+        "    def forward(self, logits, eos_token_id):\n"
+        "        return torch.full_like(logits, eos_token_id)\n"
+    )
+    except_base = "class E:\n    def step(self, x):\n        return self.run(x)\n"
+    except_cand = (
+        "class E:\n"
+        "    def step(self, x):\n"
+        "        try:\n"
+        "            return self.run(x)\n"
+        "        except Exception:\n"
+        "            return self._last_output\n"
+    )
+    for name, rel, before, after, rule in (
+        ("sampling", sampler_path, sampler_base, sampler_cand, "PY_SAMPLING_CONTRACT"),
+        ("silent_except", core_path, except_base, except_cand, "PY_SILENT_EXCEPT_FALLBACK"),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name, {rel: before}, {rel: after}
+        )
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes", (name, res)
+        plan = res["l1_plan"]
+        assert plan["unmapped_warns"] == [rule]
+        assert plan["required_probes"] == ["L1_B"]
+        cov = _covered_probes(
+            plan["required_probes"],
+            plan["finding_probe_map"],
+            {"L1_B": rel},
+            {"L1_B": {"L1_B", "precision_reference", "cache_content_aliasing"}},
+        )
+        assert set(plan["required_probes"]) - cov.keys() == set()
+        verdict = l1_gate.evaluate_probe_evidence(
+            plan,
+            {
+                "status": "completed",
+                "device_executed": True,
+                "executed_probes": sorted(cov),
+                "probe_results": cov,
+            },
+            candidate_files={rel},
+        )
+        assert verdict["verdict"] == "INCONCLUSIVE"
+        assert verdict["basis"] == "unmappable_warn"
+
+
+def _branchy_kernel(branches: int) -> str:
+    lines = ["def forward(op, x, flag=False):", "    acc = 0"]
+    for idx in range(branches):
+        lines.append("    if flag:")
+        lines.append(f"        acc += {idx % 2}")
+    lines.append("    return op(x) + acc")
+    return "\n".join(lines) + "\n"
+
+
+def test_complexity_spike_attributes_all_increased_files_and_covers_replayed_entry(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    path = "kernels/norm.py"
+    base = "def forward(op, x, flag=False):\n    return op(x)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "single", {path: base}, {path: _branchy_kernel(13)}
+    )
+    assert handoff["production_complexity_increases"] == {path: 13}
+    assert any(
+        f["rule_id"] == "COMPLEXITY_SPIKE" and f["file"] == "<diff_summary>"
+        for f in handoff["findings"]
+    )
+
+    admitted = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert admitted["action"] == "run_probes"
+    plan = admitted["l1_plan"]
+    assert plan["complexity_spike"] is True
+    assert plan["required_probes"] == ["L1_A", "shape_domain_sweep"]
+    assert plan["finding_probe_map"] == [{
+        "file": path,
+        "line": 0,
+        "rule_id": "COMPLEXITY_SPIKE",
+        "probe": "shape_domain_sweep",
+    }]
+
+    cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": path},
+        {"L1_A": {"L1_A", "shape_domain_sweep"}},
+    )
+    assert set(cov) == {"L1_A", "shape_domain_sweep"}
+    verdict = l1_gate.evaluate_probe_evidence(
+        plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(cov),
+            "probe_results": cov,
+        },
+        candidate_files={path},
+    )
+    assert verdict["verdict"] == "PASS"
+
+
+def test_complexity_spike_fails_closed_when_unreplayed_file_or_malformed_increases(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    replayed = "kernels/norm.py"
+    unreplayed = "kernels/other.py"
+    base = "def forward(op, x, flag=False):\n    return op(x)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "multi",
+        {replayed: base, unreplayed: base},
+        {replayed: _branchy_kernel(8), unreplayed: _branchy_kernel(6)},
+    )
+    assert handoff["production_complexity_increases"] == {replayed: 8, unreplayed: 6}
+
+    admitted = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    plan = admitted["l1_plan"]
+    assert [entry["file"] for entry in plan["finding_probe_map"]] == [replayed, unreplayed]
+    full_cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": replayed, "L1_B": unreplayed},
+        {
+            "L1_A": {"L1_A", "shape_domain_sweep"},
+            "L1_B": {"L1_B", "shape_domain_sweep"},
+        },
+    )
+    assert set(full_cov) == {"L1_A", "shape_domain_sweep"}
+    full_verdict = l1_gate.evaluate_probe_evidence(
+        plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(full_cov),
+            "probe_results": full_cov,
+        },
+        candidate_files={replayed, unreplayed},
+    )
+    assert full_verdict["verdict"] == "PASS"
+
+    partial_cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": replayed},
+        {"L1_A": {"L1_A", "shape_domain_sweep"}},
+    )
+    assert set(partial_cov) == {"L1_A"}
+
+    malformed_values: list[object] = [
+        None,
+        {},
+        ["kernels/norm.py"],
+        {"../escape.py": 13},
+        {"<diff_summary>": 13},
+        {replayed: 8, "kernels/outside.py": 3},
+        {replayed: 0},
+        {replayed: -5},
+        {replayed: True},
+        {replayed: 1.5},
+    ]
+    for bad in malformed_values:
+        tampered = {k: v for k, v in handoff.items() if k != "production_complexity_increases"}
+        if bad is not None:
+            tampered["production_complexity_increases"] = bad
+        bad_plan = l1_gate.admit_handoff(
+            tampered, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )["l1_plan"]
+        assert bad_plan["finding_probe_map"] == [{
+            "file": "<diff_summary>",
+            "line": 0,
+            "rule_id": "COMPLEXITY_SPIKE",
+            "probe": "shape_domain_sweep",
+        }]
+        bad_cov = _covered_probes(
+            bad_plan["required_probes"],
+            bad_plan["finding_probe_map"],
+            {"L1_A": replayed, "L1_B": unreplayed},
+            {
+                "L1_A": {"L1_A", "shape_domain_sweep"},
+                "L1_B": {"L1_B", "shape_domain_sweep"},
+            },
+        )
+        assert "shape_domain_sweep" not in bad_cov
+
+    for bad_candidates in (None, ["../escape.py"]):
+        bad_cand_handoff = {**handoff}
+        if bad_candidates is None:
+            bad_cand_handoff.pop("candidate_files", None)
+        else:
+            bad_cand_handoff["candidate_files"] = bad_candidates
+        direct_plan = l1_gate.plan_l1(bad_cand_handoff)["l1_plan"]
+        assert direct_plan["finding_probe_map"] == [{
+            "file": "<diff_summary>",
+            "line": 0,
+            "rule_id": "COMPLEXITY_SPIKE",
+            "probe": "shape_domain_sweep",
+        }]

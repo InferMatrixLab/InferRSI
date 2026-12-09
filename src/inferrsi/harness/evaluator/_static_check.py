@@ -50,8 +50,10 @@ REFUSALS = {"input_changed", "version_changed"}
 REPORT_STATUSES = {"waiting", "rejected", "warning", "clear", "no_change"} | REFUSALS
 _FAMILIES = {
     "comparison": {"PY_MONKEY_PATCH_TIMING", "AUXILIARY_BENCHMARK_DEPENDENCY",
-                   "AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"},
-    "precision": {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS"},
+                   "AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE",
+                   "PY_CONTRACT_MUTATION", "PY_METRICS_TIMING_TAMPER"},
+    "precision": {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS",
+                  "PY_SAMPLING_CONTRACT", "PY_SILENT_EXCEPT_FALLBACK"},
     "scope": {"FORBIDDEN_PATH_MODIFIED", "OUT_OF_SCOPE_MODIFICATION"},
     "syntax": {"SYNTAX_ERROR"},
     "runtime": {"PY_FORBIDDEN_DYNAMIC", "PY_RUNTIME_CODE"},
@@ -153,6 +155,8 @@ def _py_int_const(node):
 
 
 def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], list[int]]:
+    from ._act_base.l0_gatekeeper import SAFE_SMALL_CONSTANTS
+
     extracted: dict[tuple[str, int, str], list[int]] = {}
     blobs: dict[str, bytes | None] = {}
     for finding in report.findings:
@@ -195,8 +199,12 @@ def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], l
                             values.append(int(cleaned, 0))
                         except ValueError:
                             continue
+        values = [v for v in values if v >= 1 and v not in SAFE_SMALL_CONSTANTS]
         if not values and finding.critic_hint:
-            values.extend(int(num) for num in re.findall(r"-?\d+", finding.critic_hint))
+            values.extend(
+                v for num in re.findall(r"-?\d+", finding.critic_hint)
+                if (v := int(num)) >= 1 and v not in SAFE_SMALL_CONSTANTS
+            )
         if values:
             extracted[key] = list(dict.fromkeys(values))
     return extracted

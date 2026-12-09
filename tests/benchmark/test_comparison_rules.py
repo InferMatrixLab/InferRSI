@@ -1,5 +1,6 @@
 """Controlled paired efficiency conclusions over retained normalized observations."""
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
+    attempt_accounting,
     summarize,
     validate_policy,
 )
@@ -20,6 +22,61 @@ def trial(task="task", repeat=1, condition="on", *, speedup=2, wall=10, tokens=1
 
 def assess(on, off, policy=None):
     return summarize([on, off], ["task"], 1, policy or DEFAULT_POLICY)
+
+
+@pytest.mark.parametrize(("off_start", "off_end", "status", "seconds"), [
+    (100, 110, "overlap", 6),
+    (100, 106.125, "overlap", 2.125),
+    (100, 104, "disjoint", 0),
+    (90, 100, "disjoint", 0),
+    (105, 105, "disjoint", 0),
+], ids=["contained", "fractional", "touching", "separate", "empty"])
+def test_campaign_overlap_is_advisory(off_start, off_end, status, seconds):
+    on = trial(speedup=1.2, wall=6)
+    off = trial(condition="off", speedup=1.2, wall=10)
+    original = assess(on, off)
+    on["campaign_window"] = {"started_at": 104, "ended_at": 110}
+    off["campaign_window"] = {"started_at": off_start, "ended_at": off_end}
+
+    result = assess(on, off)
+    pair, = result["pairs"]
+    assert pair["campaign_overlap"] == {"status": status, "seconds": seconds}
+    assert result["conclusion"] == original["conclusion"]
+    assert result["conclusion"]["kind"] == "efficiency_improved"
+    assert result["tasks"] == original["tasks"]
+    assert pair["eligible"] == original["pairs"][0]["eligible"]
+    assert pair["metrics"] == original["pairs"][0]["metrics"]
+
+
+@pytest.mark.parametrize("window", [
+    None,
+    [100, 110],
+    {"started_at": 100},
+    {"started_at": True, "ended_at": 110},
+    {"started_at": 100, "ended_at": "110"},
+    {"started_at": 100, "ended_at": float("nan")},
+    {"started_at": 100, "ended_at": float("inf")},
+    {"started_at": 110, "ended_at": 100},
+], ids=["null", "list", "partial", "bool", "string", "nan", "infinite", "reversed"])
+def test_campaign_overlap_with_invalid_window_is_unknown(window):
+    on = {**trial(), "campaign_window": {"started_at": 104, "ended_at": 110}}
+    off = {**trial(condition="off"), "campaign_window": window}
+
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "unknown", "seconds": None}
+
+
+def test_campaign_overlap_uses_current_windows_instead_of_archived_attempts():
+    on = trial()
+    on["attempts"] = [{"campaign_window": {"started_at": 104, "ended_at": 110}}]
+    off = {**trial(condition="off"), "campaign_window": {"started_at": 100, "ended_at": 110}}
+
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "unknown", "seconds": None}
+
+    on["campaign_window"] = {"started_at": 110, "ended_at": 120}
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "disjoint", "seconds": 0}
 
 
 @pytest.mark.parametrize(("speedup", "wall", "expected"), [
@@ -77,6 +134,7 @@ def test_missing_pair_and_minimum_sample_policy_are_not_silently_dropped():
     assert missing["counts"]["missing_trials"] == 2
     assert len(missing["pairs"]) == 2
     assert missing["pairs"][1]["on"] is None
+    assert missing["pairs"][1]["campaign_overlap"] == {"status": "unknown", "seconds": None}
     policy = {**DEFAULT_POLICY, "minimum_pairs": 2}
     assert summarize(records, ["task"], 1, policy)["conclusion"]["kind"] == (
         "insufficient_evidence")
@@ -171,3 +229,57 @@ def test_validated_policy_is_independent_of_input_and_defaults():
 def test_duplicate_or_out_of_matrix_records_are_rejected(records):
     with pytest.raises(ValueError):
         summarize(records, ["task"], 1, DEFAULT_POLICY)
+
+
+def _attempt(number=1, *, status="completed", eligible=True, wall_seconds=4.0, window=None):
+    record = {"attempt": number, "status": status, "eligible": eligible,
+              "wall_seconds": wall_seconds}
+    if window is not None:
+        record["attempt_window"] = window
+    return record
+
+
+@pytest.mark.parametrize("bad_number", [True, 1.0, "1", None])
+def test_attempt_accounting_rejects_bool_and_non_int_attempt_number(bad_number):
+    with pytest.raises(ValueError, match="consecutive"):
+        attempt_accounting([_attempt(bad_number, window={"started_at": 0.0, "ended_at": 5.0})])
+
+
+@pytest.mark.parametrize("bad_window", [None, [0.0, 5.0], "0..5", 123, True])
+def test_attempt_accounting_handles_non_dict_attempt_window_without_attribute_error(bad_window):
+    single_bad = attempt_accounting([_attempt(1, window=bad_window)])
+    assert single_bad["total_wall_seconds"] is None
+    assert single_bad["missing_reasons"]["total_wall_seconds"] == [
+        "attempt 1: attempt_window_unknown"
+    ]
+    assert single_bad["success_wall_seconds"] == 4.0
+
+    two_attempts = attempt_accounting([
+        _attempt(1, status="failed", eligible=False, window={"started_at": 0.0, "ended_at": 2.0}),
+        _attempt(2, window=bad_window),
+    ])
+    assert two_attempts["total_wall_seconds"] is None
+    assert two_attempts["missing_reasons"]["total_wall_seconds"] == [
+        "attempt 2: attempt_window_unknown"
+    ]
+
+
+@pytest.mark.parametrize(("start", "end"), [(-1e308, 1e308), (-10**308, 10**308)])
+def test_attempt_accounting_rejects_nonfinite_total_wall_seconds_overflow(start, end):
+    result = attempt_accounting([
+        _attempt(1, wall_seconds=1.0, window={"started_at": start, "ended_at": end})
+    ])
+    assert result["total_wall_seconds"] is None
+    assert result["missing_reasons"]["total_wall_seconds"] == ["attempt_window_span_nonfinite"]
+    assert result["success_wall_seconds"] == 1.0
+    assert json.dumps(result, allow_nan=False)
+
+
+def test_attempt_accounting_accepts_int_attempt_number_and_finite_window():
+    result = attempt_accounting([
+        _attempt(1, wall_seconds=10.0, window={"started_at": 10.0, "ended_at": 25.5})
+    ])
+    assert result["attempts"] == 1
+    assert result["total_wall_seconds"] == pytest.approx(15.5)
+    assert result["success_wall_seconds"] == 10.0
+    assert "total_wall_seconds" not in result["missing_reasons"]

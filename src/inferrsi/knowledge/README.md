@@ -1,37 +1,75 @@
 # Knowledge
 
-Knowledge maintains the packaged skill library and provides retrieval of
-skills, cases, and records. Apps supplies the reader to callers and workflows.
-Benchmark owns assessment of the results those workflows produce.
+InferRSI releases one verified knowledge snapshot for the CLI and Apps.
 
-## Entry points
+## Read
 
-- [`knowledge_find.py`](knowledge_find.py) exposes `find` for ranked discovery.
-- [`knowledge_operations.py`](knowledge_operations.py) exposes
-  `KnowledgeReader.collect` for context, `read` for bundles, and `resource` for
-  files at a pinned revision.
-- [`RankingPolicy`](ranking_policy.py) supplies field weights to Find and
-  Collect. For example, pass `ranking_policy=RankingPolicy("trial", {"applicability": 3})`
-  to compare results against the default on the same library. Collect records
-  its version and effective weights in `retrieval.selection.ranking_policy` when
-  it ranks matches or selects skill sections by relevance. Explicit item IDs
-  keep caller order even when section selection uses these weights.
-  Inspect `contexts` and `context_omissions` to see which material fit the budget.
-- [`knowledge_store.py`](knowledge_store.py) exposes `KnowledgeStore.create` and
-  `update` for an authorized writable store. The packaged library is authored
-  in the repository.
+- Open one of the seven runnable Tasks with `inferrsi skills enter <task>`.
+  The Task's `SKILL.md` starts with the entry instructions. Open its linked
+  references as needed by resolving their paths with
+  `inferrsi skills resource <task> <path>`.
+- Use `inferrsi knowledge list` and `inferrsi knowledge show <id>` to inspect
+  catalog records. In an installed release, use `inferrsi knowledge navigation`
+  to browse the sealed L0 directory of Tasks and supporting material.
+- Search with `inferrsi find <query> --decision-cards --json`. Open a decision using
+  the returned arguments, or use `inferrsi read <ref> --revision <rev> --layer L2`
+  for the procedure. Use `--layer L3` for originals and evidence, and
+  `--resource <path>` for a named attachment.
 
-## Author and use knowledge
+See the [reader operations](../../../docs/knowledge-operations.md) and
+[Task map](../../../docs/guides/knowledge/knowledge-layout.md).
 
-Follow the [skill library guide](data/skill_library/README.md) and
-[record guide](data/skill_library/records/README.md) for repository contributions.
-Resolve ambiguous names with source-qualified references and pin the revision
-when reading a resource. Use a record's applicability and evidence when
-deciding whether to reuse it.
+## Contribute
 
-See [library organization](../../../docs/knowledge-base.md),
-[read operations](../../../docs/knowledge-operations.md), and the
-[writable store contract](../../../docs/knowledge-store.md). The
-[discovery](../../../tests/knowledge/test_knowledge_find.py),
-[reader](../../../tests/knowledge/test_knowledge_operations.py), and
-[store](../../../tests/knowledge/test_knowledge_store.py) tests cover these interfaces.
+Edit the authored Skill, Case or Record and
+[preview the change from your checkout](../../../docs/guides/knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
+The Skill index generator computes checksums from the source commit. Include the
+applicable generated inputs and declaration in the source PR.
+
+## Directory
+
+- `data/skill_library/` holds the authored library. The seven real Task entry
+  files are `tasks/<task>/SKILL.md`. Supporting material lives in `systems/`,
+  `playbooks/`, `workflows/`, `casebooks/` and `records/`. `config/` holds
+  configuration, `_compiled/` holds compiled inputs, and `skill-index.json`
+  maps Skill names, paths and backends. The historical router is retained for
+  compatibility.
+- `atoms/` holds flat JSON descriptors and standalone bodies. `compositions/`
+  holds flat JSON descriptors that pin member references and revisions and
+  declare their routes. The JSON metadata carries the role, provenance,
+  applicability and permissions. Registered Skill paths and pinned source
+  paths supply the supporting categories used by navigation.
+- `atomic/` implements the Python builder and reader. Beside this `knowledge/`
+  directory, `src/inferrsi/_atomic/` in a staged or installed package contains
+  the generated catalog, Skill exports and payload used by both CLI and Apps.
+
+## Maintain and publish
+
+Edit the body at its source. A descriptor can point to a standalone body or
+derive a complete file or byte range from a verified source. Use a descriptive
+filename and keep `metadata.id` stable. The qualified reference is `source:id`,
+using the declared authority as `source` (`package` by default). For example,
+`engine-directory.husky` is a naming prefix. The L0 Atom is
+`package:engine-directory.husky.navigation`, and the public Skill composition
+is `package:inferrsi.common.skills.husky`.
+
+A Git source pin identifies the commit, path and whole-file SHA-256. An Atom
+can also pin a byte range and its SHA-256. A Bundle revision covers its
+normalized metadata, content and dependencies. Record the exact reference and
+revision together for reproducible reads, and use the corresponding sealed
+generation or retained source for historical revisions.
+
+One released Atom descriptor carries `register_skills: true`. The builder uses
+its approved, verified `skill-index.json` for release discovery. When changing
+registrations, update the index at its source, pin the landed original and move
+the marker to the new descriptor.
+
+The [release grant](../../../.github/release-knowledge/grant.json) approves the
+exact generation, qualified references, Bundle revisions and operations. The
+three deferred Ascend originals stay under
+`data/skill_library/systems/platforms/ascend/`. Git archive excludes their
+Markdown, and release staging skips their checkout descriptors based on
+`redistribute: false`. Review changed pins and the generation when approving
+content changes, then verify the wheel, sdist and both host packages against
+the staged snapshot. See the [authoring guide](../../../docs/guides/knowledge/knowledge-layout.md)
+and [writable store](../../../docs/knowledge-store.md).

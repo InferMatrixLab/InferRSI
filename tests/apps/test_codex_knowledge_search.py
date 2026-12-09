@@ -276,11 +276,11 @@ def test_unarchived_compatibility_query_prevents_false_complete_coverage(tmp_pat
         assert record["unresolved_command_lines"] == [3]
 
 
-def _archive_collect(tmp_path, *, inventory=False, empty=False):
+def _archive_collect(tmp_path, *, inventory=False, empty=False, budget=65536):
     _cli(tmp_path, "evidence", "init", "--directory", "campaign", "--id", "example")
     options = ("--skill-root", str(LIBRARY))
-    kwargs = {"context_bytes": 65536}
-    options += ("--context-bytes", "65536")
+    kwargs = {"context_bytes": budget}
+    options += ("--context-bytes", str(budget))
     if inventory:
         options += ("--kind", "case", "--limit", "1")
         kwargs.update(kind="case", limit=1)
@@ -441,14 +441,45 @@ def test_collect_receipt_retains_identifiable_source(tmp_path, source):
 @pytest.mark.parametrize("empty", [False, True])
 def test_collect_inventory_receipt_is_not_a_search(tmp_path, empty):
     argv, stdout = _archive_collect(tmp_path, inventory=True, empty=empty)
+    response = json.loads(stdout)
+    capture = response["context"]
+    assert response["reference"]["kind"] == "empty_context"
+    assert "retry" not in response["context_delivery"]
     if empty:
-        capture = json.loads(stdout)["context"]
         assert capture["items"] == capture["contexts"] == []
+        assert response["context_delivery"]["state"] == "no_match"
+    else:
+        omission, = capture["context_omissions"]
+        assert omission["reason"] == "unsupported_context"
+        assert response["context_delivery"]["state"] == "empty_context"
     rows = _operation(tmp_path, argv, stdout, "collect")
     for record in _import(tmp_path, rows, context_ids=["r1"]):
         assert record["coverage"] == "complete"
         assert record["events"][0]["action"] == "inventory"
         assert record["counts"] == {"searches": 0, "hits": 0, "unique_hits": 0, "used": 0}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_empty_collect_tool_returns_preserve_coverage_without_a_read(tmp_path, legacy):
+    argv, stdout = _archive_collect(tmp_path, budget=1)
+    response = json.loads(stdout)
+    reference, capture = response["reference"], response["context"]
+    assert capture["contexts"] == [] and len(capture["items"]) == 1
+    assert reference["kind"] == "empty_context"
+    if legacy:
+        # Older Collect wrote the same zero-byte context under the delivery label.
+        capture["retrieval"]["receipt_kind"] = "delivered_context"
+        raw = (json.dumps(capture, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        (tmp_path / "campaign" / reference["path"]).write_bytes(raw)
+        reference.update(kind="delivered_context", sha256=hashlib.sha256(raw).hexdigest())
+        stdout = json.dumps({"reference": reference, "context": capture}, ensure_ascii=False,
+                            indent=2) + "\n"
+    rows = _desktop_collect(tmp_path, argv, stdout)
+    for record in _import(tmp_path, rows, context_ids=["r1"]):
+        assert record["coverage"] == "complete"
+        event, = record["events"]
+        assert event["delivery"]["visible_resources"] == []
+        assert record["adoption"]["direct_reads"]["read_only"] == 0
 
 
 @pytest.mark.parametrize("case", [

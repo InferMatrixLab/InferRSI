@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -14,7 +16,7 @@ from ...endpoint import Endpoint
 from ...kernel import jit, syntax
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow, capture_snapshot
-from ...patch import install_rebuild, install_specs, module_role
+from ...patch import install_rebuild, install_specs, module_key, module_role, uninstall_rebuild
 from ...protocol import (
     MUTATIONS,
     BoxError,
@@ -85,6 +87,7 @@ class WorkerService:
         prefix_cache_enabled: bool,
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
+        create_root: str | None = None,
     ):
         self.worker, self.backend, self.config = worker, backend, config
         self.native_http, self.role, self.graphs = native_http, role, graphs
@@ -93,13 +96,16 @@ class WorkerService:
         self.runner = worker.model_runner
         self.observed_versions = dict(observed_versions or {})
         self.observed_paths = dict(observed_paths or {})
+        self._create_root = Path(create_root) if create_root is not None else None
         reset_items = ("requests", "prefix_cache") if self.prefix_cache_enabled else ("requests",)
         self.state = _RequestState(self, reset_items=reset_items)
         self.observation: _Observation | None = None
         self.output: Any = None
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
         self._clear_mutation_state()
-        initial_modules = self._initial_modules() if role == "worker" else {}
+        snapshot = getattr(backend, "snapshot_active_branch", None)
+        self.branch = snapshot() if snapshot and role == "worker" else None
+        initial_modules = self._initial_modules()
         self.endpoint = Endpoint(
             identity,
             initial_modules,
@@ -107,9 +113,15 @@ class WorkerService:
             self.state,
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
-            allowed_target=config.is_target_allowed,
+            allowed_target=self._target_allowed,
+            allowed_import=lambda name: config.is_module_allowed(self._policy_key(name)),
+            repair_root={
+                "model_runner": self.runner,
+                "vllm_config": getattr(worker, "vllm_config", None),
+            },
             observe_check=self._observed,
         )
+        self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
     def _boot_candidates(self) -> list[str]:
         targets = self.config.allowed_targets or ()
@@ -121,6 +133,12 @@ class WorkerService:
         return list(dict.fromkeys(name for name in raw if name and name in sys.modules))
 
     def _initial_modules(self) -> dict[str, ManagedModule]:
+        if self.config.preload_core_modules is not None:
+            names = (self.config.preload_modules if self.role == "worker"
+                     else self.config.preload_core_modules)
+            return {name: self._resolve_module(name, instrument=True) for name in names}
+        if self.role == "core":
+            return {}
         modules: dict[str, ManagedModule] = {}
         for name in self.config.preload_modules:
             if name not in modules:
@@ -173,8 +191,16 @@ class WorkerService:
             self.observed_paths[top_pkg] = str(root)
         return root
 
+    def _policy_key(self, name):
+        if self.config.preload_core_modules is None:
+            return name
+        return module_key(self.role, name)
+
+    def _target_allowed(self, name, target, *, created=False):
+        return self.config.is_target_allowed(self._policy_key(name), target, created=created)
+
     def _create_module_path(self, name):
-        if not self.config.is_module_allowed(name):
+        if not self.config.is_module_allowed(self._policy_key(name), create=True):
             raise BoxError("restart_required", "new module is outside the configured module policy")
         top, *parts = name.split(".")
         package = sys.modules.get(top)
@@ -185,12 +211,17 @@ class WorkerService:
         path = Path(origin).resolve().parent.joinpath(*parts).with_suffix(".py").resolve()
         if not path.is_relative_to(source_root):
             raise BoxError("restart_required", "new module is outside its configured source root")
+        if self._create_root is not None and not path.is_relative_to(self._create_root):
+            raise BoxError("restart_required", "new module is outside the enrolled checkout")
         return path
 
     def _resolve_module(
         self, module_name: str, *, instrument: bool = False, strict: bool = True
     ) -> ManagedModule | None:
-        if not self.config.is_module_allowed(module_name):
+        key = self._policy_key(module_name)
+        if not self.config.is_module_allowed(key):
+            if module_name in sys.modules and self.config.is_module_allowed(key, create=True):
+                raise BoxError("binding_mismatch", f"unregistered module {module_name!r} is loaded")
             raise BoxError(
                 "restart_required",
                 f"module {module_name!r} is outside the configured module policy",
@@ -199,16 +230,20 @@ class WorkerService:
         if module is None:
             if not strict:
                 return None
-            raise BoxError(
-                "restart_required", f"module {module_name!r} is not loaded in the worker"
+            enrolled_preload = (
+                instrument and self._create_root is not None
+                and self.config.preload_core_modules is not None
             )
+            code = "binding_mismatch" if enrolled_preload else "restart_required"
+            raise BoxError(code, f"module {module_name!r} is not loaded in the worker")
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
         )
         targets = discover_targets(
             source_root,
             module,
-            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            allow_target=lambda target: self._target_allowed(module_name, target),
+            branch=self.branch,
         )
         if not targets:
             if not strict:
@@ -224,7 +259,8 @@ class WorkerService:
             module,
             targets,
             instrument=instrument,
-            allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+            allow_target=lambda name: self._target_allowed(module_name, name),
+            branch=self.branch,
         )
 
     def _validate_target_policy(self, command: Command) -> None:
@@ -233,13 +269,18 @@ class WorkerService:
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 continue
-            if not self.config.is_module_allowed(patch.module):
+            managed = self.endpoint.log.modules.get(patch.module)
+            if managed is None and not self.config.is_module_allowed(
+                self._policy_key(patch.module), create=patch.action == "create",
+            ):
                 raise BoxError(
                     "restart_required",
                     f"module {patch.module!r} is outside the configured module policy",
                 )
             for target in patch.targets:
-                if not self.config.is_target_allowed(patch.module, target):
+                allowed = (managed.allow_target(target) if managed is not None
+                           else self._target_allowed(patch.module, target))
+                if not allowed:
                     raise BoxError(
                         "restart_required",
                         f"target '{patch.module}:{target}' is outside allowed_targets",
@@ -271,6 +312,8 @@ class WorkerService:
         self.plan = self.pending_reversal = self.graph_checkpoint = self.discarded_graphs = None
         self._grouped_prepare = False
         self.capture_plan = ()
+        self.release_old = False
+        self._graphs_torn_down = False
 
     def source(self, data: Command | bytes) -> bytes:
         command = _command(data)
@@ -314,7 +357,7 @@ class WorkerService:
                 raise BoxError("unsafe_point", "worker has pending model execution")
             self._validate_target_policy(command)
             plan = self.endpoint.preflight_mutation(command, role=self.role if grouped else None)
-            self.capture_plan = self._prepare_graphs(command, plan)
+            self.capture_plan, self.release_old = self._prepare_graphs(command, plan)
             self.synchronize()
         except BoxError as exc:
             return self._rejection(command, exc)
@@ -322,19 +365,39 @@ class WorkerService:
         result: dict[str, Any] = {"authorized": command.transaction_id}
         if self.capture_plan:
             result["capture_plan"] = [repr(descriptor) for descriptor in self.capture_plan]
+        if self.release_old:
+            result["release_old"] = True
         return result
 
     def _prepare_graphs(self, command, plan):
-        if command.operation != "install" or not plan[0] or self.role != "worker":
-            return ()
-        rebuild, sizes = install_rebuild(command.payload)
-        if self.graphs is None:
-            if rebuild:
+        if self.role != "worker":
+            return (), False
+        if command.operation == "install":
+            rebuild, sizes, release_old = install_rebuild(command.payload)
+            if not plan[0]:
+                return (), False
+            if self.graphs is None:
+                if rebuild:
+                    raise BoxError("restart_required", "this worker has no recapturable graphs")
+                return (), False
+            if not rebuild:
+                raise BoxError(
+                    "restart_required", "worker graph edits require rebuild=['recapture']"
+                )
+            return self.graphs.plan(sizes), release_old
+        if command.operation == "uninstall":
+            rebuild, sizes = uninstall_rebuild(command.payload)
+            if not rebuild:
+                return (), False
+            if self.graphs is None:
                 raise BoxError("restart_required", "this worker has no recapturable graphs")
-            return ()
-        if not rebuild:
-            raise BoxError("restart_required", "worker graph edits require rebuild=['recapture']")
-        return self.graphs.plan(sizes)
+            removed = self.endpoint.log.stack[len(plan[1]) :]
+            if not self._graph_states(removed):
+                raise BoxError(
+                    "invalid_request", "uninstall rebuild requires a graph-bearing patch"
+                )
+            return self.graphs.plan(sizes), False
+        return (), False
 
     def cancel_prepare(self, data: Command | bytes) -> bool:
         """Clear an uncommitted preflight authorization after a pre-commit disconnect."""
@@ -456,7 +519,14 @@ class WorkerService:
             restoring_jit = (
                 self._jit_mutation_bindings() if command.operation == "uninstall" else {}
             )
-            restored_graphs = self._undo_graphs(command)
+            uninstall_target = self._uninstall_graph_target(command)
+            uninstall_has_graphs = uninstall_target is not None
+            uninstall_released = uninstall_target is not None and uninstall_target.released
+            restored_graphs = False
+            if uninstall_has_graphs and not uninstall_released and not self.capture_plan:
+                self.graphs.restore(uninstall_target)
+                restored_graphs = True
+            uninstall_target = None
             self.prepared = None
             raw = self.endpoint.apply_prepared(
                 command,
@@ -467,10 +537,15 @@ class WorkerService:
             if reply["code"] in {"ok", "rolled_back"}:
                 details = reply["details"]
                 if reply["code"] == "ok":
-                    if self.capture_plan:
+                    if command.operation == "install" and self.capture_plan:
                         self._commit_graphs(command, details)
-                    elif restored_graphs:
-                        details["graphs"] = self.graphs.describe()
+                    elif command.operation == "uninstall" and uninstall_has_graphs:
+                        if self.capture_plan:
+                            self._commit_uninstall_recapture(command, details)
+                        elif uninstall_released:
+                            self._commit_uninstall_eager(details)
+                        elif restored_graphs:
+                            details["graphs"] = self.graphs.describe()
                     native = restoring_jit or self._jit_mutation_bindings()
                     if native:
                         details["triton"] = self._jit_mutation_proof(native)
@@ -488,7 +563,7 @@ class WorkerService:
     def _jit_mutation_bindings(self):
         bindings = {}
         for change in self.plan[0]:
-            for target in dict.fromkeys((*change.codes, *change.plan.additions)):
+            for target in dict.fromkeys((*change.plan.codes, *change.plan.additions)):
                 binding = change.module.bindings.get(target)
                 if binding is not None and binding.kernel is not None:
                     bindings[binding.witness_key] = (
@@ -511,21 +586,64 @@ class WorkerService:
                 result[key] = jit.compilation_proof(binding.jit_scope or scope, key, counts or {})
         return result
 
-    def _undo_graphs(self, command):
+    def _uninstall_graph_target(self, command):
         if self.graph_checkpoint is None or command.operation != "uninstall":
-            return False
+            return None
         removed = self.endpoint.log.stack[len(self.plan[1]) :]
-        original = next(iter(self._graph_states(removed)), None)
-        if original is None:
-            return False
-        self.graphs.restore(original)
-        return True
+        return next(iter(self._graph_states(removed)), None)
 
-    def _commit_graphs(self, command, details):
+    def _collect_and_detach_all_graphs(self, checkpoint=None) -> list[object]:
+        extra: list[object] = []
+        sentinel = self.graphs.released_state()
+        if self.graph_checkpoint is not None:
+            extra.extend(self.graph_checkpoint.entries)
+            self.graph_checkpoint = sentinel
+        stacks = [self.endpoint.log.stack]
+        if checkpoint is not None:
+            stacks.append(checkpoint.stack)
+        elif self.pending_reversal is not None:
+            stacks.append(self.pending_reversal[1].stack)
+        for stack in stacks:
+            for entry in stack:
+                state = entry.effects.get("graphs")
+                if state is not None and not state.released:
+                    extra.extend(state.entries)
+                    entry.effects["graphs"] = sentinel
+        return extra
+
+    def _collect_discarded_uninstall_graphs(self) -> list[object]:
+        retained = self._graph_states(self.endpoint.log.stack)
+        discarded = []
+        if self.graph_checkpoint is not None:
+            discarded.append(self.graph_checkpoint)
+            self.graph_checkpoint = None
+        if self.pending_reversal is not None:
+            popped = self.pending_reversal[1].stack[len(self.endpoint.log.stack) :]
+            sentinel = self.graphs.released_state()
+            for entry in popped:
+                state = entry.effects.get("graphs")
+                if state is not None:
+                    discarded.append(state)
+                    entry.effects["graphs"] = sentinel
+        return self.graphs.retire(discarded, retained)
+
+    def _commit_uninstall_eager(self, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
+        teardown_info = self.graphs.teardown(extra)
+        details["graphs"] = {
+            **self.graphs.describe(),
+            "graphs_released": True,
+            **teardown_info,
+        }
+
+    def _commit_uninstall_recapture(self, command, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
         targets = tuple(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
-            for target in (*change.codes, *change.plan.additions)
+            for target in (*change.plan.codes, *change.plan.additions)
         )
         native = self._jit_mutation_bindings()
         site_keys = tuple(
@@ -534,12 +652,49 @@ class WorkerService:
             for site in jit.witness_keys(scope, key)
         )
         before = capture_snapshot(site_keys, recorded=True)
-        details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+        details["graphs"] = self.graphs.rebuild(
+            self.capture_plan,
+            targets,
+            command.deadline,
+            release_old=True,
+            extra_graphs=extra,
+        )
         after = capture_snapshot(site_keys, recorded=True)
         if site_keys:
             counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
             details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
-        self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
+
+    def _commit_graphs(self, command, details):
+        targets = tuple(
+            f"{change.module.module.__name__}:{target}"
+            for change in self.plan[0]
+            for target in (*change.plan.codes, *change.plan.additions)
+        )
+        native = self._jit_mutation_bindings()
+        site_keys = tuple(
+            site
+            for key, (_, _, _, scope) in native.items()
+            for site in jit.witness_keys(scope, key)
+        )
+        before = capture_snapshot(site_keys, recorded=True)
+        if self.release_old:
+            extra = self._collect_and_detach_all_graphs()
+            self._graphs_torn_down = True
+            details["graphs"] = self.graphs.rebuild(
+                self.capture_plan,
+                targets,
+                command.deadline,
+                release_old=True,
+                extra_graphs=extra,
+            )
+            self.endpoint.log.stack[-1].effects["graphs"] = self.graphs.released_state()
+        else:
+            details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+            self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
+        after = capture_snapshot(site_keys, recorded=True)
+        if site_keys:
+            counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
+            details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
 
     @staticmethod
     def _graph_states(stack):
@@ -556,28 +711,77 @@ class WorkerService:
                 checkpoint = self.endpoint.log.checkpoint(self.plan[0])
             else:
                 raise BoxError("in_doubt", "group reversal has no matching preflight")
-            if self.graph_checkpoint is not None:
+            uninstall_released = False
+            if (
+                self.graphs is not None
+                and command.operation == "uninstall"
+                and self.plan is not None
+            ):
+                removed = checkpoint.stack[len(self.plan[1]) :]
+                target = next(iter(self._graph_states(removed)), None)
+                uninstall_released = target is not None and target.released
+            eager_rollback = self.graphs is not None and (
+                self.release_old
+                or self._graphs_torn_down
+                or uninstall_released
+                or (command.operation == "uninstall" and bool(self.capture_plan))
+            )
+            teardown_info = None
+            if eager_rollback:
+                try:
+                    self.graphs.engine.synchronize()
+                except BoxError as exc:
+                    if exc.code == "in_doubt":
+                        self.endpoint._isolated = True
+                    raise
+                extra = self._collect_and_detach_all_graphs(checkpoint=checkpoint)
+                self._graphs_torn_down = True
+                self.graph_checkpoint = None
+                teardown_info = self.graphs.teardown(extra)
+            elif self.graph_checkpoint is not None:
                 self.discarded_graphs = self.graphs.snapshot()
                 self.graphs.restore(self.graph_checkpoint)
             details = self.endpoint.log.reverse(checkpoint)
-            if self.graph_checkpoint is not None:
+            checkpoint = None
+            if eager_rollback:
+                details["graphs"] = {
+                    **self.graphs.describe(),
+                    "graphs_released": True,
+                    **(teardown_info or {}),
+                }
+            elif self.graph_checkpoint is not None:
                 details["graphs"] = self.graphs.describe()
             details["elapsed_seconds"] = 0.0
             return self.endpoint.settle_reversal(command, details)
         finally:
             self.state.drained = False
-            self.group_finalize(command)
+            if self.endpoint._isolated:
+                self._clear_mutation_state()
+            else:
+                self.group_finalize(command)
 
     def group_finalize(self, data: Command | bytes) -> bool:
         command = _command(data)
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
+        retired: list[object] = []
+        had_discarded = False
+        torn_down = self._graphs_torn_down
         if self.graph_checkpoint is not None:
-            discarded = (self.graph_checkpoint, *self._graph_states(self.pending_reversal[1].stack))
+            prior_states = self._graph_states(self.pending_reversal[1].stack)
+            discarded = (self.graph_checkpoint, *prior_states)
             if self.discarded_graphs is not None:
                 discarded += (self.discarded_graphs,)
-            self.graphs.release(discarded, self._graph_states(self.endpoint.log.stack))
+            retained = self._graph_states(self.endpoint.log.stack)
+            retired = self.graphs.retire(discarded, retained)
+            retained_ids = {id(state) for state in retained}
+            had_discarded = self.discarded_graphs is not None or any(
+                id(state) not in retained_ids for state in prior_states
+            )
+            del prior_states, discarded, retained, retained_ids
         self._clear_mutation_state()
+        if retired or (had_discarded and not torn_down):
+            self.graphs.engine.release(retired)
         return True
 
     def abort_arm(self, data: Command | bytes, reason: str) -> bytes:
@@ -712,9 +916,12 @@ class WorkerExtension:
     box_backend: DeviceBackend
     box_config_cls = VllmConfig
 
-    def box_boot(self, identity: dict, config_values: dict, native_http: bool = False) -> dict:
+    def box_boot(
+        self, identity: dict, config_values: dict, native_http: bool = False,
+        create_root: str | None = None,
+    ) -> dict:
         try:
-            return self.box_verify_boot(identity, config_values, native_http)
+            return self.box_verify_boot(identity, config_values, native_http, create_root)
         except BaseException as exc:
             return {
                 "error": {
@@ -724,9 +931,27 @@ class WorkerExtension:
             }
 
     def box_verify_boot(
-        self, identity: dict, config_values: dict, native_http: bool = False
+        self, identity: dict, config_values: dict, native_http: bool = False,
+        create_root: str | None = None,
     ) -> dict:
         config = self.box_config_cls.from_dict(config_values)
+        if native_http:
+            parallel = getattr(getattr(self, "vllm_config", None), "parallel_config", None)
+            world_size = config.effective_engine_args()["tensor_parallel_size"]
+            if parallel is not None and (
+                getattr(parallel, "world_size", world_size) != world_size
+                or getattr(parallel, "tensor_parallel_size", world_size) != world_size
+                or any(
+                    getattr(parallel, key, 1) != 1
+                    for key in (
+                        "data_parallel_size",
+                        "pipeline_parallel_size",
+                        "prefill_context_parallel_size",
+                        "decode_context_parallel_size",
+                    )
+                )
+            ):
+                raise BoxError("restart_required", "native Box requires one DP/PP/context group")
         graph_factory = getattr(self.box_backend, "graph_recapture", None)
         graphs = graph_factory(self, config) if native_http and graph_factory is not None else None
         if graphs is None:
@@ -750,6 +975,7 @@ class WorkerExtension:
             prefix_cache_enabled=actual_prefix_cache,
             observed_versions=observed_versions,
             observed_paths=observed_paths,
+            create_root=create_root,
         )
         self.box_service.verify_runtime()
         self.box_service.synchronize()
@@ -789,6 +1015,108 @@ class WorkerExtension:
 
     def box_group_rpc(self, action, data, *args):
         return group_frame(self.box_service, action, data, *args)
+
+    def box_boot_json(self, payload_json: str) -> dict:
+        """JSON-safe entry point for vLLM's public POST /collective_rpc."""
+        try:
+            if not isinstance(payload_json, str):
+                raise BoxError("invalid_request", "box_boot_json requires a JSON string payload")
+            payload = json.loads(payload_json)
+            if not isinstance(payload, dict):
+                raise BoxError("invalid_request", "box_boot_json payload must be a JSON object")
+            allowed = {"identity", "config", "native_http", "create_root"}
+            if not {"identity", "config"} <= set(payload) or not set(payload) <= allowed:
+                raise BoxError("invalid_request", "box_boot_json payload has invalid fields")
+            native_http = payload.get("native_http", True)
+            create_root = payload.get("create_root")
+            if type(native_http) is not bool:
+                raise BoxError("invalid_request", "native_http must be a bool")
+            if create_root is not None and not isinstance(create_root, str):
+                raise BoxError("invalid_request", "create_root must be a string or null")
+            return self.box_boot(payload["identity"], payload["config"], native_http, create_root)
+        except BaseException as exc:
+            return {
+                "error": {
+                    "code": exc.code if isinstance(exc, BoxError) else "in_doubt",
+                    "reason": str(exc) if isinstance(exc, BoxError) else "worker boot failed",
+                }
+            }
+
+    def box_group_rpc_json(self, payload_json: str) -> dict:
+        """JSON-safe group RPC entry point for vLLM's public POST /collective_rpc."""
+        try:
+            if not isinstance(payload_json, str):
+                raise BoxError(
+                    "invalid_request", "box_group_rpc_json requires a JSON string payload"
+                )
+            payload = json.loads(payload_json)
+            if not isinstance(payload, dict):
+                raise BoxError(
+                    "invalid_request", "box_group_rpc_json payload must be a JSON object"
+                )
+            if not {"action", "command"} <= set(payload) or not set(payload) <= {
+                "action",
+                "command",
+                "args",
+            }:
+                raise BoxError("invalid_request", "box_group_rpc_json payload has invalid fields")
+            action = payload["action"]
+            command_text = payload["command"]
+            raw_args = payload.get("args", [])
+            if (
+                not isinstance(action, str)
+                or not isinstance(command_text, str)
+                or not isinstance(raw_args, list)
+            ):
+                raise BoxError("invalid_request", "invalid box_group_rpc_json argument types")
+            args = list(decode_json_rpc_value(raw_args))
+            if action == "arm" and args and isinstance(args[0], list):
+                args[0] = tuple(args[0])
+            frame = self.box_group_rpc(action, command_text.encode("utf-8"), *args)
+            return {**frame, "result": encode_json_rpc_value(frame["result"])}
+        except BaseException as exc:
+            service = getattr(self, "box_service", None)
+            return {
+                "role": service.role if service is not None else "worker",
+                "rank": getattr(self, "rank", None),
+                "pid": os.getpid(),
+                "device": str(getattr(self, "device", "")),
+                "phase": None,
+                "operation_id": None,
+                "transaction_id": None,
+                "requested": None,
+                "identity": asdict(service.endpoint.identity) if service is not None else None,
+                "result": None,
+                "error": rpc_error_code(exc),
+            }
+
+
+_JSON_BYTES_TAG = "__box_json_bytes__"
+
+
+def encode_json_rpc_value(value: Any) -> Any:
+    """Convert Box RPC values (which may contain UTF-8 JSON bytes) into pure JSON types."""
+    if isinstance(value, bytes):
+        return {_JSON_BYTES_TAG: value.decode("utf-8")}
+    if isinstance(value, dict):
+        return {k: encode_json_rpc_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [encode_json_rpc_value(item) for item in value]
+    return value
+
+
+def decode_json_rpc_value(value: Any) -> Any:
+    """Inverse of ``encode_json_rpc_value`` for JSON-transported Box RPC payloads."""
+    if isinstance(value, dict):
+        if len(value) == 1 and _JSON_BYTES_TAG in value:
+            raw = value[_JSON_BYTES_TAG]
+            if not isinstance(raw, str):
+                raise BoxError("malformed", "invalid JSON bytes envelope in Box RPC")
+            return raw.encode("utf-8")
+        return {k: decode_json_rpc_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode_json_rpc_value(item) for item in value]
+    return value
 
 
 _GROUP_METHODS = {

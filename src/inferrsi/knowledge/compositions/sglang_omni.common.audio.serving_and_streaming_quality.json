@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni serving recipes and streaming audio measurements",
+    "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Choose a supported model recipe, endpoint, reference audio and matching checkpoint/config class.",
+        "Retain platform dependencies, resolved config/diff/provenance and per-process memory budgets."
+      ]
+    },
+    "limitations": [
+      "Config resolution can import optional model dependencies or require cached/network metadata; it is not a dependency-free smoke test.",
+      "Chunking and asynchronous decode options are model-specific, with no universal latency gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
+        "sha256": "e06b632e61cc6d6ba8ee06cc1d647a8dce75913aa38f3720ca63e9533f22aa87"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.audio.serving_and_streaming_quality",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original",
+          "revision": "sha256:2789dc1b21d43d9ea276701a79cb473be508830035f0966f54205e1aaf4349e8"
+        },
+        "identity": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.identity",
+          "revision": "sha256:763ed98b16cbe8da1a874817346f08ed85bd64ff9a6a01e693d4aaddbed6f7e5"
+        },
+        "status": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.status",
+          "revision": "sha256:43d393a115fe41e6be8c05c2781baf222c02235718f656bcab1876537045af4c"
+        },
+        "summary": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.summary",
+          "revision": "sha256:7f9cfa68723004d2ea957fa880121b3824d73dcaed062612c98936b21b7b92f7"
+        },
+        "translation": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.translation",
+          "revision": "sha256:31a19c1dc460cabb8f8665f56cb7cc1ccd2ad47fc3e255c16754dca1b11c9593"
+        },
+        "identity-2": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.identity-2",
+          "revision": "sha256:cade3319f4d00d046aa85502409deca773c2e0a7a52b8769f15199fd480b8811"
+        },
+        "sources": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.sources",
+          "revision": "sha256:b7d3d02a1982a83d32a6047e00be57cadf349d092b0db71044eadce25a39874e"
+        },
+        "skill-documents": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.skill-documents",
+          "revision": "sha256:5331d93cd76cd38ed8c8d467760859603e66248f1742e7b88f555bba2dce1d7b"
+        },
+        "scope": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.scope",
+          "revision": "sha256:50cce9b48196f47d8440d1ae086094f043688659bf31b8d56eac4527f57cc0e0"
+        },
+        "actions": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.actions",
+          "revision": "sha256:8429f15b8b80fe56eaf9d8b739d420f5d3bea1c3968ce28f18268af604bea33b",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.validation",
+          "revision": "sha256:1e956f5591f752c0a09856ca500d61ca68cf745656a5d1afdc2565c186cba47f"
+        },
+        "limits": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.limits",
+          "revision": "sha256:de65609e97d2c6a761a072815f681fb27a75a6b1248e448470370664d0457209"
+        },
+        "verification": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.verification",
+          "revision": "sha256:19f92cab71cdb5b46a63e8f9b3b26998cbfaefb5ce65dda7ca22df4757d4d20c"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang-omni.serving-guide.original",
+          "revision": "sha256:8bba3450ff755bd67c44bc3004c90748a91d3200caa97ae42e07b7a17ffc9262"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md": "attachment-1"
+  }
+}

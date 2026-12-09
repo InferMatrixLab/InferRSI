@@ -45,7 +45,10 @@ def main(argv: list[str] | None = None) -> int:
 
     close_command = commands.add_parser(
         "close",
-        help="Joint single-rerun: compose PASS lanes once, measure once, write successor or retain",
+        help=(
+            "Joint multi-replica close: compose PASS lanes once, measure on every "
+            "free device group, decide with complete same-replica pairs"
+        ),
     )
     close_command.add_argument("--round-dir", required=True, type=Path)
     close_command.add_argument("--incumbent", required=True, type=Path)

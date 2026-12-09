@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM V1 scheduling, token budgets and KV ownership",
+    "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Pin the target vLLM revision, effective serving configuration and request workload.",
+        "Identify scheduled-token budget, runner input capacity, admitted sequences, KV blocks and encoder/communication demand separately."
+      ]
+    },
+    "limitations": [
+      "A custom scheduler or registered backend is not a stable compatibility or performance guarantee.",
+      "Dataclass test defaults do not establish resolved serving defaults.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.runtime_and_kv_ownership.json",
+        "sha256": "fc0a7ebad55f60b6e0459e0fb34cacbf7ac739f1a801c480c80294ef7d2935a3"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm.common.llm.runtime_and_kv_ownership",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm/sub-skills/architecture-search-space/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original",
+          "revision": "sha256:c077be32b23ca3bb8f23fbf24ee6ee113f39b40bfceaf1b2f750a7919cfa04b4"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.identity",
+          "revision": "sha256:933c5244c93f2881dbbc24fd8eed8e49ddb76eb4511da32dba44ac662d464068"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.status",
+          "revision": "sha256:d092dbe9bd8fa0f05835afb084ed42a4dd941bd94bfada68b989bf3971dddc6c"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.summary",
+          "revision": "sha256:e0c899747a0b6cff56493ff4b4680f4cf04d931827ac495753642b13de8d0c27"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.translation",
+          "revision": "sha256:ff31bc59e449627be3b02b93f6f4a856008c04beb95ce9bc4437488a2813a46c"
+        },
+        "identity-2": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.identity-2",
+          "revision": "sha256:9eabbc826e20045d42b70597cab76a8ed6409ccac042927facc13ce22a3ca2ac"
+        },
+        "sources": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.sources",
+          "revision": "sha256:a25a210353d2014e32eaa6d81e49f523e7b48d07da328936d8f1e21eadddc371"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.skill-documents",
+          "revision": "sha256:0302cdbe0aa0fbc0e3e8dca87d29091287ced4b305dd866cbd3b81054bc5d0d1"
+        },
+        "scope": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.scope",
+          "revision": "sha256:9e3ada45a968b4f2b095bc2ebe0febd26aef606ca7967040e227cf3a4b0b2bcf"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.actions",
+          "revision": "sha256:0068ce417b9cd6263603e154296fefd68a3fd44760b9f5bdfe93eb007fdc2a0b",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.validation",
+          "revision": "sha256:567e3330060606e1a594fab8f0acc7b01facdbffff029ab622fd350726520774"
+        },
+        "limits": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.limits",
+          "revision": "sha256:8af6066cced291f396052aa15106e466bd3b13455fc83e4954f924d8cf3babc2"
+        },
+        "verification": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.verification",
+          "revision": "sha256:de99f90b0137ec4c6401f29e16004c95dcb45019b498f43e773ffe02ffe95108"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm.architecture-guide.original",
+          "revision": "sha256:d70ad400a55f58db2fb4b9f52fdbdfb97ba1a593926b39693d0b3a0eae20f93e"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm/sub-skills/architecture-search-space/SKILL.md": "attachment-1"
+  }
+}

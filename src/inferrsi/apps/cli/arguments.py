@@ -20,8 +20,23 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
+from ...knowledge.atomic.source_catalog import (
+    BACKENDS,
+    KNOWLEDGE_REPOS,
+    KNOWLEDGE_SCOPES,
+    REPO_TYPES,
+)
 from .task_input import FIELDS as TASK_FIELDS
+
+# Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
+# of Benchmark imports during ordinary project-optimization CLI execution.
+_INDEXER_METRICS = (
+    "delivery_rate",
+    "hit_at_1",
+    "hit_at_k",
+    "mrr_at_k",
+    "complete_delivery_rate",
+)
 
 
 def _final_score(value: str) -> int | float:
@@ -198,12 +213,18 @@ def _optimization_start(start, *, project):
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
         start.add_argument("--instructions", type=Path, required=True)
+        start.add_argument("--target-review", type=Path,
+                           help="JSON evidence for baseline noise and attainable gains")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)
+        start.add_argument("--device-scope", help="One-shot calibration device model and topology")
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
+        start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
+                           default="before_performance",
+                           help="AB/BA only: skip expensive quality when performance cannot pass")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
         start.add_argument("--repetitions", type=int)
@@ -219,7 +240,7 @@ def _optimization_start(start, *, project):
         start.add_argument("--round-mode", choices=("exact", "up_to"), default="up_to")
         start.add_argument(
             "--allow-final-continuation", action="store_true",
-            help="Allow one explicit continuation after a failed up-to-budget service final",
+            help="Allow one explicit continuation after a failed up-to-budget project final",
         )
     else:
         start.add_argument("task")
@@ -248,7 +269,7 @@ def _optimization_start(start, *, project):
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
     start.add_argument("--knowledge", choices=("on", "off"), default="on")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     ranking = start.add_mutually_exclusive_group()
     ranking.add_argument("--ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -294,9 +315,20 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             stage.add_argument("--bottleneck", required=True)
             stage.add_argument("--evidence", type=Path, required=True,
                                help="UTF-8 profile or measurement summary from this workload")
+            stage.add_argument("--step-results", type=Path, metavar="JSON",
+                               help="Save seven step results for each round using this diagnosis")
         if name == "screen-candidates":
             stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
                                required=True, help="Committed checkout to screen (repeatable)")
+            stage.add_argument(
+                "--box-profile", dest="box_profiles", type=Path, action="append",
+                help="JSON file describing an enrolled BoxSearchProfile (repeatable)",
+            )
+            stage.add_argument(
+                "--box-lease-dir", type=Path,
+                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                     "(must match INFERRSI_BOX_LEASE_DIR when set)",
+            )
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)
             stage.add_argument("--hypothesis", required=True)
@@ -306,14 +338,17 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                     "benchmark or AB/BA campaign)")
             stage.add_argument("--selection-reason",
                                help="Why this candidate was chosen to try (benchmark or AB/BA)")
-            stage.add_argument("--knowledge-ref", action="append",
-                               help="Cite a read receipt in a benchmark or AB/BA campaign round "
-                               "(path, path#item-ref, or CANNBot receipt; repeatable)")
+            stage.add_argument(
+                "--knowledge-ref", action="append", metavar="RECEIPT",
+                help="Cite a delivered receipt for this round (repeatable). A one-shot "
+                     "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
+                     "read receipt; a service-reuse round accepts only a local Read "
+                     "receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:
                 stage.add_argument("--continue-after-final", metavar="ATTEMPT_ID",
-                                   help="Reopen a service campaign after this failed final")
+                                   help="Reopen a project campaign after this failed final")
                 stage.add_argument("--continuation-reason",
                                    help="Why search should continue after the failed final")
         if name == "final":
@@ -321,6 +356,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 stage.add_argument("--end-search", action="store_true",
                                    help="Close a blocked or unqualified sequential search "
                                         "as INCONCLUSIVE")
+                stage.add_argument(
+                    "--retry-of", help="Explicitly rerun this failed attempt in full"
+                )
+                stage.add_argument(
+                    "--repair-reason", help="Investigation and repair before a new attempt"
+                )
             stage.add_argument("--reason", help="Why the caller stopped an up-to-budget search")
         if name == "recover":
             stage.add_argument("--cancel-static-check", metavar="REASON",
@@ -348,6 +389,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--stage-config", type=Path)
             target.add_argument("--drift", action="store_true",
                                 help="Renew stale references without changing conditions")
+            stage.add_argument("--target-review", type=Path,
+                               help="Calibration for the new conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)
@@ -550,18 +593,57 @@ class _LiveParser(argparse.ArgumentParser):
         return super().parse_known_args(words, namespace)
 
 
+class _ReadParser(_LiveParser):
+    """Build the complete root usage only when Read needs to report an error."""
+
+    def error(self, message):
+        complete = parser(entry_protocol=self.entry_protocol)
+        complete.prog = self.prog
+        complete.error(message)
+
+
+def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
+                 entry_protocol: str | None = None, read_only=False):
+    default_live = not historical and parser_class is argparse.ArgumentParser
+    description = "CLI-first reproducible experiments and tuning knowledge"
+    if default_live:
+        live_parser = _ReadParser if read_only else _LiveParser
+        root = live_parser(
+            entry_protocol=entry_protocol,
+            description=description,
+            epilog=(
+                "Open a Task with 'skills enter'. Browse installed Knowledge with "
+                "'knowledge navigation'. Search with 'find' and open a hit with its "
+                "returned 'read' command."
+            ),
+        )
+    else:
+        root = parser_class(description=description)
+    root.add_argument("--version", action="version", version=__version__)
+    commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    return root, commands
+
+
+def _read_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build fresh Read arguments while retaining the live entry protocol checks."""
+    root, commands = _parser_root(entry_protocol=entry_protocol, read_only=True)
+    _read_arguments(commands)
+    return root
+
+
 def parser(*, parser_class=argparse.ArgumentParser, historical=False,
            entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
-    default_live = not historical and parser_class is argparse.ArgumentParser
-    description = "CLI-first reproducible experiments and tuning knowledge"
-    root = (_LiveParser(entry_protocol=entry_protocol, description=description) if default_live
-            else parser_class(description=description))
-    root.add_argument("--version", action="version", version=__version__)
-    commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    root, commands = _parser_root(
+        parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
+    )
+    from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
+    from .profile import add_parser as add_profile_parser
 
+    add_profile_parser(commands)
     add_evaluate_parser(commands)
+    add_video_quality_parser(commands)
     _search_arguments(commands)
     mindie = commands.add_parser("mindie", help="Use project-approved, local MindIE knowledge")
     mindie_actions = mindie.add_subparsers(dest="mindie_action", required=True)
@@ -661,10 +743,37 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    compare.add_argument("--focus", choices=("knowledge",), default="knowledge")
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
+
+    compare.add_argument(
+        "--focus", choices=("knowledge", "indexer"), default="knowledge",
+        help="Comparison focus: knowledge on/off (default) or indexer candidate vs baseline policy",
+    )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
                                               "collect", "retry", "report"), default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare_base = compare.add_mutually_exclusive_group()
+    compare_base.add_argument(
+        "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered baseline H0 ranking policy for --focus indexer (default: default)",
+    )
+    compare_base.add_argument(
+        "--baseline-ranking-policy-file", type=Path,
+        help="Baseline H0 ranking configuration JSON for --focus indexer",
+    )
+    compare_cand = compare.add_mutually_exclusive_group()
+    compare_cand.add_argument(
+        "--candidate-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate H1 ranking policy for --focus indexer",
+    )
+    compare_cand.add_argument(
+        "--candidate-ranking-policy-file", type=Path,
+        help="Candidate H1 ranking configuration JSON for --focus indexer",
+    )
+    compare.add_argument(
+        "--evolution-report", type=Path,
+        help="Optional indexer_evolution_report JSON to record Evolver search overhead separately",
+    )
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,
                          help="New comparison directory, or existing to resume")
@@ -687,6 +796,159 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--session-id")
     compare.add_argument("--receipt", type=Path, help="Original host creation receipt for bind")
     compare.add_argument("--observation", type=Path, help="Native host observation JSON")
+
+    indexer_compare = actions.add_parser(
+        "indexer-compare",
+        help="Compare two Indexer ranking policies on CPU over a frozen query suite",
+        description=(
+            "Deterministic CPU retrieval and byte-budgeted delivery comparison between "
+            "a baseline and candidate RankingPolicy over a pinned Knowledge corpus and "
+            "frozen query suite. Reports descriptive offline retrieval metrics only; "
+            "establishes no optimization task gain or service-level PASS."
+        ),
+    )
+    indexer_compare.add_argument(
+        "--queries", type=Path, required=True,
+        help="Frozen schema v1 query suite JSON file",
+    )
+    baseline_rule = indexer_compare.add_mutually_exclusive_group()
+    baseline_rule.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered baseline ranking policy (default: default)",
+    )
+    baseline_rule.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline ranking configuration JSON file",
+    )
+    candidate_rule = indexer_compare.add_mutually_exclusive_group(required=True)
+    candidate_rule.add_argument(
+        "--candidate", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate ranking policy",
+    )
+    candidate_rule.add_argument(
+        "--candidate-file", type=Path,
+        help="Candidate ranking configuration JSON file (unregistered id)",
+    )
+    indexer_compare.add_argument(
+        "--space-file", type=Path,
+        help="Optional frozen RankingSpace JSON; candidate weights must lie inside it",
+    )
+    indexer_compare.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override across all cases in both arms",
+    )
+    indexer_compare.add_argument(
+        "--allowed-split", action="append", default=[],
+        help="Restrict allowed case split names (e.g. development); repeatable",
+    )
+    indexer_compare.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive conclusion; repeatable",
+    )
+    indexer_compare.add_argument(
+        "--tolerance", type=float, default=0.0,
+        help="Finite nonnegative neutral band for descriptive conclusion (default: 0.0)",
+    )
+    _read_sources(indexer_compare)
+    indexer_compare.add_argument(
+        "--output", type=Path,
+        help="Write the JSON comparison report to a new file path",
+    )
+    indexer_evolve = actions.add_parser(
+        "indexer-evolve",
+        help="Run a bounded P1 Indexer evolution loop on CPU (deterministic control or provider)",
+        description=(
+            "Bounded Indexer RankingPolicy evolution within a frozen RankingSpace, with "
+            "verified development-evidence delivery boundaries, agent-session call "
+            "accounting/recovery, mandatory rerun, and optional single-use held-out gate. "
+            "Establishes offline CPU retrieval/software behavior only, never task or "
+            "service-level PASS."
+        ),
+    )
+    indexer_evolve.add_argument(
+        "--dev-queries", type=Path, required=True,
+        help="Frozen development schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--dev-session", type=Path, action="append", default=[],
+        help="Completed development optimization session directory whose retained trace "
+             "(knowledge captures, rounds, optimization_trace, final, timing) enters "
+             "the Evolver context; repeatable",
+    )
+    indexer_evolve.add_argument(
+        "--heldout-queries", type=Path,
+        help="Optional frozen single-use held-out schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--space-file", type=Path, required=True,
+        help="Frozen RankingSpace JSON defining editable weight bounds and steps",
+    )
+    evolve_base = indexer_evolve.add_mutually_exclusive_group()
+    evolve_base.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered H0 baseline ranking policy (default: default)",
+    )
+    evolve_base.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline H0 ranking configuration JSON file",
+    )
+    indexer_evolve.add_argument(
+        "--mode", choices=("deterministic", "provider"), default="deterministic",
+        help="Evolver mode: deterministic coordinate control or external LLM provider",
+    )
+    indexer_evolve.add_argument(
+        "--max-rounds", type=int, default=4,
+        help="Frozen maximum evolution rounds (default: 4)",
+    )
+    indexer_evolve.add_argument(
+        "--budget-units", type=float, default=10.0,
+        help="Frozen total Evolver budget units (default: 10.0)",
+    )
+    indexer_evolve.add_argument(
+        "--call-reservation-units", type=float, default=1.0,
+        help="Hard upper bound reserved per Evolver call (default: 1.0)",
+    )
+    indexer_evolve.add_argument(
+        "--evolver-context-bytes", type=int, default=65536,
+        help="Byte cap on the serialized verified context delivered to each Evolver call",
+    )
+    indexer_evolve.add_argument("--dev-split", default="development")
+    indexer_evolve.add_argument("--heldout-split", default="heldout")
+    indexer_evolve.add_argument(
+        "--allow-case-regressions", action="store_true",
+        help="Allow case-level regressions when aggregate selected metrics improve",
+    )
+    indexer_evolve.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override for Indexer evaluation",
+    )
+    indexer_evolve.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive comparison; repeatable",
+    )
+    indexer_evolve.add_argument("--tolerance", type=float, default=0.0)
+    indexer_evolve.add_argument(
+        "--provider-base-url",
+        help=(
+            "OpenAI-compatible endpoint URL "
+            "(https:// required for remote hosts; plaintext http:// only for loopback endpoints)"
+        ),
+    )
+    indexer_evolve.add_argument("--model", help="Explicit Evolver model ID")
+    indexer_evolve.add_argument("--effort", help="Explicit Evolver effort label")
+    indexer_evolve.add_argument(
+        "--api-key-env", default=None,
+        help=(
+            "Environment variable name holding the provider API key for https:// endpoints "
+            "(defaults to OPENAI_API_KEY on https://; disallowed on plaintext loopback http://; "
+            "never persisted)"
+        ),
+    )
+    _read_sources(indexer_evolve)
+    indexer_evolve.add_argument(
+        "--output", type=Path, required=True,
+        help="New directory for frozen plan, agent sessions, deliveries and report",
+    )
     show = actions.add_parser("show")
     show.add_argument("task", help="Packaged engineering task name")
     run = actions.add_parser("run", help="Run the selected task's benchmark.py")
@@ -819,6 +1081,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         child.add_argument("--output-dir", default="runs")
         child.add_argument("--dry-run", action="store_true")
 
+    plugin = commands.add_parser("plugin", help="Discover read-only plugin runtime capabilities")
+    plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
+    capabilities = plugin_actions.add_parser("capabilities", help="Describe supported operations")
+    capabilities.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
     task = commands.add_parser(
         "task", help="Read a YAML task file, or keep an intake record; starts nothing"
     )
@@ -828,7 +1095,15 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         ("preview", "Show effective normalized values, their sources and plan/run blockers"),
     ):
         child = task_actions.add_parser(name, help=text)
-        child.add_argument("task_file", type=Path, help="Task file (schema v1 YAML)")
+        if name == "preview":
+            source = child.add_mutually_exclusive_group(required=True)
+            source.add_argument("task_file", nargs="?", type=Path,
+                                help="Task file (schema v1 YAML)")
+            source.add_argument("--stdin", action="store_true", help="Read UTF-8 YAML from stdin")
+            child.add_argument("--base-dir", type=Path,
+                               help="Absolute path base for stdin; required with --stdin")
+        else:
+            child.add_argument("task_file", type=Path, help="Task file (schema v1 YAML)")
         child.add_argument("--json", action="store_true", help="Print machine-readable JSON")
         if name == "preview":
             _task_overrides(child)
@@ -887,6 +1162,23 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     delivery.add_argument("--agent-job", type=Path,
                           help="Retained native Agent job supplying Benchmark terminal usage")
 
+    upstream = commands.add_parser("upstream", help="Contribute a verified optimization to GitHub")
+    upstream_actions = upstream.add_subparsers(dest="upstream_action", required=True)
+    review = upstream_actions.add_parser("review", help="Prepare a local contribution preview")
+    review.add_argument("--session", type=Path, required=True, help="Retained optimization session")
+    review.add_argument("--target", required=True, help="Public upstream GitHub OWNER/REPO")
+    review.add_argument("--base", required=True, help="Upstream base branch")
+    review.add_argument("--title", required=True, help="Proposed PR title")
+    review.add_argument("--body-file", type=Path, required=True, help="Proposed UTF-8 PR body")
+    review.add_argument("--repo", type=Path, default=Path("."), help="Git checkout (default: cwd)")
+    review.add_argument("--candidate", help="Full optimization commit ID (default: HEAD)")
+    review.add_argument("--account", help="GitHub login (default: active gh account)")
+    review.add_argument("--fork", help="Personal GitHub OWNER/REPO (default: ACCOUNT/REPO)")
+
+    publish = upstream_actions.add_parser("publish", help="Open a draft PR from an approved review")
+    publish.add_argument("--session", type=Path, required=True, help="Retained session")
+    publish.add_argument("--approved-review", required=True, help="Approved preview's review_id")
+
     dashboard = commands.add_parser(
         "dashboard", help="Export an offline dashboard for one run or recorded campaign"
     )
@@ -905,6 +1197,10 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     session = commands.add_parser("session", help="Run a managed project or benchmark session")
     stages = session.add_subparsers(dest="session_action", required=True)
     _optimization_actions(stages, project=True, typed_start=True)
+    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
+    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
+    ticket.add_argument("--session", type=Path, required=True)
+    ticket.add_argument("--ticket", required=True)
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)
@@ -917,7 +1213,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         _evidence_actions(actions, legacy_capture=True)
 
     skills = commands.add_parser(
-        "skills", help="Read explicitly selected skills; never install or execute them"
+        "skills", help="Open Task and Skill instructions or resolve their resource paths"
     )
     skills.add_argument(
         "--root",
@@ -940,16 +1236,21 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     reference.add_argument("name")
     reference.add_argument("path")
 
-    knowledge = commands.add_parser("knowledge", help="List or inspect installed catalog records")
+    knowledge = commands.add_parser(
+        "knowledge", help="Browse installed Knowledge or inspect catalog records",
+    )
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
-    listing = actions.add_parser("list", help="List installed catalog records by filter")
+    actions.add_parser(
+        "navigation", help="Show the installed L0 Task and reference directory as JSON",
+    )
+    listing = actions.add_parser("list", help="List catalog records by filter")
     _catalog_filters(listing)
     listing.add_argument("--limit", type=int, default=10)
     listing.add_argument("--explain", action="store_true",
                          help="Include inventory scope, returned IDs and exclusion counts as JSON")
     listing.add_argument("--json", action="store_true")
-    show = actions.add_parser("show")
-    show.add_argument("id")
+    show = actions.add_parser("show", help="Show one catalog record by ID")
+    show.add_argument("id", help="Catalog record ID returned by knowledge list")
     if historical:
         search = actions.add_parser("search")
         search.add_argument("query", nargs="?", default="")
@@ -967,6 +1268,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "find",
         help="Find knowledge for a question and return commands to read the hits",
     )
+    find.add_argument("--delegate-indexer", action="store_true",
+                      help="Issue a ticket for host-delegated local Find in an ordinary session")
     find.add_argument("query", nargs="?", help="Describe the problem in your own words")
     if historical:
         find.add_argument("--model")
@@ -1031,6 +1334,27 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     find.add_argument("--json", action="store_true")
 
+    catalog_select = commands.add_parser(
+        "catalog-select", help="Opt-in full catalog selection by the current Agent",
+    )
+    catalog_select.add_argument("query")
+    catalog_select.add_argument("--selection", type=Path,
+                                help="Agent JSON with snapshot_id and selections")
+    catalog_select.add_argument("--projection", choices=("full", "short"), default="full")
+    catalog_select.add_argument("--priority-question", action="append", default=[],
+                                help="Blocking question in priority order (repeatable)")
+    catalog_select.add_argument("--conditions", type=Path, help="Known/unknown conditions JSON")
+    catalog_select.add_argument("--token-budget", type=int, default=262144)
+    catalog_select.add_argument("--tokenizer", help="Optional tiktoken encoding, e.g. o200k_base")
+    catalog_select.add_argument("--reserved-tokens", type=int, default=4096)
+    catalog_select.add_argument("--context-bytes", type=int, default=65536)
+    catalog_select.add_argument("--expansion-depth", type=int, default=1)
+    catalog_select.add_argument("--expansion-items", type=int, default=5)
+    catalog_select.add_argument("--expansion-bytes", type=int, default=32768)
+    catalog_select.add_argument("--backend", choices=BACKENDS)
+    catalog_select.add_argument("--kinds", default="case,skill,record")
+    _read_sources(catalog_select)
+
     collect = commands.add_parser(
         "collect",
         help="Assemble explicit knowledge IDs or list a filtered inventory",
@@ -1071,32 +1395,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     _read_sources(collect)
     collect.add_argument("--json", action="store_true")
 
-    read = commands.add_parser(
-        "read",
-        help="Read one bundle from the package, a skill library, or a store",
-    )
-    read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
-    read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
-    read.add_argument("--search-ref", help="Search receipt returned by find --session")
-    read.add_argument("--locator", help="External hit locator returned by find --session")
-    read.add_argument("--page", type=int, help="External result page (default: 1)")
-    read.add_argument("--layer", choices=("L1",), help="Read a decision card at --revision")
-    read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
-    read.add_argument("--finding", help="L1 Case selector returned by find --decision-cards")
-    read.add_argument("--max-bytes", type=int, help="Maximum canonical UTF-8 L1 card bytes")
-    read.add_argument("--revision", help="Exact revision returned by collect or read")
-    read.add_argument("--material", action="store_true")
-    read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
-                      help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
-                           "large reads return executable next_read_args for continuation")
-    read.add_argument(
-        "--omit-resources", action="store_true",
-        help="Omit the resource inventory; content reads already omit it. "
-             "The revision still covers the full bundle",
-    )
-    read.add_argument("--resource",
-                      help="Read a UTF-8 bundle key or a link relative to the primary body")
-    _read_sources(read)
+    _read_arguments(commands)
 
     resource = commands.add_parser(
         "resource",
@@ -1105,7 +1404,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     resource.add_argument("id")
     resource.add_argument("path")
     resource.add_argument(
-        "--revision", required=True, help="Exact revision returned by collect or read"
+        "--revision", required=True, help="Exact revision returned by find, collect, or read"
     )
     _read_sources(resource)
     resource.add_argument("--output", type=Path, required=True, help="File receiving the raw bytes")
@@ -1120,6 +1419,40 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
     context.add_argument("--output", help="Write a Markdown context file instead of stdout")
     return root
+
+
+def _read_arguments(commands) -> None:
+    """Register the same Read grammar for complete and command-specific parsers."""
+    read = commands.add_parser(
+        "read",
+        help="Read one bundle from the package, a skill library, or a store",
+    )
+    read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
+    read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
+    read.add_argument("--search-ref", help="Search receipt returned by find --session")
+    read.add_argument("--locator", help="External hit locator returned by find --session")
+    read.add_argument("--page", type=int, help="External result page (default: 1)")
+    read.add_argument(
+        "--layer",
+        choices=("L0", "L1", "L2", "L3"),
+        help="Read a layer at --revision. Legacy sources support L1.",
+    )
+    read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
+    read.add_argument("--finding", help="Select an L1 Case finding")
+    read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
+    read.add_argument("--revision", help="Exact revision returned by find, collect, or read")
+    read.add_argument("--material", action="store_true")
+    read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
+                      help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
+                           "large reads return executable next_read_args for continuation")
+    read.add_argument(
+        "--omit-resources", action="store_true",
+        help="Omit the resource inventory; content reads already omit it. "
+             "The revision still covers the full bundle",
+    )
+    read.add_argument("--resource",
+                      help="Read a UTF-8 bundle key or a link relative to the primary body")
+    _read_sources(read)
 
 
 def device_ids(args: argparse.Namespace) -> tuple[str, ...]:

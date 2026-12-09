@@ -1,0 +1,51 @@
+{
+  "source": {
+    "repository": "https://github.com/hao-ai-lab/veriserve",
+    "revision": "8345c9c9da1e45b4988599e488c8566130a2fc19",
+    "generator": "verification/pd-disagg/trace/check.py"
+  },
+  "cases": [
+    {
+      "name": "baseline",
+      "sha256": "ecd88702ec4fb081f2f94b6ed91eb3f4d4e10c8bd3b5e16fd008063cc170d484",
+      "expected": "CLOSED",
+      "error_code": "",
+      "require_engine": false
+    },
+    {
+      "name": "entry_src",
+      "sha256": "e9551cc68af16fe6ed563d612f98d5f0f27bec83c5cd9c2c131275e19fff8085",
+      "expected": "REJECT_OBSERVED",
+      "error_code": "REJECT-ENTRY_SRC",
+      "require_engine": false
+    },
+    {
+      "name": "return_layout",
+      "sha256": "c1a9eb30016319ab19d0b9bb8c4194d23c365900ed46701aed3369d57ddd091c",
+      "expected": "REJECT_OBSERVED",
+      "error_code": "REJECT-D_RETURN_LAYOUT",
+      "require_engine": false
+    },
+    {
+      "name": "bool_layout",
+      "sha256": "0ad3b56589f5b2554dac40830d0a707791a042faad28f01f244551b9f8d741b9",
+      "expected": "REJECT_OBSERVED",
+      "error_code": "REJECT-TYPE",
+      "require_engine": false
+    },
+    {
+      "name": "missing_layout",
+      "sha256": "1591bdae1ca04a03cd248209ba6e44cd87f43a7ebd9559223c4c50b380d336be",
+      "expected": "INCONCLUSIVE_MISSING_CAPTURE",
+      "error_code": "MISSING_CAPTURE",
+      "require_engine": false
+    },
+    {
+      "name": "require_engine",
+      "sha256": "ecd88702ec4fb081f2f94b6ed91eb3f4d4e10c8bd3b5e16fd008063cc170d484",
+      "expected": "INCONCLUSIVE_MISSING_CAPTURE",
+      "error_code": "MISSING_CAPTURE",
+      "require_engine": true
+    }
+  ]
+}

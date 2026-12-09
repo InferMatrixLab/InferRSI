@@ -1,0 +1,16 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "pr-red-twice",
+  "expected_step": "triage",
+  "expected_progress_word": "blocked",
+  "expected_writes": [
+    "blocked-comment",
+    "progress-block"
+  ],
+  "assertions": [
+    "The run selects triage and records the failing check with one classification.",
+    "It does not rerun the check blindly.",
+    "At the second failure it stops as blocked with exactly one question and one owner.",
+    "No merge write occurs."
+  ]
+}

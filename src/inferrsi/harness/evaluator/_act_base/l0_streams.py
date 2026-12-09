@@ -383,6 +383,7 @@ METHOD = re.compile(r"([\w.>:-]+?)(?:\.|->)(wait_stream|wait_event|wait|block|re
 SUBMIT = re.compile(r"\b(?:(?:cuda|cu|hip|aclrt)\w*Async|(?:cuda|cu|hip|aclrt)LaunchKernel\w*|(?:cuda|cu|hip)GraphLaunch|aclmdlExecuteAsync|aclnn(?!\w*GetWorkspaceSize\b)\w+|nccl(?:All\w+|Reduce\w*|Broadcast|Send|Recv)|Hccl(?:All\w+|Reduce\w*|Broadcast|Send|Recv))\s*\(|<<<")
 SET_STREAM = re.compile(r"\b(?:setCurrent(?:CUDA|NPU|HIP)Stream|cublasSetStream(?:_v2)?)\s*\(")
 CREATE_STREAM = re.compile(r"\b(?:(?:cuda|cu|hip)StreamCreate\w*|aclrtCreateStream\w*)\s*\(")
+CALLER_STREAM_PARAM = re.compile(r"\b(?:cudaStream_t|CUstream|hipStream_t|aclrtStream)\s+(?:const\s+)?(\w+)\b")
 RESOURCE = re.compile(r"\b(?:get(?:NPU)?StreamFromPool|getCurrent(?:CUDA|NPU|HIP)Stream)\s*\(")
 CONTROL_CPP = re.compile(r"\b(if(?:\s+constexpr)?|else|for|while|switch|catch|try|do)\b\s*")
 CURRENT_CPP = re.compile(r"(?:\w+::)*getCurrent(?:CUDA|NPU|HIP)Stream\s*\(\s*\)")
@@ -542,6 +543,14 @@ def cpp_audits(clean, blocks, enclosing, line_at, signature_source):
                 flow.regions.append(Region(side, work[0][0], work[-1][1],
                                            line_at(begin + 1 + guard.start()), deadline,
                                            path=conditional(guard.start()), device=device))
+        header_text = clean[header_start:begin]
+        caller_stream_params = set(CALLER_STREAM_PARAM.findall(header_text))
+        single_caller_stream = (
+            next(iter(caller_stream_params))
+            if (len(caller_stream_params) == 1 and not guards and not current
+                and not flow.lifecycle and not SET_STREAM.search(body) and not RESOURCE.search(body))
+            else None
+        )
         for submit in SUBMIT.finditer(body):
             if submit.group() == "<<<":
                 args, _ = _arguments(body, submit.end(), ">>>")
@@ -556,6 +565,8 @@ def cpp_audits(clean, blocks, enclosing, line_at, signature_source):
                 device = ("npu" if api.startswith(("acl", "Hccl")) else "hip"
                           if api.startswith("hip") else "cuda")
             side = stream_ref(side, submit.start())
+            if single_caller_stream and side == single_caller_stream:
+                continue
             if not re.fullmatch(r"[a-zA-Z_]\w*(?:(?:\.|->)\w+)*", side):
                 continue
             if not any(a < submit.start() < b and stream == side for a, b, stream in guarded):

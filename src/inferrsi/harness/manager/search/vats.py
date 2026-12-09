@@ -12,6 +12,7 @@ import uuid
 from dataclasses import asdict, dataclass, replace
 from itertools import combinations
 
+from inferrsi.contracts.claim import Verdict
 from inferrsi.harness.records.artifact_primitives import digest
 
 from . import search_tree as tree
@@ -151,15 +152,27 @@ def menu(state, jobs, available, settings, snapshot):
             extra.append(trial)
     if not settings.bundled:
         # Ablation: individual executable jobs, explicitly retaining incomplete evidence.
-        seeds = [
-            Action("verify", jobs=(job.job_id,), cost_ms=job.cost)
-            for job in jobs
-            if not job.prerequisites
-            and job.cost <= available
-            and job.candidate_id is not None
-            and job.check_id in tree.missing_checks(state, job.candidate_id)
-        ]
-        extra = []
+        seeds = []
+        extra = (
+            sorted(
+                (
+                    Action("verify", jobs=(job.job_id,), cost_ms=job.cost)
+                    for job in jobs
+                    if not job.prerequisites
+                    and job.cost <= available
+                    and job.candidate_id is not None
+                    and tree.candidate_valid(state, job.candidate_id)
+                    and not any(
+                        item.verdict == Verdict.FAIL
+                        for item in tree.evidence(state, job.candidate_id).values()
+                    )
+                    and job.check_id in tree.missing_checks(state, job.candidate_id)
+                ),
+                key=lambda action: (action.cost_ms, action.jobs),
+            )
+            if len(state.attempts) < state.contract.max_attempts
+            else []
+        )
         unions = []
     parents = [
         node
@@ -655,7 +668,7 @@ class Search:
             if time.time() >= claim["deadline"]:
                 raise ValueError("Preparation deadline exceeded")
             if action.kind == "accept":
-                return self.finish("accept")
+                return self.finish("forced_accept" if forced else "accept")
 
     def _continue_action(self):
         from .verification_plans import Job

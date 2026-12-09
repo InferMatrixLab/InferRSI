@@ -14,12 +14,18 @@ from ..evaluator.reference_guard import (
     evaluate_reference_guard_precheck,
 )
 from ..executor import candidates
-from ..executor._ordinary import execute_project_single_side, inspect_short_reference_check
+from ..executor._ordinary import (
+    RECEIPT_VERSION,
+    execute_project_single_side,
+    inspect_short_reference_check,
+    receipt_mismatches,
+)
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import safe_path
 from . import _attempt_recovery as attempt_recovery
+from . import _diagnosis_trace as diagnosis_trace
 from . import _static_round as static_round
 
 
@@ -157,18 +163,22 @@ def next_round_number(state):
     return len(state["rounds"]) + 1
 
 
-def _final_reason(plan, state, now):
+def _final_reason(plan, state, now, *, retrying_probe=False):
     if state.get("terminal_inconclusive"):
         return state["terminal_inconclusive"]
     if state["state"] == "completed":
         return None
-    if state["reference_block_reason"]:
+    if state["reference_block_reason"] and not (
+        retrying_probe and state["reference_block_reason"] == REFERENCE_CHECK_UNAVAILABLE
+    ):
         return state["reference_block_reason"]
     if state["initial_reference"] is None:
         return "missing_baseline"
     if state["requires_current_conditions_acceptance"]:
         return "missing_current_conditions_acceptance"
-    if state["pending"] or state["state"] != "active":
+    if state["pending"] or (
+        state["state"] != "active" and not (retrying_probe and state["state"] == "blocked")
+    ):
         return "unresolved_attempt_or_pause"
     count = completed_rounds(state)
     if not count or (plan["round_mode"] == "exact" and count != plan["round_limit"]):
@@ -341,7 +351,7 @@ def _assessment(root, plan, pending, execution):
     guard_reason = pending.get("reference_block_reason")
     check = plan["comparison"]["reference_guard"].get("short_check")
     probe = None
-    if not guard_reason and check is not None and kind != "final":
+    if not guard_reason and check is not None:
         recorded = execution.get("short_check")
         if recorded is not None:
             probe = inspect_short_reference_check(
@@ -403,19 +413,49 @@ def _guard_epoch(plan, record, rounds):
             )} if probe else None}
 
 
+def _post_final_refresh_attempt(attempts):
+    """Return the reference-blocked final a refresh may recover, else None.
+
+    Only the first accepted refresh after the last round gets this exemption, so a spent
+    round budget cannot cycle through further refreshes and final retries.
+    """
+    blocked = None
+    for item in reversed(attempts):
+        kind, assessment = item["kind"], item["assessment"]
+        if kind == "round":
+            break
+        if kind == "refresh":
+            if assessment["verdict"] == "PASS":
+                return None
+            continue
+        if blocked is None:
+            if (
+                kind != "final"
+                or assessment["verdict"] != "INCONCLUSIVE"
+                or assessment["reason"] not in REFERENCE_BLOCK_REASONS
+            ):
+                return None
+            blocked = item
+    return blocked
+
+
 def _verify_selection(plan, state):
     initial = parent = guard = final = None
     epoch, accepted, count = 0, [], 0
     rounds, requires_acceptance = [], False
-    for attempt in state["attempts"]:
+    for index, attempt in enumerate(state["attempts"]):
         verdict = attempt["assessment"]["verdict"]
         if attempt["kind"] in ("baseline", "refresh") and verdict == "PASS":
+            post_final = (
+                attempt["kind"] == "refresh"
+                and _post_final_refresh_attempt(state["attempts"][:index]) is not None
+            )
             epoch, accepted, count = attempt["reference_epoch"], [], 0
             initial = _choice(plan, attempt)
             parent = (_choice(plan, attempt, parent=True)
                       if attempt.get("parent_sha256") else initial)
             guard = _guard_epoch(plan, attempt, 0)
-            requires_acceptance = attempt["kind"] == "refresh"
+            requires_acceptance = attempt["kind"] == "refresh" and not post_final
         elif attempt["kind"] == "round":
             if attempt["selected"]:
                 parent = {**_choice(plan, attempt), "parent_reference_at_acceptance":
@@ -446,7 +486,11 @@ def _verify_selection(plan, state):
 def _establish_references(plan, state, record):
     initial = _choice(plan, record)
     parent = _choice(plan, record, parent=True) if record.get("parent_sha256") else initial
-    refresh = record["kind"] == "refresh"
+    post_final = (
+        record["kind"] == "refresh"
+        and _post_final_refresh_attempt(state["attempts"]) is not None
+    )
+    refresh = record["kind"] == "refresh" and not post_final
     state.update(initial_reference=initial, comparison_parent=parent, best=parent,
                  state="active", reference_epoch=record["reference_epoch"], accepted_attempt_ids=[],
                  requires_current_conditions_acceptance=refresh, reference_block_reason=None,
@@ -528,6 +572,8 @@ def _settle(root, plan, state, execution, *, recovery=None, static_rejection=Non
         slot["attempt_ids"].append(record["attempt_id"])
         slot["terminal"] = verdict != "INCONCLUSIVE"
     else:
+        if reason not in REFERENCE_BLOCK_REASONS:
+            state["reference_block_reason"] = None
         if verdict != "INCONCLUSIVE":
             state["state"] = "completed"
         state["stop_reason"] = pending["stop_reason"]
@@ -562,6 +608,22 @@ def _read_execution(root, pending):
         if not isinstance(reason, str) or reason not in REFERENCE_BLOCK_REASONS:
             return None
     return execution
+
+
+def _receipt_bound(root, plan, pending, execution, launches):
+    if execution is None:
+        return True
+    if "execution_receipt_version" not in pending and "execution_receipt" not in execution:
+        return True
+    mismatches = receipt_mismatches(root / pending["path"], plan, pending, execution, launches)
+    if mismatches is None:
+        launches.append({"path": None, "stage": "execution-receipt", "sha256": None,
+                         "observation": "receipt_mismatch"})
+        return False
+    for entry in launches:
+        if entry["path"] in mismatches and entry["observation"] in attempt_recovery._CLEAR:
+            entry["observation"] = "receipt_mismatch"
+    return not mismatches
 
 
 def _recover(
@@ -600,6 +662,7 @@ def _recover(
         earlier.extend({"path": f"{attempt}/execution/launch-{stage}.json"} for stage in stages)
     launches = attempt_recovery.scan(root, attempt, receipt_present=persisted is not None,
                                      earlier=earlier)
+    receipt_bound = _receipt_bound(root, plan, pending, persisted, launches)
     blocked = attempt_recovery.unconfirmed(root, state, attempt, launches)
     reference = None
     if gate is None and (blocked or persisted is None):
@@ -618,7 +681,7 @@ def _recover(
         reference = {"path": gate["path"], "sha256": gate["recovery_sha256"]}
         del state["cleanup_unconfirmed"]
         durable_write_json(root / "state.json", state)
-    return _settle(root, plan, state, persisted, recovery=reference)
+    return _settle(root, plan, state, persisted if receipt_bound else None, recovery=reference)
 
 
 def _require_reason(value, message):
@@ -638,7 +701,7 @@ def _retry_attempt(state, request, kind):
     if (previous is None or previous["attempt_id"] != request.retry_of
             or previous["kind"] != kind or previous["assessment"]["verdict"] != "INCONCLUSIVE"):
         raise ValueError("Retry must name the latest inconclusive attempt of the same operation")
-    if kind == "round" and state["reference_block_reason"] in STALE_REFERENCES:
+    if kind in ("round", "final") and state["reference_block_reason"] in STALE_REFERENCES:
         raise ValueError("Stale references must be refreshed before another comparison")
     if request.repair_reason is not None:
         _require_reason(request.repair_reason, "Record a nonempty repair reason")
@@ -696,7 +759,12 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
         if not request.drift or request.conditions or request.next_stage or request.stage_config:
             raise ValueError("One-shot projects only support --drift refresh")
         allocated = len(state["rounds"]) - bool(_open_round(state))
-        if initial is None or parent is None or allocated >= plan["round_limit"]:
+        post_final_refresh = _post_final_refresh_attempt(state["attempts"]) is not None
+        if (
+            initial is None
+            or parent is None
+            or (allocated >= plan["round_limit"] and not post_final_refresh)
+        ):
             raise ValueError("Refresh needs references and a remaining round for acceptance")
         extra["hypothesis"] = _require_reason(request.reason, "Record why references are refreshed")
         epoch += 1
@@ -708,8 +776,16 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
         source = safe_path(root, selected["path"])
         candidate_id = selected["candidate_id"]
         parent = selected.get("parent_reference_at_acceptance")
+        if parent is None and selected["kind"] == "candidate":
+            # A post-final refresh re-measured the selected candidate as the parent, so gate
+            # the final against the refreshed initial reference instead of skipping the gate.
+            parent = initial
         usage = request.usage_export
-        reason = request.reason
+        reason = (
+            request.reason
+            if request.reason is not None
+            else (previous["stop_reason"] if previous else None)
+        )
         if plan["round_mode"] == "up_to":
             reason = _require_reason(reason, "Record why search stopped before final evaluation")
         extra = {"hypothesis": "Independent final of the selected candidate",
@@ -736,16 +812,19 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
     if started >= deadline:
         raise ValueError("Optimization deadline exhausted during snapshot preparation")
     pending = {"kind": kind, "attempt_id": ident, "reference_epoch": epoch, "path": relative,
+               "execution_receipt_version": RECEIPT_VERSION,
                "candidate_id": candidate_id, "candidate_sha256": fingerprint,
                "round_number": number, "started_at": started, "initial": initial,
                "parent": parent, "observations": observations, "contexts": list(state["contexts"]),
                **extra}
     if previous:
         pending.update(retry_of=previous["attempt_id"], repair_reason=request.repair_reason)
-    if kind == "round":
+    if kind in ("round", "final"):
         guard = plan["comparison"]["reference_guard"]
         guard_state = state["reference_guard_state"]
-        guard_reason = evaluate_reference_guard_precheck(guard, guard_state, now=started)
+        guard_reason = evaluate_reference_guard_precheck(
+            guard, guard_state, now=started, check_rounds=(kind == "round"),
+        )
         if not guard_reason and guard.get("short_check") is not None:
             anchor = guard_state.get("short_check_anchor") if guard_state else None
             if anchor is None:
@@ -756,7 +835,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
             pending["reference_block_reason"] = guard_reason
     static_round.begin(root, plan, pending, deadline)
     state["pending"] = pending
-    durable_write_json(root / "state.json", state)
+    diagnosis_trace.save_state(root, state, durable_write_json)
     if static_round.has_check(pending):
         static_round.retain_record(root, pending)
         return _status(root, plan, state)
@@ -819,6 +898,11 @@ def run_command(root, request, *, ranking_policy_for=None):
             })
             return _publish(root, plan, state)
         if action == "final" and request.end_search:
+            if any(
+                getattr(request, name, None) is not None
+                for name in ("retry_of", "repair_protocol", "repair_reason", "cleanup_receipt")
+            ):
+                raise ValueError("Cannot combine --end-search with retry options")
             _require_reason(request.reason, "Ending search requires a reason")
             now = time.time()
             reason = _final_reason(plan, state, now) or "search_ended"
@@ -834,9 +918,16 @@ def run_command(root, request, *, ranking_policy_for=None):
         if kind is None:
             raise ValueError("Unsupported one-shot project operation")
         if kind == "final":
-            if reason := _final_reason(plan, state, time.time()):
+            previous = _retry_attempt(state, request, kind)
+            if previous is not None:
+                if state["reference_block_reason"] != REFERENCE_CHECK_UNAVAILABLE:
+                    raise ValueError(
+                        "Final --retry-of applies only after reference_check_unavailable"
+                    )
+                if reason := _final_reason(plan, state, time.time(), retrying_probe=True):
+                    raise ValueError(f"Cannot finalize campaign ({reason})")
+            elif reason := _final_reason(plan, state, time.time()):
                 raise ValueError(f"Cannot finalize campaign ({reason})")
-            previous = None
         else:
             previous = _retry_attempt(state, request, kind)
             refresh_stale = False

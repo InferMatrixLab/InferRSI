@@ -6,36 +6,60 @@ and on-demand dynamic module registration.
 
 ## Native vLLM serving
 
-Use `inferrsi.box.repos.vllm_common.NativeVllmServeLab(config, lease_id, launch)`
+Use `inferrsi.box.repos.vllm_common.NativeHttpVllmLab(config, lease_id, launch)`
+(the sole native `vllm serve` control plane, `native_serve.control_plane = "native_http"`)
 with a `VllmAscendConfig` and the same owned process launcher used by
 `VllmAscendLab`. Pass the Lab to `inferrsi.box.control.Box`. After Box starts,
 the Lab exposes the native HTTP endpoint as `lab.base_url`. Use `box.close()`
 to stop the owned process group and verify cleanup.
 
-Native vLLM handles completions, chat completions, tokenization, health, and
-metrics. Box management uses an owner-only Unix socket. The default
-`drain="quiesce"` returns HTTP 503 for new inference requests during a change
-and waits for existing responses, including the final SSE event. Health and
-metrics remain available. A check runs its own HTTP requests inside an
-exclusive witness window. Generate checks accept `stream=True` and
-`concurrent=True` with a list of prompts. Tokenization provides a zero-hit
-control for model-worker code.
+`NativeHttpVllmLab` has zero `EngineCoreProc` hooks, zero `sitecustomize`
+bootstrapping, and zero custom ASGI admission middleware. It launches
+`vllm serve` bound exclusively to an owner-only (`0700` dir / `0600` socket)
+Unix domain socket (`--uds`) with `VLLM_SERVER_DEV_MODE=1`, exposes only a
+non-privileged inference allowlist (`/v1/*`, `/tokenize`, `/detokenize`,
+`/health`, `/version`, `/metrics`) on loopback `lab.base_url` (blocking all
+privileged control routes with HTTP 403 and verifying that isolation at
+startup), and drives quiescence and worker 2PC over the private UDS through
+vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false` (escalating
+to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
+`GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
+(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
+`POST /resume`.
 
-Use `drain="step_gap"` with prefix caching disabled to apply patches between
-engine batches. Active requests can continue through the switch and span
-generations. Checks and state reset still drain HTTP responses and the engine
-before proceeding.
+**Deployment identity model (`native_http`):** `NativeHttpVllmLab` relies on a
+single-principal OS-UID trust boundary. The `0700` UDS directory / `0600` socket
+permissions isolate other OS users, and the loopback `_InferenceProxy` allowlist
+blocks all privileged control routes with HTTP 403 for TCP clients using
+`lab.base_url`. Harness stages launch benchmark workloads with `lab.base_url`
+only and verify stage-owned completion counts through the proxy (corroborated by
+`finished_reason`-filtered `/metrics` when exposed). If an untrusted workload
+must be isolated from the controller UDS, run that workload under a distinct OS
+user or container namespace rather than sharing the controller's UID.
+
+Native vLLM handles completions, chat completions, tokenization, health, and
+metrics. Quiesce drain (`POST /pause?mode=wait&clear_cache=false`) returns HTTP
+503 for new inference requests during a change and waits for existing responses,
+including the final SSE event, while health and metrics remain available. A
+check pauses before arming, runs its HTTP requests inside an exclusive witness
+window, and pauses again before collecting witnesses to settle SSE tails.
+Generate checks accept `stream=True` and `concurrent=True` with a list of
+prompts. Tokenization provides a zero-hit control for model-worker code.
 
 Under one EngineCore, native serving supports tensor parallel workers and
-optional expert parallelism in eager mode. Use the declared worker count
-and visible devices together. Data, pipeline, and context parallel sizes must
-be one. Dynamic expert load balancing requires a separate profile.
+optional expert parallelism. Use the declared worker count and visible devices
+together. Data, pipeline, and context parallel sizes must be one (`DP=1, PP=1,
+CP=1`), and edits are worker-only (`role="worker"`). EngineCore edits
+(`role="core"` / `"all"`), `DP > 1`, and dynamic expert load balancing fail
+closed with `restart_required`.
 
-Use `box.source(module, role="core")` and `PatchSpec(..., role="core")` to
-update EngineCore Python code. The default role is `"worker"`. A single
-`CompoundPatchSpec(patch_id, edits=(...))` commits several module edits
-together. Uninstall uses the compound patch ID. The group verifies each
-participant's role, rank, process and transaction before settlement.
+To use speculative decoding, pass the engine's `speculative_config` through
+`VllmAscendConfig.engine_args`. vLLM-Ascend validates the method and its runtime
+requirements. The Box profile's topology and graph checks still apply.
+
+A single `CompoundPatchSpec(patch_id, edits=(...))` commits several worker
+module edits together. Uninstall uses the compound patch ID. The group verifies
+each participant's role, rank, process and transaction before settlement.
 With prefix caching disabled, a partial commit can recover only after
 every participant verifies reversal. A timeout closes admission until
 the prior process group is empty and Box respawns.
@@ -91,7 +115,7 @@ restores their JIT state and cached binaries.
 | --- | --- | --- |
 | `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
 | `graph_engine.py` | `AscendGraphEngine` | Binds plain V2 FULL decode graph capture, replay and graph parameter transfer to Box. |
-| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Returns `restart_required` when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
+| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Enforces the eager graph, compilation, and topology guards. Both eager and ACLGraph admit a standalone `enable_npugraph_ex` declaration under compilation mode `NONE` and reject `enable_static_kernel` because it can change worker shutdown. |
 | `backend.py` | `AscendDeviceBackend` | Supplies Ascend device validation and synchronization to the shared vLLM worker. |
 | `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |
 | `runtime.py` | `VllmAscendFrontend` | Private `AsyncLLM` frontend supporting generic `check("generate", ...)` (`prompt` / `prompts`, optional `sampling_params`, optional `observe_targets`) and `check("tokenize", ...)`, conditional `reset_prefix_cache()`, and two-tier error isolation. |
@@ -162,6 +186,12 @@ loaded revision and bootstrap startup deadline to the context.
 The context verifies the eager worker, its process domain and parent source, then serves the
 private Box route on the Executor-owned socket using the existing eager frontend
 and worker extension. [Frontend bridge](serving.py)
+
+For an enrolled compound profile, pass `modules=` with the full parent module
+list and set `worker_check_evidence: true` in the profile. Harness checks worker
+hits and the complete manifest with `Box.check()`, then binds each sampled
+request to that activation through the frontend ledger. Created helpers must
+resolve inside the registered parent checkout.
 
 Route each ordinary generation request through `EagerBoxServing.generate`.
 Pass the collector's stage ID when present and await the ordinary response

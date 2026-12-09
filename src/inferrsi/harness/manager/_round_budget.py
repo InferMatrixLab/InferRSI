@@ -10,9 +10,17 @@ budget, and it does not confine the filesystem.
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+
+_DEADLINE = re.compile(
+    r"(?P<base>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
+    r"(?:\.(?P<fraction>\d{1,9}))?"
+    r"(?P<zone>Z|[+-](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)",
+    re.ASCII,
+)
 
 
 class BudgetError(ValueError):
@@ -167,21 +175,29 @@ def advance(
     raise BudgetError("No exact reservation for this plan/run")
 
 
-def _deadline(deadline_utc: str, now: datetime) -> datetime:
-    if type(deadline_utc) is not str or now.tzinfo is None:
-        raise BudgetError("deadline and now must be timezone-aware")
+def parse_deadline(deadline_utc: str) -> datetime:
+    """Parse an extended ISO-8601 timezone-aware deadline consistently across Python 3.10+."""
+    match = _DEADLINE.fullmatch(deadline_utc) if type(deadline_utc) is str else None
+    if match is None:
+        raise BudgetError("deadline must be a timezone-aware timestamp")
+    fraction = match.group("fraction")
+    micros = "." + fraction[:6].ljust(6, "0") if fraction is not None else ""
+    zone = "+00:00" if match.group("zone") == "Z" else match.group("zone")
     try:
-        deadline = datetime.fromisoformat(deadline_utc)
+        return datetime.fromisoformat(match.group("base") + micros + zone)
     except ValueError as exc:
         raise BudgetError("deadline must be a timezone-aware timestamp") from exc
-    if deadline.tzinfo is None:
+
+
+def _deadline(deadline_utc: str, now: datetime) -> datetime:
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise BudgetError("deadline and now must be timezone-aware")
-    return deadline
+    return parse_deadline(deadline_utc)
 
 
 def ensure_open(deadline_utc: str, now: datetime) -> None:
-    """Refuse a new attempt after the lane deadline. Reservation does not check time."""
-    if now > _deadline(deadline_utc, now):
+    """Refuse a new attempt at or after the lane deadline. Reservation does not check time."""
+    if now >= _deadline(deadline_utc, now):
         raise BudgetError("lane deadline passed")
 
 
@@ -205,17 +221,33 @@ def admit_attempt(
     plan: dict, ledger: Ledger, lane_id: str, now: datetime, *, token: str | None = None
 ) -> tuple[Ledger, Binding]:
     """Read the lane contract, enforce the deadline, then reserve the next attempt."""
-    lanes = [lane for lane in plan.get("lanes", []) if lane.get("id") == lane_id]
+    if not isinstance(plan, dict):
+        raise BudgetError("round plan must be a mapping")
+    if type(ledger) is not Ledger:
+        raise BudgetError("Invalid ledger or binding")
+    if token is not None:
+        _text(token)
+    expected_key = LaneKey(plan.get("round_digest"), lane_id)
+    raw_lanes = plan.get("lanes")
+    if not isinstance(raw_lanes, list) or not all(isinstance(item, dict) for item in raw_lanes):
+        raise BudgetError("round plan lanes must be a list of mappings")
+    lanes = [lane for lane in raw_lanes if lane.get("id") == lane_id]
     if len(lanes) != 1:
         raise BudgetError("lane is missing from the round plan")
     lane = lanes[0]
-    ensure_open(lane["deadline_utc"], now)
+    if ledger.key != expected_key:
+        raise BudgetError("ledger does not match the round plan lane")
+    cap = lane.get("cap")
+    _amount(cap, positive=True)
+    if ledger.cap != cap:
+        raise BudgetError("ledger cap does not match the round plan")
+    ensure_open(lane.get("deadline_utc"), now)
     ordinal = len(ledger.entries) + 1
     run_id = f"{lane_id}#{ordinal}" if token is None else f"{lane_id}#{ordinal}@{token}"
     binding = Binding(
-        attempt_plan_digest(plan["round_digest"], lane_id, ordinal),
+        attempt_plan_digest(expected_key.round_digest, lane_id, ordinal),
         run_id,
-        lane["per_attempt_worst_case"],
+        lane.get("per_attempt_worst_case"),
     )
     return reserve(ledger, binding), binding
 

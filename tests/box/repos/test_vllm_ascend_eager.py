@@ -8,7 +8,7 @@ import importlib.util
 import os
 import socket
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -42,6 +42,7 @@ from inferrsi.box.repos.vllm_ascend import (
     detect_graph_mode,
     validate_eager_worker,
 )
+from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.worker import _WorkerService
 from inferrsi.harness.executor.local_process import supervised_service
 
@@ -327,6 +328,9 @@ def _build_stack(tmp_path: Path, monkeypatch, *, pkg: str | None = None, **confi
         def verify_profile():
             validate_eager_worker(worker, ascend_config=ascend_cfg, visible_device_count=1)
 
+        worker.vllm_config.speculative_config = config.effective_engine_args().get(
+            "speculative_config"
+        )
         service = _WorkerService(
             worker,
             npu,
@@ -436,6 +440,7 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         pkg=strict_pkg,
         allowed_modules=(f"{strict_pkg}.runner", f"{strict_pkg}.layers"),
         allowed_targets=(f"{strict_pkg}.layers:bias",),
+        create_module_prefixes=(strict_pkg,),
     )
     strict_box = Box(strict_lab)
     try:
@@ -446,7 +451,13 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         assert _hit_hook_count(runner_cls.step_tokens.__code__) == 0
         assert _hit_hook_count(runner_cls.pool.__code__) == 0
         assert _ok(strict_box.source(s_runner), "restart_required")
-        assert _ok(strict_box.source(s_extra), "restart_required")
+        assert _ok(strict_box.source(s_extra), "binding_mismatch")
+        outsider = PatchSpec(
+            "outside", s_extra, strict_box.identity.instance_id, strict_box.identity.generation,
+            source_hash(EXTRA_SOURCE), ("helper",), EXTRA_SOURCE.replace("100", "200"),
+        )
+        assert _ok(strict_box.install(outsider), "restart_required")
+        assert sys.modules[s_extra].helper(1) == 101
 
         # Layers module registered ONLY bias; non-target functions stay out of bindings/__code__.
         assert set(strict_lab.service.endpoint.log.modules[s_layers].bindings) == {"bias"}
@@ -951,8 +962,13 @@ def test_observed_env_vs_opt_in_strict_checks(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_five_operations_repeatable_and_multi_token_witness(tmp_path, monkeypatch):
-    lab, _, runner_mod, _, _ = _build_stack(tmp_path, monkeypatch)
+@pytest.mark.parametrize(
+    "engine_args",
+    [{}, {"speculative_config": {"method": "mtp", "num_speculative_tokens": 1}}],
+    ids=["standard", "speculative"],
+)
+def test_five_operations_repeatable_and_multi_token_witness(tmp_path, monkeypatch, engine_args):
+    lab, _, runner_mod, _, _ = _build_stack(tmp_path, monkeypatch, engine_args=engine_args)
     box = Box(lab)
     try:
         base_src = _ok(box.source(runner_mod))
@@ -1231,6 +1247,14 @@ def test_graph_and_unsupported_topology_refused():
         worker_empty_keys, ascend_config=ascend_empty_keys, visible_device_count=1
     )
 
+    worker_npugraph, ascend_npugraph = _eager_worker_stub()
+    ascend_npugraph.ascend_compilation_config.enable_npugraph_ex = True
+    worker_npugraph.vllm_config.additional_config = {
+        "ascend_compilation_config": {"enable_npugraph_ex": True}
+    }
+    assert detect_graph_mode(worker_npugraph, ascend_config=ascend_npugraph) is None
+    validate_eager_worker(worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1)
+
     # Every graph/compilation/topology violation must fail closed with restart_required.
     mutations = [
         lambda w, a: setattr(w.vllm_config, "compilation_config", None)
@@ -1240,14 +1264,8 @@ def test_graph_and_unsupported_topology_refused():
             w.vllm_config.compilation_config, "cudagraph_mode", "FULL_DECODE_ONLY"
         ),
         lambda w, a: setattr(a.xlite_graph_config, "enabled", True),
-        lambda w, a: setattr(a.ascend_compilation_config, "enable_npugraph_ex", True),
         lambda w, a: setattr(
             w.vllm_config, "additional_config", {"xlite_graph_config": {"enabled": True}}
-        ),
-        lambda w, a: setattr(
-            w.vllm_config,
-            "additional_config",
-            {"ascend_compilation_config": {"enable_npugraph_ex": True}},
         ),
         lambda w, a: setattr(w.model_runner.cudagraph_manager, "cudagraph_mode", "PIECEWISE"),
         lambda w, a: setattr(w.model_runner.cudagraph_manager, "graphs", {1: object()}),
@@ -1275,7 +1293,6 @@ def test_graph_and_unsupported_topology_refused():
         lambda w, a: setattr(w.vllm_config.parallel_config, "prefill_context_parallel_size", 2),
         lambda w, a: setattr(w.vllm_config.parallel_config, "decode_context_parallel_size", 2),
         lambda w, a: setattr(w.vllm_config.parallel_config, "enable_expert_parallel", True),
-        lambda w, a: setattr(w.vllm_config, "speculative_config", NS()),
         lambda w, a: setattr(w.vllm_config, "kv_transfer_config", NS()),
         lambda w, a: setattr(w.model_runner, "is_pooling_model", True),
     ]
@@ -1290,6 +1307,82 @@ def test_graph_and_unsupported_topology_refused():
     w, a = _eager_worker_stub()
     with pytest.raises(BoxError) as exc_info:
         validate_eager_worker(w, ascend_config=a, visible_device_count=2)
+    assert exc_info.value.code == "restart_required"
+
+
+@pytest.mark.parametrize("source", ["additional_config", "ascend_config"])
+def test_aclgraph_npugraph_ex_admission(monkeypatch, source):
+    class NPUWorker(NS):
+        pass
+
+    class ModelCudaGraphManager(NS):
+        pass
+
+    class ModelState:
+        pass
+
+    modes = NS(NONE="NONE", FULL_DECODE_ONLY="FULL_DECODE_ONLY", FULL="FULL")
+
+    class Descriptor:
+        cg_mode = modes.FULL
+        num_tokens = 1
+
+    graph = ModelCudaGraphManager(
+        graphs={Descriptor(): object()},
+        _graphs_captured=True,
+        pool=object(),
+        run_fullgraph=lambda desc: None,
+        dispatch=lambda num_reqs, num_tokens: None,
+    )
+    runner = NS(cudagraph_manager=graph, model_state=ModelState(), attn_groups=())
+    worker = NPUWorker(**vars(_make_worker(runner, enforce_eager=False)))
+    worker.vllm_config.compilation_config.cudagraph_mode = modes.FULL_DECODE_ONLY
+    ascend = NS(ascend_compilation_config=NS())
+
+    for name, fields in {
+        "vllm.config": dict(CUDAGraphMode=modes, set_current_vllm_config=nullcontext),
+        "vllm.v1.worker.gpu.cudagraph_utils": dict(ModelCudaGraphManager=ModelCudaGraphManager),
+        "vllm.v1.worker.gpu.model_states.interface": dict(ModelState=ModelState),
+        "vllm_ascend.ascend_config": dict(get_ascend_config=lambda: ascend),
+        "vllm_ascend.worker.worker": dict(NPUWorker=NPUWorker),
+        "vllm_ascend.compilation.acl_graph": dict(get_graph_params=object),
+        "vllm_ascend.utils": dict(use_updatable_graph=lambda backend: True),
+        "vllm_ascend.worker.v2.aclgraph_utils": dict(_get_graph_update_backend=lambda groups: None),
+    }.items():
+        module = ModuleType(name)
+        vars(module).update(fields)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    backend = AscendDeviceBackend(npu=NS(device_count=lambda: 1))
+    config = VllmAscendConfig(model="fake-model", engine_args={"enforce_eager": False})
+
+    def set_compilation_flags(**flags):
+        if source == "additional_config":
+            worker.vllm_config.additional_config["ascend_compilation_config"] = flags
+        else:
+            ascend.ascend_compilation_config = NS(**flags)
+
+    set_compilation_flags(enable_npugraph_ex=True)
+    assert backend.graph_recapture(worker, config) is not None
+
+    worker.vllm_config.compilation_config.mode = 3
+    with pytest.raises(BoxError, match="requires plain V2 FULL_DECODE_ONLY") as exc_info:
+        backend.graph_recapture(worker, config)
+    assert exc_info.value.code == "restart_required"
+    worker.vllm_config.compilation_config.mode = 0
+
+    static_flags = {"enable_static_kernel": True}
+    if source == "ascend_config":
+        static_flags["enable_npugraph_ex"] = True
+    set_compilation_flags(**static_flags)
+    with pytest.raises(BoxError, match="enable_static_kernel is enabled") as exc_info:
+        backend.graph_recapture(worker, config)
+    assert exc_info.value.code == "restart_required"
+
+    set_compilation_flags(enable_npugraph_ex=True)
+    ascend.xlite_graph_config = NS(enabled=True)
+    with pytest.raises(BoxError, match="xlite_graph_config is enabled") as exc_info:
+        backend.graph_recapture(worker, config)
     assert exc_info.value.code == "restart_required"
 
 
@@ -1963,3 +2056,25 @@ def test_eager_worker_creates_only_an_enrolled_module(tmp_path, monkeypatch):
         assert result["output"]["token_ids"] == [29, 30, 31]
         _ok(box.uninstall())
         assert leaf not in sys.modules and "staged" not in vars(sys.modules[package])
+
+
+def test_create_root_preserves_existing_module_target_allowlist(tmp_path, monkeypatch):
+    pkg = f"fake_ascend_{uuid4().hex[:8]}"
+    lab, _, _, layers, _ = _build_stack(
+        tmp_path, monkeypatch, pkg=pkg,
+        allowed_targets=(f"{pkg}.layers:bias",), create_module_prefixes=(pkg,),
+    )
+    with closing(Box(lab)) as box:
+        assert set(_ok(box.source(layers))["bindings"]) == {"bias"}
+        denied = _patch_for(box, layers, "denied", "* 2", "* 3", ("LinearLayer.project",))
+        _ok(box.install(denied), "restart_required")
+
+        helper = f"{pkg}.staged"
+        create = PatchSpec(
+            "create", helper, box.identity.instance_id, box.identity.generation, None, (),
+            "def offset(value):\n    return value + 1\n", action="create",
+        )
+        _ok(box.install(create))
+        _ok(box.install(_patch_for(box, helper, "edit", "+ 1", "+ 2", ("offset",))))
+        assert sys.modules[helper].offset(1) == 3
+        _ok(box.uninstall("create"))

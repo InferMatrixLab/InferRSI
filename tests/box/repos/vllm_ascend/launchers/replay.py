@@ -57,10 +57,7 @@ MODEL_RUNNER = "worker/v2/model_runner.py"
 CANDIDATE_FILES = {
     "legacy": (("sample_visible.py", MODEL_RUNNER),),
     "native-single": (("candidate.py", MODEL_RUNNER),),
-    "native-tp4": (
-        ("candidate-worker.py", MODEL_RUNNER),
-        ("candidate-core.py", "patch/platform/patch_balance_schedule.py"),
-    ),
+    "native-tp4": (("candidate-worker.py", MODEL_RUNNER),),
     "aclgraph": (("candidate-graph.py", "models/hy_v4_flash/vl_model.py"),),
     "triton-eager": (("candidate-graph.py", "models/hy_v4_flash/ihc.py"),),
     "triton-full": (("candidate-graph.py", "models/hy_v4_flash/ihc.py"),),

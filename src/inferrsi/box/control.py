@@ -91,20 +91,35 @@ class Box:
         return self._run("source", {"module": module_key(role, module)}, **options)
 
     def install(
-        self, patch: PatchSpec | CompoundPatchSpec, *, rebuild=None, sizes=None, **options
+        self,
+        patch: PatchSpec | CompoundPatchSpec,
+        *,
+        rebuild=None,
+        sizes=None,
+        release_old: bool = False,
+        **options,
     ) -> dict:
         payload = patch.payload()
         if rebuild is not None:
             payload["rebuild"] = rebuild
         if sizes is not None:
             payload["sizes"] = sizes
+        if release_old is not False:
+            payload["release_old"] = release_old
         return self._run("install", payload, **options)
 
     def check(self, workload: str, payload=None, **options) -> dict:
         return self._run("check", {"workload": workload, "input": payload}, **options)
 
-    def uninstall(self, patch_id: str | None = None, **options) -> dict:
-        return self._run("uninstall", {"patch_id": patch_id}, **options)
+    def uninstall(
+        self, patch_id: str | None = None, *, rebuild=None, sizes=None, **options
+    ) -> dict:
+        payload: dict[str, object] = {"patch_id": patch_id}
+        if rebuild is not None:
+            payload["rebuild"] = rebuild
+        if sizes is not None:
+            payload["sizes"] = sizes
+        return self._run("uninstall", payload, **options)
 
     def reset(self, kind: str = "state", **options) -> dict:
         return self._run(f"reset_{kind}", {}, **options)
@@ -293,7 +308,9 @@ class Box:
             for edit in edits:
                 roles = ("worker", "core") if edit.role == "all" else (edit.role,)
                 for role in roles:
-                    name = module_key(role, edit.module)
+                    name = module_key(
+                        role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
+                    )
                     previous[name] = self._modules.get(name, (edit.base_hash, None))
                     targets[name] = edit.targets
             self._patches[patch_id] = PatchHistory(previous, targets)

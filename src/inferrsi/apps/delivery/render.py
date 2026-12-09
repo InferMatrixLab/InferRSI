@@ -177,16 +177,19 @@ def _sections(result):
         sections.insert(0, ("Benchmark metrics", ["Metric", "Value", "Coverage / source"],
                             benchmark_metric_rows(result["benchmark_metrics"])))
     final_attempts = result.get("final_attempts")
-    if final_attempts and (sequential or execution.get("evaluation_mode") == "service_reuse"):
+    mode = execution.get("evaluation_mode")
+    if final_attempts and (sequential or mode in ("abba", "service_reuse")):
         staged = "stage_id" in execution
+        identity_field = "candidate_fingerprint" if mode == "abba" else "revision"
+        identity_column = "Fingerprint" if mode == "abba" else "Revision"
         sections.insert(3, (
             "Independent final attempts",
-            ["Attempt", "Candidate", *([] if sequential else ["Revision"]),
+            ["Attempt", "Candidate", *([] if sequential else [identity_column]),
              "Verdict", "Assessment", "Current result", *(["Epoch"] if sequential else []),
              *(["Stage", "Epoch", "Protocol"] if staged else [])],
             [
                 [row["attempt_id"], row["candidate_id"],
-                 *([] if sequential else [row["revision"]]), row["verdict"],
+                 *([] if sequential else [row[identity_field]]), row["verdict"],
                  row["assessment_provenance"], "Yes" if row["current"] else "",
                  *([row["reference_epoch"]] if sequential else []),
                  *([row["stage_id"], row["reference_epoch"], row["protocol_ref"]]

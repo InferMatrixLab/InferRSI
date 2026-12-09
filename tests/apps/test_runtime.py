@@ -478,6 +478,125 @@ class RuntimeTests(unittest.TestCase):
         package.symlink_to(nested / "b", target_is_directory=True)
         self.assertNotEqual(_directory_digest(nested), before)
 
+    def test_untracked_directory_symlink_hashes_target_without_walking_external_dir(self):
+        ext_a = self.root / "ext_a"
+        ext_b = self.root / "ext_b"
+        for directory in (ext_a, ext_b):
+            directory.mkdir()
+            (directory / "weights.bin").write_text("same-payload", encoding="utf-8")
+        link = self.repo / "models"
+        try:
+            link.symlink_to(ext_a, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        with patch("os.walk", side_effect=AssertionError("symlink target must not be walked")):
+            id_a = repository_identity(self.repo)
+            link.unlink()
+            link.symlink_to(ext_b, target_is_directory=True)
+            id_b = repository_identity(self.repo)
+        self.assertTrue(id_a["available"])
+        self.assertTrue(id_b["available"])
+        self.assertEqual(len(id_a["untracked"]), 1)
+        self.assertEqual(id_a["untracked"][0]["path"], "models")
+        self.assertEqual(id_a["untracked"][0]["contents"], "symlink")
+        self.assertNotEqual(id_a["snapshot_hash"], id_b["snapshot_hash"])
+        self.assertNotEqual(id_a["dirty_hash"], id_b["dirty_hash"])
+        self.assertNotEqual(id_a["untracked"][0]["sha256"], id_b["untracked"][0]["sha256"])
+
+        # Hold the digest constant to check that the entry type alone changes identity.
+        link.unlink()
+        link.write_bytes(b"regular file")
+        with patch(
+            "inferrsi.apps.host.targets.git._file_digest",
+            return_value=id_b["untracked"][0]["sha256"],
+        ):
+            regular = repository_identity(self.repo)
+        self.assertTrue(regular["available"])
+        self.assertNotIn("contents", regular["untracked"][0])
+        self.assertNotEqual(regular["dirty_hash"], id_b["dirty_hash"])
+        self.assertNotEqual(regular["snapshot_hash"], id_b["snapshot_hash"])
+
+    def test_untracked_self_directory_symlink_does_not_bypass_exclude(self):
+        out_dir = self.repo / "results"
+        out_dir.mkdir()
+        (out_dir / "run.json").write_text("run-1", encoding="utf-8")
+        link = self.repo / "self_link"
+        try:
+            link.symlink_to(Path("."), target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        before = repository_identity(self.repo, exclude=out_dir)
+        (out_dir / "run.json").write_text("run-2", encoding="utf-8")
+        after = repository_identity(self.repo, exclude=out_dir)
+        self.assertTrue(before["available"])
+        self.assertTrue(after["available"])
+        self.assertEqual(before["snapshot_hash"], after["snapshot_hash"])
+        self.assertEqual(before["dirty_hash"], after["dirty_hash"])
+        self.assertEqual(len(before["untracked"]), 1)
+        self.assertEqual(before["untracked"][0]["path"], "self_link")
+        self.assertEqual(before["untracked"][0]["contents"], "symlink")
+
+    def test_untracked_nested_git_directory_hashes_directory_contents(self):
+        nested = self.repo / "nested"
+        nested.mkdir()
+        subprocess.run(
+            ["git", "-C", str(nested), "init", "--quiet"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        (nested / "module.py").write_text("v1\n", encoding="utf-8")
+        before = repository_identity(self.repo)
+        (nested / "module.py").write_text("v2\n", encoding="utf-8")
+        after = repository_identity(self.repo)
+        self.assertTrue(before["available"])
+        self.assertTrue(after["available"])
+        self.assertEqual(len(before["untracked"]), 1)
+        self.assertEqual(before["untracked"][0]["contents"], "directory")
+        self.assertNotEqual(before["snapshot_hash"], after["snapshot_hash"])
+        self.assertNotEqual(before["untracked"][0]["sha256"], after["untracked"][0]["sha256"])
+
+    def test_untracked_file_and_broken_symlinks_hash_target_without_error(self):
+        file_a = self.root / "file_a.txt"
+        file_b = self.root / "file_b.txt"
+        file_a.write_text("same-payload\n", encoding="utf-8")
+        file_b.write_text("same-payload\n", encoding="utf-8")
+        file_link = self.repo / "linked_file"
+        try:
+            file_link.symlink_to(file_a)
+        except OSError as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        id_a = repository_identity(self.repo)
+        file_link.unlink()
+        file_link.symlink_to(file_b)
+        id_b = repository_identity(self.repo)
+        self.assertTrue(id_a["available"])
+        self.assertTrue(id_b["available"])
+        self.assertEqual(len(id_a["untracked"]), 1)
+        self.assertEqual(id_a["untracked"][0]["path"], "linked_file")
+        self.assertEqual(id_a["untracked"][0]["contents"], "symlink")
+        self.assertNotEqual(id_a["snapshot_hash"], id_b["snapshot_hash"])
+        self.assertNotEqual(id_a["dirty_hash"], id_b["dirty_hash"])
+        self.assertNotEqual(id_a["untracked"][0]["sha256"], id_b["untracked"][0]["sha256"])
+
+        file_link.unlink()
+        broken_link = self.repo / "dangling_link"
+        broken_link.symlink_to(self.root / "missing_a")
+        broken_a = repository_identity(self.repo)
+        broken_link.unlink()
+        broken_link.symlink_to(self.root / "missing_b")
+        broken_b = repository_identity(self.repo)
+        self.assertTrue(broken_a["available"])
+        self.assertTrue(broken_b["available"])
+        self.assertEqual(len(broken_a["untracked"]), 1)
+        self.assertEqual(broken_a["untracked"][0]["path"], "dangling_link")
+        self.assertEqual(broken_a["untracked"][0]["contents"], "symlink")
+        self.assertNotEqual(broken_a["snapshot_hash"], broken_b["snapshot_hash"])
+        self.assertNotEqual(broken_a["dirty_hash"], broken_b["dirty_hash"])
+        self.assertNotEqual(
+            broken_a["untracked"][0]["sha256"], broken_b["untracked"][0]["sha256"]
+        )
+
     def test_tilde_cache_path_cannot_hide_inside_the_source_checkout(self):
         # A cache configured as "~/..." must be compared after expansion; the
         # literal path resolves to <cwd>/~ and would pass the guard.

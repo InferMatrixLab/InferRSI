@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.machinery import all_suffixes
+from importlib.machinery import PathFinder, all_suffixes
+from itertools import chain
 from pathlib import Path
 from time import monotonic
 from types import ModuleType
@@ -15,9 +18,106 @@ from uuid import uuid4, uuid5
 
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
-from . import syntax
-from .journal import Journal
-from .swap import ManagedModule, SourcePlan, _has_alias, _parse, _resolve, validate_method_removals
+from . import jit, syntax
+from .journal import MISSING, Journal, walk_containers
+from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+
+
+def _path_finder(entry: str, finder_cache: dict[str, object]):
+    if entry in finder_cache:
+        return finder_cache[entry]
+    finder = None
+    for hook in sys.path_hooks:
+        try:
+            finder = hook(entry)
+            break
+        except ImportError:
+            continue
+    finder_cache[entry] = finder
+    return finder
+
+
+def _find_spec_in_paths(
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
+) -> tuple[bool, tuple[str, ...] | None]:
+    namespace_path: list[str] = []
+    entries = sys.path if locations is None else locations
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        if entry == "":
+            try:
+                entry = os.getcwd()
+            except OSError:
+                continue
+        finder = _path_finder(entry, finder_cache)
+        if finder is None or not hasattr(finder, "find_spec"):
+            continue
+        spec = finder.find_spec(fullname)
+        if spec is None:
+            continue
+        if spec.loader is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+        if spec.submodule_search_locations:
+            namespace_path.extend(spec.submodule_search_locations)
+    if namespace_path:
+        return True, tuple(namespace_path)
+    return False, None
+
+
+def _static_find_spec(
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
+) -> tuple[bool, tuple[str, ...] | None]:
+    search = None if locations is None else list(locations)
+    for finder in sys.meta_path:
+        if finder is PathFinder:
+            found, sub_locs = _find_spec_in_paths(fullname, locations, finder_cache)
+            if found:
+                return True, sub_locs
+            continue
+        if not hasattr(finder, "find_spec"):
+            continue
+        try:
+            spec = finder.find_spec(fullname, search)
+        except ImportError:
+            return False, None
+        if spec is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+    return False, None
+
+
+def _package_search_locations(name: str, finder_cache: dict[str, object]) -> tuple[str, ...] | None:
+    locations: tuple[str, ...] | None = None
+    prefix = ""
+    for part in name.split("."):
+        prefix = f"{prefix}.{part}" if prefix else part
+        if prefix in sys.modules:
+            existing = sys.modules[prefix]
+            if not isinstance(existing, ModuleType):
+                return None
+            namespace = syntax.raw_namespace(existing)
+            if "__path__" not in namespace:
+                return None
+            paths = namespace["__path__"]
+            is_ns_path = (
+                type(paths).__module__ == "_frozen_importlib_external"
+                and type(paths).__name__ == "_NamespacePath"
+            )
+            if not syntax.exact_type(paths, list, tuple) and not is_ns_path:
+                syntax.reject("parent import paths cannot be inspected statically")
+            items = tuple(paths)
+            if not all(isinstance(item, str) for item in items):
+                syntax.reject("parent import paths cannot be inspected statically")
+            locations = items
+            continue
+        _, locations = _static_find_spec(prefix, locations, finder_cache)
+        if locations is None:
+            return None
+        if not all(isinstance(item, str) for item in locations):
+            syntax.reject("parent import paths cannot be inspected statically")
+    return locations
 
 
 class RequestState(Protocol):
@@ -37,10 +137,7 @@ class Change:
     plan: SourcePlan
     creates: bool = False
     structural: bool = True
-
-    @property
-    def codes(self):
-        return self.plan.codes
+    imports: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -49,6 +146,7 @@ class Installed:
     changes: tuple[Change, ...]
     undo: tuple = ()
     effects: dict[str, object] = field(default_factory=dict)
+    closures: tuple = ()
 
 
 @dataclass
@@ -56,8 +154,14 @@ class Checkpoint:
     changes: list[Change]
     stack: list[Installed]
     state: object
-    modules: dict
+    mappings: tuple
+    registry: dict | None
+    container_mappings: tuple
+    containers: tuple
+    instances: tuple = ()
+    installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
+    closures: tuple = ()
 
 
 class TransactionLog:
@@ -69,12 +173,19 @@ class TransactionLog:
         module_resolver: Callable[[str], ManagedModule] | None = None,
         create_module_policy=None,
         allowed_target=None,
+        allowed_import=None,
+        repair_root=None,
+        pristine_field=None,
     ):
+        self.repair_root = repair_root
+        self.pristine_field = pristine_field
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
+        self.allowed_created_target = allowed_target
+        self.allowed_import = allowed_import or (lambda _: False)
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
 
@@ -116,26 +227,25 @@ class TransactionLog:
 
     def _created_modules(self, candidates):
         created = {}
-        declarations = {}
-        for name, patch in candidates.items():
+        for name in candidates:
             if self.create_module_policy is None:
                 syntax.reject("no module creation policy is enrolled")
             root = Path(self.create_module_policy(name))
             if name in sys.modules:
                 syntax.reject("new module would shadow an existing source or module")
             parent, _, leaf = name.rpartition(".")
-            if parent not in candidates:
-                package = sys.modules.get(parent)
-                if not isinstance(package, ModuleType) or "__path__" not in syntax.raw_namespace(
-                    package
-                ):
-                    syntax.reject("new module needs an already loaded or staged parent package")
-                if leaf in syntax.raw_namespace(package):
-                    syntax.reject("new module would shadow a parent package attribute")
             locations = [root.with_suffix("")]
             if parent not in candidates:
-                paths = syntax.raw_namespace(package)["__path__"]
-                if type(paths) not in (list, tuple) or not all(
+                package = sys.modules.get(parent)
+                parent_namespace = (
+                    syntax.raw_namespace(package) if isinstance(package, ModuleType) else {}
+                )
+                if "__path__" not in parent_namespace:
+                    syntax.reject("new module needs an already loaded or staged parent package")
+                if leaf in parent_namespace:
+                    syntax.reject("new module would shadow a parent package attribute")
+                paths = parent_namespace["__path__"]
+                if not syntax.exact_type(paths, list, tuple) or not all(
                     isinstance(item, str) for item in paths
                 ):
                     syntax.reject("parent import paths cannot be inspected statically")
@@ -153,28 +263,62 @@ class TransactionLog:
                 package=package,
                 allow_target=(
                     None
-                    if self.allowed_target is None
-                    else lambda target, name=name: self.allowed_target(name, target)
+                    if self.allowed_created_target is None
+                    else lambda target, name=name: self.allowed_created_target(name, target)
                 ),
             )
-            declarations[name] = _parse(patch.source, str(root))
+        return created
 
+    def _order_changes(self, changes, created):
         order = TopologicalSorter()
-        for name, tree in declarations.items():
-            dependencies = {name.rpartition(".")[0]}
-            for statement in tree.body:
-                if syntax._key(statement, False) and syntax._key(statement, False)[0] == "import":
-                    imports = syntax.imports(statement, created[name].module.__package__)
-                    for module, item in imports:
-                        dependencies.add(module)
-                        if item.member is not None:
-                            dependencies.add(f"{item.module}.{item.member}")
-            order.add(name, *(dependencies & candidates.keys()))
+        finder_cache: dict[str, object] = {}
+
+        def allowed(name):
+            return (
+                sys.modules.get(name) is not None
+                or name in created
+                or name.partition(".")[0] in sys.stdlib_module_names
+                or self.allowed_import(name)
+            )
+
+        for name, change in changes.items():
+            names = set()
+            for source, members in change.plan.requested_imports:
+                names.add(source)
+                loaded = sys.modules.get(source)
+                namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
+                exports = changes[source].plan.exports if source in changes else ()
+                locations = None
+                if loaded is None and source not in created and members and allowed(source):
+                    locations = _package_search_locations(source, finder_cache)
+                for member in members:
+                    child = f"{source}.{member}"
+                    if (
+                        child in changes
+                        or (
+                            "__path__" in namespace
+                            and member not in namespace
+                            and member not in exports
+                        )
+                        or (
+                            locations is not None
+                            and _static_find_spec(child, locations, finder_cache)[0]
+                        )
+                    ):
+                        names.add(child)
+            if any(not allowed(item) for item in names):
+                syntax.reject(
+                    "import needs an already loaded or staged module or an allowed source"
+                )
+            change.imports = frozenset(names)
+            dependencies = (names | {name.rpartition(".")[0]}) & changes.keys()
+            if not change.creates:
+                dependencies.discard(name)
+            order.add(name, *sorted(dependencies))
         try:
-            ordered = tuple(order.static_order())
+            return [changes[name] for name in order.static_order()]
         except CycleError as exc:
-            raise BoxError("invalid_request", "new module imports form a cycle") from exc
-        return created, ordered
+            raise BoxError("invalid_request", "compound patch imports form a cycle") from exc
 
     def install(self, patch: PatchSpec):
         return self.install_group(patch.patch_id, (patch,), install_summary(patch.payload()))
@@ -184,54 +328,87 @@ class TransactionLog:
     ) -> tuple[list[Change], list[Installed], dict]:
         if any(entry.patch_id == patch_id for entry in self.stack):
             raise BoxError("conflict", "patch ID is already installed")
-        edits = tuple(edits)
-        candidates = {patch.module: patch for patch in edits if patch.action == "create"}
-        created, order = self._created_modules(candidates)
-        staged = {name: ModuleType(name) for name in order}
-        changes = []
-        for name in order:
-            patch = candidates[name]
-            module = created[name]
-            plan = module.prepare(patch, staged=staged)
-            vars(staged[name]).update(plan.exported)
-            changes.append(Change(module, patch.source, plan, creates=True))
-        for patch in edits:
-            if patch.action == "edit":
-                module = self.inspect_module(patch.module)
-                changes.append(
-                    Change(
-                        module,
-                        patch.source,
-                        module.prepare(patch, staged=staged, enrolled=self.modules.values()),
-                        structural=not patch.targets,
-                    )
+        edits = {patch.module: patch for patch in edits}
+        created = self._created_modules(
+            {name for name, patch in edits.items() if patch.action == "create"}
+        )
+        modules = {
+            name: created[name] if name in created else self.inspect_module(name) for name in edits
+        }
+        enrolled = (*self.modules.values(), *modules.values())
+        changes = self._order_changes(
+            {
+                name: Change(
+                    module,
+                    edits[name].source,
+                    module.prepare(
+                        edits[name],
+                        enrolled=enrolled,
+                        repair_root=self.repair_root,
+                        pristine_field=self.pristine_field,
+                    ),
+                    creates=name in created,
+                    structural=not edits[name].targets,
                 )
+                for name, module in modules.items()
+            },
+            created,
+        )
+        if any(change.plan.guarded for change in changes) and any(
+            change.creates
+            or change.plan.removals
+            or change.plan.repairs
+            or change.plan.deleted
+            or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
+            or any(edit.stub is not None for edit in change.plan.codes.values())
+            for change in changes
+        ):
+            syntax.reject("a guarded body edit requires a body-only transaction")
         prospective = {name: (module, None, module.source) for name, module in self.modules.items()}
         prospective.update(
             (change.module.module.__name__, (change.module, change.plan, change.source))
             for change in changes
         )
         validate_method_removals(tuple(prospective.values()))
+        # No repair may certify a constructor path that another edit is about to change.
+        repairs = [
+            repair
+            for change in chain(changes, *(entry.changes for entry in self.stack))
+            for repair, _ in change.plan.repairs.values()
+        ]
+        if repairs:
+            for change in changes:
+                plan = change.plan
+                globals_changed = plan.deleted | plan.imports.keys() | plan.classes.keys()
+                globals_changed.update(
+                    name for key, _ in plan.units if key[0] == "constant" for name in key[1]
+                )
+                globals_changed.update(n for n in (*plan.additions, *plan.removals) if "." not in n)
+                if any(r.uses_class_bindings(change.module, globals_changed) for r in repairs):
+                    syntax.reject("constructor proof requires stable module bindings")
+                for target in (*plan.codes, *plan.additions, *plan.removals):
+                    top, dot, member = target.partition(".")
+                    if dot and top not in plan.classes:
+                        cls = _resolve(change.module.module, top)
+                        own = plan.repairs.get(target, (None,))[0]
+                        if any(r is not own and r.protects(cls, member) for r in repairs):
+                            syntax.reject("overlapping edits to a repaired constructor path")
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
 
     def uninstall(self, patch_id: str | None) -> tuple[list[Change], list[Installed], dict]:
-        if patch_id is None:
-            if not self.stack:
-                raise BoxError("unknown_patch", "patch stack is empty")
-            keep = len(self.stack) - 1
-        else:
-            indices = [i for i, entry in enumerate(self.stack) if entry.patch_id == patch_id]
-            if not indices:
-                raise BoxError("unknown_patch", "patch is not installed")
-            keep = indices[0]
+        keep = next(
+            (i for i, entry in enumerate(self.stack) if entry.patch_id == patch_id),
+            len(self.stack) - 1 if patch_id is None else -1,
+        )
+        if keep < 0:
+            reason = "patch stack is empty" if patch_id is None else "patch is not installed"
+            raise BoxError("unknown_patch", reason)
         removed = list(reversed(self.stack[keep:]))
         return (
             [change for entry in removed for change in reversed(entry.changes)],
             self.stack[:keep],
-            {
-                "removed_patch_ids": [entry.patch_id for entry in removed],
-            },
+            {"removed_patch_ids": [entry.patch_id for entry in removed]},
         )
 
     def verify(
@@ -240,39 +417,146 @@ class TransactionLog:
         quiescent: bool = False,
         extra: Iterable[ManagedModule] = (),
     ) -> None:
-        seen: set[int] = set()
-        for module in (*self.modules.values(), *extra):
-            if id(module) in seen:
-                continue
-            seen.add(id(module))
+        modules = {id(module): module for module in (*self.modules.values(), *extra)}
+        for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
                 module.verify(quiescent=quiescent)
+
+    def _verify_branches(self, changes):
+        for change in changes:
+            branch = change.plan.branch
+            if branch is not None:
+                if change.module.branch is not branch:
+                    raise BoxError("binding_mismatch", "prepared guard evidence changed")
+                branch.verify(change.module.module)
 
     def verify_plan(self, changes, stack):
         try:
             self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_branches(changes)
+            undo = len(stack) < len(self.stack)
+            for change in changes:
+                for repair, _ in change.plan.repairs.values():
+                    if undo:
+                        repair.verify_uninstall()
+                    else:
+                        repair.resolve()
+                for capture in change.plan.captures.values():
+                    capture.verify(undo=undo)
+                if not undo:
+                    for target, expected in change.plan.guarded.items():
+                        binding = change.module.bindings[target]
+                        if binding.source_identity() != expected:
+                            raise BoxError(
+                                "binding_mismatch", "prepared guarded definition changed"
+                            )
         except BoxError as exc:
             if (
                 exc.code == "binding_mismatch"
                 and len(stack) < len(self.stack)
-                and any(change.structural for change in changes)
+                and any(
+                    change.structural or change.plan.guarded or change.plan.captures
+                    for change in changes
+                )
             ):
                 raise BoxError("in_doubt", "uninstall could not prove its live bindings") from exc
             raise
 
+    def _namespaces(self, changes):
+        modules = {name: module.module for name, module in self.modules.items()}
+        for change in changes:
+            module = change.module.module
+            name = module.__name__
+            modules[name] = module
+            parent = module.__package__
+            if parent in sys.modules:
+                modules[parent] = sys.modules[parent]
+        return tuple(syntax.raw_namespace(module) for module in modules.values())
+
     def checkpoint(self, changes: list[Change]):
         try:
-            return Checkpoint(changes, self.stack, self.state.snapshot(), sys.modules.copy())
+            registry = jit.registry()
+            namespaces = self._namespaces(changes)
+            spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
+            containers, instances = (), []
+            if any(change.structural for change in changes):
+                visible = (v for s in namespaces for k, v in s.items() if k != "__builtins__")
+                retained = (entry.before for installed in self.stack for entry in installed.undo)
+                # Sample live attribute dicts too: commit and reversal must both leave them intact.
+                containers = tuple(
+                    value
+                    for value, _ in walk_containers(chain(visible, retained), instances=instances)
+                    if syntax.exact_type(value, dict, list, set)
+                )
+            return Checkpoint(
+                changes,
+                self.stack,
+                self.state.snapshot(),
+                tuple((space, space.copy()) for space in spaces),
+                registry,
+                tuple((value, value.copy()) for value in containers if type(value) is dict),
+                tuple((value, tuple(value)) for value in containers if type(value) is not dict),
+                instances,
+            )
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
+    def _owned_references(self, checkpoint):
+        return checkpoint.journal.owned_references(
+            chain.from_iterable(entry.undo for entry in self.stack),
+            (*checkpoint.mappings, *checkpoint.container_mappings),
+            (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
+        )
+
+    def _verify_constructor_ownership(self, change, checkpoint):
+        for target, (repair, _) in change.plan.repairs.items():
+            if not repair.adding_init:
+                continue
+            function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
+            if function is MISSING:
+                continue
+            # The class slot is journaled. A completed enrollment also holds value and function.
+            binding = change.module.bindings.get(target)
+            internal = 2  # This local and the getrefcount argument.
+            if binding is not None:
+                internal += (binding.value is function) + (binding.function is function)
+            owners = self._owned_references(checkpoint)
+            if owners.escaped(id(function), sys.getrefcount(function) - internal):
+                raise BoxError("in_doubt", "added constructor escaped")
+
+    def _restore_closures(self, closures, checkpoint, journal):
+        owners = cache(lambda: self._owned_references(checkpoint))
+        for closure in closures:
+            closure.restore(journal, owners)
+
     def _restore(self, checkpoint):
-        checkpoint.journal.undo_to(0)
+        mutated = bool(checkpoint.journal.mark())
+        try:
+            if checkpoint.installed_repairs:
+                for change in checkpoint.changes:
+                    self._verify_constructor_ownership(change, checkpoint)
+            for repair in checkpoint.installed_repairs:
+                repair.revert(Journal(), existing=False)
+            if mutated and checkpoint.closures:
+                for change in checkpoint.changes:
+                    for capture in change.plan.captures.values():
+                        capture.verify(undo=True)
+            self._restore_closures(checkpoint.closures, checkpoint, Journal())
+        finally:
+            checkpoint.journal.undo_to(0)
+        if mutated:
+            self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
-        if not self._same_modules(checkpoint.modules):
-            raise BoxError("in_doubt", "untracked module changes survived reversal")
+        checkpoint.journal.verify_mappings(checkpoint.mappings)
+        checkpoint.journal.verify_mappings(checkpoint.container_mappings, ordered=True)
+        if (
+            sys.modules is not checkpoint.mappings[0][0]
+            or jit.registry() is not checkpoint.registry
+        ):
+            raise BoxError("in_doubt", "untracked bindings survived reversal")
+        checkpoint.journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -301,11 +585,36 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
 
-    @staticmethod
-    def _same_modules(expected):
-        return sys.modules.keys() == expected.keys() and all(
-            sys.modules[name] is value for name, value in expected.items()
-        )
+    def _run_source(self, code, namespace, scratch, *, change, journal):
+        cold = change.imports - sys.modules.keys()
+        modules = sys.modules.copy() if cold else {}
+        packages = {
+            name: space.copy()
+            for name, module in modules.items()
+            if isinstance(module, ModuleType)
+            and "__path__" in (space := syntax.raw_namespace(module))
+        }
+        fresh = namespace.copy() if namespace is scratch else None
+        registered = jit.registry() if change.plan.additions else None
+        before = registered.copy() if registered is not None else None
+        try:
+            exec(code, namespace, scratch)
+        finally:
+            if fresh is not None:
+                journal.track_mapping(namespace, fresh)
+            for name in sys.modules.keys() - modules.keys() if cold else ():
+                module = sys.modules[name]
+                space = syntax.raw_namespace(module) if isinstance(module, ModuleType) else {}
+                spec = space.get("__spec__")
+                if spec is None or spec.name != name or spec.loader is None:
+                    continue
+                journal.record_mapping(sys.modules, name, MISSING)
+                parent, _, leaf = name.rpartition(".")
+                if parent in packages:
+                    space = syntax.raw_namespace(modules[parent])
+                    if space.get(leaf) is module:
+                        journal.record_mapping(space, leaf, packages[parent].get(leaf, MISSING))
+            jit.record_registrations(journal, registered, before, namespace, change.plan.additions)
 
     @staticmethod
     def _activate(journal, module):
@@ -332,15 +641,22 @@ class TransactionLog:
         self.verify_plan(changes, stack)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
-        modules = checkpoint.modules
         try:
             if len(stack) > len(self.stack):
+                checkpoint.installed_repairs = tuple(
+                    repair for change in changes for repair, _ in change.plan.repairs.values()
+                )
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
                     if not change.creates and name not in self.modules:
                         self._activate(journal, module)
                         journal.mapping(self.modules, name, module)
+                stack[-1].closures = checkpoint.closures = tuple(
+                    chain.from_iterable(change.plan.reversals for change in changes)
+                )
+                for closure in checkpoint.closures:
+                    closure.arm()
                 mark = journal.mark()
                 for change in changes:
                     module = change.module
@@ -354,59 +670,65 @@ class TransactionLog:
                         journal.mapping(syntax.raw_namespace(package), leaf, module.module)
                         self._activate(journal, module)
                         journal.mapping(self.modules, name, module)
-                        journal.attr(module, "source", change.source)
-                    module.apply(change.plan, change.source, journal)
-                    if not change.creates:
-                        journal.attr(module, "source", change.source)
+                    module.apply(
+                        change.plan,
+                        change.source,
+                        journal,
+                        partial(self._run_source, change=change, journal=journal),
+                    )
+                    journal.attr(module, "source", change.source)
+                counts = {
+                    f"{change.module.module.__name__}:{target}": repair.counts
+                    for change in changes
+                    for target, (repair, _) in change.plan.repairs.items()
+                }
+                if counts:
+                    details = {**details, "instance_repairs": counts}
                 stack[-1].undo = journal.commit_slice(mark)
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
-                    retired, exports = [], []
+                    retired, exports = set(), set()
                     for change in entry.changes:
                         module = change.module.module
-                        definitions = [
-                            _resolve(module, name)
+                        self._verify_constructor_ownership(change, checkpoint)
+                        definitions = {
+                            id(_resolve(module, name))
                             for name in (*change.plan.additions, *change.plan.classes)
-                        ]
-                        retired.extend(definitions)
+                        }
+                        retired.update(definitions)
                         if change.creates:
-                            exports.extend((module, *definitions))
-                            exports.extend(
-                                value
-                                for name in change.plan.writes
+                            exports.update(definitions)
+                            exports.add(id(module))
+                            exports.update(
+                                id(value)
+                                for name, value in change.module._declarations.items()
                                 if name not in change.plan.imports
-                                and isinstance(
-                                    value := vars(module).get(name), (list, dict, set, frozenset)
-                                )
+                                and isinstance(value, (list, dict, set, frozenset))
                             )
+                    self._restore_closures(entry.closures, checkpoint, journal)
+                    for change in reversed(entry.changes):
+                        for repair, _ in change.plan.repairs.values():
+                            repair.revert(journal, existing=True)
                     journal.revert(entry.undo)
-                    if retired:
-                        identities = {id(value) for value in retired}
-                        if any(
-                            module.retains_definition(identities)
-                            for module in self.modules.values()
-                        ):
-                            raise BoxError(
-                                "in_doubt", "retired definitions escaped the transaction"
-                            )
-                    if any(_has_alias(value, None, "") for value in exports):
+                    if retired and any(
+                        module.retains_definition(retired) for module in self.modules.values()
+                    ):
+                        raise BoxError("in_doubt", "retired definitions escaped the transaction")
+                    if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
+            journal.verify_mappings(checkpoint.container_mappings, ordered=True)
+            journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
             self.verify(quiescent=True)
-            expected_modules = modules.copy()
-            for change in changes:
-                module = change.module
-                if change.creates:
-                    name = module.module.__name__
-                    if name in self.modules:
-                        expected_modules[name] = module.module
-                    else:
-                        expected_modules.pop(name, None)
+            self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
-            if not self._same_modules(expected_modules):
-                raise BoxError("in_doubt", "mutation made unjournaled changes to sys.modules")
+            journal.verify_mappings(checkpoint.mappings)
+            if sys.modules is not checkpoint.mappings[0][0]:
+                raise BoxError("in_doubt", "sys.modules identity changed")
+            if checkpoint.registry is not None and jit.registry() is not checkpoint.registry:
+                raise BoxError("in_doubt", "JIT registry identity changed")
             if monotonic() >= deadline:
                 raise BoxError("deadline_exceeded", "command expired during mutation")
         except BaseException as exc:
@@ -415,8 +737,7 @@ class TransactionLog:
                 if isinstance(exc, BoxError) and exc.code == "in_doubt":
                     raise exc
                 proof = self._reverse_proof(
-                    checkpoint,
-                    exc.code if isinstance(exc, BoxError) else "mutation failed",
+                    checkpoint, exc.code if isinstance(exc, BoxError) else "mutation failed"
                 )
             except BaseException as restore_exc:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc

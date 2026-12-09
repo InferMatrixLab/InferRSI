@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "traces": [
+    {
+      "round": 28,
+      "purpose": "Identify dense first-step attention and communication wait in the 15-second path.",
+      "retained_projection": [
+        "results/trace-summaries/r28-5s-step-timing.csv",
+        "results/trace-summaries/r28-15s-step-timing.csv"
+      ],
+      "original_bytes_available": false
+    },
+    {
+      "round": 31,
+      "purpose": "Compare rank 0 and rank 7 timing after enabling sparse attention from denoise step 0.",
+      "retained_projection": [
+        "results/trace-summaries/r31-rank0-step-timing.csv",
+        "results/trace-summaries/r31-rank7-step-timing.csv"
+      ],
+      "original_bytes_available": false
+    },
+    {
+      "round": 38,
+      "purpose": "Aligned single-DiT-step diagnostic trace for the final numerical stack.",
+      "recorded_sha256": "74dfed3b159a4249ffb80da20a2ebe9b38b4e2fc6636cc38b24217b823c31c18",
+      "recorded_profiled_request_e2e_s": 20.91,
+      "recorded_window_s": 2.3579055,
+      "recorded_event_counts": {
+        "eagle_api": 350,
+        "alltoall": 1400,
+        "allreduce": 50,
+        "flash_attention": 2
+      },
+      "original_bytes_available": false,
+      "availability_note": "The full MindStudio project, raw PROF data, and aligned trace JSON are unavailable to this public bundle."
+    }
+  ]
+}

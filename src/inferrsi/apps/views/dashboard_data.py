@@ -824,9 +824,19 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
     displayed_summary["final_reference"] = (
         file_ref(root, root / state["final"]["path"] / "observation.json", "final_assessment")
         if state["final"] else None)
-    if attempts := state.get("final_attempts"):
+    if "final_attempts" in summary:
+        displayed_summary["current_final_attempt_id"] = summary["current_final_attempt_id"]
+        displayed_summary["final_attempts"] = [
+            {"attempt_id": attempt["attempt_id"], "candidate_id": attempt["candidate_id"],
+             "verdict": attempt["verdict"],
+             "evidence": file_ref(root, root / attempt["observation"], "final_assessment")}
+            for attempt in summary["final_attempts"]
+        ]
+    interrupted = [record["recovery"] for record in state.get("final_attempts", ())
+                   if "recovery" in record]
+    if interrupted:
         displayed_summary["interrupted_finals"] = [
-            file_ref(root, root / record["recovery"]["path"], "recovery") for record in attempts
+            file_ref(root, root / record["path"], "recovery") for record in interrupted
         ]
     if gate := state.get("cleanup_unconfirmed"):
         displayed_summary["cleanup_unconfirmed"] = file_ref(root, root / gate["path"], "recovery")
@@ -884,6 +894,7 @@ def load_dashboard(source: Path) -> dict:
             from inferrsi.harness.manager import observe_service_records
 
             from .dashboard_service import service_inputs
+            from .profile_report import profile_panels
             from .retrieval_projection import public_value
 
             plan, state, summary, captures = observe_service_records(root)
@@ -899,6 +910,7 @@ def load_dashboard(source: Path) -> dict:
                     for attempt in state["attempts"] if attempt["kind"] == "round"
                 ],
                 **service_inputs(plan, state, captures),
+                "profile_reports": public_value(profile_panels(root, summary["attempts"])),
             }
     single = (root / "run.lock.json").is_file()
     campaign, campaign_state = read_object(root / "campaign.json", root)

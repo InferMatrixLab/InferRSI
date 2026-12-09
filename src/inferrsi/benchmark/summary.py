@@ -63,7 +63,8 @@ def single(policy, rounds, final, selected, *, final_verified=False, usage=None,
                                      ("final_speedup", "step_acceptance_rate", "token_usage")}
         result["token_usage"] = token_usage()
         return result
-    if (final_verified and isinstance(final, dict) and selection
+    if (final_verified and isinstance(final, dict) and isinstance(selection, dict)
+            and isinstance(selected, dict)
             and selection.get("metric") == "speedup" and selection.get("direction") == "maximize"):
         speedup = final.get("speedup")
         if speedup is None:
@@ -114,8 +115,9 @@ def _median_ratio(values):
     return math.exp((math.log(a) + math.log(b)) / 2) if a and b else 0.0
 
 
-def comparison(trials, tasks, repeats, policy):
+def comparison(trials, tasks, repeats, policy, *, arms=("on", "off")):
     """Each metric has its own required paired observations, independent of old verdicts."""
+    treatment, reference = arms
     rows = []
     supported = supported_policy(policy)
     for task in tasks:
@@ -125,22 +127,25 @@ def comparison(trials, tasks, repeats, policy):
             values, reasons = [], []
             for repeat in range(1, repeats + 1):
                 pair = {}
-                for side in ("on", "off"):
+                for side in arms:
                     matches = [t for t in trials if t["task"] == task
                                and t["repeat"] == repeat and t["condition"] == side]
                     if len(matches) != 1 or not matches[0].get("metrics_comparable"):
                         reasons.append(f"repeat {repeat} {side}: incomparable_or_missing_trial")
                     else:
                         trial = matches[0]
-                        summary = trial.get("benchmark_metrics") or {}
+                        raw_summary = trial.get("benchmark_metrics")
+                        summary = raw_summary if isinstance(raw_summary, dict) else {}
                         if field == "performance_benefit_ratio":
                             value = summary.get("final_speedup")
                         elif field == "token_consumption_ratio":
-                            value = summary.get("token_usage", {}).get("total_tokens")
+                            usage = summary.get("token_usage")
+                            value = usage.get("total_tokens") if isinstance(usage, dict) else None
                         else:
                             value = (summary.get("step_acceptance_rate")
                                      if summary.get("step_coverage") == "complete" else None)
-                        if not supported or summary.get("metrics_schema_version") != 1:
+                        version = summary.get("metrics_schema_version")
+                        if not supported or type(version) is not int or version != 1:
                             value = None
                         if not _number(value, zero=field != "performance_benefit_ratio"):
                             reasons.append(f"repeat {repeat} {side}: {field}_input_unavailable")
@@ -148,12 +153,12 @@ def comparison(trials, tasks, repeats, policy):
                             pair[side] = value
                 if len(pair) == 2:
                     if field == "acceptance_rate_delta_pp":
-                        value = 100 * (pair["on"] - pair["off"])
-                    elif pair["off"] == 0:
+                        value = 100 * (pair[treatment] - pair[reference])
+                    elif pair[reference] == 0:
                         reasons.append(f"repeat {repeat}: zero_reference_denominator")
                         continue
                     else:
-                        value = pair["on"] / pair["off"]
+                        value = pair[treatment] / pair[reference]
                     if (_number(value, zero=field != "performance_benefit_ratio")
                             or (field == "acceptance_rate_delta_pp" and math.isfinite(value))):
                         values.append(value)
@@ -171,5 +176,5 @@ def comparison(trials, tasks, repeats, policy):
              if values and all(v is not None for v in values) else None)
     return {"metrics_schema_version": (policy.get("metrics_schema_version")
                                         if isinstance(policy, dict) else None),
-            "treatment": "on", "reference": "off", "tasks": rows,
+            "treatment": treatment, "reference": reference, "tasks": rows,
             "performance_benefit_ratio": total}
