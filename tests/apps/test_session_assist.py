@@ -207,6 +207,39 @@ def test_research_refuses_an_unlisted_hit(session, capsys, assist):
     assert "Unknown search hit" in capsys.readouterr().err
 
 
+def test_knowledge_refuses_a_quote_absent_from_the_pinned_read(session, capsys, assist):
+    def fabricate(stage, payload):
+        if stage == "query":
+            return "cgroupv2"
+        if stage == "select":
+            return 0
+        quote = "A fabricated sentence about this specific device."
+        assert payload["excerpts"] and all(quote not in text for text in payload["excerpts"])
+        return {"excerpt": 0, "quote": quote, "suggestion": "Inspect the device."}
+
+    with pytest.raises(SystemExit) as error:
+        assist(session, "Which source?", provider=fabricate)
+    assert error.value.code == 2
+    assert "not in the delivered excerpt" in capsys.readouterr().err
+
+
+def test_knowledge_rechecks_diagnosis_after_advice(session, capsys, assist):
+    def change_diagnosis(stage, payload):
+        if stage == "query":
+            return "cgroupv2"
+        if stage == "select":
+            return 0
+        quote = payload["excerpts"][0].strip()[:40]
+        assert main(diagnosis_args(session, "benchmarks", "session")) == 0
+        assert json.loads(capsys.readouterr().out)["diagnosis"]
+        return {"excerpt": 0, "quote": quote, "suggestion": "Read this source."}
+
+    with pytest.raises(SystemExit) as error:
+        assist(session, "Which source?", provider=change_diagnosis)
+    assert error.value.code == 2
+    assert "scope changed" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("options", "model", "effort"), [
     ([], "gpt-6.2-sol", "high"),
     (["--model", "other-codex-model"], "other-codex-model", None),
