@@ -460,6 +460,21 @@ def test_three_state_replay_witness_negative_and_positive_controls(monkeypatch):
     assert w_ctrl.passed is False
     assert w_ctrl.replays == 0
 
+    # Direct exported helper on an idle/control window must also return no_denoise_window.
+    w_helper_ctrl = evaluate_dit_replay_witness(
+        worker,
+        profile,
+        before={
+            "replays": runner.replays,
+            "captures": runner.captures,
+            "eager_calls": runner.eager_calls,
+        },
+        require_replay=False,
+    )
+    assert w_helper_ctrl.state == "no_denoise_window"
+    assert w_helper_ctrl.passed is False
+    assert w_helper_ctrl.replays == 0
+
     # 3. Positive control: real graph replay on active pool.
     win_replay = ctrl.begin_replay_window()
     out_replay = runner.replay_step(profile.bucket.bucket_id)
@@ -735,7 +750,7 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
     profile_t2 = _wan22_profile("transformer_2")
     ops = _FakeNpuDeviceOps()
 
-    # Runner holding only transformer_2 must be refused when transformer is declared.
+    # 1. Opposite-expert string bucket is refused.
     runner_only_t2 = _FakeGraphedForward(enabled=True, pool=(0, 1))
     runner_only_t2.capture(profile_t2.bucket.bucket_id, "g-t2", lambda: "t2")
     worker_only_t2 = _graph_worker(runner_only_t2)
@@ -750,10 +765,86 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
         )
     assert mismatch_exc.value.code == "restart_required"
 
-    # Runner holding both experts: replaying transformer_2 must NOT satisfy transformer witness.
-    runner_both = _FakeGraphedForward(enabled=True, pool=(0, 2))
-    runner_both.capture((480, 832, 17, 4, "transformer"), "g-t1", lambda: "t1")
-    runner_both.capture((480, 832, 17, 4, "transformer_2"), "g-t2", lambda: "t2")
+    # 2. Same-expert, different-width string bucket (1664 vs 832) is refused.
+    runner_wrong_width = _FakeGraphedForward(enabled=True, pool=(0, 2))
+    runner_wrong_width.capture("480x1664x17@4:transformer", "g-wide", lambda: "wide")
+    worker_wrong_width = _graph_worker(runner_wrong_width)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_wrong_width])
+    with pytest.raises(BoxError) as width_exc:
+        DitDenoiseGraphController(
+            worker_wrong_width,
+            profile_t1,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+        )
+    assert width_exc.value.code == "restart_required"
+
+    # 3. Upstream GraphedForward kwargs_signature key shape:
+    #    key = (kwargs_signature(variant), kwargs_signature(kwargs))
+    def _sig(val):
+        if isinstance(val, dict):
+            return ("dict", tuple((str(k), _sig(v)) for k, v in sorted(val.items())))
+        if isinstance(val, tuple):
+            return ("tuple", tuple(_sig(v) for v in val))
+        return (type(val).__name__, val)
+
+    key_t1 = (
+        _sig(None),
+        _sig(
+            {
+                "component": "transformer",
+                "height": 480,
+                "width": 832,
+                "num_frames": 17,
+                "num_inference_steps": 4,
+            }
+        ),
+    )
+    key_t2 = (
+        _sig(None),
+        _sig(
+            {
+                "component": "transformer_2",
+                "height": 480,
+                "width": 832,
+                "num_frames": 17,
+                "num_inference_steps": 4,
+            }
+        ),
+    )
+    key_t1_wrong_width = (
+        _sig(None),
+        _sig(
+            {
+                "component": "transformer",
+                "height": 480,
+                "width": 1664,
+                "num_frames": 17,
+                "num_inference_steps": 4,
+            }
+        ),
+    )
+
+    # Upstream-shaped wrong-width entry is refused.
+    runner_sig_wide = _FakeGraphedForward(enabled=True, pool=(0, 3))
+    runner_sig_wide.capture(key_t1_wrong_width, "g-wide", lambda: "wide")
+    worker_sig_wide = _graph_worker(runner_sig_wide)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_sig_wide])
+    with pytest.raises(BoxError) as sig_wide_exc:
+        DitDenoiseGraphController(
+            worker_sig_wide,
+            profile_t1,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+        )
+    assert sig_wide_exc.value.code == "restart_required"
+
+    # Upstream-shaped matching key enrolls cleanly; replaying transformer_2 yields 0 replays.
+    runner_both = _FakeGraphedForward(enabled=True, pool=(0, 4))
+    runner_both.capture(key_t1, "g-t1", lambda: "t1")
+    runner_both.capture(key_t2, "g-t2", lambda: "t2")
     worker_both = _graph_worker(runner_both)
     _install_fake_upstream_graph_module(monkeypatch, [runner_both])
     ctrl = DitDenoiseGraphController(
@@ -766,18 +857,46 @@ def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(mo
     ctrl.verify_runtime()
 
     win_wrong = ctrl.begin_replay_window()
-    assert runner_both.replay_step((480, 832, 17, 4, "transformer_2")) == "t2"
+    assert runner_both.replay_step(key_t2) == "t2"
     w_wrong = ctrl.finish_replay_window(win_wrong)
     assert w_wrong.state == "no_graph_replay"
     assert w_wrong.passed is False
     assert w_wrong.replays == 0
 
     win_right = ctrl.begin_replay_window()
-    assert runner_both.replay_step((480, 832, 17, 4, "transformer")) == "t1"
+    assert runner_both.replay_step(key_t1) == "t1"
     w_right = ctrl.finish_replay_window(win_right)
     assert w_right.state == "graph_replayed"
     assert w_right.passed is True
     assert w_right.replays == 1
+
+    # 4. Read-only (pybind-like __slots__=()) graph handle still gets guarded via entry proxy.
+    class _ReadOnlyGraph:
+        __slots__ = ("_fn",)
+
+        def __init__(self, fn):
+            self._fn = fn
+
+        def replay(self):
+            return self._fn()
+
+    runner_ro = _FakeGraphedForward(enabled=True, pool=(0, 5))
+    runner_ro._entries[key_t1] = SimpleNamespace(graph=_ReadOnlyGraph(lambda: "ro-ok"))
+    worker_ro = _graph_worker(runner_ro)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_ro])
+    ctrl_ro = DitDenoiseGraphController(
+        worker_ro,
+        profile_t1,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: None,
+    )
+    win_ro = ctrl_ro.begin_replay_window()
+    assert runner_ro.replay_step(key_t1) == "ro-ok"
+    w_ro = ctrl_ro.finish_replay_window(win_ro)
+    assert w_ro.state == "graph_replayed"
+    assert w_ro.passed is True
+    assert w_ro.replays == 1
 
 
 def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_path, monkeypatch):

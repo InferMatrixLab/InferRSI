@@ -324,33 +324,122 @@ def _runner_entries(graph_runner: Any) -> dict[Any, Any]:
     return {}
 
 
-def _key_matches_profile(key: Any, profile: DitGraphProfile) -> bool:
+def _unwrap_sig_value(value: Any) -> Any:
+    """Unwrap scalar values from upstream ``cuda_graph.kwargs_signature``."""
+    if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], str):
+        tag, inner = value
+        if tag in {"str", "int", "float", "bool", "literal"}:
+            return inner
+    return value
+
+
+def _extract_sig_fields(node: Any, out: dict[str, Any]) -> None:
+    """Collect named fields from nested ``kwargs_signature`` dict/tuple structures."""
+    if isinstance(node, Mapping):
+        for k, v in node.items():
+            if isinstance(k, str):
+                out[k] = _unwrap_sig_value(v)
+            _extract_sig_fields(v, out)
+        return
+    if not isinstance(node, tuple):
+        return
+    if (
+        len(node) == 2
+        and node[0] == "dict"
+        and isinstance(node[1], (tuple, list))
+    ):
+        for pair in node[1]:
+            if isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str):
+                k, v = pair
+                out[k] = _unwrap_sig_value(v)
+                _extract_sig_fields(v, out)
+        return
+    for item in node:
+        _extract_sig_fields(item, out)
+
+
+def _bucket_dim_prefix(bucket: DitGraphBucket) -> str:
+    return f"{bucket.height}x{bucket.width}x{bucket.num_frames}@{bucket.num_inference_steps}"
+
+
+def _key_matches_profile(
+    key: Any, profile: DitGraphProfile, *, expected_cache_key: Any = None
+) -> bool:
     """Return True when a runner cache key matches the declared bucket and expert."""
+    if expected_cache_key is not None:
+        return key == expected_cache_key
     bucket = profile.bucket
-    if key == bucket.bucket_id:
-        return True
-    if bucket.expert is not None:
-        if isinstance(key, str):
-            parts = key.replace("/", ":").replace(",", ":").split(":")
-            return bucket.expert in parts
-        if isinstance(key, tuple):
-            # Upstream Wan2.2 passes component=expert into GraphedForward's cache key.
-            flat = [item for item in key if isinstance(item, str)]
-            return bucket.expert in flat
+    if isinstance(key, str):
+        # Canonical string keys must match the full declared bucket ID (dimensions + expert).
+        return key == bucket.bucket_id
+    if not isinstance(key, tuple):
         return False
+
+    expected_dims = (
+        bucket.height,
+        bucket.width,
+        bucket.num_frames,
+        bucket.num_inference_steps,
+    )
+    expected_flat = (
+        (*expected_dims, bucket.expert) if bucket.expert is not None else expected_dims
+    )
+    if key == expected_flat:
+        return True
+
+    # Upstream GraphedForward.__call__ key: (kwargs_signature(variant), kwargs_signature(kwargs)).
+    fields: dict[str, Any] = {}
+    _extract_sig_fields(key, fields)
+    if not fields:
+        return False
+
+    if bucket.expert is not None:
+        component = fields.get("component", fields.get("expert"))
+        if component != bucket.expert:
+            return False
+
+    if "bucket_id" in fields:
+        return fields["bucket_id"] == bucket.bucket_id
+
+    dim_specs = (
+        ("height", bucket.height),
+        ("width", bucket.width),
+        ("num_frames", bucket.num_frames),
+        ("num_inference_steps", bucket.num_inference_steps),
+    )
+    present_dims = 0
+    for name, expected in dim_specs:
+        if name in fields:
+            if fields[name] != expected:
+                return False
+            present_dims += 1
+    if "height" in fields and "width" in fields:
+        return True
+
+    # Allow variant element to carry the canonical dimension prefix or dimension tuple.
+    variant = _unwrap_sig_value(key[0]) if key else None
+    if variant in (_bucket_dim_prefix(bucket), bucket.bucket_id, expected_dims):
+        return True
+    if present_dims == len(dim_specs):
+        return True
     return False
 
 
-def _resolve_profile_entry(graph_runner: Any, profile: DitGraphProfile) -> tuple[Any, object]:
+def _resolve_profile_entry(
+    graph_runner: Any,
+    profile: DitGraphProfile,
+    *,
+    expected_cache_key: Any = None,
+) -> tuple[Any, Any, object]:
     """Find the single captured graph entry matching ``profile.bucket``; fail closed otherwise."""
     entries = _runner_entries(graph_runner)
-    matches: list[tuple[Any, object]] = []
+    matches: list[tuple[Any, Any, object]] = []
     for key, entry in entries.items():
-        if not _key_matches_profile(key, profile):
+        if not _key_matches_profile(key, profile, expected_cache_key=expected_cache_key):
             continue
         graph = getattr(entry, "graph", entry)
         if graph is not None:
-            matches.append((key, graph))
+            matches.append((key, entry, graph))
     if not matches:
         raise BoxError(
             "restart_required",
@@ -361,9 +450,24 @@ def _resolve_profile_entry(graph_runner: Any, profile: DitGraphProfile) -> tuple
         raise BoxError(
             "restart_required",
             f"pipeline.{profile.graph_hook} has ambiguous entries for bucket "
-            f"{profile.bucket.bucket_id!r}: {[k for k, _ in matches]}",
+            f"{profile.bucket.bucket_id!r}: {[k for k, _, _ in matches]}",
         )
     return matches[0]
+
+
+class _GuardedGraphProxy:
+    """Proxy wrapping a read-only (e.g. pybind) graph handle so replay goes through the guard."""
+
+    def __init__(self, graph: object, guarded_replay: Callable[[], Any]):
+        self._inferrsi_wrapped_graph = graph
+        self._inferrsi_guarded = True
+        self._guarded_replay = guarded_replay
+
+    def replay(self) -> Any:
+        return self._guarded_replay()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inferrsi_wrapped_graph, name)
 
 
 def _runner_graphs(graph_runner: Any) -> list[object]:
@@ -576,7 +680,7 @@ class DitDenoiseGraphController:
         return self._torn_down
 
     def _enroll_live_runner(self) -> None:
-        key, graph = _resolve_profile_entry(self.graph_runner, self.profile)
+        key, entry, graph = _resolve_profile_entry(self.graph_runner, self.profile)
         pool = _runner_pool(self.graph_runner)
         if pool is None:
             raise BoxError(
@@ -586,17 +690,23 @@ class DitDenoiseGraphController:
         self._active_pool = pool
         self._active_pool_id = _pool_fingerprint(pool)
         self._active_key = key
-        self._active_graph = graph
+        self._active_graph = self._install_entry_replay_wrapper(self.graph_runner, entry, graph)
         self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph)
-        self._install_entry_replay_wrapper(self.graph_runner, self._active_graph)
         self._attached_runner = self.graph_runner
 
-    def _install_entry_replay_wrapper(self, runner: Any, graph: object) -> None:
+    def _install_entry_replay_wrapper(self, runner: Any, entry: Any, graph: object) -> object:
+        if getattr(graph, "_inferrsi_guarded", False):
+            return graph
         replay_fn = getattr(graph, "replay", None)
-        if not callable(replay_fn) or getattr(graph, "_inferrsi_guarded", False):
-            return
+        if not callable(replay_fn):
+            raise BoxError(
+                "restart_required",
+                "enrolled DiT denoise graph handle has no callable replay() method",
+            )
+        # Stamp target is either the graph itself (writable) or the proxy (read-only/pybind).
+        target_ref: list[object] = [graph]
 
-        def _guarded_replay(_orig=replay_fn, _graph=graph, _runner=runner):
+        def _guarded_replay(_orig=replay_fn, _runner=runner):
             if _runner_pool(_runner) is not self._active_pool:
                 raise StaleGraphReplayError(
                     "DiT denoise graph pool changed or was torn down before replay"
@@ -604,12 +714,30 @@ class DitDenoiseGraphController:
             return self.guard.replay(
                 self.descriptor.cg_mode,
                 self.descriptor,
-                _graph,
+                target_ref[0],
                 _orig,
             )
 
-        graph.replay = _guarded_replay
-        graph._inferrsi_guarded = True
+        try:
+            graph.replay = _guarded_replay
+            graph._inferrsi_guarded = True
+            return graph
+        except (AttributeError, TypeError):
+            proxy = _GuardedGraphProxy(graph, _guarded_replay)
+            target_ref[0] = proxy
+            if entry is not graph and hasattr(entry, "graph"):
+                try:
+                    entry.graph = proxy
+                    return proxy
+                except (AttributeError, TypeError) as exc:
+                    raise BoxError(
+                        "restart_required",
+                        f"cannot attach replay guard to read-only DiT graph entry: {exc}",
+                    ) from exc
+            raise BoxError(
+                "restart_required",
+                "cannot attach replay guard to read-only DiT graph handle without entry wrapper",
+            ) from None
 
     def verify_runtime(self) -> None:
         """Fail closed if the enrolled runner, pool, or process-wide registry drifted."""
@@ -638,7 +766,7 @@ class DitDenoiseGraphController:
         if _pool_fingerprint(current_pool) in self._retired_pool_ids:
             raise BoxError("in_doubt", "DiT denoise graph reused a retired graph pool")
         try:
-            key, graph = _resolve_profile_entry(self.graph_runner, self.profile)
+            key, _entry, graph = _resolve_profile_entry(self.graph_runner, self.profile)
         except BoxError as exc:
             raise BoxError("in_doubt", str(exc)) from exc
         if key != self._active_key or graph is not self._active_graph:
@@ -744,17 +872,20 @@ class DitDenoiseGraphController:
             fresh_pool_id = bound_pool_id
 
         try:
-            new_key, new_graph = _resolve_profile_entry(self.graph_runner, self.profile)
+            new_key, new_entry, new_graph = _resolve_profile_entry(
+                self.graph_runner, self.profile
+            )
         except BoxError as exc:
             raise BoxError("rebuild_failed", str(exc)) from exc
         self.pool_epoch += 1
         self._active_pool = fresh_pool
         self._active_pool_id = fresh_pool_id
         self._active_key = new_key
-        self._active_graph = new_graph
+        self._active_graph = self._install_entry_replay_wrapper(
+            self.graph_runner, new_entry, new_graph
+        )
         self._torn_down = False
-        self.guard.stamp(self.descriptor.cg_mode, self.descriptor, new_graph, entered)
-        self._install_entry_replay_wrapper(self.graph_runner, new_graph)
+        self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph, entered)
         mem_after = self.device_ops.memory_snapshot(self.worker)
 
         replay_proof: dict[str, Any] | None = None
@@ -1067,9 +1198,25 @@ def evaluate_dit_replay_witness(
             code_epoch=int(base.get("code_epoch", 0)),
             reason="denoise steps fell back to eager execution",
         )
-    if require_replay and replays <= 0:
+    if replays <= 0:
+        if require_replay:
+            return DitReplayWitness(
+                state="no_graph_replay",
+                passed=False,
+                bucket_id=profile.bucket.bucket_id,
+                diffusion_use_graph=True,
+                runner_present=True,
+                runner_enabled=True,
+                replays=replays,
+                captures=captures,
+                eager_calls=eager_calls,
+                pool_epoch=int(base.get("pool_epoch", 0)),
+                pool_id=pool_id,
+                code_epoch=int(base.get("code_epoch", 0)),
+                reason="zero denoise graph replays observed",
+            )
         return DitReplayWitness(
-            state="no_graph_replay",
+            state="no_denoise_window",
             passed=False,
             bucket_id=profile.bucket.bucket_id,
             diffusion_use_graph=True,
@@ -1081,7 +1228,7 @@ def evaluate_dit_replay_witness(
             pool_epoch=int(base.get("pool_epoch", 0)),
             pool_id=pool_id,
             code_epoch=int(base.get("code_epoch", 0)),
-            reason="zero denoise graph replays observed",
+            reason="control window executed no denoise steps; no drift observed",
         )
     return DitReplayWitness(
         state="graph_replayed",
