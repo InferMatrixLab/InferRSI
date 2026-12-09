@@ -643,7 +643,7 @@
       "description": "Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL, CUDA C++, AscendC/TileIR), universal correctness rules that apply regardless of framework, and the verify-before-benchmark workflow. Use before starting any kernel implementation to avoid common correctness and performance pitfalls.\n"
     },
     "files": {
-      "SKILL.md": "b52e0e095cb7546d8163735c1ea9e0afd2f3cc7fc6f37ad3051d643d14f0feb4",
+      "SKILL.md": "3007f738f9c32c64b49d4c2b86aab2ad3dd6ca327f07467f55de413ba7ac7d1c",
       "cases/causal-conv1d-dispatch-state.md": "2eb67dd522021bb2234616d7f660e6ba99acb43676f48cb23141bc69bf3e0029",
       "cases/hf-qwen35-gdn-binding.md": "b3a55af3f45f01c48e1cb18c8b029e5949a494c3e51dc444a5cccbad9acbba0a",
       "cases/sglang-gdn-source-contract.json": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23",
