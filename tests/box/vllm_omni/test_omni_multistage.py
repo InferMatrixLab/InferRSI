@@ -1167,6 +1167,19 @@ def test_multistage_reenrollment_rejects_mismatched_connector_generation(tmp_pat
         assert lag_exc.value.code == "restart_required"
         assert "reset state generation" in str(lag_exc.value)
 
+        # Mismatched connector_kind (QueueConnector vs SharedMemoryConnector) must be rejected.
+        wrong_kind_conn = VersionedStageConnector(
+            "shm_stage0_to_stage1",
+            src_stage_id=0,
+            dst_stage_id=1,
+            connector_kind="QueueConnector",
+            generation=1,
+        )
+        with pytest.raises(BoxError) as kind_exc:
+            MultiStageCoordinator(profile, [p0, p1], [wrong_kind_conn], gen1_identity)
+        assert kind_exc.value.code == "restart_required"
+        assert "connector_kind" in str(kind_exc.value)
+
         # Fully aligned control (both ranks + forward 0->1 connector at gen 1) enrolls, admits
         # sync video traffic, and isolates on the delayed gen-0 chunk.
         coord_re = MultiStageCoordinator(profile, [p0, p1], [synced_conn], gen1_identity)

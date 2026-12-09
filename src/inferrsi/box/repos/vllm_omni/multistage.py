@@ -419,6 +419,12 @@ class MultiStageCoordinator:
                     f"connector {cid!r} generation {conn.generation} does not match pipeline "
                     f"generation {self.pipeline_generation}",
                 )
+            if conn.connector_kind != self.profile.connector_kind:
+                raise BoxError(
+                    "restart_required",
+                    f"connector {cid!r} connector_kind {conn.connector_kind!r} does not match "
+                    f"profile connector_kind {self.profile.connector_kind!r}",
+                )
             expected_src = connector_sources.get(cid)
             expected_dst = connector_targets.get(cid)
             if (conn.src_stage_id, conn.dst_stage_id) != (expected_src, expected_dst):
