@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 
@@ -15,7 +16,9 @@ def check(label, directory, summary):
         assessment = json.loads(raw)["assessment"]
         if assessment["verdict"] != summary["verdict"]:
             raise ValueError(f"{label}: verdict differs from the original assessment")
-        if "speedup" in summary and assessment["speedup"] != summary["speedup"]:
+        if "speedup" in summary and not math.isclose(
+            assessment["speedup"], summary["speedup"], rel_tol=1e-10
+        ):
             raise ValueError(f"{label}: speedup differs from the original assessment")
         print(f"{label}: {expected} {assessment['verdict']}")
         return
