@@ -156,6 +156,146 @@ def final_baseline_job(plan, final):
     }
 
 
+def native_stage_request_ids(activation, stage_id, required, trusted, claimed, previous):
+    """Match client response receipts with the serving process's completed requests."""
+    if (
+        not isinstance(claimed, list) or not isinstance(trusted, list)
+        or len(claimed) != required or len(trusted) != required
+        or not all(isinstance(row, dict) for row in (*claimed, *trusted))
+    ):
+        raise ValueError("incomplete native Box stage window or request attribution evidence")
+    by_id = {
+        row["request_id"]: row for row in claimed
+        if isinstance(row.get("request_id"), str) and row["request_id"].strip()
+    }
+    if len(by_id) != required:
+        raise ValueError("ambiguous native Box request identities in stage result")
+    identity = activation["identity"]
+    binding = {"stage_id": stage_id, "activation_id": identity["activation_id"]}
+    if "modules" in activation:
+        binding["artifact_id"] = activation["artifact_id"]
+    ids = set()
+    for row in trusted:
+        request_id = row.get("request_id")
+        matched = by_id.get(request_id) if isinstance(request_id, str) else None
+        if (
+            matched is None or request_id in ids or request_id in previous
+            or row.get("generation") != identity["generation"]
+            or any(row.get(key) != value or matched.get(key) != value
+                   for key, value in binding.items())
+        ):
+            raise ValueError("stale or mismatched native Box request attribution evidence")
+        ids.add(request_id)
+    return ids
+
+
+def _box_ready(root, plan, record, execution, ready, receipt):
+    box = execution["box"]
+    activation = box["activation"]
+    identity = activation["identity"]
+    binding = execution["binding"]
+    step = next(step for step in execution["steps"] if step["id"] == "service")
+    owner = service_io.read(service_io.safe_path(root, step["owner_path"]))
+    windows = box["drain_window_verification"]
+    stages = windows["stages"]
+    native_ranks = plan["box_round"].get("native_tensor_parallel_size")
+    native_http = windows["mode"] == "native_vllm_pause"
+    if native_ranks is not None:
+        workers = box["workers"]
+        check = box["check"]["details"]
+        pids = {worker["pid"] for worker in workers}
+        if (
+            (not native_http and windows["mode"] != "native_admission_stage_ledger")
+            or box["check"]["code"] != "ok" or box["check"]["identity"] != identity
+            or (native_http and (
+                windows["control_plane"] != "native_http"
+                or windows["check_transaction_id"] != box["check"]["transaction_id"]
+            ))
+            or [worker["rank"] for worker in workers] != list(range(native_ranks))
+            or len(pids) != native_ranks
+            or any(type(pid) is not int or pid <= 0 or pid == owner["pid"] for pid in pids)
+            or (native_ranks > 1 and check.get("witness_policy") != "all_ranks")
+            or any(
+                check["participants"][f"workers/rank{worker['rank']}"]["pid"] != worker["pid"]
+                for worker in workers
+            )
+        ):
+            return False
+    if not (
+        activation["revision"] == record["revision"]
+        and activation["profile"] == plan["box_round"]["registration"]
+        and activation["loaded_revision"] == owner["revision"]
+        and activation["loaded_root"] == ready["loaded_root"] == owner["cwd"]
+        and binding["service_id"] == owner["service_id"]
+        and binding["conditions"] == owner["conditions"]
+        and ready["owner_pid"] == owner["pid"] == step["pid"]
+        and service.service_ready(ready, revision=owner["revision"], pid=owner["pid"])
+        and box["evaluation_reset"]["code"] == "ok"
+        and box["evaluation_reset"]["identity"] == identity
+        and windows["activation_id"] == identity["activation_id"]
+        and (record["role"] != "candidate" or box["install"]["code"] == "ok")
+    ):
+        return False
+    observed = set()
+    steps = {item["id"]: item for item in execution["steps"]}
+    for stage in stages:
+        name = stage["stage"]
+        if name.startswith("profile"):
+            continue  # Profiling is supplemental to the formal verdict.
+        audit = steps[name]["box_request_audit"]
+        if native_http:
+            if (
+                audit != stage or stage["control_plane"] != "native_http"
+                or stage["activation_id"] != identity["activation_id"]
+                or stage["stage_id"] in observed
+            ):
+                return False
+            observed.add(stage["stage_id"])
+            if name == "quality" and receipt(name)["status"] == "candidate_failure":
+                continue
+            requests = stage["requests_required"]
+            if (
+                type(requests) is not int or requests <= 0 or stage["verified"] is not True
+                or stage["completed_requests_delta"] < requests
+                or (stage["metrics_delta"] is not None and stage["metrics_delta"] < requests)
+            ):
+                return False
+            continue
+        claimed = receipt(name)["box_requests"]
+        if (
+            audit["stage_id"] != stage["stage_id"]
+            or stage["activation_id"] != identity["activation_id"]
+            or stage["verified"] is not True
+            or len(audit["requests"]) != stage["requests_verified"]
+            or len(claimed) != stage["requests_verified"]
+        ):
+            return False
+        if native_ranks is not None:
+            try:
+                observed.update(native_stage_request_ids(
+                    activation, stage["stage_id"], stage["requests_verified"],
+                    audit["requests"], claimed, observed,
+                ))
+            except ValueError:
+                return False
+            continue
+        by_id = {trace["request_id"]: trace for trace in audit["requests"]}
+        for request in claimed:
+            request_id = request["request_id"]
+            trace = by_id[request_id]
+            expected = {**activation, "stage_id": stage["stage_id"], "request_id": request_id}
+            if (
+                request != expected or request_id in observed
+                or any(trace.get(key) != value for key, value in expected.items())
+            ):
+                return False
+            observed.add(request_id)
+    required = {step["id"] for step in execution["steps"]
+                if step["id"].split("-", 1)[0] in ("warmup", "measure", "quality")
+                and step["status"] == "completed"}
+    return required <= {stage["stage"] for stage in stages}
+
+
 def evaluation_reason(root, plan, record):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
@@ -237,17 +377,24 @@ def evaluation_reason(root, plan, record):
                         else "unverifiable_reference_guard")
         if assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS:
             return "unverifiable_reference_guard"
-        owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
         ready = receipt("ready")
         if (
             precheck.get("passed") is not True
             or precheck.get("status") != "completed"
             or ready.get("status") != "completed"
-            or not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
-            or ready.get("loaded_root") != owner["cwd"]
-            or any(owner.get(k) != v for k, v in expected.items())
         ):
             return "unverifiable_evaluation_evidence"
+        if execution.get("evaluation_path") == "box":
+            if not _box_ready(root, plan, record, execution, ready, receipt):
+                return "unverifiable_box_activation"
+        else:
+            owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            if (
+                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
+                or ready.get("loaded_root") != owner["cwd"]
+                or any(owner.get(k) != v for k, v in expected.items())
+            ):
+                return "unverifiable_evaluation_evidence"
         settings = plan["evaluation_settings"]
         role = record["role"]
         sampling = settings["sampling"][role]

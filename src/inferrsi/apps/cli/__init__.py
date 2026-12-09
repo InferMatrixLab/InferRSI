@@ -226,6 +226,7 @@ def _box_search_profile(path: Path):
     optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
     if not compound:
         optional = set()
+    optional.update(("round_qualification", "native_serve"))
     expected = {field.name for field in fields(cls)}
     if set(payload) - expected or expected - optional - set(payload):
         missing = sorted(expected - optional - set(payload))
@@ -264,6 +265,11 @@ def _box_search_profile(path: Path):
     warmup = payload["warmup_requests"]
     if type(warmup) is not int or warmup < 0:
         raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    qualification = payload.get("round_qualification")
+    if qualification is not None and (
+        not isinstance(qualification, str) or not qualification.strip()
+    ):
+        raise ValueError("--box-profile round_qualification must name qualification evidence")
     return cls(**{**payload, "reset_items": tuple(reset_items)})
 
 

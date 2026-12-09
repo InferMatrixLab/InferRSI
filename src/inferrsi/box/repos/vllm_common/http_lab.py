@@ -64,6 +64,8 @@ _SINGLE_GROUP_PARALLEL_KEYS = (
     "decode_context_parallel_size",
 )
 _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
+_PROFILER_HEADER = "X-Inferrsi-Box-Profiler"
+_PROFILE_PATHS = frozenset({"/start_profile", "/stop_profile"})
 _METRIC_SUCCESS_NAME = "vllm:request_success_total"
 _SUCCESSFUL_METRIC_FINISH_REASONS = frozenset({"stop", "length"})
 _SUCCESSFUL_SSE_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
@@ -431,6 +433,7 @@ class _InferenceProxy:
         self._active_upstreams: set[socket.socket] = set()
         self._in_flight: set[_ProxyRequestState] = set()
         self._active_stage_id: str | None = None
+        self._profiler_stage_id: str | None = None
         self._stage_completed: dict[str, int] = {}
         self._completed_requests = 0
         self._closed = False
@@ -453,7 +456,12 @@ class _InferenceProxy:
                 self.close_connection = True
 
             def _handle(self) -> None:
-                if not _is_allowed_inference_route(self.command, self.path):
+                profiler = self.command == "POST" and self.path in _PROFILE_PATHS
+                token = self.headers.get(_PROFILER_HEADER)
+                if profiler and (not token or token != proxy._profiler_stage_id):
+                    self._send_local_error(403, _FORBIDDEN_BODY)
+                    return
+                if not profiler and not _is_allowed_inference_route(self.command, self.path):
                     self._send_local_error(403, _FORBIDDEN_BODY)
                     return
                 if proxy._is_isolated():
@@ -477,7 +485,9 @@ class _InferenceProxy:
                     headers: dict[str, str] = {}
                     for key, value in self.headers.items():
                         low = key.lower()
-                        if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
+                        if low in _HOP_BY_HOP_HEADERS or low in (
+                            "host", "content-length", _PROFILER_HEADER.lower(),
+                        ):
                             continue
                         headers[key] = value
                     headers["Host"] = "localhost"
@@ -491,6 +501,9 @@ class _InferenceProxy:
                     with proxy._lock:
                         if proxy._closed:
                             self._send_local_error(503, _ISOLATED_BODY)
+                            return
+                        if profiler and token != proxy._profiler_stage_id:
+                            self._send_local_error(403, _FORBIDDEN_BODY)
                             return
                         if upstream_sock is not None:
                             proxy._active_upstreams.add(upstream_sock)
@@ -727,11 +740,12 @@ class _InferenceProxy:
             self._in_flight.discard(state)
             self._cond.notify_all()
 
-    def begin_stage(self, stage_id: str) -> bool:
+    def begin_stage(self, stage_id: str, *, allow_profiler: bool = False) -> bool:
         with self._lock:
             if self._closed:
                 return False
             self._active_stage_id = stage_id
+            self._profiler_stage_id = stage_id if allow_profiler else None
             self._stage_completed = {stage_id: 0}
             return True
 
@@ -748,6 +762,7 @@ class _InferenceProxy:
             count = self._stage_completed.pop(stage_id, None)
             if self._active_stage_id == stage_id:
                 self._active_stage_id = None
+                self._profiler_stage_id = None
             return count
 
     def settled_completed_requests(self, deadline: float | None = None) -> int:
@@ -1292,11 +1307,11 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", f"native /metrics returned HTTP {status}")
         return _parse_request_success_total(raw.decode("utf-8", errors="replace"))
 
-    def begin_inference_stage(self, stage_id: str) -> bool:
+    def begin_inference_stage(self, stage_id: str, *, allow_profiler: bool = False) -> bool:
         """Start stage-scoped completion attribution on the loopback inference proxy."""
         if self._isolated or self._proxy is None:
             return False
-        return self._proxy.begin_stage(stage_id)
+        return self._proxy.begin_stage(stage_id, allow_profiler=allow_profiler)
 
     def finish_inference_stage(
         self, stage_id: str, deadline: float | None = None

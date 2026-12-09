@@ -167,7 +167,10 @@ every stage for `no`. With standalone commands, the operator follows the choice
 and keeps diagnostic runs separate from timed measurements.
 
 Box hot-reload screening (`protocol.hot_reload_box`) is an optional `user_choice`
-field defaulting to `off`. When omitted (no Box intent), non-Box question cards,
+field defaulting to `off`. Managed-service hosts that can show native cards use
+`session start project --prepare-intake --ask-box` to collect an omitted choice.
+The host presents the returned Box question before the ordinary launch brief.
+Without `--ask-box`, non-Box question cards,
 `summary()["unknown"]`, `task_brief.conditions`, the brief hash (`brief.id`) and
 campaign startup stay completely unchanged. Non-user sources (such as
 `repo_inspection`) cannot silently enable `screen_only`; any non-user proposal
@@ -257,6 +260,23 @@ absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
 `--box-profile` for `ad_hoc_local_search_only`). Screening records remain
 `search_only`; independent cold `session baseline`, `session round` and
 `session final` remain mandatory.
+
+For formal managed rounds, set `protocol.hot_reload_box=on` in intake and provide
+`--box-profile <profile.json>` during launch preparation and approval. The
+registered profile must include a `round_qualification` evidence reference and
+match the frozen service configuration. Use the host's absolute
+`INFERRSI_BOX_LEASE_DIR`. The profile and lease directory are retained at launch.
+Normal `session round` calls read them automatically. Box uses the same frozen
+performance, quality and selection flow as a cold start. It retains a selected
+patch, removes only the rejected round's patch, and retires an incompatible
+resident service before a cold fallback. The independent final still uses a
+cold start. Registered protocols with profiling must complete capture and drain
+requests before the service can be reused.
+
+For a native vLLM or vLLM-Ascend service, use a registered profile with
+`native_serve`. This includes single-host tensor-parallel deployments such as
+TP8. The launcher and rank evidence are configured once in the profile.
+See [native managed rounds](service-reuse-campaigns.md#native-managed-rounds).
 
 Start rechecks the selected gate and the approved launch before creating the
 campaign. Missing, stale and mismatched approval exits with status 2. A matching

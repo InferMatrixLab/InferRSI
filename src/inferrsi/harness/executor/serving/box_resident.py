@@ -170,6 +170,22 @@ def _rpc(socket_path: str | Path, payload: dict, timeout: float = 15.0) -> dict:
     return response
 
 
+ROUND_PROFILE_PATH = "frozen/box-round-profile.json"
+
+
+def read_round_profile(root, registration):
+    path = service_io.safe_path(root, ROUND_PROFILE_PATH)
+    if path.stat().st_size > 65536 or not path.is_file():
+        raise ValueError("Invalid frozen Box round profile")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid frozen Box round profile")
+    profile = _reconstruct_spec("compound_profile" if "modules" in data else "profile", data)
+    if profile.registration != registration or not profile.round_qualification:
+        raise ValueError("Frozen Box round profile differs from the approved registration")
+    return profile
+
+
 def _reconstruct_spec(kind: str, data: dict):
     fields = {**data, "reset_items": tuple(data["reset_items"])}
     if data.get("modules"):
@@ -230,11 +246,11 @@ class _ResidentSupervisor:
         self.binding = dict(bootstrap["binding"])
         self.managed = (
             NativeVllmBoxSearch(self.resident_dir, self.spec, self.settings, None)
-            if isinstance(self.spec, LocalBoxSearchSpec)
-            and self.spec.adapter == "native_vllm_serve"
+            if self.spec.native_serve is not None
             else ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
         )
         self.managed.service_id = bootstrap["service_id"]
+        self.managed.formal = self.binding.get("purpose") == "round"
         if bootstrap.get("lease_id"):
             self.managed.start_identity = replace(
                 self.managed.start_identity, lease_id=bootstrap["lease_id"],
@@ -303,7 +319,7 @@ class _ResidentSupervisor:
         except Exception:
             self.isolated = True
             return None
-        return []
+        return self.managed.parent_stack
 
     def _teardown(self) -> tuple[bool, bool, str | None]:
         if self._teardown_result is not None:
@@ -467,7 +483,7 @@ class _ResidentSupervisor:
         if action == "verify":
             live = self._service_live()
             stack = self._live_patch_stack() if live and self.state == "idle_ready" else None
-            if live and self.state == "idle_ready" and stack != []:
+            if live and self.state == "idle_ready" and stack != self.managed.parent_stack:
                 self.isolated = True
             return {
                 "ok": True,
@@ -495,7 +511,7 @@ class _ResidentSupervisor:
         if action == "verify_and_acquire":
             live = self._service_live()
             stack = self._live_patch_stack() if live and self.state == "idle_ready" else None
-            if live and self.state == "idle_ready" and stack != []:
+            if live and self.state == "idle_ready" and stack != self.managed.parent_stack:
                 self.isolated = True
             expected_instance = req.get("instance_id")
             expected_lease = req.get("lease_id")
@@ -515,7 +531,7 @@ class _ResidentSupervisor:
                 and actual_instance == expected_instance
                 and actual_lease == expected_lease
                 and self.parent_restored
-                and stack == []
+                and stack == req.get("patch_stack", [])
                 and not (self.isolated or bool(self.managed.box and self.managed.box.isolated))
             )
             acquired = False
@@ -560,8 +576,10 @@ class _ResidentSupervisor:
                 return {"ok": False, "error": f"resident open rejected in state {self.state}"}
             self.last_activity = time.monotonic()
             self.parent_restored = False
-            if req.get("stop_meta") and self.stop_meta is None:
-                self.stop_meta = req["stop_meta"]
+            launch = req.get("launch")
+            stop_meta = launch["stop_meta"] if launch else req.get("stop_meta")
+            if stop_meta and self.stop_meta is None:
+                self.stop_meta = stop_meta
             launch_rejected = False
 
             def on_rejected():
@@ -576,6 +594,13 @@ class _ResidentSupervisor:
             evidence = {}
             try:
                 end = time.monotonic() + float(req["remaining_seconds"])
+                if self.managed.formal:
+                    parent = self.binding["parent_revision"]
+                    if req["pending"]["parent"]["revision"] != parent or (
+                        self.managed.process is None
+                        and (not launch or launch["expected"]["revision"] != parent)
+                    ):
+                        raise BoxSearchError("Formal Box must use its bound comparison parent")
                 process, owner = self.managed.open(
                     Path(req["workspace"]),
                     req["argv"],
@@ -586,17 +611,19 @@ class _ResidentSupervisor:
                     close_external,
                     evidence,
                     on_launch_rejected=on_rejected,
+                    **({"launch": launch} if launch else {}),
                 )
                 if (
                     self.spec.is_compound
-                    and self.managed.parent_hashes != self.binding["parent_hashes"]
+                    and any(self.managed.parent_hashes.get(name) != digest
+                            for name, digest in self.binding["parent_hashes"].items())
                 ):
                     raise BoxSearchError("resident Box differs from the bound parent modules")
                 live = self._live_identity_fields(process=process, owner=owner)
                 _persist_live_owner_identity(self.root, self.nonce, **live)
             except Exception as error:
                 self.parent_restored = evidence.get("candidate_rejected") is True
-                self.isolated = not self.parent_restored
+                self.isolated = not (self.parent_restored or evidence.get("restart_required"))
                 live = self._live_identity_fields()
                 try:
                     _persist_live_owner_identity(self.root, self.nonce, **live)
@@ -624,7 +651,12 @@ class _ResidentSupervisor:
             self.last_activity = time.monotonic()
             try:
                 deadline = time.monotonic() + float(req["remaining_seconds"])
-                scope = self.managed.begin_stage(req["name"], deadline)
+                if req.get("requests") is None:
+                    scope = self.managed.begin_stage(req["name"], deadline)
+                else:
+                    scope = self.managed.begin_stage(
+                        req["name"], deadline, requests=req["requests"],
+                    )
             except Exception as error:
                 self.isolated = True
                 return {"ok": False, "error": str(error), "error_type": type(error).__name__}
@@ -658,19 +690,39 @@ class _ResidentSupervisor:
                     "evidence": evidence,
                 }
             return {"ok": True, "evidence": evidence}
+        if action == "settle_round":
+            if not self.managed.formal or self.isolated or self.state != "busy":
+                return {"ok": False, "error": "Formal Box is not available for settlement"}
+            self.last_activity = time.monotonic()
+            evidence = dict(req["evidence"])
+            try:
+                self.managed.settle_round(evidence, keep=req["keep"] is True)
+                self.parent_restored = True
+                self.binding["parent_revision"] = self.managed.parent_revision
+                if self.spec.is_compound:
+                    hashes = {key: self.managed.parent_hashes[key]
+                              for key in self.binding["parent_hashes"]}
+                    self.binding.update(parent_hashes=hashes,
+                                        parent_hash=runtime_manifest_digest(hashes))
+            except Exception as error:
+                self.isolated = True
+                return {"ok": False, "error": str(error), "evidence": evidence}
+            return {"ok": True, "evidence": evidence}
         if action == "end_batch":
             self.last_activity = time.monotonic()
             client_ok = req.get("client_cleanup_verified") is True
             self.managed.client_cleanup_verified = (
                 self.managed.client_cleanup_verified and client_ok
             )
+            transaction_isolated = bool(self.managed.box and self.managed.box.isolated)
             keep_alive = (
                 req.get("keep_alive") is True
                 and client_ok
                 and not self.isolated
+                and not transaction_isolated
                 and self.parent_restored
                 and self._service_live()
-                and self._live_patch_stack() == []
+                and (self.managed.formal or self._live_patch_stack() == [])
             )
             if keep_alive:
                 self.state = "idle_ready"
@@ -683,6 +735,8 @@ class _ResidentSupervisor:
                     "service_pgid": self.managed.owner["process_group_id"],
                     "instance_id": self.managed.start_identity.instance_id,
                     "lease_id": self.managed.start_identity.lease_id,
+                    "binding": self.binding,
+                    "patch_stack": self.managed.parent_stack,
                 }
             live = self._live_identity_fields()
             verified, domain_empty, error = self._teardown()
@@ -694,6 +748,7 @@ class _ResidentSupervisor:
                 "cleanup_verified": verified and domain_empty,
                 "domain_empty": domain_empty,
                 "cleanup_error": error,
+                "transaction_isolated": transaction_isolated,
                 **live,
             }
         if action == "retire":
@@ -922,7 +977,7 @@ class ResidentBoxProxy:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected,
+        *, on_launch_rejected, launch=None,
     ):
         remaining = max(0.5, end - time.monotonic())
         self._current_evidence = evidence
@@ -962,6 +1017,7 @@ class ResidentBoxProxy:
                 "pending": pending,
                 "remaining_seconds": remaining,
                 "stop_meta": stop_meta,
+                "launch": launch,
             },
             timeout=remaining + 10.0,
         )
@@ -989,10 +1045,11 @@ class ResidentBoxProxy:
         self.loaded_revision = reply["loaded_revision"]
         return _RemoteProcess(reply["pid"], self._socket, self._nonce), reply["owner"]
 
-    def begin_stage(self, name, deadline):
+    def begin_stage(self, name, deadline, *, requests=None):
         remaining = max(0.0, deadline - time.monotonic())
         reply = self._call(
-            "begin_stage", timeout=remaining + 5.0, name=name, remaining_seconds=remaining,
+            "begin_stage", timeout=remaining + 5.0, name=name,
+            remaining_seconds=remaining, requests=requests,
         )
         scope = reply.get("scope")
         return tuple(scope) if scope is not None else None
@@ -1032,6 +1089,13 @@ class ResidentBoxProxy:
         if not reply.get("ok"):
             raise BoxSearchError(reply.get("error") or "resident restore failed")
 
+    def settle_round(self, evidence, *, keep):
+        reply = self._call(
+            "settle_round", evidence=evidence, keep=keep,
+            timeout=self.settings["sampling"]["stage_timeout_seconds"] + 5.0,
+        )
+        evidence.update(reply["evidence"])
+
     def finish_batch(self, *, keep_alive: bool) -> dict:
         if self._batch_ended:
             return {
@@ -1061,6 +1125,86 @@ class ResidentBoxProxy:
                 "cleanup_verified": False,
                 "cleanup_error": self.cleanup_error,
             }
+
+
+def finish_resident_batch(root, proxy, owner_record, *, keep_alive, require_recovery=False):
+    summary = proxy.finish_batch(keep_alive=keep_alive and not require_recovery)
+    formal = owner_record.get("binding", {}).get("purpose") == "round"
+    if require_recovery or formal and summary.get("transaction_isolated"):
+        summary.update(state="unverified_terminal", cleanup_verified=False,
+                       cleanup_error="Box round transaction or client cleanup is unverified")
+    current_owner = read_owner_record(root)
+    base_owner = (
+        current_owner
+        if (
+            is_resident_record(current_owner)
+            and current_owner.get("supervisor_nonce")
+            == owner_record.get("supervisor_nonce")
+        )
+        else owner_record
+    )
+    merged_owner = _merge_owner_identity(
+        base_owner,
+        service_pid=summary.get("service_pid") or proxy.service_pid,
+        service_pgid=summary.get("service_pgid") or proxy.service_pgid,
+        instance_id=summary.get("instance_id") or proxy._observed_instance_id,
+        lease_id=summary.get("lease_id") or proxy._observed_lease_id,
+    )
+    if summary["state"] == "idle_ready" and summary["cleanup_verified"]:
+        write_owner_record(
+            root,
+            {
+                **merged_owner,
+                "state": "idle_ready",
+                "binding": summary.get("binding", merged_owner["binding"]),
+                **({"patch_stack": summary["patch_stack"]}
+                   if summary.get("binding", {}).get("purpose") == "round" else {}),
+            },
+        )
+    elif summary["state"] == "absent" and summary["cleanup_verified"]:
+        if _wait_supervisor_release(merged_owner, time.monotonic() + 10.0):
+            (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+        else:
+            summary["state"] = "unverified_terminal"
+            summary["cleanup_verified"] = False
+            summary["cleanup_error"] = (
+                "resident supervisor did not release device lease before timeout"
+            )
+            write_owner_record(
+                root,
+                {
+                    **merged_owner,
+                    "state": "unverified_terminal",
+                    "terminal_reason": summary["cleanup_error"],
+                },
+            )
+    else:
+        if (
+            merged_owner.get("service_pid") is None
+            or merged_owner.get("service_pgid") is None
+        ):
+            try:
+                service_owner = _read_service_owner_receipt(root, merged_owner)
+            except ValueError:
+                service_owner = None
+            if isinstance(service_owner, dict):
+                merged_owner = _merge_owner_identity(
+                    merged_owner,
+                    service_pid=service_owner.get("pid"),
+                    service_pgid=service_owner.get("process_group_id"),
+                )
+        write_owner_record(
+            root,
+            {
+                **merged_owner,
+                "state": "unverified_terminal",
+                "terminal_reason": (
+                    summary.get("cleanup_error")
+                    or "resident batch cleanup unverified"
+                ),
+            },
+        )
+    return summary
 
 
 def resident_binding(
@@ -1319,6 +1463,7 @@ def verify_and_acquire_resident(
     lease: DeviceLease,
     *,
     idle_timeout_seconds: float,
+    formal: bool = False,
 ) -> tuple[ResidentBoxProxy, dict]:
     """Verify an existing idle_ready resident Box or spawn a new Resident Supervisor.
 
@@ -1326,6 +1471,8 @@ def verify_and_acquire_resident(
     resident record is ``unverified_terminal`` or fails identity/retirement verification.
     """
     expected_binding = resident_binding(root, plan, parent, selected_spec)
+    if formal:
+        expected_binding["purpose"] = "round"
     record = read_owner_record(root)
     if record is not None:
         if not is_resident_record(record):
@@ -1356,6 +1503,7 @@ def verify_and_acquire_resident(
                     "lease_id": record.get("lease_id"),
                     "service_pid": record.get("service_pid"),
                     "service_pgid": record.get("service_pgid"),
+                    "patch_stack": record.get("patch_stack", []),
                     "expected_binding": expected_binding,
                 },
                 timeout=10.0,
@@ -1378,7 +1526,8 @@ def verify_and_acquire_resident(
             and verified.get("instance_id") == record.get("instance_id")
             and verified.get("lease_id") == record.get("lease_id")
             and verified.get("parent_restored") is True
-            and verified.get("patch_stack") == []
+            and verified.get("patch_stack") == record.get("patch_stack", [])
+            and verified.get("binding") == record.get("binding")
             and verified.get("isolated") is False
             and record.get("lease_dir") == str(lease.directory.resolve())
             and record.get("device") == selected_spec.device

@@ -208,6 +208,10 @@ def _optimization_start(start, *, project):
                                 "complete for the performance task")
         start.add_argument("--prepare-intake", action="store_true",
                            help="Present the executable plan for approval without starting")
+        start.add_argument("--ask-box", action="store_true",
+                           help="Request a Box choice card during managed intake preparation")
+        start.add_argument("--box-profile", type=Path,
+                           help="Qualified registered profile for approved Box round reuse")
         start.add_argument("--repo", type=Path, required=True)
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
