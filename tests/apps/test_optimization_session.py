@@ -1566,6 +1566,17 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     (unrelated / ".git").mkdir(parents=True)
     monkeypatch.chdir(approved)
 
+    upstream = tmp_path / "cannbot"
+    (upstream / "knowledge").mkdir(parents=True)
+    script = upstream / project._SCRIPT
+    script.parent.mkdir(parents=True)
+    script.touch()
+    grant = {"upstream": str(upstream), "backend": "ascend"}
+
+    def load_grant(root):
+        assert root == approved.resolve()
+        return grant
+
     def describe(root, **kwargs):
         assert root == approved.resolve()
         return {"state": "ok", "revision": revision}
@@ -1583,16 +1594,19 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
             ],
         }
 
-    def read(ref, *, expected_revision, expected_sha256, page, timeout, root, expected_checkout):
+    def read(ref, *, expected_revision, expected_sha256, page, timeout, root, expected_checkout,
+             expected_grant_sha256):
         assert ref in (locator, uncited)
         assert root == approved.resolve()
         assert expected_checkout == checkout_identity(approved.resolve())
+        assert expected_grant_sha256 == project.grant_digest(grant)
         assert (expected_revision, expected_sha256, page) == (
             revision, digest, 2 if ref == locator else 1,
         )
         return {"state": "ok", "locator": ref, "revision": revision, "card_sha256": digest,
                 "page": page, "pages": 2, "text": card_text}
 
+    monkeypatch.setattr(project, "load_grant", load_grant)
     monkeypatch.setattr(project, "describe", describe)
     monkeypatch.setattr(project, "search", search)
     monkeypatch.setattr(project, "read", read)
@@ -1656,7 +1670,7 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     read_args = ext_hit["read_args"][:-1]
     with pytest.raises(SystemExit):
         main([*read_args, "ops/ascendc/not-from-search"])
-    assert "from the recorded search" in capsys.readouterr().err
+    assert "from the recorded external Find" in capsys.readouterr().err
     capsys.readouterr()
     assert main([*read_args, uncited]) == 0
     capsys.readouterr()
@@ -1700,10 +1714,8 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     assert main([*round_args, "--knowledge-ref", receipt_path,
                  "--knowledge-ref", local_path + "#" + local_item]) == 0
     capsys.readouterr()
-    with pytest.raises(SystemExit):
-        main([*read_args, locator])
-    assert "from the current round" in capsys.readouterr().err
-    capsys.readouterr()
+    assert main([*read_args, locator, "--page", "2"]) == 0
+    assert json.loads(capsys.readouterr().out)["reference"]["round"] == 2
 
     monkeypatch.setattr(executor, "execute_ordinary", execute)
     phase["items"] = [uncited]

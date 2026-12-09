@@ -146,9 +146,13 @@ def test_read_returns_one_pinned_card():
     result = _run("find", "CeilDivision", "--backend", "ascend")
     entry = next(item for item in result["external"] if item["channel"] == "cannbot-knowledge")
     hit = entry["items"][0]
+    assert hit["read_args"] == [
+        "read", "--locator", hit["locator"], "--sha256", hit["card_sha256"],
+        "--revision", entry["revision"],
+    ]
     card = _run(*hit["read_args"])
     assert card["card_sha256"] == hit["card_sha256"]
     assert card["revision"] == entry["revision"]
     assert card["state"] == "ok"
-    assert "cannbot://" + card["locator"] == hit["locator"]
+    assert card["locator"] == hit["locator"]
     assert card["text"].strip()

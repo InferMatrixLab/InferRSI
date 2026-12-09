@@ -157,3 +157,27 @@ def test_external_read_and_round_receipt(source, project, task, tmp_path, capsys
     assert round_receipt["knowledge_uses"] == expected
     assert dashboard["candidates"][1]["knowledge_uses"] == expected
     assert _snapshot(root) == before
+
+
+def test_external_read_discards_response_after_diagnosis_changes(
+    project, task, tmp_path, capsys, monkeypatch,
+):
+    from inferrsi.apps.workflows import session_knowledge
+
+    root, _, _, calls = _start("benchmark", project, task, tmp_path, capsys, monkeypatch)
+    assert main(["find", "device memory", "--session", str(root)]) == 0
+    hit, = json.loads(capsys.readouterr().out)["external"]["items"]
+    read = channel.read
+    after_diagnosis = None
+
+    def read_after_new_diagnosis(*args, **kwargs):
+        nonlocal after_diagnosis
+        diagnose(root, capsys)
+        after_diagnosis = _snapshot(root)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(channel, "read", read_after_new_diagnosis)
+    with pytest.raises(ValueError, match="different diagnosis or condition epoch"):
+        session_knowledge.read_in_session(parser().parse_args(hit["read_args"]), None)
+    assert calls == [1]
+    assert _snapshot(root) == after_diagnosis

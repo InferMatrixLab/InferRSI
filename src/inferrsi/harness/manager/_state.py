@@ -771,14 +771,19 @@ def _knowledge_request(plan, state, *, action, round_number=None):
                              state.get("reference_epoch"), time.time(), round_number)
 
 
+def _check_knowledge_scope(state, ticket):
+    diagnosis = _diagnosis(state)
+    if (ticket.reference_epoch != state.get("reference_epoch")
+            or ticket.diagnosis_id != (diagnosis["id"] if diagnosis else None)):
+        raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
+
+
 def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_source=None):
     """Register a checked delivery while the caller holds the session lock."""
     plan, state = _control(root)
-    diagnosis = _diagnosis(state)
+    _check_knowledge_scope(state, ticket)
     reference, context = delivery["reference"], delivery["context"]
-    if (ticket.reference_epoch != state.get("reference_epoch")
-            or ticket.diagnosis_id != (diagnosis["id"] if diagnosis else None)
-            or context.get("diagnosis_binding") != ticket.binding):
+    if context.get("diagnosis_binding") != ticket.binding:
         raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
     if (reference["path"] != f"knowledge/{ticket.context_id}.json"
             or context.get("context_id") != ticket.context_id):
@@ -893,6 +898,7 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
     )
     with _locked(root):
         current_plan, state = _load(root)
+        _check_knowledge_scope(state, ticket)
         number = _knowledge_round(current_plan, state)
         if (current_plan.get("external_knowledge") != settings
                 or current_plan.get("external_knowledge_project") != project

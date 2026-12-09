@@ -240,10 +240,12 @@ For the plugin ZIP, set `command` to the Python executable and prepend the
 absolute bundled launcher path to `args`.
 
 For the native MindIE request, use Find with a JSON file that supplies the
-`query` and observed `conditions`. The matched hits include `read_args`
-pointing to private continuation files that carry the query conditions and
-token budget. For a custom batch, pass relevant versioned `ref` values as
-`refs` to `read --input` and inspect the returned `units` and `requires`.
+`query` and observed `conditions`. Each returned `read_args` points to an
+`explain-<n>.json` in the private local `query-*` Find receipt directory.
+The file contains one versioned entry in `refs`, an empty `known_refs` list,
+the query conditions, and the token budget. For a custom batch, pass relevant
+versioned `ref` values as `refs` to `read --input` and inspect the returned
+`units` and `requires`.
 MCP clients can send the same arguments using the two configured tools.
 
 ```sh

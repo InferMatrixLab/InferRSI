@@ -60,13 +60,13 @@ class FakeChannel:
         return locator
 
 
-def _hit(locator="ops/x/card", score=1.5, *, cli_locator=None):
+def _hit(locator="ops/x/card", score=1.5):
     sha = "ab" * 32
     revision = "deadbeef" * 5
     return ChannelHit(
         locator=locator, title="t", score=score, score_scale="fake/v1",
         card_sha256=sha, revision=revision,
-        read_args=("read", "--locator", cli_locator or locator,
+        read_args=("read", "--locator", locator,
                    "--sha256", sha, "--revision", revision),
     )
 
@@ -278,7 +278,7 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     from inferrsi.apps.integrations import external_channels
     from inferrsi.apps.integrations.cannbot import CHANNEL_NAME
 
-    hit = _hit(cli_locator="cannbot://ops/x/card")
+    hit = _hit()
     source = FakeChannel(name=CHANNEL_NAME, items=[hit])
     source.declared_backend = "ascend"
     other = FakeChannel(name="second", items=[_hit("second/hit")])
@@ -323,6 +323,8 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     assert found["items"] == local_ascend["items"]
     assert [row["channel"] for row in found["external"]] == [CHANNEL_NAME, "second"]
     pinned = found["external"][0]["items"][0]
+    assert pinned["locator"] == hit.locator
+    assert pinned["read_args"] == list(hit.read_args)
     revision = "deadbeef" * 5
     settings = {"channel": CHANNEL_NAME, "backend": "ascend", "platform": "a3"}
     checkout = tmp_path / "approved"
@@ -362,7 +364,7 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     assert json.loads(capsys.readouterr().out)["text"] == "body"
     assert [read[:4] for read in reads] == [
         (hit.locator, revision, hit.card_sha256, 2),
-        (f"cannbot://{hit.locator}", revision, hit.card_sha256, 2),
+        (hit.locator, revision, hit.card_sha256, 2),
     ]
 
 

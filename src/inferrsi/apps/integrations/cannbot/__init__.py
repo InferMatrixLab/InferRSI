@@ -93,25 +93,26 @@ class CannbotChannel:
                 elapsed_ms=max(1, int((time.monotonic() - started) * 1000)),
             )
         elapsed = int((time.monotonic() - started) * 1000)
+        revision = payload["revision"]
         items = tuple(
             ChannelHit(
-                locator=str(row.get("locator") or ""),
+                locator=row["locator"],
                 title=str(row.get("title") or ""),
                 summary=str(row.get("summary") or ""),
                 score=float(row.get("score") or 0),
                 score_scale=str(payload.get("score_scale") or SCORE_SCALE),
                 status=str(row.get("status") or ""),
                 platforms=tuple(row.get("platforms") or ()),
-                card_sha256=str(row.get("card_sha256") or ""),
+                card_sha256=row["card_sha256"],
                 source_card_sha256=str(row.get("source_card_sha256") or ""),
-                read_args=read_arguments(row["locator"], row["card_sha256"], payload["revision"]),
+                revision=revision,
+                read_args=read_arguments(row["locator"], row["card_sha256"], revision),
             )
-            for row in payload.get("items") or []
-            if row.get("locator") and row.get("card_sha256") and payload.get("revision")
+            for row in payload["items"]
         )
         return ChannelResult(
             name=self.name,
-            status=ChannelStatus("ok", revision=payload.get("revision")),
+            status=ChannelStatus("ok", revision=revision),
             items=items,
             elapsed_ms=elapsed,
             score_scale=str(payload.get("score_scale") or SCORE_SCALE),

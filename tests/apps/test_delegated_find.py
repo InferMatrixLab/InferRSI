@@ -183,6 +183,35 @@ def test_project_session_uses_ordinary_scoped_find(project, request, capsys):
     assert len(json.loads((root / "state.json").read_bytes())["contexts"]) == 1
 
 
+def test_delegated_find_without_candidate_rounds(project, request, capsys):
+    root = project[3]
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 1}))
+
+    def run(*args):
+        assert cli.main(list(args)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    run(*approved_start(start_arguments(
+        project, comparison=None,
+        extra=("--reference-guard", str(guard), "--rounds", "1", "--knowledge", "on"),
+    )))
+    run("session", "baseline", "--session", str(root))
+    run(*diagnosis_args(root, "session"))
+    assert submit(project, capsys, 12)[0] == 0
+    request.getfixturevalue("installed_generation")
+    issued = run("find", "analysis-example", "--session", str(root), "--no-external",
+                 "--delegate-indexer")
+    key = issued["ticket"]
+    ticket = json.loads((root / "indexer-tickets" / key / "request.json").read_bytes())
+    assert ticket["binding"]["round"] is None
+    run("session", "indexer-ticket", "prepare", "--ticket", key, "--session", str(root))
+    result = run("session", "indexer-ticket", "commit", "--ticket", key, "--session", str(root))
+    assert result["status"] == "committed"
+    context, = json.loads((root / "state.json").read_bytes())["contexts"]
+    assert context["round"] is None
+
+
 def test_project_round_advance_and_reopened_slot_reject_old_tickets(project, request, capsys):
     root = project[3]
     guard = root.with_name("guard.json")

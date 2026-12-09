@@ -159,6 +159,8 @@ def test_rejects_original_source_bytes(upstream, raw):
     {"results": {}}, {"results": [42]},
     {"results": [{"path": "ops/card", "score": "bad"}]},
     {"index": []},
+    {"index": {"built_repository_state": {}}},
+    {"index": {"built_repository_state": {"commit": "unversioned"}}},
 ])
 def test_search_shape_is_rejected(upstream, mutation):
     _, script, card = upstream
