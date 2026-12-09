@@ -928,11 +928,59 @@ def test_multistage_receipt_protocol_validation_and_prepare_timeout_recovery(tmp
             cmd_reset, encode(res_reset), patches_state, known_after_install, coord.reset_items
         )
 
-        # Queued command from pre-reset generation is rejected without resetting buffers.
+        # Queued install, uninstall, and reset commands from pre-reset generation are rejected
+        # with protocol-valid stale_instance receipts without resetting active buffers.
         chunk_gen2 = conn.send({"after": "reset"})
         res_stale = coord.execute_install(queued_stale_install)
         assert res_stale["code"] == "stale_instance"
         assert res_stale["phase"] == "rejected"
+        assert res_stale["details"]["active_generation"] == coord.identity.generation
+        validate_receipt(
+            queued_stale_install,
+            encode(res_stale),
+            patches_state,
+            known_after_install,
+            coord.reset_items,
+        )
+
+        queued_stale_uninstall = Command(
+            "uninstall",
+            "tx-stale-un",
+            "tx-stale-un",
+            monotonic() + 30.0,
+            gen1_identity,
+            {"patch_id": "p-proto-1"},
+        )
+        res_stale_un = coord.execute_uninstall(queued_stale_uninstall)
+        assert res_stale_un["code"] == "stale_instance"
+        assert res_stale_un["phase"] == "rejected"
+        validate_receipt(
+            queued_stale_uninstall,
+            encode(res_stale_un),
+            patches_state,
+            known_after_install,
+            coord.reset_items,
+        )
+
+        queued_stale_reset = Command(
+            "reset_state",
+            "tx-stale-rst",
+            "tx-stale-rst",
+            monotonic() + 30.0,
+            gen1_identity,
+            {},
+        )
+        res_stale_rst = coord.execute_reset(queued_stale_reset)
+        assert res_stale_rst["code"] == "stale_instance"
+        assert res_stale_rst["phase"] == "rejected"
+        validate_receipt(
+            queued_stale_reset,
+            encode(res_stale_rst),
+            patches_state,
+            known_after_install,
+            coord.reset_items,
+        )
+
         assert coord.deliver_connector_chunk("shm_stage0_to_stage1", chunk_gen2) == {
             "after": "reset"
         }

@@ -507,7 +507,11 @@ class MultiStageCoordinator:
         self,
         extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
     ) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, str]]:
-        """Collect protocol-keyed bindings, source hashes, and structure hashes across stages."""
+        """Collect lead-rank (rank 0) protocol-keyed module proofs per stage.
+
+        Residency witnesses cover every rank; module bindings/hashes are collected
+        from each stage's lead participant.
+        """
         bindings: dict[str, dict[str, Any]] = {}
         sources: dict[str, str] = {}
         structures: dict[str, str] = {}
@@ -722,12 +726,20 @@ class MultiStageCoordinator:
             self._require_pipeline_identity(command)
             patch_id, routed = self._route_install_edits(command)
         except BoxError as exc:
+            receipt_identity = command.expected if exc.code == "stale_instance" else self.identity
+            details: dict[str, Any] = {
+                "reason": str(exc),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            }
+            if exc.code == "stale_instance":
+                details["active_generation"] = self.identity.generation
+                details["active_instance_id"] = self.identity.instance_id
             return receipt(
                 command,
-                self.identity,
+                receipt_identity,
                 exc.code,
                 phase="rejected",
-                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+                details=details,
             )
         if patch_id in self._applied_stages_by_patch:
             return receipt(
@@ -875,10 +887,10 @@ class MultiStageCoordinator:
 
                 next_gen = self.pipeline_generation + 1
                 reset_proof = self._reset_pipeline_state(next_gen)
-                self._advance_identity(next_gen, command.transaction_id)
+                summary = install_summary(command.payload)
                 self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
                 self._patch_stack.append(patch_id)
-                summary = install_summary(command.payload)
+                self._advance_identity(next_gen, command.transaction_id)
             except Exception as fin_exc:
                 self.isolated = True
                 return receipt(
@@ -942,7 +954,7 @@ class MultiStageCoordinator:
             self.draining = False
 
     def execute_uninstall(self, command: Command) -> dict[str, Any]:
-        """Atomically uninstall a previously installed patch across its target stages."""
+        """Atomically uninstall a patch and any later stacked patches (LIFO cascade)."""
         started = monotonic()
         if self.isolated:
             return receipt(
@@ -965,12 +977,20 @@ class MultiStageCoordinator:
             else:
                 patch_id = identifier(raw_patch_id)
         except BoxError as exc:
+            receipt_identity = command.expected if exc.code == "stale_instance" else self.identity
+            details: dict[str, Any] = {
+                "reason": str(exc),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            }
+            if exc.code == "stale_instance":
+                details["active_generation"] = self.identity.generation
+                details["active_instance_id"] = self.identity.instance_id
             return receipt(
                 command,
-                self.identity,
+                receipt_identity,
                 exc.code,
                 phase="rejected",
-                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+                details=details,
             )
         if patch_id not in self._patch_stack:
             return receipt(
@@ -1128,10 +1148,10 @@ class MultiStageCoordinator:
 
                 next_gen = self.pipeline_generation + 1
                 reset_proof = self._reset_pipeline_state(next_gen)
-                self._advance_identity(next_gen, command.transaction_id)
                 for pid in removed_ids:
                     self._applied_stages_by_patch.pop(pid, None)
                 self._patch_stack = self._patch_stack[:index]
+                self._advance_identity(next_gen, command.transaction_id)
             except Exception as fin_exc:
                 self.isolated = True
                 return receipt(
@@ -1201,12 +1221,20 @@ class MultiStageCoordinator:
         try:
             self._require_pipeline_identity(command)
         except BoxError as exc:
+            receipt_identity = command.expected if exc.code == "stale_instance" else self.identity
+            details: dict[str, Any] = {
+                "reason": str(exc),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            }
+            if exc.code == "stale_instance":
+                details["active_generation"] = self.identity.generation
+                details["active_instance_id"] = self.identity.instance_id
             return receipt(
                 command,
-                self.identity,
+                receipt_identity,
                 exc.code,
                 phase="rejected",
-                details={"reason": str(exc), "elapsed_seconds": max(0.0, monotonic() - started)},
+                details=details,
             )
         self.draining = True
         try:
