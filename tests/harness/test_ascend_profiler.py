@@ -372,11 +372,6 @@ def test_torch_npu_directory_requires_explicit_trace_pattern():
     with pytest.raises(ValueError, match="trace_pattern"):
         ProfilerPlan.parse(_plan_spec(include_trace_pattern=False), _settings())
     with pytest.raises(ValueError, match="trace_pattern"):
-        ProfilerPlan.parse(
-            _plan_spec(driver="script", include_trace_pattern=False),
-            _settings(),
-        )
-    with pytest.raises(ValueError, match="trace_pattern"):
         ProfilerPlan.parse(_plan_spec(trace_pattern=None), _settings())
     with pytest.raises(ValueError, match="trace_pattern"):
         ProfilerPlan(
@@ -522,7 +517,7 @@ def test_collect_traces_fails_closed_on_zero_matches_and_over_max_traces(tmp_pat
         collect_traces(bounded, 4 << 20, archive=True, pattern="trace_view.json")
 
 
-def test_legacy_profiler_plan_serialization_and_digest_invariance():
+def test_legacy_profiler_plan_and_driver_constraints():
     legacy_spec = {
         "version": 1,
         "backend": "torch-cuda",
@@ -539,23 +534,33 @@ def test_legacy_profiler_plan_serialization_and_digest_invariance():
         "record_shapes": True,
         "with_stack": False,
     }
-    expected_bytes = json.dumps(legacy_spec, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    expected_digest = hashlib.sha256(expected_bytes).hexdigest()
-
     plan = ProfilerPlan.parse(legacy_spec, _settings())
     assert plan.trace_pattern is None
-    serialized = plan.to_dict()
-    assert "trace_pattern" not in serialized
-    assert serialized == legacy_spec
-    actual_bytes = json.dumps(serialized, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert actual_bytes == expected_bytes
-    assert hashlib.sha256(actual_bytes).hexdigest() == expected_digest
-    assert ProfilerPlan.parse(serialized, _settings()) == plan
+    assert plan.decoder == DecoderVersion.KINETO_DIRECTORY
 
-    npu_dir_plan = ProfilerPlan.parse(_plan_spec(), _settings())
-    npu_dir_dict = npu_dir_plan.to_dict()
-    assert npu_dir_dict["trace_pattern"] == "trace_view.json"
-    assert ProfilerPlan.parse(npu_dir_dict, _settings()) == npu_dir_plan
+    npu_http_plan = ProfilerPlan.parse(_plan_spec(), _settings())
+    assert npu_http_plan.driver == "http"
+    assert npu_http_plan.decoder == DecoderVersion.TORCH_NPU_DIRECTORY
+    assert npu_http_plan.trace_pattern == "trace_view.json"
+
+    for bad_driver in ("script", "wrap"):
+        with pytest.raises(ValueError):
+            ProfilerPlan.parse(_plan_spec(driver=bad_driver), _settings())
+        with pytest.raises(ValueError, match="http capture driver"):
+            ProfilerPlan(
+                driver=bad_driver,
+                backend="torch-npu",
+                decoder=DecoderVersion.TORCH_NPU_DIRECTORY,
+                workload="diagnostic",
+                window={"kind": "requests", "active": 1},
+                scopes=("stage0",),
+                timeout=30,
+                limit=1 << 20,
+                options={},
+                metric="duration",
+                unit="us",
+                trace_pattern="trace_view.json",
+            )
 
 
 def test_torch_npu_dir_tar_v1_rejects_sidecar_member_without_pattern(tmp_path):

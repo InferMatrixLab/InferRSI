@@ -39,32 +39,12 @@ class ProfilerPlan:
     trace_pattern: str | None = None
 
     def __post_init__(self) -> None:
+        if self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY and self.driver != "http":
+            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
         if self.trace_pattern is not None:
             validate_trace_pattern(self.trace_pattern)
         elif self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY:
             raise ValueError("torch-npu-dir-tar-v1 requires an explicit trace_pattern")
-
-    def to_dict(self) -> dict:
-        payload = {
-            "version": 1,
-            "backend": self.backend,
-            "driver": self.driver,
-            "decoder_version": self.decoder.value,
-            "workload": self.workload,
-            "window": dict(self.window),
-            "scopes": list(self.scopes),
-            "timeout_seconds": self.timeout,
-            "max_raw_bytes": self.limit,
-            "metric": self.metric,
-            "unit": self.unit,
-            **{
-                key: list(value) if isinstance(value, list) else value
-                for key, value in self.options.items()
-            },
-        }
-        if self.trace_pattern is not None:
-            payload["trace_pattern"] = self.trace_pattern
-        return payload
 
     @classmethod
     def parse(cls, spec, settings):
@@ -109,6 +89,8 @@ class ProfilerPlan:
             DecoderVersion.TORCH_NPU_DIRECTORY,
         ):
             raise ValueError("unsupported HTTP decoder")
+        if decoder == DecoderVersion.TORCH_NPU_DIRECTORY and driver != "http":
+            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
         trace_pattern = None
         if "trace_pattern" in spec:
             trace_pattern = validate_trace_pattern(spec["trace_pattern"])
