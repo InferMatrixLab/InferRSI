@@ -3,6 +3,7 @@
 import re
 from pathlib import PurePosixPath
 
+from ...harness.records import service_io
 from ...harness.records.evidence import safe_argv
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
@@ -275,15 +276,12 @@ def _service_final_attempts(snapshot, result, state, state_ref, protocols):
     return history
 
 
-def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_ref):
+def _service_campaign(snapshot, result, plan, state, campaign, *, plan_ref, state_ref):
     """Report the service controller's retained assessment without re-running it."""
     settings = plan.get("evaluation_settings")
     protocol_id = settings.get("protocol_id") if isinstance(settings, dict) else None
     if (
-        type(plan.get("schema_version")) is not int or plan["schema_version"] != 3
-        or type(state.get("schema_version")) is not int or state["schema_version"] != 2
-        or plan.get("evaluation_mode") != "service_reuse"
-        or campaign.get("evaluation_mode") != "service_reuse"
+        not service_io.service_record_versions_match(plan, state, campaign)
         or not isinstance(protocol_id, str) or not protocol_id
         or (not state.get("stage_index") and state.get("protocol_id") != protocol_id)
         or campaign.get("protocol_id") != protocol_id
@@ -521,9 +519,8 @@ def iterative(snapshot, result):
             (campaign_ref, "campaign"),
         )
     ]
-    if (plan.get("schema_version") == 3 or plan.get("evaluation_mode") == "service_reuse"
-            or campaign.get("evaluation_mode") == "service_reuse"):
-        _service_reuse(
+    if service_io.is_service_record(plan) or service_io.is_service_record(campaign):
+        _service_campaign(
             snapshot, result, plan, state, campaign, plan_ref=plan_ref, state_ref=state_ref,
         )
         return

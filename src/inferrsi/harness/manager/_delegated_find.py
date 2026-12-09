@@ -29,7 +29,7 @@ def _read(path):
 
 
 def _binding(plan, state, options, generation):
-    if plan.get("evaluation_mode") == "service_reuse":
+    if service_io.is_service_record(plan):
         raise ValueError("Delegated Find requires an ordinary session")
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Use the session's frozen runtime")

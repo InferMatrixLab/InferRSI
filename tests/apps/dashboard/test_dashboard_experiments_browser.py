@@ -70,8 +70,9 @@ def test_service_reuse_dashboard_styles_and_scrolls_on_mobile(browser, tmp_path,
             url = write_dashboard(tmp_path).as_uri()
         page.goto(url)
         playwright.expect(page.locator("html")).to_have_css("color-scheme", "dark", timeout=1500)
-        heading = page.get_by_role("heading", name="Service-reuse optimization")
-        playwright.expect(heading).to_be_visible()
+        title = "Evaluation with a per-attempt service instance"
+        playwright.expect(page.get_by_role("heading", name=title)).to_be_visible()
+        playwright.expect(page.get_by_role("region", name=title)).to_be_visible()
         for section in ("overview", "chart", "workflow", "round-decisions", "candidate-section",
                         "story", "knowledge-navigation"):
             playwright.expect(page.locator(f"#{section}")).to_be_visible()
@@ -105,6 +106,7 @@ def test_service_reuse_dashboard_styles_and_scrolls_on_mobile(browser, tmp_path,
         playwright.expect(retrievals).to_contain_text("knowledge/unknown-round.json")
         page.locator("#language-zh").click()
         playwright.expect(page.locator("html")).to_have_attribute("lang", "zh-CN")
+        playwright.expect(page.get_by_role("region", name="轮内单尝试常驻实例评测")).to_be_visible()
         page.locator("#candidate-filter").select_option("0")
         page.locator("#candidate-trace").click()
         page.locator("#feedback").fill("Synthetic feedback")

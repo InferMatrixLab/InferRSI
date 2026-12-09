@@ -216,9 +216,15 @@ def binding(pending: dict) -> dict:
 def workload_id(plan: dict) -> str:
     if existing := plan.get("workload_id"):
         return str(existing)
+    # Retained pre-checks must keep their original input to the workload identity.
+    execution = (
+        {key: plan[key] for key in ("comparison", "service_lifetime")}
+        if plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA
+        else {"evaluation_mode": plan.get("evaluation_mode")}
+    )
     return digest({
         "task": plan.get("task"),
-        "evaluation_mode": plan.get("evaluation_mode"),
+        **execution,
         "conditions": plan.get("conditions"),
         "evaluation_settings": plan.get("evaluation_settings"),
     })

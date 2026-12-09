@@ -191,7 +191,7 @@ remain null without accounting observations; elapsed wall time is insufficient.
 | Input | Authoritative facts | Deliberate gaps |
 | --- | --- | --- |
 | Native project / Benchmark | Plan, campaign, state, digest-bound observations/execution/evidence and retained code; labelled cached history if observations are lost | Cached history cannot verify delivery; summaries cannot substitute for final |
-| Native service-reuse campaign | Plan version 3, state version 2, frozen protocol and the retained final attempts | Delivery acceptance requires a separate digest-bound run and configuration |
+| Evaluation with a per-attempt service instance | Plan version 5 (legacy 3), state version 2, frozen protocol and the retained final attempts | Delivery acceptance requires a separate digest-bound run and configuration |
 | Historical version 1 `summary.json` | Recorded final assessment and reported completion | No reconstructed rounds, independent final, binding or usage coverage |
 | Legacy run directory | `run.lock.json`, `status.json`, `evaluation.json`; paired single-experiment median | No invented iterative rounds/final or generalized L4 claim |
 | Apps `result.json` | Validated AppsResultV1, explicitly selected primary claim, fixed refs, all original claims | Operation success is not campaign completion; storage is not implicitly mounted/fetched |
@@ -202,8 +202,9 @@ Arbitrary files named `result.json` or `summary.json` are not guessed into these
 contracts. Campaign-specific historical formats need explicit adapters; unsupported
 schemas fail instead of manufacturing facts.
 
-Service-reuse bundles list each final in `final_attempts`, with its attempt ID,
-candidate, revision, verdict and indexed assessment reference. The history marks
+Bundles for evaluations with a per-attempt service instance list each final in
+`final_attempts`, with its attempt ID, candidate, revision, verdict and indexed
+assessment reference. The history marks
 the current final. When an observation is missing or conflicts with state, that
 row identifies its cached assessment and labels it unverified.
 
@@ -223,7 +224,7 @@ documents must verify and record that `candidate_revision`. The run also records
 the identical `configuration_ref`, final `attempt_id` and frozen `protocol_digest`.
 Matching names alone are insufficient. This alternative cannot override contradictory
 file fingerprints. The exporter's verification is limited to the retained run
-and configuration documents in this path. [Service-reuse campaigns](service-reuse-campaigns.md)
+and configuration documents in this path. [Evaluations with a per-attempt service instance](service-reuse-campaigns.md)
 record revisions in their native format, which has no such digest-bound pair.
 
 ## Artifact index and publication
@@ -270,6 +271,6 @@ damaged evidence/code, both binding paths, usage, invalid ratios, archive author
 source changes, writer locks, publication faults, hostile text/paths and historical
 adapters. Project and Benchmark lifecycle tests exercise automatic export through
 real CPU subprocess fixtures and retry without remeasurement. These verify software
-behavior, not accelerator performance. The service-reuse tests also cover
+behavior, not accelerator performance. The service-instance evaluation tests also cover
 [export without a file fingerprint](../../tests/apps/test_project_service_reuse.py).
 RFC adoption and real campaign performance acceptance remain separate.

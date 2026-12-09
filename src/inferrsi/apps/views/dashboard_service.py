@@ -216,7 +216,7 @@ def _attempt_row(attempt, summary, objectives, order, pending, sequential):
         "run_workflow": workflow,
         "_plot_measurements": points,
         "_plot_comparison_signature": (
-            ("task_protocol" if sequential else "service_reuse", epoch)
+            ("task_protocol" if sequential else "attempt", epoch)
             if type(epoch) is int else None),
         "service_attempt": {"kind": kind, "reason": assessment.get("reason"), "metrics": metrics,
                             "stage_id": attempt.get("stage_id"),

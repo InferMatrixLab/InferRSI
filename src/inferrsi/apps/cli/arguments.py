@@ -198,9 +198,12 @@ def _optimization_start(start, *, project):
         start.add_argument("--evaluation-mode", choices=("abba", "service_reuse"),
                            help="[DEPRECATED] Use --comparison abba or --evaluation-config")
         start.add_argument("--evaluation-config", type=Path,
-                           help="Managed-service JSON protocol for the sequential comparison")
+                           help="Evaluation with a per-attempt service instance using a JSON "
+                                "protocol for the sequential comparison. A retry in the same "
+                                "round starts a new attempt.")
         start.add_argument("--reference-guard", type=Path,
-                           help="Reference freshness JSON policy for sequential one-shot commands")
+                           help="Reference freshness JSON policy for sequential one-shot "
+                                "command evaluation")
         start.add_argument("--cumulative-regression-limit", type=float, default=0.0,
                            help="Maximum cumulative regression percent for sequential commands")
         start.add_argument("--intake", type=Path,
@@ -346,8 +349,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 "--knowledge-ref", action="append", metavar="RECEIPT",
                 help="Cite a delivered receipt for this round (repeatable). A one-shot "
                      "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
-                     "read receipt; a service-reuse round accepts only a local Read "
-                     "receipt from this session and the current reference epoch")
+                     "read receipt. A round with a per-attempt service instance accepts only "
+                     "a local Read receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:

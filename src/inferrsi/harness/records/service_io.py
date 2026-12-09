@@ -1,10 +1,49 @@
-"""Read bounded service-reuse records and validate their retained paths and values."""
+"""Read and validate attempt-scoped service records."""
 
 import json
 import math
 from pathlib import Path
 
 JSON_SIZE_LIMIT = 4 * 1024 * 1024
+LEGACY_PLAN_SCHEMA = 3
+ATTEMPT_PLAN_SCHEMA = 5
+_LEGACY_MODE = "service_reuse"
+
+
+def is_attempt_execution(record: dict) -> bool:
+    comparison = record.get("comparison")
+    lifetime = record.get("service_lifetime")
+    return (
+        isinstance(comparison, dict) and comparison.get("protocol") == "reference_then_candidate"
+        and isinstance(lifetime, dict) and lifetime.get("scope") == "attempt"
+    )
+
+
+def is_service_record(record: dict) -> bool:
+    """Recognize candidates for validation, including incomplete records."""
+    lifetime = record.get("service_lifetime")
+    return (
+        record.get("schema_version") in (LEGACY_PLAN_SCHEMA, ATTEMPT_PLAN_SCHEMA)
+        or (isinstance(lifetime, dict) and lifetime.get("scope") == "attempt")
+        or record.get("evaluation_mode") == _LEGACY_MODE
+    )
+
+
+def service_record_versions_match(plan: dict, state: dict, manifest: dict) -> bool:
+    schema = plan.get("schema_version")
+    state_schema = state.get("schema_version")
+    if type(schema) is not int or type(state_schema) is not int or state_schema != 2:
+        return False
+    if schema == LEGACY_PLAN_SCHEMA:
+        return plan.get("evaluation_mode") == manifest.get("evaluation_mode") == _LEGACY_MODE
+    return (
+        schema == ATTEMPT_PLAN_SCHEMA
+        and manifest.get("managed_optimization") is True
+        and isinstance(plan.get("ranking_policy"), dict)
+        and "evaluation_mode" not in plan and "evaluation_mode" not in manifest
+        and is_attempt_execution(plan)
+        and all(manifest.get(key) == plan[key] for key in ("comparison", "service_lifetime"))
+    )
 
 
 def finite_number(value):

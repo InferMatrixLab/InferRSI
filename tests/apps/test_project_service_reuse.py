@@ -446,15 +446,18 @@ def test_manager_baseline_and_cli_status_share_one_service_attempt(campaign, mon
     assert direct["read_only"] and direct["next_action"] == "use_recorded_runtime_version"
 
 
+@pytest.mark.parametrize("record", ["plan", "campaign"])
 @pytest.mark.parametrize(("field", "replacement"), [
     ("comparison", {"protocol": "abba"}),
     ("service_lifetime", {"scope": "session"}),
     ("service_lifetime", None),
 ])
-def test_service_status_rejects_changed_frozen_execution_policy(campaign, field, replacement):
+def test_service_status_rejects_changed_frozen_execution_policy(
+    campaign, record, field, replacement,
+):
     call(campaign, "start")
     root = campaign["root"]
-    plan_path = root / "plan.json"
+    plan_path = root / f"{record}.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     if replacement is None:
         del plan[field]
@@ -465,13 +468,43 @@ def test_service_status_rejects_changed_frozen_execution_policy(campaign, field,
         path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
     }
 
-    with pytest.raises(ValueError, match="Incompatible frozen service execution policy"):
+    with pytest.raises(ValueError, match="Incompatible service campaign records"):
         manager.read_session_records(root)
 
     after = {
         path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
     }
     assert after == before
+
+
+@pytest.mark.parametrize("damage", ["ranking_policy", "managed_flag", "manifest_header"])
+def test_attempt_service_rejects_corrupt_control_before_knowledge_capture(campaign, damage):
+    guarded_start(campaign)
+    begin(campaign)
+    root = campaign["root"]
+    plan_path, manifest_path = root / "plan.json", root / "campaign.json"
+    plan = service_io.read(plan_path)
+    manifest = service_io.read(manifest_path)
+    if damage == "ranking_policy":
+        del plan["ranking_policy"]
+        del manifest["ranking_policy"]
+        plan_path.write_text(json.dumps(plan))
+    else:
+        del manifest["managed_optimization"]
+        if damage == "manifest_header":
+            del manifest["comparison"]
+            del manifest["service_lifetime"]
+    manifest_path.write_text(json.dumps(manifest))
+
+    error = ("Frozen ranking policy" if damage == "ranking_policy"
+             else "Incompatible service campaign records")
+    with pytest.raises(ValueError, match=error):
+        manager.read_session_records(root)
+    status = ["session", "status", "--session", str(root)]
+    assert rejected(status) == 2
+    args = ["find", "前缀缓存", "--session", str(root), "--limit", "1", "--json"]
+    assert rejected(args) == 2
+    assert not list((root / "knowledge").glob("*.json"))
 
 
 @pytest.mark.parametrize(("sample", "action"), [
@@ -540,11 +573,26 @@ def test_frozen_blocked_service_guidance_is_live_and_read_only(
 
 
 def test_one_service_order_and_independent_final_ignores_workspace(campaign):
-    config = settings()
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+    from inferrsi.apps.views.round_citations import read_round_receipt
+    from inferrsi.harness.manager import _delegated_find
+
+    guarded_start(campaign)
+    config = json.loads(campaign["config"].read_text())
     config["quality"].update(direction="minimize", unit="%", threshold=1)
     campaign["config"].write_text(json.dumps(config))
     commit(campaign["repo"], quality=0.005, score_unit="fraction")
     begin(campaign)
+    plan = service_io.read(campaign["root"] / "plan.json")
+    manifest = service_io.read(campaign["root"] / "campaign.json")
+    assert plan["schema_version"] == 5
+    assert plan["comparison"] == manifest["comparison"]
+    assert plan["comparison"]["protocol"] == "reference_then_candidate"
+    for record in (plan, manifest):
+        assert "evaluation_mode" not in record
+        assert record["service_lifetime"] == {"scope": "attempt"}
+    with pytest.raises(ValueError, match="Delegated Find requires an ordinary session"):
+        _delegated_find._binding(plan, {}, {}, "fixture-generation")
     failed = submit(campaign, version="wrong-quality", a=90, quality=0.02, score_unit="fraction")
     assert failed["latest_observation"]["assessment"]["verdict"] == "FAIL"
     assert failed["best"]["kind"] == "baseline"
@@ -552,6 +600,11 @@ def test_one_service_order_and_independent_final_ignores_workspace(campaign):
                     score_unit="fraction")
     attempt = result["latest_observation"]
     assert attempt["assessment"]["verdict"] == "PASS"
+    root = campaign["root"]
+    with pytest.raises(ValueError, match="Round submission receipts require"):
+        read_round_receipt(root, attempt["round_number"])
+    replay = evaluator.replay_project_attempt_evidence(root, attempt["path"])
+    assert replay["status"] == "refused"
     log = events(campaign, attempt)
     assert [row["stage"] for row in log] == [
         "ready",
@@ -574,7 +627,12 @@ def test_one_service_order_and_independent_final_ignores_workspace(campaign):
     assert {row["version"] for row in events(campaign, final["final"])} == {"accepted"}
     assert "profile" not in [row["stage"] for row in events(campaign, final["final"])]
     service_io.no_fingerprints(optimization.read_session_records(campaign["root"])[2])
-    assert call(campaign, "status")["state"] == "completed"
+    status = call(campaign, "status")
+    assert status["state"] == "completed"
+    dashboard = dashboard_snapshot(root)["data"]
+    for record in (status, service_io.read(root / "summary.json"),
+                   dashboard, dashboard["service_optimization"]):
+        assert record["evaluation_mode"] == "service_reuse"
     # Call the projection directly so schema errors are visible before CLI redaction.
     project(campaign["root"], export_id="service-projection")
     assert final["delivery"]["status"] == "published", final["delivery"]
@@ -1004,7 +1062,7 @@ def test_knowledge_and_dashboard_never_enter_legacy_fingerprint_readers(campaign
     snapshot = dashboard_snapshot(campaign["root"])
     service_io.no_fingerprints(snapshot)
     page = render_dashboard(snapshot)
-    assert "Service-reuse optimization" in page and "Objective values" in page
+    assert "Evaluation with a per-attempt service instance" in page and "Objective values" in page
     # A refresh replaces the page this writer produced earlier.
     output = write_dashboard(campaign["root"])
     assert write_dashboard(campaign["root"]) == output
@@ -1438,7 +1496,7 @@ def test_live_dashboard_state_has_no_content_fingerprint(campaign):
             assert response.status == 200 and response.headers.get("ETag") is None
             service_io.no_fingerprints(json.load(response))
         with urlopen(f"http://127.0.0.1:{server.server_port}/") as response:
-            assert b"Service-reuse optimization" in response.read()
+            assert b"Evaluation with a per-attempt service instance" in response.read()
     finally:
         server.shutdown()
         worker.join()
@@ -1706,9 +1764,15 @@ def test_current_epoch_pass_below_incumbent_rank_does_not_replace_selection(camp
 
 def test_missing_mode_marker_rejects_without_falling_back_to_file_fingerprints(campaign):
     call(campaign, "start")
-    path = campaign["root"] / "plan.json"
+    root = campaign["root"]
+    manifest_path = root / "campaign.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["evaluation_mode"] = "service_reuse"
+    manifest_path.write_text(json.dumps(manifest))
+    path = root / "plan.json"
     plan = json.loads(path.read_text())
-    del plan["evaluation_mode"]
+    plan["schema_version"] = 3
+    plan.pop("evaluation_mode", None)
     path.write_text(json.dumps(plan))
     assert rejected(["session", "status", "--session", str(campaign["root"])]) == 2
     from inferrsi.apps.views.dashboard import dashboard_snapshot

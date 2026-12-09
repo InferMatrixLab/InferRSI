@@ -1,8 +1,10 @@
-# Service-reuse project campaigns
+# Evaluation with a per-attempt service instance
 
-Start a managed service project with `--evaluation-config`. It uses the default
-reference-then-candidate comparison and owns one service per attempt. It is
-independent of `--comparison abba`, which is available only with one-shot commands.
+Start this evaluation with `--evaluation-config`. It uses the default
+reference-then-candidate comparison. One instance handles the warmup, measurement,
+quality checks, and optional profiling within a single attempt. A retry in the
+same logical search round starts a new attempt and a new instance. One-shot
+command evaluation can use the same comparison order or select `--comparison abba`.
 Packaged `benchmarks session` tasks keep their existing protocol. Before search,
 supply the model, workload, quality task and numerical acceptance thresholds.
 Include a profiler in the protocol if you need supplementary profiling evidence.
@@ -409,7 +411,7 @@ its own service.
 
 ### Continue after an independent FAIL
 
-For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
+For a service-instance evaluation using `--round-mode up_to`, add `--allow-final-continuation`
 when starting the campaign to allow one explicit continuation. After a completed
 independent FAIL with verified cleanup, `session status` reports
 `can_continue: true` when the retained references are valid and a search round
@@ -492,13 +494,19 @@ obtain fresh approval. New campaigns should use `--evaluation-config` without
 the deprecated flag.
 
 The separate intake receipt in `plan/` identifies the approved brief.
-Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
-legacy AB/BA. New service-reuse plans retain the package version and a digest
-of the installed session code. A same-version build with different session
-code opens the records read-only. For older service-reuse plans without that
-digest, recover in the verified original deployment. Use its retained install
-or an artifact matched against that deployment's recorded checksum. When
-neither is available, use read-only inspection.
+New records use plan schema 5 and state schema 2. The plan and campaign manifest
+agree on `comparison.protocol = "reference_then_candidate"` and
+`service_lifetime.scope = "attempt"`. Older schema 3 records require the legacy
+`evaluation_mode: "service_reuse"` in the plan and manifest. Status, summaries,
+Dashboard snapshots, and version 1 delivery keep that value in their output for
+existing consumers.
+
+New plans retain the package version and a digest of the installed session
+code. A same-version build with different session code opens records read-only.
+When an older plan lacks that digest, recover in the verified original
+deployment. Use its retained install or an artifact matched against that
+deployment's recorded checksum. When neither is available, use read-only
+inspection.
 
 Frozen plans marked `stage_parent_only` are read-only in this runtime. To continue searching, start a new campaign with dual
 references. Existing observations remain readable as recorded; they do not

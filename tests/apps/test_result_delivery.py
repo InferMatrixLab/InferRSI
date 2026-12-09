@@ -10,7 +10,8 @@ import pytest
 from inferrsi.apps import delivery
 from inferrsi.apps.cli import main
 from inferrsi.apps.delivery.projection import metric
-from inferrsi.apps.delivery.schema import decode, validate_result
+from inferrsi.apps.delivery.render import reports
+from inferrsi.apps.delivery.schema import decode, empty_result, validate_result
 from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot, SnapshotChanged
 from inferrsi.apps.storage import archive
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
@@ -18,6 +19,7 @@ from inferrsi.apps.storage.result import preparation_result
 from inferrsi.apps.views.dashboard import dashboard_snapshot
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager import inspect_session_status
+from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
 from tests.fixtures.diagnosis import diagnosis_evidence
 
 
@@ -180,6 +182,74 @@ def test_complete_bundle_agrees_across_views_and_preserves_sources(tmp_path):
     second, _ = export(root, tmp_path, "second")
     assert second["metrics"] == result["metrics"]
     assert second["outcome"] == result["outcome"]
+
+
+def test_frozen_and_attempt_scoped_delivery_keep_the_v1_compatibility_field(tmp_path):
+    from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+    sample = "service-blocked-no-pending"
+    archive_path = (Path(__file__).resolve().parents[1] / "fixtures"
+                    / "optimization-session" / "rfc-766-freeze" / "samples.zip")
+    with ZipFile(archive_path) as archive:
+        archive.extractall(tmp_path, [name for name in archive.namelist()
+                                      if name.startswith(sample + "/")])
+    root = tmp_path / sample
+    plan_path, campaign_path = root / "plan.json", root / "campaign.json"
+    old_plan, old_campaign = plan_path.read_bytes(), campaign_path.read_bytes()
+    historical, _ = export(root, tmp_path, "historical")
+    assert historical["execution"]["evaluation_mode"] == "service_reuse"
+    assert "service_lifetime" not in historical["execution"]
+    assert plan_path.read_bytes() == old_plan and campaign_path.read_bytes() == old_campaign
+
+    plan, campaign = json.loads(old_plan), json.loads(old_campaign)
+    del plan["evaluation_mode"]
+    atomic_write_json(plan_path, plan)
+    with pytest.raises(ValueError, match="Incompatible service campaign records"):
+        delivery.project(root, export_id="missing-legacy-marker")
+
+    del campaign["evaluation_mode"]
+    plan["schema_version"] = ATTEMPT_PLAN_SCHEMA
+    policy = {"comparison": {"protocol": "reference_then_candidate"},
+              "service_lifetime": {"scope": "attempt"}}
+    ranking = managed_ranking_policy("applicability").configuration()
+    for path, record in ((plan_path, plan), (campaign_path, campaign)):
+        record.update(policy, ranking_policy=ranking)
+        atomic_write_json(path, record)
+    new, _ = export(root, tmp_path, "attempt-scoped")
+    assert new["execution"] == {**historical["execution"], **policy}
+    assert "evaluation_mode" not in json.loads(plan_path.read_bytes())
+    assert "evaluation_mode" not in json.loads(campaign_path.read_bytes())
+
+    campaign["service_lifetime"] = {"scope": "task_protocol"}
+    atomic_write_json(campaign_path, campaign)
+    with pytest.raises(ValueError, match="Incompatible service campaign records"):
+        delivery.project(root, export_id="conflicting-service-lifetime")
+
+
+@pytest.mark.parametrize(("execution", "identity_column", "identity_key"), [
+    ({"comparison": {"protocol": "reference_then_candidate"},
+      "service_lifetime": {"scope": "attempt"}}, "Revision", "revision"),
+    ({"evaluation_mode": "service_reuse"}, "Revision", "revision"),
+    ({"evaluation_mode": "abba"}, "Fingerprint", "candidate_fingerprint"),
+])
+def test_reports_preserve_independent_final_identity(execution, identity_column, identity_key):
+    result = empty_result("delivery", 0, "fixture")
+    result["execution"].update(execution)
+    final = {"attempt_id": "final1", "candidate_id": "best", identity_key: "identity1",
+             "verdict": "PASS", "assessment_provenance": None, "current": True}
+    if identity_key == "revision":
+        result["execution"]["stage_id"] = "formal"
+        final.update(stage_id="formal", reference_epoch=2, protocol_ref="source:protocol")
+    result["final_attempts"] = [final]
+    markdown, html = (report.decode("utf-8") for report in reports(result, "resultdigest"))
+    for report in (markdown, html):
+        assert "Independent final attempts" in report
+        assert "identity1" in report
+    assert f"| Attempt | Candidate | {identity_column} |" in markdown
+    assert f"<th>Attempt</th><th>Candidate</th><th>{identity_column}</th>" in html
+    if identity_key == "revision":
+        assert "| Stage | Epoch | Protocol |" in markdown
+        assert "<th>Stage</th><th>Epoch</th><th>Protocol</th>" in html
 
 
 def test_frozen_schema_two_is_readable_without_comparison_policy(tmp_path):
