@@ -57,9 +57,10 @@ and separate build and validation times in the attempt directory.
 Incremental attempts report `build_mode: incremental_build` and the verified
 targets in `rebuilt_targets`. Changes to headers, textually included sources,
 the source inventory, build rules, SoC, or toolchain select a clean build.
-Nonliteral C/C++ includes, an edit without proven dependencies, damaged build
-state, an unsuccessful rebuild, or an incomplete bundle also takes the clean
-path.
+The adapter scans the frozen inputs for literal includes, including directives
+with comments. Nonliteral includes in native inputs, edits without proven
+dependencies, damaged build state, unsuccessful rebuilds, and incomplete
+bundles also take the clean path.
 
 Reuse the same attempt directory when restarting its retained workspace. The
 adapter records which files it installed, verifies their hashes, and excludes

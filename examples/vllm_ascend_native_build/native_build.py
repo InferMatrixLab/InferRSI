@@ -36,9 +36,28 @@ _CUSTOM_OPS = _CUSTOM_OPS_ROOT / "vendors/custom_transformer"
 _KERNEL_LIBS = ("libvllm_ascend_kernels.so", "lib64/libvllm_ascend_kernels.so")
 _EXTENSION_TARGET = "vllm_ascend_C"
 _CXX_SOURCES = {".c", ".cc", ".cpp", ".cxx"}
-_CXX_INPUTS = _CXX_SOURCES | {".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"}
+_CXX_INPUTS = _CXX_SOURCES | {
+    ".cce",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".in",
+    ".inc",
+    ".inl",
+    ".ipp",
+    ".tcc",
+    ".tpp",
+}
+_CXX_SPLICE = re.compile(rb"\\[ \t\v\f]*\r?\n")
+_CXX_SPACE = rb"(?:[ \t\v\f\r]|/\*(?:[^*]|\*(?!/))*\*/)*"
+# Look at every possible directive marker, including markers after leading comments.
 _CXX_INCLUDE = re.compile(
-    rb'(?m)^[ \t]*#[ \t]*(?:include(?:_next)?|import)\b[ \t]*(?:[<"]([^>"\r\n]+)[>"]|[^\r\n]*)'
+    rb"(?:#|%:|\?\?=)(?="
+    + _CXX_SPACE
+    + rb"(?:include(?:_next)?|import)\b"
+    + _CXX_SPACE
+    + rb'(?:"([^"\r\n]+)"|<([^>\r\n]+)>|))'
 )
 _KERNEL_ROOT = _CUSTOM_OPS / "op_impl/ai_core/tbe/kernel"
 
@@ -81,19 +100,33 @@ def _runtime_only(config):
 
 
 def _incremental_sources(workspace, inputs):
-    sources = {}
+    sources = {
+        name: value[0]
+        for name, value in inputs.items()
+        if value is not None and name.startswith("csrc/") and Path(name).suffix in _CXX_SOURCES
+    }
+    if not sources:
+        return {}
+
     included = set()
+    unresolved = set()
     for name, value in inputs.items():
-        path = Path(name)
-        if value is None or not name.startswith("csrc/") or path.suffix not in _CXX_INPUTS:
+        if value is None:
             continue
-        content = (workspace / path).read_bytes().replace(b"\\\r\n", b"").replace(b"\\\n", b"")
-        for include in _CXX_INCLUDE.findall(content):
-            if not include:
+        path = workspace / name
+        content = path.read_bytes()
+        if b"#" not in content and b"%" not in content and b"??=" not in content:
+            continue
+        content = _CXX_SPLICE.sub(b"", content.replace(b"??/", b"\\"))
+        for quoted, angled in _CXX_INCLUDE.findall(content):
+            if include := quoted or angled:
+                included.add(os.fsdecode(include.rsplit(b"/", 1)[-1]))
+            elif path.suffix in _CXX_INPUTS:
                 return {}
-            included.add(os.fsdecode(include.rsplit(b"/", 1)[-1]))
-        if path.suffix in _CXX_SOURCES:
-            sources[name] = value[0]
+            else:
+                unresolved.add(path.name)
+    if unresolved & included:
+        return {}
     # A C++ source may also be textually included and hidden from the generated graph.
     return {name: digest for name, digest in sources.items() if Path(name).name not in included}
 

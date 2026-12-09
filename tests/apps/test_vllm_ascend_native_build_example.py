@@ -308,6 +308,8 @@ def test_aclnn_rebuild_uses_the_device_dependency_graph(incremental_task, operat
     [
         ("shared_header", "incremental_inputs_changed"),
         ("included_source", "incremental_inputs_changed"),
+        ("commented_include", "incremental_inputs_changed"),
+        ("template_include", "incremental_inputs_changed"),
         ("missing_object", "invalid_incremental_state"),
         ("changed_toolchain", "incremental_inputs_changed"),
         ("failed_rebuild", "incremental_build_failed"),
@@ -316,16 +318,24 @@ def test_aclnn_rebuild_uses_the_device_dependency_graph(incremental_task, operat
 def test_incremental_build_falls_back_for_unverified_reuse(
     incremental_task,
     monkeypatch,
+    tmp_path,
     change,
     reason,
 ):
     config, snapshot, trace = incremental_task
+    repo = tmp_path / "project"
+    consumer = repo / "csrc/consumer.hpp"
+    if change == "commented_include":
+        consumer.write_text('/* lead */ # /* keyword */ include /* operand */ "included.cpp"\n')
+    elif change == "template_include":
+        consumer.unlink()
+        (repo / "vllm_ascend/consumer.tpl").write_text('#include "../csrc/included.cpp"\n')
     native_build.ensure_native_build(*snapshot("baseline", "int leaf = 1;"))
     header = None
     operator = "host"
     if change == "shared_header":
         header = "changed shared header"
-    elif change == "included_source":
+    elif change in {"included_source", "commented_include", "template_include"}:
         operator = "included"
     elif change == "missing_object":
         seed = Path(config["native_root"]) / "native-incremental/source/build/temp.fixture"
