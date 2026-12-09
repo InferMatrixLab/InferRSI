@@ -298,6 +298,15 @@
       "references/source-notes.md": "9696d3c0ef96b6611787446bd6f96d4d6255ca8d107105de8c1d9af83edb9fa5"
     }
   },
+  "campaign-round-operator": {
+    "header": {
+      "name": "campaign-round-operator",
+      "description": "Run a fixed-budget optimization campaign of Tests, Rounds, and disjoint Lanes. Use when the user says Test, Round, Lane, campaign, outer round, incumbent, successor, joint close, or asks to repeat a measured edit-and-compare flow, watch it, or record latency. Guides the operator through assignment, measurement, close, and the pitfalls that waste a baseline or corrupt the next test."
+    },
+    "files": {
+      "SKILL.md": "bce516bc62cb90123ad471ca56e57d7840aef053ba17d0e40be461c052d94aa4"
+    }
+  },
   "cann-attribution-overlap": {
     "header": {
       "name": "cann-attribution-overlap",
@@ -919,7 +928,7 @@
       "description": "Policy for how an optimization agent should select, order, and stop optimization experiments. Covers candidate generation, exploration vs exploitation, diversity, negative experiment memory, budget allocation, and stopping criteria. Drawn from vllm-evolve (phase-locked optimization round), TRT-LLM casebook (prior-art matching), and SkillOpt (bounded edit + gate). Use when deciding what to try next and when to stop.\n"
     },
     "files": {
-      "SKILL.md": "1ad13f1f5dbef1a25810d1f77a3c79c6dbce85683af6796cc9ddd708bfb6c470",
+      "SKILL.md": "3d59db2f6d196de7e8586c720fe5073285d3cd768389939cd5ac67de2f2c031f",
       "cases/sarathi-chunk-budget.json": "681871983ec4033ef9861ad270bc0d312f9134a76933b8f7ce740659ef1e4dd5",
       "cases/sarathi-chunk-budget.md": "2c2a8147001d24d1abc8672f15cf0ca759ae461b734413c8dcb7497634bb6821",
       "references/distserve-phase-placement/README.md": "56e16efce447dfd4990a024ff1d6f7cb428f8e3e1f7b32a7e4d05f57139b836a",
@@ -940,6 +949,15 @@
     "files": {
       "SKILL.md": "1978f4eb9117b8c97225eeec1809e3b693eec9c0186847929bc1a71f86b023b8",
       "references/llama-numa-thread-readset.md": "748b254b3b043a5ddb0f480eb4a566854d27eedd7b111499863e9bf0a5a6951e"
+    }
+  },
+  "parallel-round-campaign": {
+    "header": {
+      "name": "parallel-round-campaign",
+      "description": "Use when one optimization campaign splits a model tree into disjoint lanes, then jointly accepts or retains the base. Reject a direction that names code absent from its glob, re-dispatch a lane that does not edit, measure the stacked tree once on every device group that fits, and count every closed outer round toward a fixed budget."
+    },
+    "files": {
+      "SKILL.md": "b4ec2979819d00bef6d42ca11b32c00c88f05303a50e11bddff046869cc0794d"
     }
   },
   "performance-ceiling-analysis": {

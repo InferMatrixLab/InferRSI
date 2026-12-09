@@ -105,6 +105,10 @@
       "path": "playbooks/measurement/calibrate-serving-simulation",
       "backend": "common"
     },
+    "campaign-round-operator": {
+      "path": "playbooks/planning/campaign-round-operator",
+      "backend": "common"
+    },
     "cann-attribution-overlap": {
       "path": "systems/platforms/ascend/cann-attribution-overlap",
       "backend": "ascend"
@@ -255,6 +259,10 @@
     },
     "os-process-placement": {
       "path": "systems/platforms/host/os-process-placement",
+      "backend": "common"
+    },
+    "parallel-round-campaign": {
+      "path": "playbooks/planning/parallel-round-campaign",
       "backend": "common"
     },
     "performance-ceiling-analysis": {

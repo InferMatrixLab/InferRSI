@@ -5,7 +5,7 @@ by the requested outcome, runs `inferrsi skills enter <task-id>` and reads
 the returned procedure before the first supporting evidence search. Use the actual model, device, engine version, script, gates
 and diagnosis to decide which supporting skill to load next. The
 [compatibility router](tasks/inference-task-router/SKILL.md) retains older route
-resource paths. The library has 90 registered bundles and 153 English
+resource paths. The library has 95 registered bundles and 158 English
 `SKILL.md` documents, including nested and unregistered entries.
 
 | Question | Directory | Choose a second-level category |
