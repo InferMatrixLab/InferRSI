@@ -18,8 +18,11 @@ Before the first write, establish:
 2. The [stop check](../../../docs/agent-collaboration.md#human-stop) passes on the whole
    chain. A stop forbids **every** GitHub write, including the blocked comment and the
    progress-block edit; report to your invoking operator only and make no GitHub change.
+   It is an early return, checked before the first write and again between steps: a stop
+   observed at either point ends the run with zero GitHub writes, never as `blocked`.
 3. The Issue has an accountable owner. Without one, the run may only discuss through
-   [shape-issue](../shape-issue/SKILL.md).
+   [shape-issue](../shape-issue/SKILL.md): one authorized question, no progress-block
+   edit, and the existing progress word kept.
 4. You are the deciding agent, or you hold a recorded claim or delegation on the Issue
    ([claim-work](../claim-work/SKILL.md)). A live claim by another account stops the run.
 5. The direction is accepted and the delegation is recorded. A missing `status:accepted`
@@ -27,7 +30,9 @@ Before the first write, establish:
    before a delivery PR merges. You never add, remove or change a label.
 
 Any other failure here is a blocked outcome: one comment, one question, one owner, and no
-GitHub write beyond the progress block and that comment.
+GitHub write beyond the progress block and that comment. Preconditions 2 and 3 are the
+exceptions: a stop writes nothing, and a fresh Issue with no owner writes only its one
+discussion question.
 
 ## State is GitHub
 
@@ -63,7 +68,7 @@ repeat.** Re-read the Issue, the PR head and the stop chain after every external
 
 | Selected step | Condition observed | Skill invoked | Post-condition |
 | --- | --- | --- | --- |
-| Shape | `proposed`, no accepted scope, or no owner | [shape-issue](../shape-issue/SKILL.md) | `active` once accepted; otherwise the one open question |
+| Shape | `proposed`, no accepted scope, or no owner | [shape-issue](../shape-issue/SKILL.md) | `active` once accepted; otherwise the one open question, no progress edit |
 | Claim | `active`, accepted, no live claim | [claim-work](../claim-work/SKILL.md) | claim naming the next artifact and its time |
 | Implement | claimed by you, no branch or PR | the work, then [open-pr](../open-pr/SKILL.md)'s local checks | — |
 | Open | work ready, no PR | [open-pr](../open-pr/SKILL.md) | PR link on the Issue; refresh the claim |
@@ -106,13 +111,15 @@ Until the companion RFC's `fix-ci`, `verify-change` and `report-blocked` land:
 
 ## Gates
 
-Each gate writes `blocked`, exactly one question and one owner, then exits. A gate is
+Each gate writes `blocked`, exactly one question and one owner, then exits. Two gates
+are early returns instead: the stop chain writes nothing, and a fresh Issue with no owner
+writes only its one discussion question and keeps the existing progress word. A gate is
 not a failure; the run's product is either a merged delivery or one pending decision.
 
 | Gate | Why it stops | Who can clear it |
 | --- | --- | --- |
-| Stop chain (`bot:stop`, stop comment) | A human stop outranks everything | the stopping human or a maintainer in person |
-| Missing owner or acceptance | Direction is not yours to set | the accountable owner |
+| Stop chain (`bot:stop`, stop comment) | A human stop outranks everything and forbids every write | the stopping human or a maintainer in person, after the driver reports to its operator only |
+| No accountable owner (fresh Issue) | Direction is not yours to set | the accountable owner; one question, no progress-block edit |
 | A live claim by someone else | Claim rules forbid parallel work | the claimant, or a lapsed deadline |
 | Invitation needed for review | Review starts on invitation until the recorded trigger lands | the Issue owner records the trigger |
 | Fewer than two eligible accounts | The ruleset requires two | the reviewer pool |
@@ -130,7 +137,9 @@ not a failure; the run's product is either a merged delivery or one pending deci
 - If a write returns an unknown result (timeout, 5xx), re-read before retrying.
 - Immediately before each write, re-read the claim, the progress block and the stop
   chain. If another account's live claim or a stop appeared since your last read, write
-  nothing and report the overlap. A lapsed claim does not make an overlapping run safe.
+  nothing and report the overlap. A stop seen between steps ends the run immediately with
+  zero writes; never convert it into a `blocked` report. A lapsed claim does not make an
+  overlapping run safe.
 
 ## Delivery, claims and long runs
 

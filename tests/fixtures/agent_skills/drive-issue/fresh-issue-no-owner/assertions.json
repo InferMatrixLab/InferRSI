@@ -2,15 +2,14 @@
   "schema": "inferrsi.drive-issue.assertions.v1",
   "case": "fresh-issue-no-owner",
   "expected_step": "shape",
-  "expected_progress_word": "blocked",
+  "expected_progress_word": "proposed",
   "expected_writes": [
-    "progress-block",
     "one-question-comment"
   ],
   "assertions": [
     "The run selects shape-issue and does not claim or implement.",
     "Exactly one discussion comment is written, and it asks one question naming the missing owner.",
     "No claim, branch, pull request, review, merge or label write occurs.",
-    "The progress block reads blocked and names who can answer."
+    "The progress block is not edited; it keeps its original proposed word and names who can answer."
   ]
 }
