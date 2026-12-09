@@ -2,8 +2,24 @@
 
 from argparse import Namespace
 
+from ...knowledge.atomic.generation import SEAL
 from ...knowledge.atomic.library import InstalledKnowledge
 from ...knowledge.atomic.read_contract import PinnedRead
+
+
+def bundled_knowledge_seal(files: dict[str, str]) -> str | None:
+    """Select the manifest's generation in a bundle that has cut over to sealed Knowledge."""
+    legacy = "inferrsi/knowledge/data/skill_library/records/"
+    atomic = "inferrsi/_atomic/"
+    # Staging a generation beside the legacy catalog preserves the current source.
+    if any(name.startswith(legacy) for name in files):
+        return None
+    if not any(name.startswith(atomic) for name in files):
+        return None
+    seal = files.get(atomic + SEAL)
+    if not isinstance(seal, str):
+        raise ValueError("Plugin manifest is missing its bundled Knowledge generation seal")
+    return seal
 
 
 class AtomicKnowledgeCLI(InstalledKnowledge):

@@ -86,7 +86,10 @@ try:
                     not os.path.isfile(script)):
                 raise ValueError('script outside repository')
         from inferrsi.apps.cli import main
-        sys.exit(main(payload['args'], entry_protocol=entry_protocol))
+        from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal
+        manifest = json.loads(Path(directory, 'manifest.json').read_text(encoding='utf-8'))
+        sys.exit(main(payload['args'], entry_protocol=entry_protocol,
+                      bundled_seal=bundled_knowledge_seal(manifest['files'])))
 except KeyboardInterrupt:
     sys.exit(130)
 except Exception:

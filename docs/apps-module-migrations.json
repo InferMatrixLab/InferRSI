@@ -613,6 +613,7 @@
       "src/inferrsi/apps/delivery/projection.py",
       "src/inferrsi/apps/delivery/snapshot.py",
       "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/upstream.py",
       "src/inferrsi/apps/workflows/video_quality.py",
       "src/inferrsi/harness/records/artifact_primitives.py",
       "src/inferrsi/harness/records/atomic_json.py",

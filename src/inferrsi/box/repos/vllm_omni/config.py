@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ...protocol import BoxError, Command, fields, identifier
+from .dit_graph import DitGraphProfile
 
 WORKER_EXTENSION_CLS = "inferrsi.box.repos.vllm_omni.worker.AscendDiffusionWorkerExtension"
 
@@ -97,6 +98,7 @@ class VllmOmniConfig:
     source_roots: Mapping[str, str] | None = None
     expected_versions: Mapping[str, str] | None = None
     observed_distributions: tuple[str, ...] = DEFAULT_DISTRIBUTIONS
+    dit_graph_profile: DitGraphProfile | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -140,18 +142,23 @@ class VllmOmniConfig:
                 allow_empty=True,
             ),
         }
+        if self.dit_graph_profile is not None and not isinstance(
+            self.dit_graph_profile, DitGraphProfile
+        ):
+            raise ValueError("dit_graph_profile must be a DitGraphProfile or None")
         for name, value in normalized.items():
             object.__setattr__(self, name, value)
 
     def effective_engine_args(self, device_prefix: str | None = None) -> dict[str, Any]:
-        """Merge caller overrides over eager diffusion defaults.
+        """Merge caller overrides over eager or declared DiT graph diffusion defaults.
 
         ``device_prefix`` is resolved by the worker process, which is the only place the device is
         known; ``WORKER_EXTENSION_CLS`` stays the module-level Ascend default.
         """
+        graph_mode = self.dit_graph_profile is not None
         merged: dict[str, Any] = {
             "model": self.model,
-            "enforce_eager": True,
+            "enforce_eager": not graph_mode,
             "num_gpus": 1,
             "distributed_executor_backend": "mp",
             "worker_extension_cls": (
@@ -159,7 +166,7 @@ class VllmOmniConfig:
                 if device_prefix is not None
                 else WORKER_EXTENSION_CLS
             ),
-            "diffusion_use_graph": False,
+            "diffusion_use_graph": graph_mode,
         }
         merged.update(self.engine_args)
         merged["model"] = self.model
@@ -285,6 +292,9 @@ class VllmOmniConfig:
                 dict(self.expected_versions) if self.expected_versions is not None else None
             ),
             "observed_distributions": list(self.observed_distributions),
+            "dit_graph_profile": (
+                self.dit_graph_profile.to_dict() if self.dit_graph_profile is not None else None
+            ),
         }
 
     @classmethod
@@ -294,6 +304,7 @@ class VllmOmniConfig:
         try:
             allowed_modules = data.get("allowed_modules")
             allowed_targets = data.get("allowed_targets")
+            raw_profile = data.get("dit_graph_profile")
             return cls(
                 model=data["model"],
                 engine_args=data.get("engine_args") or {},
@@ -308,6 +319,9 @@ class VllmOmniConfig:
                 expected_versions=data.get("expected_versions"),
                 observed_distributions=tuple(
                     data.get("observed_distributions") or cls.observed_distributions
+                ),
+                dit_graph_profile=(
+                    DitGraphProfile.from_dict(raw_profile) if raw_profile is not None else None
                 ),
             )
         except (KeyError, TypeError, ValueError) as exc:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -51,15 +52,49 @@ def _has_compiled_module(pipeline: Any) -> str | None:
     return None
 
 
-def detect_diffusion_graph_mode(worker: Any) -> str | None:
-    """Return a refusal reason if any graph/compile mode is active on the diffusion worker."""
+def _runner_holds_graphs(runner: Any) -> bool:
+    """True when a denoise-graph runner still holds captured device graphs."""
+    if runner is None:
+        return False
+    if getattr(runner, "num_graphs", 0):
+        return True
+    return _has_populated_entries(getattr(runner, "graphs", None)) or _has_populated_entries(
+        getattr(runner, "_graphs", None)
+    )
+
+
+def _process_denoise_runners() -> tuple[Any, ...]:
+    """Live denoise runners from vLLM-Omni's process-wide weak set, when that module is loaded.
+
+    The upstream denoise-graph module keeps every live runner in ``_RUNNERS``; a worker that loaded
+    it must be checked there too, because neither the runner nor the pipeline attribute is where the
+    graphs actually live.
+    """
+    module = sys.modules.get("vllm_omni.diffusion.graph")
+    if module is None:
+        return ()
+    return tuple(getattr(module, "_RUNNERS", ()) or ())
+
+
+def detect_diffusion_graph_mode(
+    worker: Any, *, admitted_profile: Any = None
+) -> str | None:
+    """Return a refusal reason if any graph/compile mode is active outside admitted scope."""
     od_config = getattr(worker, "od_config", None)
     if od_config is None:
         return "missing od_config"
-    if not bool(getattr(od_config, "enforce_eager", False)):
-        return "enforce_eager is false"
-    if bool(getattr(od_config, "diffusion_use_graph", False)):
-        return "diffusion_use_graph is enabled"
+    enforce_eager = bool(getattr(od_config, "enforce_eager", False))
+    diffusion_use_graph = bool(getattr(od_config, "diffusion_use_graph", False))
+    if admitted_profile is None:
+        if not enforce_eager:
+            return "enforce_eager is false"
+        if diffusion_use_graph:
+            return "diffusion_use_graph is enabled"
+    else:
+        if enforce_eager:
+            return "enforce_eager is true while a DiT graph profile is declared"
+        if not diffusion_use_graph:
+            return "diffusion_use_graph is disabled while a DiT graph profile is declared"
     if bool(getattr(od_config, "enable_cuda_graph", False)):
         return "enable_cuda_graph is enabled"
     if bool(getattr(od_config, "step_execution", False)):
@@ -75,6 +110,27 @@ def detect_diffusion_graph_mode(worker: Any) -> str | None:
             return f"model_runner.{attr} holds active captured graphs"
 
     pipeline = getattr(runner, "pipeline", None)
+    if admitted_profile is None:
+        if _runner_holds_graphs(getattr(pipeline, "_denoise_graph_runner", None)):
+            return "pipeline._denoise_graph_runner holds active captured graphs"
+        if any(_runner_holds_graphs(item) for item in _process_denoise_runners()):
+            return "vllm_omni.diffusion.graph._RUNNERS holds active captured graphs"
+    else:
+        hook_name = admitted_profile.graph_hook
+        admitted_runner = getattr(pipeline, hook_name, None) if pipeline is not None else None
+        if admitted_runner is None:
+            return f"diffusion_use_graph=True but pipeline.{hook_name} is missing"
+        if not bool(getattr(admitted_runner, "enabled", False)):
+            return f"diffusion_use_graph=True but pipeline.{hook_name}.enabled is False"
+        if any(
+            item is not admitted_runner and _runner_holds_graphs(item)
+            for item in _process_denoise_runners()
+        ):
+            return (
+                "vllm_omni.diffusion.graph._RUNNERS holds active captured graphs "
+                "for an unmanaged runner"
+            )
+
     compiled = _has_compiled_module(pipeline)
     if compiled is not None:
         return compiled
@@ -263,8 +319,9 @@ def validate_eager_diffusion_worker(
     visible_device_count: int | None = None,
     expected_device_prefix: str = "npu",
     hsdp_admitted: bool = False,
+    admitted_profile: Any = None,
 ) -> None:
-    """Fail closed with ``restart_required`` unless worker matches eager pilot scope."""
+    """Fail closed with ``restart_required`` unless worker matches eager or graph profile scope."""
     od_config = getattr(worker, "od_config", None)
     if od_config is None:
         raise BoxError("restart_required", "diffusion worker is missing od_config")
@@ -275,6 +332,21 @@ def validate_eager_diffusion_worker(
             "restart_required",
             f"diffusion worker stage_id {actual_stage} differs from expected {expected_stage_id}",
         )
+
+    if admitted_profile is not None:
+        if admitted_profile.device_prefix != expected_device_prefix:
+            raise BoxError(
+                "restart_required",
+                f"DiT graph profile device_prefix {admitted_profile.device_prefix!r} "
+                f"!= expected {expected_device_prefix!r}",
+            )
+        if expected_num_gpus != 1 or not bool(
+            getattr(admitted_profile, "single_card_only", False)
+        ):
+            raise BoxError(
+                "restart_required",
+                "admitted DiT graph profile is single-card only",
+            )
 
     num_gpus = getattr(od_config, "num_gpus", None)
     if num_gpus != expected_num_gpus:
@@ -301,6 +373,6 @@ def validate_eager_diffusion_worker(
             f"visible devices ({visible_device_count}) fewer than num_gpus ({expected_num_gpus})",
         )
 
-    reason = detect_diffusion_graph_mode(worker)
+    reason = detect_diffusion_graph_mode(worker, admitted_profile=admitted_profile)
     if reason is not None:
         raise BoxError("restart_required", f"eager diffusion guard refused worker: {reason}")
