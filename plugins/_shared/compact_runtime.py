@@ -15,6 +15,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 
 def _io_path(path: Path) -> Path:
@@ -89,13 +90,27 @@ def cache_runtime(
     manifest_bytes: bytes, launcher: bytes, content: dict[str, bytes], *, codex: bool,
 ) -> Path:
     """Publish verified files privately and verify existing caches before reuse."""
+    inherit_temp_acl = False
     if codex:
         # Codex workspace-write permits the temporary directory on each platform.
         base = Path(tempfile.gettempdir())
-        if base.resolve() == Path.cwd().resolve():
+        resolved_base = base.resolve()
+        if resolved_base == Path.cwd().resolve():
             raise ValueError("Codex needs a writable temporary directory outside the target repo")
         cache_name = "inferrsi-codex-runtime"
-        if os.name != "nt":
+        if os.name == "nt":
+            local_app_data = os.environ.get("LOCALAPPDATA")
+            if local_app_data:
+                profile_cache = Path(local_app_data)
+                inherit_temp_acl = (
+                    profile_cache.is_absolute()
+                    and resolved_base == profile_cache.resolve() / "Temp"
+                )
+            if inherit_temp_acl:
+                # Python 3.12.4+ mode 0o700 removes the Codex sandbox SID
+                # from the ACL. Leave legacy entries with that ACL alone.
+                cache_name += "-windows"
+        else:
             cache_name += f"-{os.getuid()}"
         directories = (cache_name,)
     else:
@@ -108,7 +123,7 @@ def cache_runtime(
     cache_parent = _io_path(base)
     for part in directories:
         cache_parent /= part
-        cache_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cache_parent.mkdir(mode=0o777 if inherit_temp_acl else 0o700, parents=True, exist_ok=True)
         _plain(cache_parent)
         if os.name != "nt":
             attributes = cache_parent.stat()
@@ -121,8 +136,13 @@ def cache_runtime(
     expected["runtime/manifest.json"] = manifest_bytes
     expected[entrypoint] = launcher
     if not root.exists():
-        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=cache_parent))
+        if inherit_temp_acl:
+            staging = cache_parent / f".staging-{uuid4().hex}"
+            staging.mkdir()
+        else:
+            staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=cache_parent))
         try:
+            _plain(staging)
             directories = {parent for name in expected for parent in Path(name).parents
                            if parent != Path(".")}
             for directory in sorted(directories, key=lambda path: len(path.parts)):
@@ -130,7 +150,7 @@ def cache_runtime(
             for name, data in expected.items():
                 path = staging / name
                 path.write_bytes(data)
-            if _publish_cache(staging, root):
+            if _publish_cache(staging, root) and not inherit_temp_acl:
                 # This invocation wrote the already verified bytes to private staging.
                 _plain(root)
                 return root / entrypoint

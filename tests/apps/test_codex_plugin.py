@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from inferrsi.knowledge.catalog import _split_skill_metadata
+from plugins._shared.compact_runtime import cache_runtime
 from tests.apps import test_project_optimization
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
@@ -533,6 +534,34 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
     manifest = json.loads((output / "runtime/manifest.json").read_text(encoding="utf-8"))
     assert manifest["host"] == "codex"
     assert json.loads(info.stdout)["content_sha256"] == manifest["content_sha256"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex cache ACL")
+def test_codex_cache_inherits_windows_user_temp_acl(tmp_path, monkeypatch):
+    temp = tmp_path / "Temp"
+    legacy = temp / "inferrsi-codex-runtime"
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+
+    real_mkdir = os.mkdir
+
+    def sandbox_mkdir(path, mode=0o777, *, dir_fd=None):
+        if mode == 0o700:
+            raise PermissionError("A restricted Codex process cannot use this directory")
+        return real_mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", sandbox_mkdir)
+    args = b"manifest bytes", b"launcher bytes", {"inferrsi/__init__.py": b"runtime bytes"}
+    entry = cache_runtime(*args, codex=True)
+    assert entry.read_bytes() == args[1]
+    assert entry.parents[4].samefile(temp / "inferrsi-codex-runtime-windows")
+    assert list(legacy.iterdir()) == []
+    assert cache_runtime(*args, codex=True) == entry
+    cached_package = entry.parents[3] / "runtime/inferrsi/__init__.py"
+    cached_package.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="Runtime cache verification failed"):
+        cache_runtime(*args, codex=True)
 
 
 def test_release_rejects_codex_zip_above_entry_limit(tmp_path):
