@@ -94,7 +94,8 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
         created_group = True
     try:
         instance = block.Block()
-        wrapped = fsdp.fully_shard(instance)
+        mesh = dist.init_device_mesh("cpu", (dist.get_world_size(),))
+        wrapped = fsdp.fully_shard(instance, mesh=mesh)
         assert wrapped is instance
         wrapped_class = type(instance).__name__
         assert wrapped_class.startswith("FSDP")
