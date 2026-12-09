@@ -1,7 +1,6 @@
 """Experimental synchronous advice for one ordinary session, explicitly requested by Apps."""
 
 import time
-from hashlib import sha256
 from pathlib import Path
 
 from ..records import knowledge_capture
@@ -9,7 +8,7 @@ from . import _state
 from ._runtime import session_runtime_identity
 
 
-def _scope(root, *, knowledge):
+def _scope(root):
     with _state._locked(root):
         plan, state = _state._load(root, read_only=True)
         if plan.get("evaluation_mode") == "service_reuse":
@@ -17,10 +16,9 @@ def _scope(root, *, knowledge):
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Session requires its frozen runtime")
         _state._active(state, reserve=plan["final_reserve_seconds"])
-        if knowledge:
-            if _state._knowledge_round(plan, state) is None:
-                raise ValueError("No remaining knowledge round")
-            _state._diagnosis_reference(plan, state)
+        if _state._knowledge_round(plan, state) is None:
+            raise ValueError("No remaining knowledge round")
+        _state._diagnosis_reference(plan, state)
         diagnosis = _state._diagnosis(state)
         scope = {
             "plan_digest": state["plan_digest"], "reference_epoch": state.get("reference_epoch"),
@@ -31,31 +29,23 @@ def _scope(root, *, knowledge):
         return scope, state["deadline"] - plan["final_reserve_seconds"]
 
 
-def _text(value, byte_limit, *, allow_blank=False):
+def _text(value, byte_limit):
     if not isinstance(value, str) or len(value.encode()) > byte_limit:
         raise ValueError("Expected text within the assistant byte budget")
-    if not allow_blank and not value.strip():
+    if not value.strip():
         raise ValueError("Expected nonempty text")
     return value
 
 
-def _consult(provider, question, sources, *, measurement):
+def _consult(provider, question, sources):
     # Only text actually sent in this call is eligible for citation.
     exposed = [body.encode()[:4096].decode("utf-8", errors="ignore") for _, body in sources]
     has_evidence = any(text.strip() for text in exposed)
-    details = {}
-    if measurement is not None:
-        input_bytes = len(measurement.encode())
-        sent = exposed[0].encode() if has_evidence else b""
-        details["measurement"] = {
-            "input_bytes": input_bytes, "sent_bytes": len(sent),
-            "sent_sha256": sha256(sent).hexdigest(), "truncated": len(sent) < input_bytes,
-        }
     reply = None
     if has_evidence:
         reply = provider("advise", {"question": question, "excerpts": exposed})
     if reply is None:
-        return {"status": "no_evidence", **details}
+        return {"status": "no_evidence"}
     if not isinstance(reply, dict):
         raise ValueError("Expected an advice response")
     index = reply.get("excerpt")
@@ -65,7 +55,7 @@ def _consult(provider, question, sources, *, measurement):
     start = exposed[index].encode().find(quote.encode())
     if start < 0:
         raise ValueError("Quote was not in the delivered excerpt")
-    return {**details, "status": "advice", "suggestion": _text(reply.get("suggestion"), 2048),
+    return {"status": "advice", "suggestion": _text(reply.get("suggestion"), 2048),
             "citation": {**sources[index][0], "start_byte": start,
                          "end_byte": start + len(quote.encode()), "quote": quote}}
 
@@ -98,38 +88,30 @@ def _research(root, question, provider, find, read, check_scope):
     return sources[:3]
 
 
-def consult_session(root, question, *, provider=None, measurement=None, find=None, read=None):
-    """Apps selects one role: supply measurement text, or scoped Find and Read adapters.
+def consult_session(root, question, *, provider=None, find=None, read=None):
+    """Consult local knowledge through the session-scoped Find and Read adapters.
 
     The provider accepts an absolute monotonic deadline and returns a query, a zero-based index
     or cited advice. None at selection or advice time means abstain. Only Manager calls tools.
     """
     if provider is None:
         return {"status": "disabled"}
-    knowledge = measurement is None
-    if (knowledge and (find is None or read is None)) or (
-        not knowledge and (find is not None or read is not None)
-    ):
-        raise ValueError("Select exactly one assistant role")
+    if find is None or read is None:
+        raise ValueError("Knowledge consultation requires Find and Read adapters")
     _text(question, 2048)
     root = Path(root).resolve()
-    scope, cutoff = _scope(root, knowledge=knowledge)
+    scope, cutoff = _scope(root)
     deadline = time.monotonic() + (cutoff - time.time())
 
     def check_scope():
-        if _scope(root, knowledge=knowledge) != (scope, cutoff):
+        if _scope(root) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
 
     def ask(stage, payload):
         return provider(stage, payload, deadline=deadline)
 
-    if knowledge:
-        sources = _research(root, question, ask, find, read, check_scope)
-    else:
-        text = _text(measurement, 65536, allow_blank=True)
-        sources = [({"kind": "caller_measurement", "sha256": sha256(text.encode()).hexdigest()},
-                    text)]
+    sources = _research(root, question, ask, find, read, check_scope)
     check_scope()
-    result = _consult(ask, question, sources, measurement=measurement)
+    result = _consult(ask, question, sources)
     check_scope()
     return {**result, "scope": scope}

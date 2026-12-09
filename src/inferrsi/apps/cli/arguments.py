@@ -1264,24 +1264,18 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
 
     assist = stages.add_parser("assist", help="Consult a subagent in an active session")
     roles = assist.add_subparsers(dest="assist_role", required=True)
-    for role, description in (
-        ("knowledge", "Search and read local knowledge using the session's frozen policy"),
-        ("analysis", "Interpret a caller-supplied measurement and cite the evidence"),
-    ):
-        consult = roles.add_parser(role, help=description)
-        consult.add_argument("--session", type=Path, required=True)
-        consult.add_argument("--question", required=True)
-        consult.add_argument("--model", help="Model ID (Codex default: gpt-6.2-sol)")
-        consult.add_argument("--effort", help="Reasoning effort supported by the selected model")
-        consult.add_argument("--provider-base-url", help="OpenAI-compatible Chat Completions "
-                             "base URL (requires --model)")
-        consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
-                             "(default: OPENAI_API_KEY)")
-        if role == "knowledge":
-            _add_find_limit(consult)
-        else:
-            consult.add_argument("--measurement", required=True, help="Up to 64 KiB of UTF-8 text. "
-                                 "The assistant receives at most the first 4 KiB.")
+    consult = roles.add_parser(
+        "knowledge", help="Search and read local knowledge using the session's frozen policy",
+    )
+    consult.add_argument("--session", type=Path, required=True)
+    consult.add_argument("--question", required=True)
+    consult.add_argument("--model", help="Model ID (Codex default: gpt-6.2-sol)")
+    consult.add_argument("--effort", help="Reasoning effort supported by the selected model")
+    consult.add_argument("--provider-base-url", help="OpenAI-compatible Chat Completions "
+                         "base URL (requires --model)")
+    consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
+                         "(default: OPENAI_API_KEY)")
+    _add_find_limit(consult)
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)

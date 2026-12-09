@@ -184,16 +184,11 @@ def _session_read(args):
 
 def _session_assist(args, argument_parser):
     from ...harness.manager import consult_session
+    from ...knowledge.atomic.knowledge_find import require_find_limit
     from ..integrations.session_assist import make_provider
 
     provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
                              api_key_env=args.api_key_env)
-
-    if args.assist_role == "analysis":
-        return consult_session(args.session, args.question, provider=provider,
-                               measurement=args.measurement)
-
-    from ...knowledge.atomic.knowledge_find import require_find_limit
 
     require_find_limit(args.limit)
 
