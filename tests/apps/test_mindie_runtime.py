@@ -632,7 +632,7 @@ def test_managed_navigation_reads_and_cites_pinned_unit(
     with pytest.raises(SystemExit) as error:
         main(continued["read_args"])
     assert error.value.code == 2
-    assert "not_enabled" in capsys.readouterr().err
+    assert "No active MindIE grant matches the captured project checkout" in capsys.readouterr().err
     assert main(["session", "status", "--session", str(root), "--round-receipt", "1"]) == 0
     receipt = json.loads(capsys.readouterr().out)
     use, = receipt["knowledge_uses"]
