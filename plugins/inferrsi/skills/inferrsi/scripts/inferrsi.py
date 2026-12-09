@@ -9,20 +9,6 @@ import sys
 from pathlib import Path
 
 
-def _bundled_knowledge_seal(files: dict) -> str | None:
-    legacy = "inferrsi/knowledge/data/skill_library/records/"
-    atomic = "inferrsi/_atomic/"
-    # Staging a generation beside the legacy catalog preserves the current source.
-    if any(name.startswith(legacy) for name in files):
-        return None
-    if not any(name.startswith(atomic) for name in files):
-        return None
-    seal = files.get(atomic + "knowledge/generation.json")
-    if not isinstance(seal, str):
-        raise ValueError("Plugin manifest is missing its bundled Knowledge generation seal")
-    return seal
-
-
 def main(*, launcher_path: Path | None = None) -> int:
     if sys.version_info < (3, 10):
         print("InferRSI requires Python 3.10 or newer; select a compatible interpreter.",
@@ -81,9 +67,10 @@ def main(*, launcher_path: Path | None = None) -> int:
     os.environ["INFERRSI_LAUNCHER"] = json.dumps([sys.executable, "-X", "utf8", str(launcher)])
 
     from inferrsi.apps.cli import main as cli_main
+    from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal
 
     try:
-        bundled_seal = _bundled_knowledge_seal(manifest["files"])
+        bundled_seal = bundled_knowledge_seal(manifest["files"])
     except (KeyError, TypeError, ValueError) as exc:
         print(f"InferRSI plugin bundle is incomplete: {exc}.", file=sys.stderr)
         return 2

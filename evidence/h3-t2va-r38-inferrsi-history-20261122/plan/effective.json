@@ -1,0 +1,33 @@
+{
+  "campaign_id": "h3-t2va-r38-inferrsi-history-20261122",
+  "kind": "external_experiment_record",
+  "backend": "ascend",
+  "hardware": "8 logical Ascend 950PR devices",
+  "model": "MiniMax-H3 T2VA",
+  "scenario": "diffusion.video_generation",
+  "collection_window": [
+    "2026-11-19",
+    "2026-11-22"
+  ],
+  "recorded_workload": {
+    "durations_s": [
+      5,
+      15
+    ],
+    "resolution": "1344x768",
+    "fps": 24,
+    "diffusion_steps": 4
+  },
+  "recorded_r38_configuration": {
+    "parallelism": "USP8",
+    "rainfusion_sparsity": 0.9,
+    "rainfusion_start_step": 0,
+    "rainfusion_precision": "mix",
+    "video_vae_precision": "mxfp8",
+    "video_vae_tile": 288,
+    "video_vae_patch_parallel": 8,
+    "preencode_mp4": true
+  },
+  "identity_limit": "The final candidate repository revision, complete runtime versions, CANN/driver/firmware identities, and native managed-run records were not retained consistently.",
+  "verdict": "INCONCLUSIVE"
+}

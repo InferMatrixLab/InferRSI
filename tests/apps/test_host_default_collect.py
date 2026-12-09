@@ -1,11 +1,11 @@
 import json
-import runpy
 import sys
 from pathlib import Path
 
 import pytest
 
 from inferrsi.apps import cli
+from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal
 from inferrsi.apps.workflows import catalog_selection
 from inferrsi.knowledge import atomic_generation, knowledge_find
 from inferrsi.knowledge.atomic import catalog as atomic_catalog
@@ -294,14 +294,11 @@ def test_unavailable_standalone_generation_fails_closed(
 
 
 def test_host_manifest_preserves_the_legacy_default_until_cutover():
-    project = Path(__file__).resolve().parents[2]
-    launcher = project / "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py"
-    source = runpy.run_path(str(launcher))["_bundled_knowledge_seal"]
     staged = {"inferrsi/_atomic/" + SEAL: "seal-digest"}
     legacy = {"inferrsi/knowledge/data/skill_library/records/record.json": "old-digest"}
 
-    assert source(staged) == "seal-digest"
-    assert source(legacy) is None
-    assert source({**staged, **legacy}) is None
+    assert bundled_knowledge_seal(staged) == "seal-digest"
+    assert bundled_knowledge_seal(legacy) is None
+    assert bundled_knowledge_seal({**staged, **legacy}) is None
     with pytest.raises(ValueError, match="missing its bundled Knowledge generation seal"):
-        source({"inferrsi/_atomic/skills/task-day-0/SKILL.md": "payload-digest"})
+        bundled_knowledge_seal({"inferrsi/_atomic/skills/task-day-0/SKILL.md": "payload-digest"})

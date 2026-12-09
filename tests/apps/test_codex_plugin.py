@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from inferrsi.knowledge.catalog import _split_skill_metadata
+from plugins._shared.compact_runtime import cache_runtime
 from tests.apps import test_project_optimization
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
@@ -303,24 +304,33 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
-def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
-    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
-    # Inspect the actual distributed entry, including the instructions before the
-    # task table. Moving a plain Find or Collect example above it must fail.
+def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
+    skill_dir = distribution / "skills/inferrsi"
+    entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
+    lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
+    find_instruction = lookup.index('find "<question>" --json')
+    assert find_instruction < lookup.index("`read_args` exactly as returned")
+    assert "skills enter" not in lookup
+    search_ref = "references/knowledge-search.md"
+    if f"]({search_ref})" in lookup:
+        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+    assert "`next_read_args`" in lookup
+
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
-                             entry, flags=re.MULTILINE)
+                             task_workflow, flags=re.MULTILINE)
     assert first_search
+    before_search = task_workflow[:first_search.start()]
     rows = dict(re.findall(r"^\| ([^|]+) \| `(skills enter [\w-]+)` \|$",
-                           entry[:first_search.start()], flags=re.MULTILINE))
+                           before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
     assert len(rows) == len(required)
     assert {command.split()[-1] for command in rows.values()} == required
-    before_search = " ".join(entry[:first_search.start()].split())
-    assert "before the first evidence search" in before_search
+    assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
-        assert (distribution / "skills/inferrsi" / rel_link).is_file()
+        assert (skill_dir / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
@@ -533,6 +543,34 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
     manifest = json.loads((output / "runtime/manifest.json").read_text(encoding="utf-8"))
     assert manifest["host"] == "codex"
     assert json.loads(info.stdout)["content_sha256"] == manifest["content_sha256"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex cache ACL")
+def test_codex_cache_inherits_windows_user_temp_acl(tmp_path, monkeypatch):
+    temp = tmp_path / "Temp"
+    legacy = temp / "inferrsi-codex-runtime"
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+
+    real_mkdir = os.mkdir
+
+    def sandbox_mkdir(path, mode=0o777, *, dir_fd=None):
+        if mode == 0o700:
+            raise PermissionError("A restricted Codex process cannot use this directory")
+        return real_mkdir(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", sandbox_mkdir)
+    args = b"manifest bytes", b"launcher bytes", {"inferrsi/__init__.py": b"runtime bytes"}
+    entry = cache_runtime(*args, codex=True)
+    assert entry.read_bytes() == args[1]
+    assert entry.parents[4].samefile(temp / "inferrsi-codex-runtime-windows")
+    assert list(legacy.iterdir()) == []
+    assert cache_runtime(*args, codex=True) == entry
+    cached_package = entry.parents[3] / "runtime/inferrsi/__init__.py"
+    cached_package.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="Runtime cache verification failed"):
+        cache_runtime(*args, codex=True)
 
 
 def test_release_rejects_codex_zip_above_entry_limit(tmp_path):

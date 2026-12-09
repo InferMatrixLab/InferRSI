@@ -71,6 +71,16 @@
         "Raw logs, generated media, controlled originals, model/cache payloads, source snapshots, the complete VBench workspace, and deleted container state remain unavailable."
       ]
     },
+    "h3-t2va-r38-inferrsi-history-20261122": {
+      "kind": "campaign",
+      "manifests": [],
+      "external": [
+        "Historical R1-R38 reconstruction; the overall performance and quality verdict remains INCONCLUSIVE.",
+        "The compact repository record contains 38 round observations, recorded metric summaries, trace lineage, privacy boundaries, and retained-index arithmetic verification.",
+        "The original managed-run records, prompts, raw request samples, media, source snapshots, logs, full profiler output, and MindStudio project are unavailable.",
+        "The recorded R38 aligned-trace digest is lineage metadata only; the trace bytes are not a public artifact or verification dependency."
+      ]
+    },
     "h3-ref2va-910c-4logical-20261101-297": {
       "kind": "campaign",
       "manifests": [

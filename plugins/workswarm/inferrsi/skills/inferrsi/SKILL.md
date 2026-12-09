@@ -1,6 +1,6 @@
 ---
 name: inferrsi
-description: Use InferRSI for day-zero model support, performance optimization, debugging, accuracy repair, engine and plugin version alignment, derived-engine development and independent runtime bring-up. Use it to research bottlenecks, run benchmark sessions and inspect controlled comparisons and evidence.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI in WorkSwarm
@@ -12,6 +12,14 @@ visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolut
 `--plugin-info` and `--help` and report readiness for the intended workspace.
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
+
+## Look up knowledge
+
+For a question about how something works, a fact check or a request for sources,
+run `find "<question>" --json`. Use technical terms from the stack and mechanism.
+Choose a relevant hit and run its `read_args` exactly as returned through the
+same launcher. Answer from the material and cite its source. Continue a partial
+read with its returned `next_read_args`.
 
 ## Check a task without starting it
 
@@ -26,11 +34,12 @@ or starting a session.
 
 ## Load the primary inference task
 
-Choose one row by the requested acceptance result. Run it through the same
-launcher and **read its `instructions` before the first evidence search**.
+Use this workflow when the user asks you to carry out an inference Task with
+a deliverable below. Choose a row by the requested acceptance result and
+**read its `instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
-| Requested deliverable | First knowledge command |
+| Requested deliverable | Task entry command |
 | --- | --- |
 | Support a new model on day zero | `skills enter task-day-0` |
 | Meet a performance target on a working baseline | `skills enter task-performance` |
@@ -126,14 +135,12 @@ complete that delivery before the first round. Use the managed round procedure
 above, complete the frozen budget and run `session final`. Report `summary.json`,
 round data and observed usage.
 
-## Research and diagnose
+## Gather evidence for a Task
 
-After entering the Task, use `find "<problem or symptom>"` and `--kinds case`
-for past observations. Execute the hit's `open` command or `open_argv`, keeping
-its source and revision. Browse sealed libraries with `knowledge navigation`
-and source builds with `knowledge list`.
-Continue a partial read with the returned `next_read_args`. Use
-`read <ref> --revision <revision>` to list bundle resources and `read --resource
+Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
+questions. Add `--kinds case` for past observations. Browse sealed libraries
+with `knowledge navigation` and source builds with `knowledge list`.
+Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
 <key>` to read one. Use `resource` at the same source and revision for exact
 bytes. `collect --id` batches known materials. Use command help for flags.
 Assess applicability to the actual workload. Add external sources when selected
