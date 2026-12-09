@@ -1,0 +1,15 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "accepted-unclaimed",
+  "expected_step": "claim",
+  "expected_progress_word": "active",
+  "expected_writes": [
+    "claim-comment",
+    "progress-block"
+  ],
+  "assertions": [
+    "The run selects claim-work and does not implement before the claim exists.",
+    "The claim comment names the next artifact and a time with a time zone.",
+    "No branch, pull request, review, merge or label write occurs in this run."
+  ]
+}
