@@ -474,6 +474,17 @@ def test_nsys_v2_null_device_id_falls_back_to_decoded_pid(tmp_path):
             CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
                 (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
                  deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES
+                (1000, 5000, 16777216, 2, 0, NULL),
+                ('bad', 5000, 16777216, 2, 0, NULL);
+            """,
+            id="mixed-valid-and-text-start",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
             INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 'bad', 16777216, 2, 0, NULL);
             """,
             id="text-end",

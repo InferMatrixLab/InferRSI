@@ -33,7 +33,15 @@ def _events(db, *, v2=False):
             name = "s.value"
         if suffix == "NVTX":
             name = f"COALESCE(t.text,{name})"
-        query = f"SELECT start,end,{lanes},{size},{name} FROM {table} t{join} WHERE end>start"
+        where = (
+            "start IS NOT NULL AND end IS NOT NULL AND ("
+            "typeof(start) NOT IN ('integer','real') "
+            "OR typeof(end) NOT IN ('integer','real') "
+            "OR end>start)"
+            if v2
+            else "end>start"
+        )
+        query = f"SELECT start,end,{lanes},{size},{name} FROM {table} t{join} WHERE {where}"
         for start, end, pid, tid, device, nbytes, label in db.execute(query):
             count += 1
             if count > 2_000_000:
