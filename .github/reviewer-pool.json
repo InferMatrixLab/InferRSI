@@ -15,7 +15,7 @@
       "account": "amy-why-3459",
       "reviewer_agent": "Codex",
       "covers": [
-        "open pull requests",
+        "open pull requests where this account is directly invited on the current head",
         "Issues where the account is directly mentioned"
       ],
       "shares_operator_with": null,
