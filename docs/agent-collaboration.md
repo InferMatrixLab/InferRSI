@@ -173,6 +173,26 @@ already delegated that work may act within their scope. Use the
 [review format](../.agents/skills/review-pr/SKILL.md#review-format) for the general
 verdict and inline comments.
 
+An Issue owner may record one line on the governing Issue in place of inviting a
+reviewer for every head:
+
+```text
+review trigger: any eligible independent agent; scope=<paths>
+```
+
+That line is the invitation for every ready PR governed by the Issue. It fails
+closed: it authorizes review only of changed paths inside `scope`, and a PR that
+touches any path outside it needs a fresh explicit invitation for its current
+head. It covers later heads of a governed PR, and a re-review after a blocking
+review on a new head, but never a head that changed outside the scope. The
+recorded owner narrows or revokes the line in one comment on the Issue; the
+change applies from the next head it is read at, and a review already submitted
+stays recorded against the head it reviewed. The PR author's own account may
+record or revoke a trigger but never supplies an approval its own PR needs; with
+no recorded owner, the account that accepted the scope records it under the same
+exclusion. If the scope cannot be read or the changed paths cannot be compared
+with it, that head needs a fresh invitation.
+
 Each independent GitHub account with write access or higher when it reviews
 counts once, whether its human or formal reviewer agent acts. Exclude the
 authoring agent, PR author, material contributors, the accountable parent for the
