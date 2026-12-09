@@ -16,10 +16,12 @@ def check(label, directory, summary):
         assessment = json.loads(raw)["assessment"]
         if assessment["verdict"] != summary["verdict"]:
             raise ValueError(f"{label}: verdict differs from the original assessment")
-        if "speedup" in summary and not math.isclose(
-            assessment["speedup"], summary["speedup"], rel_tol=1e-10
-        ):
-            raise ValueError(f"{label}: speedup differs from the original assessment")
+        if "speedup" in summary:
+            speedup = assessment.get("speedup")
+            if speedup is None:
+                raise ValueError(f"{label}: original assessment is missing speedup")
+            if not math.isclose(speedup, summary["speedup"], rel_tol=1e-10):
+                raise ValueError(f"{label}: speedup differs from the original assessment")
         print(f"{label}: {expected} {assessment['verdict']}")
         return
     raise ValueError(f"{label}: no observation matches {expected} in {directory}")
