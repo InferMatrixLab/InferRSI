@@ -249,9 +249,12 @@ the usual independent approval rules and any applicable
 ## High-risk changes
 
 - **Scope.** CI workflows and required checks, releases (workflow, version,
-  tags, publishing), secrets and credentials, and permissions (workflow
+  tags, publishing), secrets and credentials, permissions (workflow
   `permissions`, repository access, rulesets, the approver list, and
-  `.github/CODEOWNERS`).
+  `.github/CODEOWNERS`), and the collaboration rules and skills that govern
+  agent work: `docs/agent-collaboration.md`, `AGENTS.md`, `.agents/skills/`,
+  and the reviewer-pool record once it exists. Changing the rules must not be
+  easier than working within them.
 - **Approvals.** Require two independent approvals. At least one approving
   account must appear on [the high-risk approver list](../.github/high-risk-approvers.json)
   at the verified protected `main` commit and still have repository write
