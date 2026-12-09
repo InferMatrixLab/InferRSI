@@ -65,21 +65,16 @@ def run_find(args, *, bundled_seal: str | None = None):
     from .atomic_knowledge import AtomicKnowledgeCLI
 
     release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
-    hosted_catalog = bundled_seal is not None and any(
-        value is not None for value in (args.repo_type, args.tier, args.scenario)
-    )
     alternate_source = any(
         value is not None for value in (
             args.store, args.skill_root, args.searchspace_coordinate,
         )
     ) or (
         args.revisions or args.show_searchspace_coordinates
-        or (not (release_default or hosted_catalog)
+        or (bundled_seal is None and not release_default
             and args.external_source and not args.no_external)
     )
-    use_bundle = bundled_seal is not None and not (
-        alternate_source or (backend and not args.no_external and not hosted_catalog)
-    )
+    use_bundle = bundled_seal is not None and not alternate_source
     hosted_local_source = bundled_seal is not None and (
         args.skill_root is not None or args.store is not None
     )
@@ -93,7 +88,7 @@ def run_find(args, *, bundled_seal: str | None = None):
     if atomic is not None:
         if alternate_source:
             raise ValueError("Pinned generation find only supports the installed catalog")
-        live_channels = release_default or (hosted_catalog and (backend or args.external_source))
+        live_channels = release_default or (use_bundle and (backend or args.external_source))
         registry = (
             _channels(source=args.external_source, standalone_find=True)
             if live_channels and not args.no_external else None
