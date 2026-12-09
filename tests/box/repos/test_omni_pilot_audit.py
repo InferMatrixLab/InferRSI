@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.box.vllm_omni.media_parity import DecodedMedia
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vllm_omni"))
@@ -26,6 +28,16 @@ FUNC = "minimax_h3_rf_v_to_x0"
 PARENT_HASH = "a" * 64
 CANDIDATE_HASH = "b" * 64
 NOOP_HASH = "d" * 64
+
+FOUR_RANK_TOPOLOGY = {
+    "num_gpus": 4,
+    "ulysses_degree": 4,
+    "ring_degree": 1,
+    "use_hsdp": True,
+    "hsdp_shard_size": 4,
+    "hsdp_replicate_size": 1,
+    "offload_mode": "none",
+}
 
 
 def _media(px: int, sample: float) -> DecodedMedia:
@@ -47,7 +59,6 @@ def _check_receipt(
     calls: int = 8,
     zero_calls: int = 0,
     stage: int = 0,
-    rank: int = 0,
     pid: int = 201,
     activation: str,
     generation: int,
@@ -55,7 +66,63 @@ def _check_receipt(
     request_id: str,
     output_request_id: str,
     output_sha: str,
+    world_size: int = 1,
+    hsdp_shard: int | None = None,
 ) -> dict:
+    ranks = list(range(world_size))
+    participants = {}
+    for rank in ranks:
+        part = {
+            "activation_id": activation,
+            "operation_id": request_id,
+            "stage_id": stage,
+            "rank": rank,
+            "pid": pid + rank,
+            "witnesses": {TARGET: calls, ZERO: zero_calls},
+        }
+        if hsdp_shard is not None:
+            part["hsdp_groups"] = [rank // hsdp_shard, rank % hsdp_shard]
+        participants[f"stage{stage}/rank{rank}"] = part
+    total = calls * world_size
+    zero_total = zero_calls * world_size
+    witnesses = {
+        TARGET: {
+            "hit": total > 0,
+            "calls": total,
+            "stage_id": stage,
+            "rank": 0,
+            "pid": pid,
+        },
+        ZERO: {
+            "hit": zero_total > 0,
+            "calls": zero_total,
+            "stage_id": stage,
+            "rank": 0,
+            "pid": pid,
+        },
+    }
+    details = {
+        "stage_id": stage,
+        "request_id": request_id,
+        "output": {"sha256": output_sha, "request_id": output_request_id},
+        "participants": participants,
+        "witnesses": witnesses,
+    }
+    if world_size > 1:
+        # The merged summary a multi-rank receipt carries; single-rank archives
+        # predate these fields and must still replay.
+        details["witness_policy"] = "all_ranks"
+        for name, per_rank in ((TARGET, calls), (ZERO, zero_calls)):
+            witnesses[name].update(
+                {
+                    "total_calls": per_rank * world_size,
+                    "min_calls": per_rank,
+                    "ranks_hit": [rank for rank in ranks if per_rank],
+                    "expected_ranks": ranks,
+                    "witness_uneven": False,
+                    "policy_satisfied": per_rank > 0,
+                }
+            )
     return {
         "code": "ok",
         "operation": "check",
@@ -64,37 +131,7 @@ def _check_receipt(
             "generation": generation,
             "instance_id": instance_id,
         },
-        "details": {
-            "stage_id": stage,
-            "request_id": request_id,
-            "output": {"sha256": output_sha, "request_id": output_request_id},
-            "participants": {
-                f"stage{stage}/rank{rank}": {
-                    "activation_id": activation,
-                    "operation_id": request_id,
-                    "stage_id": stage,
-                    "rank": rank,
-                    "pid": pid,
-                    "witnesses": {TARGET: calls, ZERO: zero_calls},
-                }
-            },
-            "witnesses": {
-                TARGET: {
-                    "hit": calls > 0,
-                    "calls": calls,
-                    "stage_id": stage,
-                    "rank": rank,
-                    "pid": pid,
-                },
-                ZERO: {
-                    "hit": zero_calls > 0,
-                    "calls": zero_calls,
-                    "stage_id": stage,
-                    "rank": rank,
-                    "pid": pid,
-                },
-            },
-        },
+        "details": details,
     }
 
 
@@ -135,7 +172,13 @@ def _startup(pid: int) -> dict:
     }
 
 
-def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
+def _write_bundle(
+    root: Path,
+    *,
+    world_size: int = 1,
+    device_prefix: str | None = None,
+    topology: dict | None = None,
+) -> dict[Path, DecodedMedia]:
     parent_media = _media(20, 0.25)
     cand_media = _media(90, 0.75)
     media_map: dict[Path, DecodedMedia] = {}
@@ -144,6 +187,14 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
         "kernel_boot_id": "boot-123",
         "clock_source": "CLOCK_MONOTONIC",
     }
+    hsdp_shard = topology.get("hsdp_shard_size") if topology and topology.get("use_hsdp") else None
+
+    def _stamp(doc: dict) -> dict:
+        if device_prefix is not None:
+            doc["device_prefix"] = device_prefix
+        if topology is not None:
+            doc["topology"] = topology
+        return doc
 
     def _put(arm: str, filename: str, media: DecodedMedia) -> tuple[str, str]:
         path = root / arm / filename
@@ -155,27 +206,31 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
 
     def _arm_doc(arm: str, media: DecodedMedia, *, code_hash: str, pid: int) -> dict:
         path, sha = _put(arm, f"{arm}.mp4", media)
-        return {
-            "arm": arm,
-            "target": TARGET,
-            "zero_target": ZERO,
-            "host_clock": clock,
-            "startup": _startup(pid),
-            "code_hash": code_hash,
-            "check_receipt": _check_receipt(
-                activation=f"act-{arm}",
-                generation=0,
-                instance_id=f"inst-{arm}",
-                request_id=f"req-{arm}",
-                output_request_id=_output_request_id(arm),
-                output_sha=sha,
-                pid=pid,
-            ),
-            "mp4_path": path,
-            "mp4_sha256": sha,
-            "cleanup_ok": True,
-            "cleanup_proof": {"domain_empty": True},
-        }
+        return _stamp(
+            {
+                "arm": arm,
+                "target": TARGET,
+                "zero_target": ZERO,
+                "host_clock": clock,
+                "startup": _startup(pid),
+                "code_hash": code_hash,
+                "check_receipt": _check_receipt(
+                    activation=f"act-{arm}",
+                    generation=0,
+                    instance_id=f"inst-{arm}",
+                    request_id=f"req-{arm}",
+                    output_request_id=_output_request_id(arm),
+                    output_sha=sha,
+                    pid=pid,
+                    world_size=world_size,
+                    hsdp_shard=hsdp_shard,
+                ),
+                "mp4_path": path,
+                "mp4_sha256": sha,
+                "cleanup_ok": True,
+                "cleanup_proof": {"domain_empty": True},
+            }
+        )
 
     for arm in ("cold-parent-1", "cold-parent-2"):
         (root / arm).mkdir(parents=True, exist_ok=True)
@@ -209,12 +264,14 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
                 request_id=request_id,
                 output_request_id=_output_request_id(f"hot-{step}"),
                 output_sha=sha,
+                world_size=world_size,
+                hsdp_shard=hsdp_shard,
             ),
             "mp4_path": path,
             "mp4_sha256": sha,
         }
 
-    hot_doc = {
+    hot_doc = _stamp({
         "arm": "hot",
         "target": TARGET,
         "zero_target": ZERO,
@@ -261,7 +318,7 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
         "post_refusal_models": {"code": "ok"},
         "cleanup_ok": True,
         "cleanup_proof": {"domain_empty": True},
-    }
+    })
     inflight_path = Path(hot_doc["inflight_drain"]["inflight_mp4_path"])
     hot_doc["inflight_drain"]["inflight_mp4_sha256"] = hashlib.sha256(
         inflight_path.read_bytes()
@@ -275,11 +332,13 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
     (root / "graph-refusal").mkdir(parents=True, exist_ok=True)
     (root / "graph-refusal" / "evidence.json").write_text(
         json.dumps(
-            {
-                "arm": "graph-refusal",
-                "refused_code": "restart_required",
-                "cleanup_proof": {"domain_empty": True},
-            }
+            _stamp(
+                {
+                    "arm": "graph-refusal",
+                    "refused_code": "restart_required",
+                    "cleanup_proof": {"domain_empty": True},
+                }
+            )
         ),
         encoding="utf-8",
     )
@@ -287,16 +346,18 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
     (root / "fault-isolation").mkdir(parents=True, exist_ok=True)
     (root / "fault-isolation" / "evidence.json").write_text(
         json.dumps(
-            {
-                "arm": "fault-isolation",
-                "isolated_after_timeout": True,
-                "isolated_public_http_status": 503,
-                "cleanup_before_respawn": {"domain_empty": True},
-                "respawn_receipt": {"code": "ok"},
-                "post_respawn_models": {"code": "ok"},
-                "cleanup_ok": True,
-                "cleanup_proof": {"domain_empty": True},
-            }
+            _stamp(
+                {
+                    "arm": "fault-isolation",
+                    "isolated_after_timeout": True,
+                    "isolated_public_http_status": 503,
+                    "cleanup_before_respawn": {"domain_empty": True},
+                    "respawn_receipt": {"code": "ok"},
+                    "post_respawn_models": {"code": "ok"},
+                    "cleanup_ok": True,
+                    "cleanup_proof": {"domain_empty": True},
+                }
+            )
         ),
         encoding="utf-8",
     )
@@ -636,6 +697,187 @@ def test_replay_trials_mark_hot_fail_on_drain_probe(tmp_path: Path):
     assert rows["hot"]["status"] == "fail"
     assert "inflight_drain_503_order" in rows["hot"]["conclusion"]
     assert sum(row["status"] == "pass" for row in rows.values()) == 5
+
+
+def test_audit_accepts_four_rank_witness_aggregation(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["expected_on_path_calls"] == 8
+    assert report["checks"]["check_receipt_binding"] is True
+    assert report["checks"]["cross_arm_backend_topology"] is True
+
+
+def test_audit_rejects_rank_without_its_own_witness_calls(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    participant = doc["visible"]["receipt"]["details"]["participants"]["stage0/rank3"]
+    participant["witnesses"][TARGET] = 0
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("stage0/rank3" in failure and "calls" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_rank_hsdp_group_identity_mismatch(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    participant = doc["check_receipt"]["details"]["participants"]["stage0/rank2"]
+    participant["hsdp_groups"] = [1, 0]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("HSDP" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_mismatched_backend_across_arms(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["device_prefix"] = "npu"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["cross_arm_backend_topology"] is False
+    assert any("device_prefix" in failure for failure in report["failures"])
+
+
+def test_audit_replays_single_rank_archive_without_recorded_topology(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["checks"]["cross_arm_backend_topology"] is True
+
+
+def test_audit_rejects_rank_zero_only_observations_merged_by_any_rank(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    details = doc["visible"]["receipt"]["details"]
+    details["witness_policy"] = "any_rank"
+    for part in details["participants"].values():
+        part["witnesses"][TARGET] = 8 if part["rank"] == 0 else 0
+    details["witnesses"][TARGET].update(
+        {
+            "calls": 8,
+            "hit": True,
+            "total_calls": 8,
+            "min_calls": 0,
+            "ranks_hit": [0],
+            "expected_ranks": [0, 1, 2, 3],
+            "witness_uneven": True,
+            "policy_satisfied": True,
+        }
+    )
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("all_ranks" in failure for failure in report["failures"])
+    assert any("ranks_hit" in failure for failure in report["failures"])
+    assert any("stage0/rank3" in failure and "calls" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_partial_rank_coverage_under_all_ranks(tmp_path: Path):
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    details = doc["visible"]["receipt"]["details"]
+    assert details["witness_policy"] == "all_ranks"
+    details["witnesses"][TARGET].update({"ranks_hit": [0], "policy_satisfied": False})
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("ranks_hit" in failure for failure in report["failures"])
+    assert any("policy_satisfied" in failure for failure in report["failures"])
+
+
+def test_pilot_runner_requires_every_rank_to_witness_the_on_path_target():
+    import run_omni_npu_pilot as pilot
+
+    def receipt(*, policy: str, ranks_hit: list[int], satisfied: bool) -> dict:
+        return {
+            "code": "ok",
+            "operation": "check",
+            "details": {
+                "witness_policy": policy,
+                "witnesses": {
+                    TARGET: {
+                        "hit": True,
+                        "calls": 8 * len(ranks_hit),
+                        "min_calls": 8 if len(ranks_hit) == 4 else 0,
+                        "ranks_hit": ranks_hit,
+                        "expected_ranks": [0, 1, 2, 3],
+                        "policy_satisfied": satisfied,
+                    }
+                },
+            },
+        }
+
+    pilot._require_on_path_rank_coverage(
+        receipt(policy="all_ranks", ranks_hit=[0, 1, 2, 3], satisfied=True),
+        label="hot.base",
+        num_gpus=4,
+    )
+    with pytest.raises(RuntimeError, match="all_ranks"):
+        pilot._require_on_path_rank_coverage(
+            receipt(policy="any_rank", ranks_hit=[0], satisfied=True),
+            label="hot.base",
+            num_gpus=4,
+        )
+    with pytest.raises(RuntimeError, match="policy_satisfied"):
+        pilot._require_on_path_rank_coverage(
+            receipt(policy="all_ranks", ranks_hit=[0], satisfied=False),
+            label="hot.base",
+            num_gpus=4,
+        )
+    with pytest.raises(RuntimeError, match="ranks_hit"):
+        pilot._require_on_path_rank_coverage(
+            receipt(policy="all_ranks", ranks_hit=[0, 1], satisfied=True),
+            label="hot.base",
+            num_gpus=4,
+        )
+
+
+def test_pilot_runner_records_the_frozen_topology():
+    import run_omni_npu_pilot as pilot
+
+    assert pilot._frozen_topology(
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        ring_degree=1,
+        use_hsdp=True,
+        hsdp_shard_size=4,
+        hsdp_replicate_size=1,
+        offload_mode="none",
+    ) == {
+        "device_prefix": "cuda",
+        "num_gpus": 4,
+        "ulysses_degree": 4,
+        "ring_degree": 1,
+        "use_hsdp": True,
+        "hsdp_shard_size": 4,
+        "hsdp_replicate_size": 1,
+        "offload_mode": "none",
+    }
 
 
 def test_pilot_runner_builds_cuda_and_hsdp_config():

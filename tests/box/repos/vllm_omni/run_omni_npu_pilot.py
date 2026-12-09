@@ -14,6 +14,12 @@ the frozen MiniMax-H3 FL2VA checkpoint and records machine-verifiable receipts:
   ``restart_required`` and clean teardown
 - ``fault-isolation``: drain timeout isolates public traffic (HTTP ``503``)
   until verified ``reset("respawn")`` and ``domain_empty`` cleanup
+
+Every arm records the backend and the frozen parallel topology it was launched
+with. Each ``video_sync`` qualification check asks for
+``witness_policy="all_ranks"`` and then requires the merged on-path coverage to
+span every expected rank; the zero-hit ``models`` control stays on the default
+policy.
 """
 
 from __future__ import annotations
@@ -256,6 +262,72 @@ def _post_public_async_videos(
         return resp.status, resp.read()
 
 
+def _frozen_topology(
+    *,
+    device_prefix: str,
+    num_gpus: int,
+    ulysses_degree: int,
+    ring_degree: int,
+    use_hsdp: bool,
+    hsdp_shard_size: int | None,
+    hsdp_replicate_size: int | None,
+    offload_mode: str | None,
+) -> dict[str, Any]:
+    """Record the backend and parallel mesh one campaign is frozen to.
+
+    Every arm writes the same mapping into its ``evidence.json`` so the offline
+    auditor can refuse a bundle whose arms were not launched on one backend and
+    one topology. The CFG degree is not a runner option: ``_validate_hsdp_topology``
+    already refuses CFG > 1, so it is not recorded as if it were configurable.
+    """
+    return {
+        "device_prefix": device_prefix,
+        "num_gpus": num_gpus,
+        "ulysses_degree": ulysses_degree,
+        "ring_degree": ring_degree,
+        "use_hsdp": use_hsdp,
+        "hsdp_shard_size": hsdp_shard_size,
+        "hsdp_replicate_size": hsdp_replicate_size,
+        "offload_mode": offload_mode,
+    }
+
+
+def _require_on_path_rank_coverage(
+    receipt: dict[str, Any], *, label: str, num_gpus: int
+) -> None:
+    """Fail unless every expected rank witnessed the on-path target under ``all_ranks``.
+
+    ``witness_policy="any_rank"`` accepts a positive total from a single rank, so a
+    four-rank stage whose DiT target ran on rank 0 alone still merges to
+    ``policy_satisfied=True``. A multi-rank qualification must therefore ask for
+    ``all_ranks`` and then require the merged coverage to span the whole expected
+    rank set. The zero-hit control targets stay on the default policy.
+    """
+    details = receipt.get("details") or {}
+    policy = details.get("witness_policy")
+    if policy != "all_ranks":
+        raise RuntimeError(f"{label}: check witness policy {policy!r} is not 'all_ranks'")
+    witness = (details.get("witnesses") or {}).get(QUALIFIED_TARGET)
+    if not isinstance(witness, dict):
+        raise RuntimeError(f"{label}: check receipt has no on-path witness for {QUALIFIED_TARGET}")
+    expected = list(range(num_gpus))
+    if witness.get("policy_satisfied") is not True:
+        raise RuntimeError(
+            f"{label}: on-path witness policy_satisfied={witness.get('policy_satisfied')!r} "
+            f"with min_calls={witness.get('min_calls')!r} under all_ranks"
+        )
+    if sorted(witness.get("expected_ranks") or []) != expected:
+        raise RuntimeError(
+            f"{label}: on-path witness expected_ranks={witness.get('expected_ranks')!r} "
+            f"!= {expected}"
+        )
+    if sorted(witness.get("ranks_hit") or []) != expected:
+        raise RuntimeError(
+            f"{label}: on-path witness ranks_hit={witness.get('ranks_hit')!r} does not cover "
+            f"every expected rank {expected}"
+        )
+
+
 def _build_config(
     model_path: str,
     *,
@@ -427,14 +499,26 @@ def run_cold_arm(
                 "fields": request_fields,
                 "artifact_path": str(mp4),
                 "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
+                "witness_policy": "all_ranks",
             },
         )
         if chk.get("code") != "ok" or not mp4.is_file():
             raise RuntimeError(f"Cold arm {arm_name} check failed: {chk}")
+        _require_on_path_rank_coverage(chk, label=arm_name, num_gpus=num_gpus)
         decoded = decode_mp4_with_pyav(mp4).summary()
         doc: dict[str, Any] = {
             "arm": arm_name,
             "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
@@ -526,10 +610,12 @@ def run_hot_arm(
                     "fields": request_fields,
                     "artifact_path": str(mp4),
                     "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
+                    "witness_policy": "all_ranks",
                 },
             )
             if rec.get("code") != "ok" or not mp4.is_file():
                 raise RuntimeError(f"Hot arm video check {name} failed: {rec}")
+            _require_on_path_rank_coverage(rec, label=f"hot.{name}", num_gpus=num_gpus)
             return {
                 "receipt": rec,
                 "mp4_path": str(mp4),
@@ -541,6 +627,8 @@ def run_hot_arm(
         async_status, _ = _post_public_async_videos(lab.base_url, {"prompt": "async-refused"})
 
         base_out = run_video("hot_parent")
+        # Zero-hit control: it must stay on the default policy and outside the
+        # all_ranks on-path coverage requirement, because no denoising runs here.
         models_out = box.check("models", {"observe_targets": [QUALIFIED_TARGET]})
 
         # Mandatory in-process no-op install -> uninstall control for rollback attribution.
@@ -678,6 +766,16 @@ def run_hot_arm(
         doc = {
             "arm": "hot",
             "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
@@ -768,6 +866,16 @@ def run_graph_refusal_arm(
     doc = {
         "arm": "graph-refusal",
         "device_prefix": device_prefix,
+        "topology": _frozen_topology(
+            device_prefix=device_prefix,
+            num_gpus=num_gpus,
+            ulysses_degree=ulysses_degree,
+            ring_degree=ring_degree,
+            use_hsdp=use_hsdp,
+            hsdp_shard_size=hsdp_shard_size,
+            hsdp_replicate_size=hsdp_replicate_size,
+            offload_mode=offload_mode,
+        ),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "host_clock": _host_clock_attestation(),
         "model_path": model_path,
@@ -859,6 +967,16 @@ def run_fault_isolation_arm(
         doc = {
             "arm": "fault-isolation",
             "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,

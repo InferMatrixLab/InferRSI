@@ -6,6 +6,15 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   (strict ``exact`` when cold-to-cold decoded frames/audio/timestamps match).
 - Same-request positive witness (on-path DiT target) and zero witness (off-path
   registered target) bound to the same activation, stage, rank, and worker PID.
+- Multi-rank receipts are validated rank by rank first: every participant rank
+  must carry its own witness counts, a distinct PID, the receipt activation and
+  operation, and (for an HSDP topology) the frozen ``(shard, replicate)`` group
+  identity; only then is the sum of the rank counts compared to the merged
+  aggregate, and the merged coverage must span every expected rank. A receipt
+  with more than one participant must declare ``witness_policy="all_ranks"``:
+  the ``any_rank`` default lets one rank alone qualify the whole stage.
+- Every arm records the backend (``device_prefix``) and the frozen topology it
+  was launched with, and all six arms must agree on both.
 - Mandatory in-process no-op ``install`` -> ``check`` -> ``uninstall`` -> ``check``
   rollback attribution control; if the no-op control fails against ``cold-parent``
   under the derived rule, the rolled-back arm verdict is ``"unattributable"``
@@ -34,8 +43,11 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+from inferrsi.box.protocol import BoxError
+from inferrsi.box.repos.vllm_omni import verify_hsdp_rank_groups
 from tests.box.vllm_omni.media_parity import (
     DecodedMedia,
     compare_decoded_media,
@@ -85,6 +97,42 @@ def _activation(receipt: dict[str, Any]) -> tuple[str | None, int | None]:
 
 
 _REQUEST_ID = re.compile(r"video_sync-[0-9a-f]{16}")
+_PARTICIPANT_LABEL = re.compile(r"stage(\d+)/rank(\d+)")
+
+
+def _participant_hsdp_issues(
+    label: str,
+    part_label: str,
+    rank: int,
+    part: dict[str, Any],
+    topology: dict[str, Any] | None,
+) -> list[str]:
+    """Bind one rank's reported HSDP group identity to the frozen rank mapping.
+
+    ``_validate_hsdp_topology`` refuses an HSDP stage whose resolved
+    ``parallel.world_size`` differs from ``num_gpus``, so the recorded
+    ``num_gpus`` is the world size the receipt ranks were booted against.
+    """
+    reported = part.get("hsdp_groups")
+    hsdp = isinstance(topology, dict) and topology.get("use_hsdp") is True
+    if reported is None:
+        if hsdp:
+            return [f"{label}: participant {part_label} does not report its HSDP groups"]
+        return []
+    if not hsdp:
+        return [f"{label}: participant {part_label} reports HSDP groups without an HSDP arm"]
+    if not isinstance(reported, (list, tuple)) or len(reported) != 2:
+        return [f"{label}: participant {part_label} hsdp_groups={reported!r} is not a pair"]
+    parallel = SimpleNamespace(
+        use_hsdp=True,
+        hsdp_shard_size=topology.get("hsdp_shard_size"),
+        world_size=topology.get("num_gpus"),
+    )
+    try:
+        verify_hsdp_rank_groups(parallel, rank, tuple(reported))
+    except BoxError as exc:
+        return [f"{label}: participant {part_label} {exc}"]
+    return []
 
 
 def _check_receipt_binding(
@@ -98,6 +146,7 @@ def _check_receipt_binding(
     target: str,
     zero_target: str,
     expected_calls: int,
+    topology: dict[str, Any] | None = None,
 ) -> tuple[list[str], str | None, int | None, str | None]:
     """Bind a check receipt to the media bytes and the stage it claims to cover.
 
@@ -108,6 +157,10 @@ def _check_receipt_binding(
     design, so the binding is proven by their co-presence in one receipt, the
     per-participant operation id and witness counts, the output digest matching
     the decoded bytes, and uniqueness of the server request id across the bundle.
+
+    ``expected_calls`` is the frozen on-path count of a single rank. Every
+    participant rank is validated against it, and only then is the merged
+    aggregate required to equal the sum of the rank counts.
     """
     issues: list[str] = []
     if receipt.get("operation") != "check":
@@ -129,37 +182,105 @@ def _check_receipt_binding(
     activation, generation = _activation(receipt)
     if activation is None or generation is None:
         issues.append(f"{label}: check receipt has no activation identity")
+
     participants = details.get("participants") or {}
-    expected_participant = f"stage{expected_stage}/rank{expected_rank}"
-    if expected_participant not in participants:
-        issues.append(f"{label}: participants missing {expected_participant}")
-    else:
-        part = participants[expected_participant] or {}
+    summary = details.get("witnesses") or {}
+    if not participants:
+        issues.append(f"{label}: check receipt has no participants")
+    ranks: list[int] = []
+    pids: dict[int, str] = {}
+    totals = {target: 0, zero_target: 0}
+    for part_label, raw_part in sorted(participants.items()):
+        part = raw_part or {}
+        match = _PARTICIPANT_LABEL.fullmatch(part_label)
+        if match is None:
+            issues.append(f"{label}: participant label {part_label!r} is not stage<id>/rank<id>")
+            continue
+        stage, rank = int(match.group(1)), int(match.group(2))
+        ranks.append(rank)
+        if part.get("stage_id") != stage or part.get("rank") != rank:
+            issues.append(f"{label}: participant {part_label} disagrees with its own label")
+        if stage != expected_stage:
+            issues.append(
+                f"{label}: participant {part_label} stage_id={stage!r} != {expected_stage!r}"
+            )
         if part.get("activation_id") != activation:
-            issues.append(f"{label}: participant activation differs from the receipt identity")
+            issues.append(
+                f"{label}: participant {part_label} activation differs from the receipt identity"
+            )
         if part.get("operation_id") != details.get("request_id"):
-            issues.append(f"{label}: participant operation differs from the check request")
-        for field, expected in (
-            ("stage_id", expected_stage),
-            ("rank", expected_rank),
-            ("pid", expected_pid),
-        ):
-            if part.get(field) != expected:
-                issues.append(
-                    f"{label}: participant {field}={part.get(field)!r} != {expected!r}"
-                )
+            issues.append(
+                f"{label}: participant {part_label} operation differs from the check request"
+            )
+        pid = part.get("pid")
+        if type(pid) is not int or pid <= 0:
+            issues.append(f"{label}: participant {part_label} pid={pid!r} is not a process id")
+        elif pid in pids:
+            issues.append(
+                f"{label}: participants {pids[pid]} and {part_label} share one PID {pid}"
+            )
+        else:
+            pids[pid] = part_label
+        if rank == expected_rank and pid != expected_pid:
+            issues.append(
+                f"{label}: participant {part_label} pid={pid!r} != startup worker "
+                f"pid {expected_pid!r}"
+            )
         counts = part.get("witnesses") or {}
-        summary = details.get("witnesses") or {}
         for name, expected in ((target, expected_calls), (zero_target, 0)):
-            recorded = (summary.get(name) or {}).get("calls")
+            recorded = counts.get(name)
             if recorded != expected:
                 issues.append(
-                    f"{label}: witness summary {name} calls={recorded!r} != {expected!r}"
+                    f"{label}: participant {part_label} {name} calls={recorded!r} != {expected!r}"
                 )
-            if counts.get(name) != expected:
-                issues.append(
-                    f"{label}: participant {name} calls={counts.get(name)!r} != {expected!r}"
-                )
+            if type(recorded) is int:
+                totals[name] += recorded
+        issues.extend(_participant_hsdp_issues(label, part_label, rank, part, topology))
+
+    if expected_rank not in ranks:
+        issues.append(f"{label}: participants missing stage{expected_stage}/rank{expected_rank}")
+    if len(set(ranks)) != len(ranks):
+        issues.append(f"{label}: participants repeat a rank in {ranks}")
+    if isinstance(topology, dict) and type(topology.get("num_gpus")) is int:
+        expected_ranks = list(range(topology["num_gpus"]))
+        if sorted(ranks) != expected_ranks:
+            issues.append(
+                f"{label}: participants cover ranks {sorted(ranks)} != {expected_ranks} "
+                f"from the frozen num_gpus"
+            )
+
+    policy = details.get("witness_policy")
+    if len(ranks) > 1 and policy != "all_ranks":
+        issues.append(
+            f"{label}: multi-rank witness policy {policy!r} is not 'all_ranks'; a positive "
+            "total from one rank alone does not qualify the stage"
+        )
+    for name, hit in ((target, True), (zero_target, False)):
+        merged = summary.get(name)
+        if not isinstance(merged, dict):
+            continue
+        recorded = merged.get("calls")
+        if recorded != totals[name]:
+            issues.append(
+                f"{label}: witness summary {name} calls={recorded!r} != rank total {totals[name]!r}"
+            )
+        expected_ranks = merged.get("expected_ranks")
+        if isinstance(expected_ranks, list) and sorted(expected_ranks) != sorted(ranks):
+            issues.append(
+                f"{label}: witness summary {name} expected_ranks={expected_ranks!r} "
+                f"!= {sorted(ranks)!r}"
+            )
+        ranks_hit = merged.get("ranks_hit")
+        if isinstance(ranks_hit, list) and sorted(ranks_hit) != (sorted(ranks) if hit else []):
+            issues.append(
+                f"{label}: witness summary {name} ranks_hit={ranks_hit!r} does not cover "
+                f"{'every rank' if hit else 'no rank'}"
+            )
+        satisfied = merged.get("policy_satisfied")
+        if isinstance(satisfied, bool) and satisfied is not hit:
+            issues.append(
+                f"{label}: witness summary {name} policy_satisfied={satisfied!r} != {hit!r}"
+            )
     return issues, activation, generation, output_request_id
 
 
@@ -203,34 +324,45 @@ def _check_same_request_witness(
     zero_target: str,
     expected_calls: int,
     expected_stage: int,
-    expected_rank: int,
-    expected_pid: int,
 ) -> tuple[bool, list[str]]:
+    """Check the merged witness summary against the per-rank evidence.
+
+    ``expected_calls`` is the frozen per-rank count, so the merged aggregate of a
+    multi-rank receipt must equal ``expected_calls`` times the number of
+    participants. The merged witness inherits the rank and PID of one real
+    participant, which the per-rank binding has already validated.
+    """
     issues: list[str] = []
     if receipt.get("code") != "ok":
         issues.append(f"check receipt code={receipt.get('code')!r} != 'ok'")
         return False, issues
     details = receipt.get("details") or {}
     witnesses = details.get("witnesses") or {}
+    participants = details.get("participants") or {}
+    identities = {
+        (part.get("rank"), part.get("pid")) for part in participants.values() if part
+    }
     on_path = witnesses.get(target)
     off_path = witnesses.get(zero_target)
     if not isinstance(on_path, dict):
         issues.append(f"missing on-path witness for {target}")
     else:
-        if on_path.get("hit") is not True or on_path.get("calls") != expected_calls:
+        if on_path.get("hit") is not True or on_path.get("calls") != expected_calls * len(
+            participants
+        ):
             issues.append(
                 f"on-path witness hit={on_path.get('hit')} calls={on_path.get('calls')} "
-                f"(expected True, {expected_calls})"
+                f"(expected True, {expected_calls} per rank x {len(participants)} ranks)"
             )
-        for field, expected in (
-            ("stage_id", expected_stage),
-            ("rank", expected_rank),
-            ("pid", expected_pid),
-        ):
-            if on_path.get(field) != expected:
-                issues.append(
-                    f"on-path witness {field}={on_path.get(field)!r} != {expected!r}"
-                )
+        if on_path.get("stage_id") != expected_stage:
+            issues.append(
+                f"on-path witness stage_id={on_path.get('stage_id')!r} != {expected_stage!r}"
+            )
+        if (on_path.get("rank"), on_path.get("pid")) not in identities:
+            issues.append(
+                f"on-path witness rank/pid={(on_path.get('rank'), on_path.get('pid'))!r} "
+                "is not one of the participants"
+            )
     if not isinstance(off_path, dict):
         issues.append(f"missing off-path zero witness for {zero_target}")
     else:
@@ -239,16 +371,54 @@ def _check_same_request_witness(
                 f"off-path witness hit={off_path.get('hit')} calls={off_path.get('calls')} "
                 "(expected False, 0)"
             )
-        for field, expected in (
-            ("stage_id", expected_stage),
-            ("rank", expected_rank),
-            ("pid", expected_pid),
-        ):
-            if off_path.get(field) != expected:
-                issues.append(
-                    f"off-path witness {field}={off_path.get(field)!r} != {expected!r}"
-                )
+        if off_path.get("stage_id") != expected_stage:
+            issues.append(
+                f"off-path witness stage_id={off_path.get('stage_id')!r} != {expected_stage!r}"
+            )
+        if (off_path.get("rank"), off_path.get("pid")) not in identities:
+            issues.append(
+                f"off-path witness rank/pid={(off_path.get('rank'), off_path.get('pid'))!r} "
+                "is not one of the participants"
+            )
     return len(issues) == 0, issues
+
+
+def _observed_rank_calls(receipt: dict[str, Any], target: str) -> int | None:
+    """Per-rank on-path count of one receipt, or None when the ranks disagree."""
+    participants = (receipt.get("details") or {}).get("participants") or {}
+    counts = []
+    for part in participants.values():
+        value = ((part or {}).get("witnesses") or {}).get(target)
+        if type(value) is not int:
+            return None
+        counts.append(value)
+    if not counts or len(set(counts)) != 1:
+        return None
+    return counts[0]
+
+
+def _cross_arm_consistency(arms: dict[str, dict[str, Any]]) -> list[str]:
+    """Require every arm to declare the same backend and frozen topology.
+
+    Archives produced before the runner recorded these fields replay unchanged:
+    a field no arm records is not a mismatch.
+    """
+    issues: list[str] = []
+    for key in ("device_prefix", "topology"):
+        recorded = {arm: doc.get(key) for arm, doc in arms.items() if doc.get(key) is not None}
+        if not recorded:
+            continue
+        silent = [arm for arm, doc in arms.items() if doc.get(key) is None]
+        if silent:
+            issues.append(f"{key}: arms {silent} do not record it while {sorted(recorded)} do")
+            continue
+        rendered = {arm: json.dumps(value, sort_keys=True) for arm, value in recorded.items()}
+        if len(set(rendered.values())) > 1:
+            issues.append(
+                f"{key} differs across arms: "
+                + ", ".join(f"{arm}={rendered[arm]}" for arm in sorted(rendered))
+            )
+    return issues
 
 
 def audit_pilot_bundle(
@@ -279,20 +449,18 @@ def audit_pilot_bundle(
     target = cold1["target"]
     zero_target = cold1["zero_target"]
     if expected_calls is None:
-        observed_calls = (
-            cold1.get("check_receipt", {})
-            .get("details", {})
-            .get("witnesses", {})
-            .get(target, {})
-            .get("calls")
-        )
-        expected_calls = int(observed_calls) if isinstance(observed_calls, int) else 0
+        observed_calls = _observed_rank_calls(cold1.get("check_receipt", {}), target)
+        expected_calls = observed_calls if isinstance(observed_calls, int) else 0
         expected_calls_source = "cold-parent-1"
     else:
         expected_calls_source = "cli"
 
     failures: list[str] = []
     checks: dict[str, Any] = {}
+
+    consistency_issues = _cross_arm_consistency(arms)
+    checks["cross_arm_backend_topology"] = not consistency_issues
+    failures.extend(consistency_issues)
 
     # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
     media_bindings = {
@@ -407,6 +575,7 @@ def audit_pilot_bundle(
             target=target,
             zero_target=zero_target,
             expected_calls=expected_calls,
+            topology=doc.get("topology"),
         )
         binding_issues.extend(issues)
         activations[media_key] = (activation, generation)
@@ -595,8 +764,6 @@ def audit_pilot_bundle(
             zero_target=zero_target,
             expected_calls=expected_calls,
             expected_stage=int(worker.get("stage_id", -1)),
-            expected_rank=int(worker.get("rank", -1)),
-            expected_pid=int(worker.get("pid", -1)),
         )
         if not ok_w:
             witness_issues.extend(f"{arm_name}: {e}" for e in w_errs)
@@ -614,8 +781,6 @@ def audit_pilot_bundle(
             zero_target=zero_target,
             expected_calls=expected_calls,
             expected_stage=int(hot_worker.get("stage_id", -1)),
-            expected_rank=int(hot_worker.get("rank", -1)),
-            expected_pid=int(hot_worker.get("pid", -1)),
         )
         if not ok_w:
             witness_issues.extend(f"hot.{step_name}: {e}" for e in w_errs)
@@ -797,6 +962,8 @@ def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any
             "code_hash": doc.get("code_hash"),
             "mp4_file": _bundle_path(doc.get("mp4_path"), root),
             "mp4_sha256": doc.get("mp4_sha256"),
+            "device_prefix": doc.get("device_prefix"),
+            "topology": doc.get("topology"),
             "environment": doc.get("environment"),
         }
     return {
@@ -971,7 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
         "--expected-calls",
         type=int,
         default=None,
-        help="Frozen on-path call count; defaults to the cold-parent-1 observation",
+        help="Frozen per-rank on-path call count; defaults to the cold-parent-1 observation",
     )
     args = parser.parse_args(argv)
 
