@@ -217,9 +217,9 @@ metadata:
 
 # Kernel Writing Guide
 
-Status: candidate. Source-grounded from TensorRT-LLM `kernel-triton-writing`
-and `kernel-cute-writing` skills @ f33e0e5f (NVIDIA/Apache-2.0). NPU-specific
-content inferred from architecture parallels; verify against CANN/TileIR docs.
+Status: candidate. The general guidance draws on TensorRT-LLM's
+`kernel-triton-writing` and `kernel-cute-writing` skills @ f33e0e5f
+(NVIDIA/Apache-2.0). The Ascend integration guides cite fixed upstream sources.
 
 ## SearchSpace mapping
 
@@ -230,7 +230,9 @@ chains, reduction kernels.
 
 ## When to write a custom kernel
 
-Writing a kernel is expensive. Verify the bottleneck before starting.
+For a performance change, verify the bottleneck before starting. For an
+explicitly requested new native operator, confirm the caller's contract and
+functional acceptance first.
 
 **Write a custom kernel when:**
 - A profiler (nsys/ncu or CANN msprof) confirms a specific kernel is on the
@@ -282,6 +284,33 @@ CuTe DSL requires Linux x86_64, Python 3.10–3.13, Ampere+ (SM80+), and
 `pip install nvidia-cutlass-dsl`. It is not available on NPU.
 
 Source: TRT-LLM kernel-triton-writing + kernel-cute-writing @ f33e0e5f.
+
+## Use the target's Ascend integration guide
+
+Choose by the caller and package that must ship the implementation. Use the
+[CANN custom operator guide](references/cann-custom-operator-development.md)
+for an Ascend C operator exposed through CANN/ACLNN. Use the
+[vLLM-Ascend custom operator guide](references/vllm-ascend-custom-operator-development.md)
+when vLLM-Ascend must build, register and call the operator. Use both if the
+deliverable adds a CANN operator and its vLLM-Ascend integration.
+
+From the installed launcher, first use local Find for the applicable guide.
+Add the actual operation, target version or SoC when it helps choose a hit.
+
+```text
+find "cann-custom-operator-development AscendC ACLNN op_host op_kernel" --backend ascend --no-external --json
+find "vllm-ascend-custom-operator-development csrc torch_binding ACLGraph" --backend ascend --no-external --json
+```
+
+Choose the hit for the target and run its `read_args` exactly as returned. When
+the result supplies section routes, open the implementation and verification
+section at the same revision. Follow any returned `next_read_args` to finish a
+partial read. When the linked resources are available with this skill, use
+`skills resource kernel-writing-guide references/<filename>.md` to resolve one.
+If the installation has no matching guide or resource, record the catalog gap
+and use the authorized target checkout and its versioned upstream docs for
+implementation evidence. Record the pinned sources and compare the paths and
+ABI with the target checkout before editing.
 
 ## Universal correctness rules (apply to all frameworks)
 
@@ -492,7 +521,8 @@ are counterexamples to unconditional tuning rules, not local successes.
   reference. The source TRT-LLM skills contain full implementations for common
   patterns (fused GELU+dropout, softmax, LayerNorm, tiled GEMM, Flash Attention).
 - CuTe DSL patterns are NVIDIA CUDA-only (Linux x86_64, SM80+).
-- AscendC/TileIR patterns are source-inferred for this skill — verify against
-  your specific CANN version and SoC before use. No local NPU verification done.
+- Verify Ascend C and TileIR patterns against the installed CANN version and
+  target SoC. The integration guides have source evidence and still need
+  target-device replay.
 - Autotune (Triton `@triton.autotune`) adds substantial first-run compile cost.
   For serving, pre-warm the kernel at startup or cache the compiled binary.
