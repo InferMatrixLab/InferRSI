@@ -731,6 +731,58 @@ def test_shape_hoisted_fallback_requires_proven_shortcut(tmp_path, setup, severi
         "PY_SHAPE_MAGIC_BRANCH",
         "WARN",
     ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x is None:\n"
+        "        return 0\n"
+        "    return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x is None:\n"
+        "        pass\n"
+        "    else:\n"
+        "        return real_compute(x)\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x is None:\n"
+        "        return x\n"
+        "    else:\n"
+        "        return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x is None:\n"
+        "        pass\n"
+        "    else:\n"
+        "        return 0\n"
+        "    return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x is None:\n"
+        "        return 0\n"
+        "    else:\n"
+        "        return 1\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "BLOCK",
+    ),
 ])
 def test_shape_terminating_else_does_not_inherit_following_fallback(tmp_path, body, rule, severity):
     path = "models/layer.py"

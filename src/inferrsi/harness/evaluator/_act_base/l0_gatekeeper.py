@@ -545,20 +545,21 @@ def _branch_terminates(stmts: List[ast.stmt]) -> bool:
 def _has_real_fallback(node: ast.If, following_stmts, shortcut_name) -> bool:
     if _is_shortcut_body(node.body, shortcut_name):
         return False
-    body_terminates = _branch_terminates(node.body)
-    if node.orelse:
-        if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
-            if _has_real_fallback(node.orelse[0], following_stmts, shortcut_name):
-                return True
-            if body_terminates:
-                return False
+    all_branches_terminate = _branch_terminates(node.body)
+    orelse = node.orelse
+    while orelse:
+        if len(orelse) == 1 and isinstance(orelse[0], ast.If):
+            elif_node = orelse[0]
+            all_branches_terminate = all_branches_terminate and _branch_terminates(elif_node.body)
+            orelse = elif_node.orelse
         else:
-            if not _is_shortcut_body(node.orelse, shortcut_name) and not all(
-                isinstance(s, (ast.Pass, ast.Raise)) for s in node.orelse
+            if not _is_shortcut_body(orelse, shortcut_name) and not all(
+                isinstance(s, (ast.Pass, ast.Raise)) for s in orelse
             ):
                 return True
-            if body_terminates and _branch_terminates(node.orelse):
+            if all_branches_terminate and _branch_terminates(orelse):
                 return False
+            break
     if following_stmts and not _is_shortcut_body(following_stmts, shortcut_name):
         if any(not isinstance(s, (ast.Pass, ast.Raise)) for s in following_stmts):
             return True
