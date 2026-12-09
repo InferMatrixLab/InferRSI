@@ -226,11 +226,16 @@ def test_profile_validation_and_config_roundtrip():
             bucket=DitGraphBucket(height=480, width=832, num_frames=17, num_inference_steps=4),
         )
 
-    # Non-pinned revision and CUDA Graph are refused (interface only for CUDA).
+    # Non-pinned revision, single_card_only=False, and CUDA Graph are refused.
     with pytest.raises(ValueError, match="pinned vllm-omni revision"):
         DitGraphProfile(
             pipeline_kind="z_image", bucket=z_profile.bucket, vllm_omni_revision="deadbeef"
         )
+    with pytest.raises(ValueError, match="single_card_only=True"):
+        DitGraphProfile(pipeline_kind="z_image", bucket=z_profile.bucket, single_card_only=False)
+    with pytest.raises(BoxError) as single_card_exc:
+        DitGraphProfile.from_dict({**z_profile.to_dict(), "single_card_only": False})
+    assert single_card_exc.value.code == "invalid_request"
     with pytest.raises(ValueError, match="device_prefix='npu'"):
         DitGraphProfile(pipeline_kind="z_image", bucket=z_profile.bucket, device_prefix="cuda")
 
@@ -303,11 +308,33 @@ def test_controller_refuses_reuse_graph_pool_and_prepare_keeps_live_graph(monkey
     ops = _FakeNpuDeviceOps()
     _install_fake_upstream_graph_module(monkeypatch, [runner])
 
+    def _noop_cb(_w, _prof):
+        return None
+
     with pytest.raises(BoxError) as reuse_exc:
-        DitDenoiseGraphController(worker, profile, ops, allow_reuse_graph_pool=True)
+        DitDenoiseGraphController(
+            worker,
+            profile,
+            ops,
+            recapture_bucket=_noop_cb,
+            verify_replay=_noop_cb,
+            allow_reuse_graph_pool=True,
+        )
     assert reuse_exc.value.code == "invalid_request"
 
-    controller = DitDenoiseGraphController(worker, profile, ops)
+    # Missing recapture or verify callback fails closed at construction.
+    for kwargs in (
+        {},
+        {"recapture_bucket": _noop_cb},
+        {"verify_replay": _noop_cb},
+    ):
+        with pytest.raises(BoxError) as cb_exc:
+            DitDenoiseGraphController(worker, profile, ops, **kwargs)
+        assert cb_exc.value.code == "restart_required"
+
+    controller = DitDenoiseGraphController(
+        worker, profile, ops, recapture_bucket=_noop_cb, verify_replay=_noop_cb
+    )
     prep = controller.prepare()
     assert prep["live_pool_id"] == [0, 1]
     assert prep["live_graphs"] == 1
@@ -369,7 +396,11 @@ def test_upstream_release_surfaces_fresh_pool_vs_contaminated_pool(monkeypatch):
     runner2.capture(profile.bucket.bucket_id, "g0", lambda: 1)
     worker2 = _graph_worker(runner2)
     bad_ctrl = DitDenoiseGraphController(
-        worker2, profile, contaminated_ops, recapture_bucket=recapture_ok
+        worker2,
+        profile,
+        contaminated_ops,
+        recapture_bucket=recapture_ok,
+        verify_replay=verify_ok,
     )
     with pytest.raises(BoxError) as contam_exc:
         bad_ctrl.release_and_recapture(targets=(), swap_code=lambda: None)
@@ -401,7 +432,13 @@ def test_three_state_replay_witness_negative_and_positive_controls(monkeypatch):
     worker = _graph_worker(runner)
     ops = _FakeNpuDeviceOps()
     _install_fake_upstream_graph_module(monkeypatch, [runner])
-    ctrl = DitDenoiseGraphController(worker, profile, ops)
+    ctrl = DitDenoiseGraphController(
+        worker,
+        profile,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: None,
+    )
 
     win_eager = ctrl.begin_replay_window()
     out_eager = runner.eager_step(lambda: "identical-output")
@@ -415,6 +452,13 @@ def test_three_state_replay_witness_negative_and_positive_controls(monkeypatch):
     w_zero = ctrl.finish_replay_window(win_zero)
     assert w_zero.state == "no_graph_replay"
     assert w_zero.passed is False
+
+    # Non-denoise control window (e.g. GET /v1/models): must NOT report graph_replayed.
+    win_ctrl = ctrl.begin_replay_window()
+    w_ctrl = ctrl.finish_replay_window(win_ctrl, require_replay=False)
+    assert w_ctrl.state == "no_denoise_window"
+    assert w_ctrl.passed is False
+    assert w_ctrl.replays == 0
 
     # 3. Positive control: real graph replay on active pool.
     win_replay = ctrl.begin_replay_window()
@@ -516,6 +560,16 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         )
         assert decode(service.prepare(with_sizes)["rejection"])["code"] == "invalid_request"
 
+        with_release_old = Command(
+            "install",
+            "tx-ro",
+            "tx-ro",
+            monotonic() + 30.0,
+            identity,
+            {**patch1.payload(), "rebuild": ["recapture"], "release_old": True},
+        )
+        assert decode(service.prepare(with_release_old)["rejection"])["code"] == "invalid_request"
+
         # Successful install + fresh-pool recapture + finalize (0 deferred releases).
         cmd1 = Command(
             "install",
@@ -569,6 +623,55 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         assert chk_reply["details"]["dit_graph_witness"]["state"] == "graph_replayed"
         assert chk_reply["details"]["dit_graph_witness"]["passed"] is True
 
+        # Rolled-back receipt from apply_prepared recaptures on a fresh pool without isolating.
+        rb_base_id = service.endpoint.identity
+        patch_rb_receipt = PatchSpec(
+            patch_id="p-dit-rb-receipt",
+            module=f"{pkg}.step",
+            instance_id=rb_base_id.instance_id,
+            generation=rb_base_id.generation,
+            base_hash=source_hash(base.replace("+ 1", "+ 5")),
+            targets=("denoise_step",),
+            source=base.replace("+ 1", "+ 8"),
+        )
+        cmd_rb_receipt = Command(
+            "install",
+            "tx-rb-receipt",
+            "tx-rb-receipt",
+            monotonic() + 30.0,
+            rb_base_id,
+            {**patch_rb_receipt.payload(), "rebuild": ["recapture"]},
+        )
+        assert service.prepare(cmd_rb_receipt)["authorized"] == "tx-rb-receipt"
+        orig_apply = service.endpoint.apply_prepared
+
+        def _apply_returning_rolled_back(cmd, plan, *, checkpoint):
+            from inferrsi.box.protocol import encode
+            from inferrsi.box.protocol import receipt as make_receipt
+
+            return encode(
+                make_receipt(
+                    cmd,
+                    service.endpoint.identity,
+                    "rolled_back",
+                    phase="rolled_back",
+                    details={"reason": "injected post-apply rollback"},
+                )
+            )
+
+        service.endpoint.apply_prepared = _apply_returning_rolled_back
+        try:
+            rb_commit = decode(service.group_commit(cmd_rb_receipt))
+        finally:
+            service.endpoint.apply_prepared = orig_apply
+        assert rb_commit["code"] == "rolled_back"
+        assert rb_commit["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert service.group_finalize(cmd_rb_receipt) is True
+        assert ctrl.torn_down is False
+        assert service.endpoint._isolated is False
+        service.verify_runtime()
+        assert step_mod.denoise_step(10) == 15
+
         # Recoverable rollback: commit recapture fails -> rollback restores code & fresh pool.
         current = service.endpoint.identity
         patch2 = PatchSpec(
@@ -621,6 +724,183 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         assert rb3_exc.value.code == "in_doubt"
         assert service.endpoint._isolated is True
         assert ctrl.torn_down is True
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_wan22_expert_key_binding_rejects_opposite_expert_mismatch_and_replay(monkeypatch):
+    profile_t1 = _wan22_profile("transformer")
+    profile_t2 = _wan22_profile("transformer_2")
+    ops = _FakeNpuDeviceOps()
+
+    # Runner holding only transformer_2 must be refused when transformer is declared.
+    runner_only_t2 = _FakeGraphedForward(enabled=True, pool=(0, 1))
+    runner_only_t2.capture(profile_t2.bucket.bucket_id, "g-t2", lambda: "t2")
+    worker_only_t2 = _graph_worker(runner_only_t2)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_only_t2])
+    with pytest.raises(BoxError) as mismatch_exc:
+        DitDenoiseGraphController(
+            worker_only_t2,
+            profile_t1,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+        )
+    assert mismatch_exc.value.code == "restart_required"
+
+    # Runner holding both experts: replaying transformer_2 must NOT satisfy transformer witness.
+    runner_both = _FakeGraphedForward(enabled=True, pool=(0, 2))
+    runner_both.capture((480, 832, 17, 4, "transformer"), "g-t1", lambda: "t1")
+    runner_both.capture((480, 832, 17, 4, "transformer_2"), "g-t2", lambda: "t2")
+    worker_both = _graph_worker(runner_both)
+    _install_fake_upstream_graph_module(monkeypatch, [runner_both])
+    ctrl = DitDenoiseGraphController(
+        worker_both,
+        profile_t1,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: None,
+    )
+    ctrl.verify_runtime()
+
+    win_wrong = ctrl.begin_replay_window()
+    assert runner_both.replay_step((480, 832, 17, 4, "transformer_2")) == "t2"
+    w_wrong = ctrl.finish_replay_window(win_wrong)
+    assert w_wrong.state == "no_graph_replay"
+    assert w_wrong.passed is False
+    assert w_wrong.replays == 0
+
+    win_right = ctrl.begin_replay_window()
+    assert runner_both.replay_step((480, 832, 17, 4, "transformer")) == "t1"
+    w_right = ctrl.finish_replay_window(win_right)
+    assert w_right.state == "graph_replayed"
+    assert w_right.passed is True
+    assert w_right.replays == 1
+
+
+def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_path, monkeypatch):
+    from inferrsi.box.repos.vllm_omni import AscendDiffusionWorkerExtension
+
+    pkg = "omni_dit_ext_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base = "def denoise_step(x):\n    return x + 1\n"
+    (pkg_dir / "step.py").write_text(base, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    step_mod = importlib.import_module(f"{pkg}.step")
+
+    try:
+        profile = _z_image_profile()
+        runner = _FakeGraphedForward(enabled=True, pool=(0, 1))
+        runner.capture(profile.bucket.bucket_id, "g0", lambda: step_mod.denoise_step(2))
+        ops = _FakeNpuDeviceOps()
+        _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+        fake_dw_mod = ModuleType("vllm_omni.diffusion.worker.diffusion_worker")
+        fake_npu = SimpleNamespace(
+            device_count=lambda: 1,
+            set_device=lambda _idx: None,
+            synchronize=lambda: None,
+            graph_pool_handle=lambda: ops.allocate_pool(None),
+            empty_cache=lambda: ops.empty_cache(None),
+            memory_allocated=lambda _dev: ops.allocated_bytes,
+            memory_reserved=lambda _dev: ops.allocated_bytes * 2,
+            is_current_stream_capturing=lambda: ops.capturing,
+        )
+        backend = AscendDiffusionBackend(npu=fake_npu)
+
+        class _FakeWorker(AscendDiffusionWorkerExtension):
+            box_backend = backend
+
+            def __init__(self, *, with_hooks: bool):
+                w = _graph_worker(runner)
+                self.rank = w.rank
+                self.stage_id = w.stage_id
+                self.od_config = w.od_config
+                self.device = w.device
+                self.model_runner = w.model_runner
+                self.synchronize_device = w.synchronize_device
+                if with_hooks:
+                    self.box_recapture_dit_bucket = self._recapture
+                    self.box_verify_dit_replay = self._verify
+
+            def _recapture(self, worker, prof):
+                ops.capturing = True
+                try:
+                    step_mod.denoise_step(2)
+                    worker.model_runner.pipeline._denoise_graph_runner.capture(
+                        prof.bucket.bucket_id,
+                        f"g-{runner.captures + 1}",
+                        lambda: step_mod.denoise_step(2),
+                    )
+                finally:
+                    ops.capturing = False
+
+            def _verify(self, worker, prof):
+                worker.model_runner.pipeline._denoise_graph_runner.replay_step(
+                    prof.bucket.bucket_id
+                )
+
+        fake_dw_mod.DiffusionWorker = _FakeWorker
+        for name in ("vllm_omni", "vllm_omni.diffusion", "vllm_omni.diffusion.worker"):
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        monkeypatch.setitem(sys.modules, "vllm_omni.diffusion.worker.diffusion_worker", fake_dw_mod)
+
+        cfg = VllmOmniConfig(
+            model="demo",
+            module_prefixes=(f"{pkg}.",),
+            dit_graph_profile=profile,
+        )
+        ident = {
+            "instance_id": "inst-ext",
+            "lease_id": "lease-ext",
+            "participant": "stage0-rank0",
+            "generation": 0,
+            "activation_id": "act-0",
+        }
+
+        # Without callbacks, box_verify_boot refuses the profile before admitting it.
+        missing_hooks_worker = _FakeWorker(with_hooks=False)
+        with pytest.raises(BoxError) as boot_exc:
+            missing_hooks_worker.box_verify_boot(ident, cfg.to_dict())
+        assert boot_exc.value.code == "restart_required"
+
+        # With callbacks wired on the extension, boot -> install -> rollback all pass.
+        ext_worker = _FakeWorker(with_hooks=True)
+        boot = ext_worker.box_verify_boot(ident, cfg.to_dict())
+        assert boot["dit_graph"]["bucket_id"] == profile.bucket.bucket_id
+        svc = ext_worker.box_service
+        patch = PatchSpec(
+            patch_id="p-ext",
+            module=f"{pkg}.step",
+            instance_id="inst-ext",
+            generation=0,
+            base_hash=source_hash(base),
+            targets=("denoise_step",),
+            source=base.replace("+ 1", "+ 4"),
+        )
+        cmd = Command(
+            "install",
+            "tx-ext-1",
+            "tx-ext-1",
+            monotonic() + 30.0,
+            svc.endpoint.identity,
+            {**patch.payload(), "rebuild": ["recapture"]},
+        )
+        assert svc.prepare(cmd)["authorized"] == "tx-ext-1"
+        commit_reply = decode(svc.group_commit(cmd))
+        assert commit_reply["code"] == "ok"
+        assert step_mod.denoise_step(2) == 6
+        rb_reply = decode(svc.group_rollback(cmd))
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert step_mod.denoise_step(2) == 3
     finally:
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)

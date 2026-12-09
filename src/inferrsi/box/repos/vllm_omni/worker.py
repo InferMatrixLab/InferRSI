@@ -269,6 +269,11 @@ class DiffusionWorkerService:
                     "invalid_request",
                     "DiT graph profile uses a single declared bucket; omit sizes",
                 )
+            if release_old:
+                raise BoxError(
+                    "invalid_request",
+                    "DiT graph profile releases old graphs unconditionally; omit release_old",
+                )
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 raise BoxError(
@@ -380,7 +385,7 @@ class DiffusionWorkerService:
                         checkpoint=checkpoint,
                     )
                     parsed = decode(applied)
-                    if parsed["code"] != "ok":
+                    if parsed["code"] not in {"ok", "rolled_back"}:
                         raise BoxError(
                             "rebuild_failed",
                             parsed.get("details", {}).get(
@@ -730,12 +735,13 @@ class DiffusionWorkerExtension:
                     "restart_required",
                     "backend does not provide denoise_graph_ops for dit_graph_profile",
                 )
+            recapture_cb, verify_cb = self._resolve_dit_graph_callbacks(config.dit_graph_profile)
             dit_graphs = DitDenoiseGraphController(
                 self,
                 config.dit_graph_profile,
                 ops_factory(),
-                recapture_bucket=getattr(self, "box_recapture_dit_bucket", None),
-                verify_replay=getattr(self, "box_verify_dit_replay", None),
+                recapture_bucket=recapture_cb,
+                verify_replay=verify_cb,
             )
         observed_versions = config.check_versions()
         observed_paths = config.check_source_roots(sys.modules)
@@ -772,6 +778,26 @@ class DiffusionWorkerExtension:
         if dit_graphs is not None:
             boot["dit_graph"] = dit_graphs.describe()
         return boot
+
+    def _resolve_dit_graph_callbacks(
+        self, profile: Any
+    ) -> tuple[Any, Any]:
+        """Resolve recapture and replay-verification hooks before admitting a DiT graph profile."""
+        recapture = getattr(self, "box_recapture_dit_bucket", None)
+        verify = getattr(self, "box_verify_dit_replay", None)
+        pipeline = getattr(getattr(self, "model_runner", None), "pipeline", None)
+        if not callable(recapture):
+            recapture = getattr(pipeline, "box_recapture_dit_bucket", None)
+        if not callable(verify):
+            verify = getattr(pipeline, "box_verify_dit_replay", None)
+        if not callable(recapture) or not callable(verify):
+            raise BoxError(
+                "restart_required",
+                f"DiT graph profile {profile.pipeline_kind!r} requires callable "
+                "box_recapture_dit_bucket and box_verify_dit_replay hooks on the worker or "
+                "pipeline before admission",
+            )
+        return recapture, verify
 
     def box_group_rpc(self, action: str, data: bytes, *args: Any) -> dict:
         return group_frame(self.box_service, action, data, *args)

@@ -340,7 +340,9 @@ def validate_eager_diffusion_worker(
                 f"DiT graph profile device_prefix {admitted_profile.device_prefix!r} "
                 f"!= expected {expected_device_prefix!r}",
             )
-        if admitted_profile.single_card_only and expected_num_gpus != 1:
+        if expected_num_gpus != 1 or not bool(
+            getattr(admitted_profile, "single_card_only", False)
+        ):
             raise BoxError(
                 "restart_required",
                 "admitted DiT graph profile is single-card only",
