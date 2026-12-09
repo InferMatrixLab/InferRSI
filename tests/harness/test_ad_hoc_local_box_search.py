@@ -1652,6 +1652,7 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
     # and /metrics corroborates successful finishes when exposed.
     identity = SimpleNamespace(activation_id="act-http-1", generation=1)
     search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+    search.formal = False
     search._stage_identity = identity
     search.box = SimpleNamespace(identity=identity, isolated=False)
     search.require_owner = lambda: None

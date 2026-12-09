@@ -1160,6 +1160,7 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1323,6 +1324,7 @@ def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path:
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1406,6 +1408,7 @@ def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_pat
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1623,6 +1626,7 @@ def test_proxy_non_streaming_responses_rejects_queued_background_and_counts_comp
     )
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1716,6 +1720,7 @@ def test_metrics_present_two_stage_late_prior_completion_does_not_verify_next_st
     lab, box = _launch_http(case_dir, "Cuda", ranks=1)
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1781,6 +1786,7 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
     lab, box = _launch_http(case_dir, "Cuda", ranks=1)
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
