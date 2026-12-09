@@ -194,6 +194,22 @@ def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, e
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
 
 
+def test_codex_jsonl_preserves_unicode_line_separator_in_quote(monkeypatch):
+    quote = "first sample\u2028second sample"
+    advice = {"excerpt": 0, "quote": quote, "suggestion": "Compare the samples."}
+
+    def emit_events(args, *, cwd, **kwargs):
+        reply = json.dumps({"action": advice}, ensure_ascii=False)
+        (cwd / "reply.json").write_text(reply, encoding="utf-8")
+        event = {"item": {"type": "agent_message", "text": reply}}
+        return json.dumps(event, ensure_ascii=False) + '\r\n\r\n{"type":"turn.completed"}\n'
+
+    monkeypatch.setattr(session_assist, "_run_until", emit_events)
+    provider = session_assist.make_provider()
+    assert provider("advise", {"question": "Why?", "excerpts": [quote]},
+                    deadline=time.monotonic() + 10) == advice
+
+
 @pytest.mark.parametrize("role", ["knowledge", "analysis"])
 def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
     calls = []

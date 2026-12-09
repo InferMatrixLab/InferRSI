@@ -87,7 +87,9 @@ def _codex(stage, payload, *, model, effort, deadline):
             args.extend(["--disable", feature])
         args.extend(["--json", "--output-schema", "schema.json", "-o", "reply.json", "-"])
         output = _run_until(args, stage=stage, data=prompt, cwd=work, deadline=deadline)
-        for line in output.splitlines():
+        for line in output.split("\n"):
+            if not line.strip(" \t\r"):
+                continue
             event = json.loads(line)
             if event.get("item", {}).get("type") not in (None, "agent_message", "reasoning"):
                 raise ValueError("Codex used an unexpected tool during consultation")
