@@ -19,11 +19,19 @@ SCORE_SCALE = "cannbot/knowledge-search.v5"
 CHANNEL_NAME = "cannbot-knowledge"
 
 
+def read_arguments(
+    locator: str, card_sha256: str, revision: str, *, page: int = 1
+) -> tuple[str, ...]:
+    args = ("read", "--locator", locator, "--sha256", card_sha256, "--revision", revision)
+    return (*args, "--page", str(page)) if page > 1 else args
+
+
 class CannbotChannel:
     """Approved cannbot-knowledge checkout, queried through its own interpreter."""
 
     def __init__(self, *, root: Path | None = None, timeout: float = 8.0,
-                 expected_checkout: dict | None = None):
+                 expected_checkout: dict | None = None,
+                 expected_grant_sha256: str | None = None):
         from . import project
 
         self._project = project
@@ -32,6 +40,8 @@ class CannbotChannel:
         self._binding = (
             {"expected_checkout": expected_checkout} if expected_checkout is not None else {}
         )
+        if expected_grant_sha256 is not None:
+            self._binding["expected_grant_sha256"] = expected_grant_sha256
         # `hint` records why this channel cannot answer before any search runs.
         # Keeping it lets `find` report "not enabled" instead of telling the
         # caller to declare a backend for a source that is not approved yet.
@@ -47,6 +57,9 @@ class CannbotChannel:
         self.backend = "ascend"
         self.declared_backend = grant.get("backend")
         self.name = CHANNEL_NAME
+
+    def assert_current(self) -> None:
+        self._project._checked_grant(self.root, **self._binding)
 
     def describe(self, *, request: ChannelRequest) -> ChannelStatus:
         try:
@@ -91,9 +104,10 @@ class CannbotChannel:
                 platforms=tuple(row.get("platforms") or ()),
                 card_sha256=str(row.get("card_sha256") or ""),
                 source_card_sha256=str(row.get("source_card_sha256") or ""),
+                read_args=read_arguments(row["locator"], row["card_sha256"], payload["revision"]),
             )
             for row in payload.get("items") or []
-            if row.get("locator")
+            if row.get("locator") and row.get("card_sha256") and payload.get("revision")
         )
         return ChannelResult(
             name=self.name,
@@ -101,7 +115,6 @@ class CannbotChannel:
             items=items,
             elapsed_ms=elapsed,
             score_scale=str(payload.get("score_scale") or SCORE_SCALE),
-            read_prefix="inferrsi cannbot read",
         )
 
     def read(self, locator: str, *, expected_sha256: str | None = None,

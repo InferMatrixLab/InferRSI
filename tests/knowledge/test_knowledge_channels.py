@@ -54,17 +54,20 @@ class FakeChannel:
         return ChannelResult(
             name=self.name, status=ChannelStatus(OK, revision="deadbeef" * 5),
             items=self._items, elapsed_ms=12, score_scale="fake/v1",
-            read_prefix="fake read",
         )
 
     def read(self, locator):
         return locator
 
 
-def _hit(locator="ops/x/card", score=1.5):
+def _hit(locator="ops/x/card", score=1.5, *, cli_locator=None):
+    sha = "ab" * 32
+    revision = "deadbeef" * 5
     return ChannelHit(
         locator=locator, title="t", score=score, score_scale="fake/v1",
-        card_sha256="ab" * 32,
+        card_sha256=sha, revision=revision,
+        read_args=("read", "--locator", cli_locator or locator,
+                   "--sha256", sha, "--revision", revision),
     )
 
 
@@ -156,7 +159,8 @@ def test_hit_carries_score_scale_and_sha(corpus):
     assert hit["score_scale"] == "fake/v1"
     assert hit["card_sha256"] == "ab" * 32
     assert hit["open"] == (
-        "fake read ops/x/card --sha256 " + "ab" * 32 + " --revision " + "deadbeef" * 5
+        "inferrsi read --locator ops/x/card --sha256 " + "ab" * 32
+        + " --revision " + "deadbeef" * 5
     )
 
 
@@ -274,7 +278,7 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     from inferrsi.apps.integrations import external_channels
     from inferrsi.apps.integrations.cannbot import CHANNEL_NAME
 
-    hit = _hit()
+    hit = _hit(cli_locator="cannbot://ops/x/card")
     source = FakeChannel(name=CHANNEL_NAME, items=[hit])
     source.declared_backend = "ascend"
     other = FakeChannel(name="second", items=[_hit("second/hit")])
@@ -283,17 +287,19 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     registrations = []
 
     def register(channel):
-        def compose(*, root, expected_checkout=None):
+        def compose(*, root, **binding):
             registrations.append((channel.name, root))
             return channel
         return compose
 
-    def read_page(locator, *, expected_revision, expected_sha256, page, timeout=None):
+    def read_page(locator, *, expected_revision, expected_sha256, page, timeout=None, **kwargs):
         reads.append((locator, expected_revision, expected_sha256, page, timeout))
         return {"state": "ok", "locator": locator, "revision": expected_revision,
                 "card_sha256": expected_sha256, "page": page, "pages": 2, "text": "body"}
 
     source.read_page = read_page
+    source.assert_current = lambda: None
+    monkeypatch.setattr(external_channels.project, "read", read_page)
     monkeypatch.setattr(external_channels, "_SOURCES", (register(source), register(other)))
     find_args = ["find", "cache per-step masks ran out of device memory", "--json"]
 
@@ -326,22 +332,38 @@ def test_apps_share_registered_sources_and_honor_entry_point_gates(tmp_path, mon
     registrations.clear()
     legacy = {"external_knowledge": settings, "task_source": "project",
               "working_candidate": str(nested)}
-    external_channels.round_provider(legacy)
+    provider = external_channels.round_provider(legacy)
+    result = provider.search("same query", settings=settings, limit=1, timeout=30)
+    assert result["state"] == "not_enabled"
+    assert not registrations
+    monkeypatch.setattr(external_channels.project, "load_grant", lambda root: {"backend": "ascend"})
+    binding = external_channels.freeze_project(nested, source=CHANNEL_NAME)
+    legacy_binding = {key: value for key, value in binding.items() if key != "grant_sha256"}
+    provider = external_channels.round_provider({
+        **legacy, "external_knowledge_project": legacy_binding,
+    })
+    result = provider.search("same query", settings=settings, limit=1, timeout=30)
+    assert result["state"] == "not_enabled"
     assert not registrations
     provider = external_channels.round_provider({
-        **legacy, "external_knowledge_project": external_channels.freeze_project(nested),
+        **legacy, "external_knowledge_project": binding,
     })
     assert registrations == [(CHANNEL_NAME, checkout.resolve()), ("second", checkout.resolve())]
     result = provider.search("same query", settings=settings, limit=1, timeout=30)
     assert source.searched == 2 and other.searched == 1 and source.limit_seen == 1
     assert result["items"] == [{"locator": pinned["locator"],
                                 "card_sha256": pinned["card_sha256"], "score": hit.score}]
-    assert provider.read(hit.locator, revision=revision, card_sha256=hit.card_sha256,
-                         page=2, timeout=30) == {"text": "body", "page": 2, "pages": 2}
-    assert main(["cannbot", "read", pinned["locator"], "--sha256", pinned["card_sha256"],
-                 "--revision", revision, "--page", "2"]) == 0
+    assert provider.read(hit.locator, revision=revision, expected_sha256=hit.card_sha256,
+                         page=2, timeout=30) == {
+        "state": "ok", "locator": hit.locator, "revision": revision, "text": "body",
+        "page": 2, "pages": 2, "content_sha256": hit.card_sha256,
+    }
+    assert main([*pinned["read_args"], "--page", "2"]) == 0
     assert json.loads(capsys.readouterr().out)["text"] == "body"
-    assert [read[:4] for read in reads] == [(hit.locator, revision, hit.card_sha256, 2)] * 2
+    assert [read[:4] for read in reads] == [
+        (hit.locator, revision, hit.card_sha256, 2),
+        (f"cannbot://{hit.locator}", revision, hit.card_sha256, 2),
+    ]
 
 
 def test_cleanup_failure_is_visible_and_does_not_hide_other_channels():

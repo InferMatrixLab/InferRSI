@@ -280,6 +280,8 @@ def _optimization_start(start, *, project):
                               "weights) for this session")
     from ..integrations.cannbot.project import PLATFORMS
 
+    start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
+                       help="Freeze one approved external knowledge source for the session")
     start.add_argument("--cannbot-platform", choices=PLATFORMS,
                        help="Opt into CANNBot retrieval on the declared Ascend platform")
     start.add_argument("--evaluation-prefix", default="", help="Quoted allocator argv prefix")
@@ -639,7 +641,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     mindie_actions.add_parser("disable", help="Revoke the project grant")
     mindie_actions.add_parser("describe", help="Discover read tools for the current project")
     mindie_actions.add_parser("serve", help="Expose the approved read tools over stdio MCP")
-    for action in (("query", "explain") if historical else ("explain",)):
+    for action in (("query", "explain") if historical else ()):
         read = mindie_actions.add_parser(action, help=f"Run a MindIE {action} and keep a receipt")
         read.add_argument("--input", type=Path, required=True, help="JSON tool arguments")
     cannbot = commands.add_parser(
@@ -666,17 +668,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         cannbot_search.add_argument("query")
         cannbot_search.add_argument("--platform")
         cannbot_search.add_argument("--limit", type=int, default=100)
-    cannbot_read = cannbot_actions.add_parser("read", help="Read one card by locator")
-    cannbot_read.add_argument("locator")
-    cannbot_read.add_argument(
-        "--sha256",
-        help="Expected card digest from a search result; refuse the read if the "
-        "card changed since then",
-    )
-    cannbot_read.add_argument("--page", type=int, default=1)
-    cannbot_read.add_argument(
-        "--revision", help="Expected full checkout revision from a search result",
-    )
+        cannbot_read = cannbot_actions.add_parser("read")
+        cannbot_read.add_argument("locator")
+        cannbot_read.add_argument("--sha256")
+        cannbot_read.add_argument("--page", type=int, default=1)
+        cannbot_read.add_argument("--revision")
     agents = commands.add_parser("agents", help="Record native host fresh-session handoffs")
     agent_actions = agents.add_subparsers(dest="agent_action", required=True)
     prepare = agent_actions.add_parser("prepare", help="Freeze a task for the current host")
@@ -1355,12 +1351,14 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
 
     read = commands.add_parser(
         "read",
-        help="Read one bundle from the package, a skill library, or a store",
+        help="Read local knowledge or follow an external knowledge result",
     )
     read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
     read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
     read.add_argument("--search-ref", help="Search receipt returned by find --session")
-    read.add_argument("--locator", help="External hit locator returned by find --session")
+    read.add_argument("--locator", help="External hit locator returned by find")
+    read.add_argument("--input", type=Path, help="JSON input for an external reader")
+    read.add_argument("--sha256", help="Expected digest of an external hit")
     read.add_argument("--page", type=int, help="External result page (default: 1)")
     read.add_argument(
         "--layer",

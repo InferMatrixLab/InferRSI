@@ -116,12 +116,12 @@ needs repair first.
 Run the exact `open` command returned by step 2. Its shape is:
 
 ```bash
-inferrsi cannbot read <locator> --sha256 <card_sha256> --revision <revision>
+inferrsi read --locator <locator> --sha256 <card_sha256> --revision <revision>
 ```
 
 Require `state: "ok"`, non-empty `text`, and a `card_sha256` and `revision`
-matching the search result. If another page is needed, append `--page 2` to the
-same command, preserving both identity flags. A drift rejection requires a new
+matching the search result. Use the returned `next_read_args` with `inferrsi`
+for the next page. A drift rejection requires a new
 search; do not drop the flags to make verification succeed. This verifies the
 delivery path, not the card's technical claims, source-use authorization or
 campaign evidence eligibility. Do not copy the returned body into shared logs
@@ -144,9 +144,12 @@ different defaults, Find requires an explicit backend before calling any source.
 CANNBot serves Ascend and uses its native indexed query and exact-page read
 through the approved checkout's worker. Ordinary Find also includes MindIE when
 the current checkout's independent grant opts in to [default navigation](../plugins/codex-plugin.md#find-navigation).
-Managed rounds select CANNBot from
-the registry for the Git project frozen at session start, and check the grant
-again for both search and read. See [managed round retrieval](../../benchmarks/optimization-benchmarks.md#include-cannbot-in-the-round).
+Managed sessions can select one source with `--external-source cannbot-knowledge`
+or `--external-source mindie-agent`. CANNBot also takes `--cannbot-platform`.
+The session freezes the Git checkout and grant, and checks them again for both
+search and read. Use `find QUERY --session DIR`, then execute the hit's
+`read_args` with `inferrsi`. The read returns the native response and a session
+receipt. See [external knowledge in a session](../../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session).
 
 ## Using it
 
@@ -162,17 +165,16 @@ Or declare it per call:
 ```bash
 inferrsi find "AscendC tiling 参数怎么算" --backend ascend --platform a2
 inferrsi find "CeilDivision 向上取整" --backend ascend --platform a2 --external-limit 100
-inferrsi cannbot read ops/ascendc/apis/utils_api/cpp_stdlib/math_functions/ceil_division
+inferrsi read --locator ops/ascendc/apis/utils_api/cpp_stdlib/math_functions/ceil_division
 ```
 
-The generated `open` command includes `--revision <revision>` and
-`--sha256 <card_sha256>`. Retain both with `--page 2` and later pages. A changed
-checkout revision returns `version_mismatch`, even if the card bytes did not
-change; changed bytes are rejected even if HEAD did not change. The worker
-checks HEAD before and after reading, within the read timeout, and refuses an
-observed revision change. This is a drift check on a mutable checkout, not an
-atomic snapshot or a service for retrieving old versions. Every successful read
-returns the observed checkout revision and digest of the full card bytes.
+Each Find hit provides `read_args` with `--revision <revision>` and
+`--sha256 <card_sha256>`. Execute those arguments with `inferrsi`. When the
+response includes `next_read_args`, execute them to read the next page of the
+same card. The worker checks HEAD before and after reading and verifies the
+digest of the full card bytes. A changed HEAD returns `version_mismatch`.
+Changed bytes fail the digest check even at the same HEAD. Each successful
+response reports the observed revision and full-card digest.
 The upstream CLI uses `card_sha256` for a parsed metadata/body fingerprint;
 this adapter preserves it as `source_card_sha256`. Before emitting a selected
 hit, it verifies the source fingerprint using the approved checkout's parser
@@ -221,7 +223,8 @@ silent.
              "status": "stable", "platforms": ["a2", "a3"],
              "card_sha256": "<raw-byte-sha256>",
              "source_card_sha256": "<upstream-card-fingerprint>",
-             "open": "inferrsi cannbot read ops/... --sha256 <card_sha256> --revision <revision>"}]
+             "revision": "<checkout-revision>",
+             "read_args": ["read", "--locator", "ops/...", "--sha256", "<card_sha256>", "--revision", "<revision>"]}]
 }]
 ```
 
@@ -262,7 +265,7 @@ An external result is **not locally verified**. Cite it as
 `cannbot-knowledge @ <revision>` and say so. It does not participate in a `PASS`
 verdict.
 
-[Managed round retrieval](../../benchmarks/optimization-benchmarks.md#include-cannbot-in-the-round)
+[External knowledge in a session](../../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session)
 records CANNBot search metadata and pinned read receipts. A receipt identifies
 the search, locator, index revision, card SHA-256 and requested page. The
 authorized read returns text directly to the caller. The campaign retains
@@ -278,10 +281,10 @@ conclusion.
 | Capability | State |
 | --- | --- |
 | CANNBot project grant | `cannbot enable`, `cannbot describe`, `cannbot disable` |
-| CANNBot navigation and pinned card reads | `find QUERY --backend ascend` queries the approved source. Use the hit's `cannbot read` command for a pinned page. |
-| Managed CANNBot benchmark and AB/BA retrieval | `find QUERY --session DIR` follows the frozen source rule. Run the external hit's `read_args` with `inferrsi` to open the selected page and get its receipt for round attribution. |
+| CANNBot navigation and pinned card reads | `find QUERY --backend ascend` queries the approved source. Run the hit's `read_args` with `inferrsi` to open its pinned page. |
+| Managed external retrieval | `find QUERY --session DIR` follows the frozen source rule. The hit's `read_args` opens the selected result and returns a receipt for session attribution. |
 | MindIE project grant and navigation | `mindie enable`, `mindie describe`, `mindie disable`. Standalone `find` uses an opted-in project default or `--backend ascend --external-source mindie-agent`. It returns versioned refs and condition exclusion counts. Use `find --input FILE` for native requests. [Find navigation](../plugins/codex-plugin.md#find-navigation) |
-| MindIE card reads and evidence | `mindie explain` reads selected units. `evidence import-mindie` retains the supplied query and explain returns. [MindIE workflow](../plugins/codex-plugin.md#mindie-knowledge) |
+| MindIE card reads and evidence | `read --locator` opens one exact version. `read --input FILE` opens a batch. `evidence import-mindie` retains the supplied native query and explain returns. [MindIE workflow](../plugins/codex-plugin.md#mindie-knowledge) |
 | `cannbot serve` (stdio MCP proxying `discover` / `search` / `read_card`) | not yet |
 | Import retained CANNBot receipts into evidence | not yet |
 | Automatic clone, index build or deployment | deliberately absent |

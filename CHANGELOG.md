@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- External knowledge reads use `inferrsi read` (Refs #1223). Replace
+  `cannbot read <locator>` with `read --locator <locator>` and
+  `mindie explain --input FILE` with `read --input FILE`. Search results
+  provide `read_args` for pinned reads, including managed sessions. Archived
+  commands remain readable in historical traces.
+
 ### Added
 
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws

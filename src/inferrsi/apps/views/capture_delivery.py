@@ -146,7 +146,8 @@ def _joint_output(chunk, start):
         external, end = json.JSONDecoder(object_pairs_hook=_unique).raw_decode(chunk, start)
     except (ValueError, RecursionError):
         return None, None
-    if (isinstance(external, dict) and external.get("channel") == "cannbot-knowledge"
+    if (isinstance(external, dict)
+            and external.get("channel") in ("cannbot-knowledge", "mindie-agent")
             and chunk.startswith("\n}", end)):
         return end + 2, external
     return None, None
