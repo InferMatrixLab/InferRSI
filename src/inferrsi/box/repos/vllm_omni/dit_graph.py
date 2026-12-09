@@ -427,39 +427,63 @@ def _key_matches_profile(
 
 
 def _validate_bound_key_expert(key: Any, profile: DitGraphProfile) -> None:
-    """Refuse a bound cache key whose structured expert disagrees with ``profile.bucket``."""
-    expert = profile.bucket.expert
-    if expert is None:
-        return
+    """Refuse a bound cache key whose dimensions or expert disagree with ``profile.bucket``."""
+    bucket = profile.bucket
+    expert = bucket.expert
+    expected_dims = (
+        bucket.height,
+        bucket.width,
+        bucket.num_frames,
+        bucket.num_inference_steps,
+    )
+    expected_flat = (*expected_dims, expert) if expert is not None else expected_dims
     if isinstance(key, str):
-        parts = key.replace("/", ":").replace(",", ":").split(":")
-        other = tuple(e for e in _VALID_WAN22_EXPERTS if e != expert)
-        if any(e in parts for e in other) or expert not in parts:
+        if key != bucket.bucket_id:
             raise BoxError(
                 "restart_required",
-                f"bound cache key {key!r} does not match declared expert {expert!r}",
+                f"bound cache key {key!r} does not match declared bucket {bucket.bucket_id!r}",
             )
         return
     if (
         isinstance(key, tuple)
-        and len(key) == 5
-        and all(type(v) is int for v in key[:4])
-        and isinstance(key[4], str)
+        and len(key) in (4, 5)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in key[:4])
+        and (len(key) == 4 or isinstance(key[4], str))
     ):
-        if key[4] != expert:
+        if key != expected_flat:
             raise BoxError(
                 "restart_required",
-                f"bound cache key expert {key[4]!r} does not match declared expert {expert!r}",
+                f"bound flat cache key {key!r} does not match declared bucket {expected_flat!r}",
             )
         return
     fields: dict[str, Any] = {}
     _extract_sig_fields(key, fields)
-    component = fields.get("component", fields.get("expert"))
-    if component != expert:
+    if expert is not None:
+        component = fields.get("component", fields.get("expert"))
+        if component != expert:
+            raise BoxError(
+                "restart_required",
+                f"bound cache key component {component!r} does not match "
+                f"declared expert {expert!r}",
+            )
+    if "bucket_id" in fields and fields["bucket_id"] != bucket.bucket_id:
         raise BoxError(
             "restart_required",
-            f"bound cache key component {component!r} does not match declared expert {expert!r}",
+            f"bound cache key bucket_id {fields['bucket_id']!r} does not match "
+            f"declared bucket {bucket.bucket_id!r}",
         )
+    for name, expected_val in (
+        ("height", bucket.height),
+        ("width", bucket.width),
+        ("num_frames", bucket.num_frames),
+        ("num_inference_steps", bucket.num_inference_steps),
+    ):
+        if name in fields and fields[name] != expected_val:
+            raise BoxError(
+                "restart_required",
+                f"bound cache key {name}={fields[name]!r} does not match "
+                f"declared bucket {name}={expected_val!r}",
+            )
 
 
 def bind_dit_profile_cache_key(
@@ -631,7 +655,7 @@ def _pool_fingerprint(pool: object | None) -> Any | None:
 def _pool_token_json(token: Any | None) -> str | int | list[Any] | None:
     if token is None:
         return None
-    if isinstance(token, tuple):
+    if isinstance(token, (tuple, list)):
         return list(token)
     if isinstance(token, (int, str)):
         return token
@@ -1332,7 +1356,7 @@ def evaluate_dit_replay_witness(
     )
     entry_counter = getattr(entry, "replays", getattr(graph, "replays", None))
     unattributed_reason: str | None = None
-    if "pool_id" in base and base["pool_id"] != pool_id:
+    if "pool_id" in base and _pool_token_json(base["pool_id"]) != pool_id:
         replays = 0
         unattributed_reason = (
             "denoise graph pool identity changed during observation window"

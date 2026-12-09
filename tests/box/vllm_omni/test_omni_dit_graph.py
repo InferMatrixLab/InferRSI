@@ -1023,6 +1023,34 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
         bind_dit_profile_cache_key(runner_opp, profile_t1, real_t2_key)
     assert opp_exc.value.code == "restart_required"
 
+    # Binding wrong-width canonical string or 5-element flat tuple key is rejected,
+    # while matching canonical string and 5-element flat tuple keys bind cleanly.
+    wrong_str_key = "480x1664x17@4:transformer"
+    right_str_key = "480x832x17@4:transformer"
+    wrong_flat_key = (480, 1664, 17, 4, "transformer")
+    right_flat_key = (480, 832, 17, 4, "transformer")
+    runner_canon = _FakeGraphedForward(enabled=True, pool=(0, 71))
+    runner_canon.capture(wrong_str_key, "g-w-str", lambda: "w-str")
+    runner_canon.capture(right_str_key, "g-r-str", lambda: "r-str")
+    runner_canon.capture(wrong_flat_key, "g-w-flat", lambda: "w-flat")
+    runner_canon.capture(right_flat_key, "g-r-flat", lambda: "r-flat")
+    for bad_key in (wrong_str_key, wrong_flat_key):
+        with pytest.raises(BoxError) as dim_exc:
+            bind_dit_profile_cache_key(runner_canon, profile_t1, bad_key)
+        assert dim_exc.value.code == "restart_required"
+        with pytest.raises(BoxError) as ctrl_dim_exc:
+            DitDenoiseGraphController(
+                _graph_worker(runner_canon),
+                profile_t1,
+                ops,
+                recapture_bucket=lambda _w, _p: None,
+                verify_replay=lambda _w, _p: None,
+                expected_cache_key=bad_key,
+            )
+        assert ctrl_dim_exc.value.code == "restart_required"
+    assert bind_dit_profile_cache_key(runner_canon, profile_t1, right_str_key) == right_str_key
+    assert bind_dit_profile_cache_key(runner_canon, profile_t1, right_flat_key) == right_flat_key
+
     # Capture-time binding enrolls the real Wan2.2 key, rejects other-shape replays,
     # and recaptures on a fresh pool.
     runner_real = _FakeGraphedForward(enabled=True, pool=(0, 72))
