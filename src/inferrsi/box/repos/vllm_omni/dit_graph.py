@@ -330,11 +330,9 @@ def _key_matches_profile(key: Any, profile: DitGraphProfile) -> bool:
     if key == bucket.bucket_id:
         return True
     if bucket.expert is not None:
-        other_experts = tuple(e for e in _VALID_WAN22_EXPERTS if e != bucket.expert)
         if isinstance(key, str):
-            if any(other in key for other in other_experts) and bucket.expert not in key:
-                return False
-            return bucket.expert in key
+            parts = key.replace("/", ":").replace(",", ":").split(":")
+            return bucket.expert in parts
         if isinstance(key, tuple):
             # Upstream Wan2.2 passes component=expert into GraphedForward's cache key.
             flat = [item for item in key if isinstance(item, str)]
@@ -901,7 +899,6 @@ class DitDenoiseGraphController:
                 reason=load_state["reason"],
             )
 
-        replays = int(getattr(self.graph_runner, "replays", 0)) - start.replays
         captures = int(getattr(self.graph_runner, "captures", 0)) - start.captures
         eager_calls = int(getattr(self.graph_runner, "eager_calls", 0)) - start.eager_calls
         guard_replays = (
@@ -910,7 +907,7 @@ class DitDenoiseGraphController:
         )
         # Only replays of the enrolled bucket/expert entry count as verified replays;
         # runner.replays spans all cached keys (e.g. the other Wan2.2 expert).
-        effective_replays = guard_replays if guard_replays > 0 else replays
+        effective_replays = guard_replays
 
         if self._active_pool_id != start.pool_id or self.pool_epoch != start.pool_epoch:
             return DitReplayWitness(

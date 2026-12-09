@@ -805,6 +805,8 @@ def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_pat
         fake_dw_mod = ModuleType("vllm_omni.diffusion.worker.diffusion_worker")
         fake_npu = SimpleNamespace(
             device_count=lambda: 1,
+            device=lambda _dev: nullcontext(),
+            current_device=lambda: 0,
             set_device=lambda _idx: None,
             synchronize=lambda: None,
             graph_pool_handle=lambda: ops.allocate_pool(None),
