@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+import importlib
+import sys
+from contextlib import nullcontext
+from time import monotonic
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.box.patch import (
+    CompoundPatchSpec,
+    PatchSpec,
+    edit_summaries,
+    install_specs,
+    module_key,
+)
+from inferrsi.box.protocol import BoxError, Command, Identity, source_hash
+from inferrsi.box.repos.vllm_omni import (
+    FROZEN_MULTISTAGE_PIPELINE,
+    MultiStageCoordinator,
+    ResidencyWitness,
+    StageParticipant,
+    StageResetState,
+    VersionedStageConnector,
+    VllmOmniConfig,
+    minimax_h3_disaggregated_profile,
+)
+from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
+
+
+def _make_worker(stage_id: int, rank: int = 0):
+    parallel = SimpleNamespace(
+        data_parallel_size=1,
+        tensor_parallel_size=1,
+        pipeline_parallel_size=1,
+        sequence_parallel_size=1,
+        ulysses_degree=1,
+        ring_degree=1,
+        allgather_degree=1,
+        cfg_parallel_size=1,
+        use_hsdp=False,
+    )
+    od_config = SimpleNamespace(
+        stage_id=stage_id,
+        num_gpus=1,
+        enforce_eager=True,
+        diffusion_use_graph=False,
+        enable_cuda_graph=False,
+        step_execution=False,
+        parallel_config=parallel,
+    )
+    pipeline = SimpleNamespace(enable_cuda_graph_decode=False, transformer=None)
+    return SimpleNamespace(
+        rank=rank,
+        stage_id=stage_id,
+        od_config=od_config,
+        device=SimpleNamespace(type="npu", index=stage_id),
+        model_runner=SimpleNamespace(pipeline=pipeline),
+        synchronize_device=lambda: None,
+    )
+
+
+def _make_service(stage_id: int, pkg: str) -> DiffusionWorkerService:
+    cfg = VllmOmniConfig(model="MiniMax-H3", stage_id=stage_id, module_prefixes=(f"{pkg}.",))
+    backend = SimpleNamespace(
+        validate_worker=lambda worker, config: None,
+        device_context=lambda worker: nullcontext(),
+        synchronize=lambda worker: None,
+    )
+    identity = Identity(f"inst-s{stage_id}", "lease-ms", f"stage{stage_id}-rank0", 0, "act-0")
+    return DiffusionWorkerService(_make_worker(stage_id), backend, cfg, identity)
+
+
+def test_patch_spec_stage_and_model_role_uniqueness_without_overloading_role():
+    e0 = PatchSpec(
+        patch_id="p-ms",
+        module="vllm_omni.shared.layer",
+        instance_id="inst-ms",
+        generation=0,
+        base_hash="abc",
+        targets=("forward",),
+        source="def forward(x): return x + 1\n",
+        role="worker",
+        stage_id=0,
+        model_role="ar_encoder",
+    )
+    e1 = PatchSpec(
+        patch_id="p-ms",
+        module="vllm_omni.shared.layer",
+        instance_id="inst-ms",
+        generation=0,
+        base_hash="abc",
+        targets=("forward",),
+        source="def forward(x): return x + 2\n",
+        role="worker",
+        stage_id=1,
+        model_role="dit_diffusion",
+    )
+    compound = CompoundPatchSpec(patch_id="p-ms", edits=(e0, e1))
+    patch_id, edits = install_specs(compound.payload())
+    assert patch_id == "p-ms"
+    assert len(edits) == 2
+    assert edits[0].role == "worker" and edits[1].role == "worker"
+    assert (edits[0].stage_id, edits[0].model_role) == (0, "ar_encoder")
+    assert (edits[1].stage_id, edits[1].model_role) == (1, "dit_diffusion")
+
+    summaries = edit_summaries(edits)
+    assert summaries[0]["module"] == "stage0:ar_encoder:worker:vllm_omni.shared.layer"
+    assert summaries[1]["module"] == "stage1:dit_diffusion:worker:vllm_omni.shared.layer"
+    assert summaries[0]["stage_id"] == 0 and summaries[0]["model_role"] == "ar_encoder"
+    assert summaries[1]["stage_id"] == 1 and summaries[1]["model_role"] == "dit_diffusion"
+
+    # Duplicate (stage_id, model_role, role, module) still fails closed.
+    dup = CompoundPatchSpec(patch_id="p-ms", edits=(e0, e0))
+    with pytest.raises(BoxError) as dup_exc:
+        install_specs(dup.payload())
+    assert dup_exc.value.code == "invalid_request"
+
+    # Partial addressing (stage_id without model_role) fails closed.
+    bad_payload = e0.payload()
+    del bad_payload["model_role"]
+    with pytest.raises(BoxError) as half_exc:
+        PatchSpec.parse(bad_payload)
+    assert half_exc.value.code == "invalid_request"
+
+    # Single-stage PatchSpec omits stage_id/model_role and preserves legacy module_key.
+    legacy = PatchSpec(
+        patch_id="p-legacy",
+        module="vllm_omni.shared.layer",
+        instance_id="inst-0",
+        generation=0,
+        base_hash="abc",
+        targets=("forward",),
+        source="def forward(x): return x\n",
+    )
+    assert "stage_id" not in legacy.payload()
+    assert "model_role" not in legacy.payload()
+    assert module_key("worker", legacy.module) == "vllm_omni.shared.layer"
+
+
+def test_minimax_h3_route_admission_and_fail_closed_routes():
+    profile = minimax_h3_disaggregated_profile()
+    assert profile.name == FROZEN_MULTISTAGE_PIPELINE
+    assert profile.connector_kind == "SharedMemoryConnector"
+
+    for method, path in (
+        ("POST", "/v1/videos/sync"),
+        ("GET", "/v1/models"),
+        ("GET", "/health"),
+        ("GET", "/version"),
+        ("GET", "/load"),
+        ("GET", "/ping"),
+    ):
+        assert profile.admit_route("http", method, path) == (True, 200)
+
+    # Async video, speech/audio, chat, and unknown routes fail closed with 404.
+    for method, path in (
+        ("POST", "/v1/videos"),
+        ("POST", "/v1/audio/speech"),
+        ("POST", "/v1/chat/completions"),
+        ("DELETE", "/v1/videos/sync"),
+        ("GET", "/v1/unknown"),
+    ):
+        assert profile.admit_route("http", method, path) == (False, 404)
+
+    # WebSocket routes fail closed with 1008.
+    assert profile.admit_route("websocket", "GET", "/v1/realtime") == (False, 1008)
+
+
+def test_multistage_atomic_commit_residency_reset_and_delayed_chunk_isolation(
+    tmp_path, monkeypatch
+):
+    pkg = "omni_multistage_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    ar_mod = importlib.import_module(f"{pkg}.ar")
+    dit_mod = importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile()
+        svc0 = _make_service(0, pkg)
+        svc1 = _make_service(1, pkg)
+        residency_state = {
+            0: ResidencyWitness(0, "ar_encoder", 0, 1000, "ar-inst-1", "wt-ar-1"),
+            1: ResidencyWitness(1, "dit_diffusion", 0, 1001, "dit-inst-1", "wt-dit-1"),
+        }
+        state0 = StageResetState(
+            0,
+            "ar_encoder",
+            has_kv_cache=True,
+            stage_buffers={"prompt_embeds": [1, 2]},
+            kv_cache={"req-0": "kv-block"},
+            rng_seed=0,
+            rng_step=7,
+        )
+        state1 = StageResetState(
+            1,
+            "dit_diffusion",
+            has_kv_cache=False,
+            stage_buffers={"latents": [3, 4]},
+            rng_seed=0,
+            rng_step=12,
+        )
+        p0 = StageParticipant(0, "ar_encoder", 0, svc0, lambda: residency_state[0], state0)
+        p1 = StageParticipant(1, "dit_diffusion", 0, svc1, lambda: residency_state[1], state1)
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1",
+            src_stage_id=0,
+            dst_stage_id=1,
+            connector_kind="SharedMemoryConnector",
+            generation=0,
+        )
+        coord = MultiStageCoordinator(
+            profile,
+            [p0, p1],
+            [conn],
+            Identity("pipe-1", "lease-pipe", "pipeline", 0, "act-0"),
+        )
+        boot = coord.boot()
+        assert boot["residency"]["matched"] is True
+
+        # Send a chunk in generation 0 that will be delayed until after generation 1 activates.
+        delayed_chunk = conn.send({"hidden": "gen0-tensor"})
+        assert delayed_chunk.generation == 0
+
+        # In-flight work blocks drain with unsafe_point.
+        p0.in_flight = 1
+        e0 = PatchSpec(
+            patch_id="p-both",
+            module=f"{pkg}.ar",
+            instance_id="pipe-1",
+            generation=0,
+            base_hash=source_hash(base_ar),
+            targets=("encode_step",),
+            source=base_ar.replace("+ 1", "+ 10"),
+            stage_id=0,
+            model_role="ar_encoder",
+        )
+        e1 = PatchSpec(
+            patch_id="p-both",
+            module=f"{pkg}.dit",
+            instance_id="pipe-1",
+            generation=0,
+            base_hash=source_hash(base_dit),
+            targets=("denoise_step",),
+            source=base_dit.replace("* 2", "* 3"),
+            stage_id=1,
+            model_role="dit_diffusion",
+        )
+        compound = CompoundPatchSpec(patch_id="p-both", edits=(e0, e1))
+        blocked_cmd = Command(
+            "install",
+            "tx-blocked",
+            "tx-blocked",
+            monotonic() + 30.0,
+            coord.identity,
+            compound.payload(),
+        )
+        blocked = coord.execute_install(blocked_cmd)
+        assert blocked["code"] == "unsafe_point"
+        p0.in_flight = 0
+
+        # Residency drift fails closed with binding_mismatch.
+        residency_state[1] = ResidencyWitness(
+            1, "dit_diffusion", 0, 1001, "dit-inst-1", "wt-DRIFT"
+        )
+        drift_cmd = Command(
+            "install",
+            "tx-drift",
+            "tx-drift",
+            monotonic() + 30.0,
+            coord.identity,
+            compound.payload(),
+        )
+        drift = coord.execute_install(drift_cmd)
+        assert drift["code"] == "binding_mismatch"
+        assert "weight_storage_id" in drift["details"]["reason"]
+        residency_state[1] = ResidencyWitness(
+            1, "dit_diffusion", 0, 1001, "dit-inst-1", "wt-dit-1"
+        )
+
+        # Successful atomic install across both stages + versioned buffer/KV/connector/RNG reset.
+        ok_cmd = Command(
+            "install",
+            "tx-ok",
+            "tx-ok",
+            monotonic() + 30.0,
+            coord.identity,
+            compound.payload(),
+        )
+        ok = coord.execute_install(ok_cmd)
+        assert ok["code"] == "ok"
+        assert coord.pipeline_generation == 1
+        assert ar_mod.encode_step(5) == 15
+        assert dit_mod.denoise_step(5) == 15
+        assert state0.stage_buffers == {} and state0.kv_cache == {} and state0.rng_step == 0
+        assert state1.stage_buffers == {} and state1.rng_step == 0
+        assert conn.generation == 1
+        assert ok["details"]["reset"]["connectors"][0]["dropped_chunks"] == 1
+        assert ok["details"]["residency"]["matched"] is True
+
+        # Gen-1 chunk delivers cleanly.
+        fresh_chunk = conn.send({"hidden": "gen1-tensor"})
+        assert coord.deliver_connector_chunk("shm_stage0_to_stage1", fresh_chunk) == {
+            "hidden": "gen1-tensor"
+        }
+
+        # Delayed cross-generation chunk from generation 0 fails closed and isolates pipeline.
+        with pytest.raises(BoxError) as stale_exc:
+            coord.deliver_connector_chunk("shm_stage0_to_stage1", delayed_chunk)
+        assert stale_exc.value.code == "in_doubt"
+        assert "stale_generation" in str(stale_exc.value)
+        assert coord.isolated is True
+        assert coord.admit_public_request("http", "POST", "/v1/videos/sync") == (False, 503)
+        assert coord.admit_public_request("http", "GET", "/health") == (True, 200)
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_multistage_partial_commit_rollback_and_unrecoverable_isolation(tmp_path, monkeypatch):
+    pkg = "omni_multistage_rb_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    ar_mod = importlib.import_module(f"{pkg}.ar")
+    importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile()
+        svc0 = _make_service(0, pkg)
+        svc1 = _make_service(1, pkg)
+        p0 = StageParticipant(
+            0,
+            "ar_encoder",
+            0,
+            svc0,
+            lambda: ResidencyWitness(0, "ar_encoder", 0, 2000, "ar-1", "wt-0"),
+            StageResetState(0, "ar_encoder", has_kv_cache=True),
+        )
+        p1 = StageParticipant(
+            1,
+            "dit_diffusion",
+            0,
+            svc1,
+            lambda: ResidencyWitness(1, "dit_diffusion", 0, 2001, "dit-1", "wt-1"),
+            StageResetState(1, "dit_diffusion", has_kv_cache=False),
+        )
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        coord = MultiStageCoordinator(
+            profile,
+            [p0, p1],
+            [conn],
+            Identity("pipe-rb", "lease-rb", "pipeline", 0, "act-0"),
+        )
+        coord.boot()
+
+        # Inject commit failure on stage 1; stage 0 must roll back cleanly.
+        orig_commit1 = svc1.group_commit
+
+        def _fail_commit(_cmd):
+            raise RuntimeError("stage1 commit boom")
+
+        svc1.group_commit = _fail_commit
+
+        compound = CompoundPatchSpec(
+            patch_id="p-rb",
+            edits=(
+                PatchSpec(
+                    patch_id="p-rb",
+                    module=f"{pkg}.ar",
+                    instance_id="pipe-rb",
+                    generation=0,
+                    base_hash=source_hash(base_ar),
+                    targets=("encode_step",),
+                    source=base_ar.replace("+ 1", "+ 99"),
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                PatchSpec(
+                    patch_id="p-rb",
+                    module=f"{pkg}.dit",
+                    instance_id="pipe-rb",
+                    generation=0,
+                    base_hash=source_hash(base_dit),
+                    targets=("denoise_step",),
+                    source=base_dit.replace("* 2", "* 99"),
+                    stage_id=1,
+                    model_role="dit_diffusion",
+                ),
+            ),
+        )
+        rb = coord.execute_install(
+            Command(
+                "install",
+                "tx-rb",
+                "tx-rb",
+                monotonic() + 30.0,
+                coord.identity,
+                compound.payload(),
+            )
+        )
+        assert rb["code"] == "rolled_back"
+        assert ar_mod.encode_step(5) == 6
+        assert coord.isolated is False
+
+        # Inject rollback failure on stage 0 too -> pipeline must isolate with in_doubt.
+        def _fail_rb(_cmd):
+            raise RuntimeError("stage0 rollback boom")
+
+        svc0.group_rollback = _fail_rb
+        iso = coord.execute_install(
+            Command(
+                "install",
+                "tx-iso",
+                "tx-iso",
+                monotonic() + 30.0,
+                coord.identity,
+                compound.payload(),
+            )
+        )
+        assert iso["code"] == "in_doubt"
+        assert coord.isolated is True
+        svc1.group_commit = orig_commit1
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
