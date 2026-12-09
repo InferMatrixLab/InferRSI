@@ -1,0 +1,123 @@
+from argparse import Namespace
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from inferrsi.benchmark.validators.seed_tts import _quality, _timing, compare
+
+
+@pytest.fixture
+def timing():
+    return {
+        "num_prompts": 3,
+        "request_count": 3,
+        "completed": 3,
+        "successful_audio_requests": 3,
+        "failed": 0,
+        "max_concurrency": 2,
+        "timed_out_requests": 0,
+        "cancelled_after_timeout_requests": 0,
+        "errors": ["", "", ""],
+        "start_times": [1, 1, 2],
+        "request_latencies_s": [1, 2, 3],
+        "request_audio_metrics": [
+            {"audio_duration_s": 2, "audio_latency_s": 1},
+            {"audio_duration_s": 1, "audio_latency_s": 2},
+            {"audio_duration_s": 3, "audio_latency_s": 3},
+        ],
+        "mean_audio_rtf": 3.5 / 3,
+        "backend": "openai-chat-omni",
+        "endpoint_type": "chat",
+        "model_id": "test",
+        "tokenizer_id": "test",
+        "request_rate": "inf",
+        "burstiness": 1,
+    }
+
+
+def test_request_mean_and_simultaneous_release(timing):
+    assert _timing(timing, 3, 2) == pytest.approx(3.5 / 3)
+    timing["start_times"][2] = 1.9
+    with pytest.raises(ValueError, match="overlapping"):
+        _timing(timing, 3, 2)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("failed", 1), ("mean_audio_rtf", 1.0), ("request_latencies_s", [1, float("nan"), 1])],
+)
+def test_rejects_incomplete_or_inconsistent_timing(timing, field, value):
+    timing[field] = value
+    with pytest.raises(ValueError):
+        _timing(timing, 3, 2)
+
+
+def scored(timing):
+    run = deepcopy(timing)
+    for key in (
+        "asr_failed",
+        "request_failed",
+        "sim_failed",
+        "no_pcm",
+        "empty_audio",
+        "sim_skipped_no_ref",
+    ):
+        run["seed_tts_" + key] = 0
+    run.update(
+        seed_tts_content_metric="wer",
+        seed_tts_content_evaluated=3,
+        seed_tts_sim_evaluated=3,
+        seed_tts_content_error_mean=0,
+        seed_tts_sim_mean=0.9,
+        seed_tts_wer_eval_items=[
+            {"utterance_id": u, "locale": "en", "wer": 0, "sim": 0.9} for u in "abc"
+        ],
+    )
+    return run
+
+
+def test_quality_checks_manifest_and_finiteness(timing):
+    run = scored(timing)
+    assert _quality(run, list("abc"), "en")["sim"] == pytest.approx(0.9)
+    with pytest.raises(ValueError, match="manifest"):
+        _quality(run, list("acb"), "en")
+    run["seed_tts_wer_eval_items"][0]["sim"] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        _quality(run, list("abc"), "en")
+
+
+def test_independent_repetitions_and_quality(tmp_path, timing):
+    import json
+
+    def write(name, run):
+        p = tmp_path / name
+        p.write_text(json.dumps({**run, "date": name}))
+        return p
+
+    manifest: Path = tmp_path / "meta.lst"
+    manifest.write_text("a|reference\nb|reference\nc|reference\n")
+    args = Namespace(
+        manifest=manifest,
+        count=3,
+        concurrency=2,
+        locale="en",
+        min_reduction=0.2,
+        max_wer=0.05,
+        min_sim=0.8,
+    )
+    for arm, factor in (("baseline", 1.0), ("candidate", 0.75)):
+        run = deepcopy(timing)
+        for row in run["request_audio_metrics"]:
+            row["audio_latency_s"] *= factor
+        run["mean_audio_rtf"] *= factor
+        setattr(args, arm, [write(f"{arm}{i}", run) for i in range(2)])
+        setattr(args, arm + "_quality", write(arm + "-quality", scored(timing)))
+    result = compare(args)
+    assert result["relative_rtf_reduction"] == pytest.approx(0.25)
+    assert result["observed_gates_met"]
+    args.min_sim = 0.95
+    assert not compare(args)["observed_gates_met"]
+    args.candidate[0] = args.baseline[0]
+    with pytest.raises(ValueError, match="reused"):
+        compare(args)

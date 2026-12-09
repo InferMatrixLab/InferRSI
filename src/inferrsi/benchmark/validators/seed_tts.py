@@ -1,0 +1,164 @@
+"""Compare detailed vLLM-Omni streaming runs using a pinned Seed-TTS manifest."""
+
+import argparse
+import hashlib
+import json
+import math
+import statistics
+from pathlib import Path
+
+
+def _number(value):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("expected a finite number")
+    return value
+
+
+def _mean(values, reported):
+    mean = statistics.fmean(values)
+    if not math.isclose(mean, _number(reported), rel_tol=1e-5, abs_tol=1e-8):
+        raise ValueError("reported mean differs from its per-request observations")
+    return mean
+
+
+def _timing(run, count, concurrency):
+    counts = ("num_prompts", "completed", "request_count", "successful_audio_requests")
+    if any(run[k] != count for k in counts) or run["max_concurrency"] != concurrency:
+        raise ValueError("request count or configured concurrency differs from the workload")
+    if any(run[k] for k in ("failed", "timed_out_requests", "cancelled_after_timeout_requests")):
+        raise ValueError("serving errors")
+    if len(run["errors"]) != count or any(run["errors"]):
+        raise ValueError("missing or failed request results")
+    starts, durations = run["start_times"], run["request_latencies_s"]
+    audio = run["request_audio_metrics"]
+    if any(len(rows) != count for rows in (starts, durations, audio)):
+        raise ValueError("incomplete timings")
+    events, rtfs = [], []
+    for start, duration, row in zip(starts, durations, audio, strict=True):
+        start, duration = _number(start), _number(duration)
+        audio_latency = _number(row["audio_latency_s"])
+        audio_duration = _number(row["audio_duration_s"])
+        if min(duration, audio_latency, audio_duration) <= 0:
+            raise ValueError("nonpositive request or audio timing")
+        # Tuple ordering retires requests before admitting others at the same instant.
+        events.extend(((start, 1), (_number(start + duration), -1)))
+        rtfs.append(audio_latency / audio_duration)
+    active = peak = 0
+    for _, delta in sorted(events):
+        active += delta
+        peak = max(peak, active)
+    if peak != concurrency:
+        raise ValueError(f"expected {concurrency} overlapping requests, observed {peak}")
+    return _mean(rtfs, run["mean_audio_rtf"])
+
+
+def _quality(run, ids, locale):
+    if run["seed_tts_content_metric"] != "wer":
+        raise ValueError("expected a WER scoring run")
+    for key in ("content_evaluated", "sim_evaluated"):
+        if run[f"seed_tts_{key}"] != len(ids):
+            raise ValueError("incomplete quality evaluation")
+    for key in (
+        "request_failed",
+        "no_pcm",
+        "asr_failed",
+        "sim_failed",
+        "empty_audio",
+        "sim_skipped_no_ref",
+    ):
+        if run[f"seed_tts_{key}"]:
+            raise ValueError(f"quality error: {key}")
+    rows = run["seed_tts_wer_eval_items"]
+    if [row["utterance_id"] for row in rows] != ids or any(row["locale"] != locale for row in rows):
+        raise ValueError("quality rows differ from the ordered locale manifest")
+    wers = [_number(row["wer"]) for row in rows]
+    sims = [_number(row["sim"]) for row in rows]
+    if min(wers) < 0 or min(sims) < -1 or max(sims) > 1:
+        raise ValueError("invalid WER or similarity")
+    return {
+        "wer": _mean(wers, run["seed_tts_content_error_mean"]),
+        "sim": _mean(sims, run["seed_tts_sim_mean"]),
+    }
+
+
+def compare(args):
+    ids = [line.split("|", 1)[0] for line in args.manifest.read_text(encoding="utf-8").splitlines()]
+    if len(ids) != args.count or not all(ids) or len(set(ids)) != args.count:
+        raise ValueError("manifest must contain the expected number of unique utterances")
+    if not 1 <= args.concurrency <= args.count:
+        raise ValueError("invalid concurrency")
+    if not 0 <= _number(args.min_reduction) < 1 or _number(args.max_wer) < 0:
+        raise ValueError("invalid reduction or WER gate")
+    if not -1 <= _number(args.min_sim) <= 1:
+        raise ValueError("invalid similarity gate")
+    if len(args.baseline) != len(args.candidate) or len(args.baseline) < 2:
+        raise ValueError("supply an equal number of repeated timing runs for both arms")
+    digests = set()
+    workload = None
+    result = {}
+    quality_ok = True
+    for arm in ("baseline", "candidate"):
+        paths = [*getattr(args, arm), getattr(args, arm + "_quality")]
+        timings = []
+        for path in paths:
+            raw = path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest in digests:
+                raise ValueError("a result file was reused in the comparison")
+            digests.add(digest)
+            run = json.loads(raw)
+            identity = tuple(
+                run[k]
+                for k in (
+                    "backend",
+                    "endpoint_type",
+                    "model_id",
+                    "tokenizer_id",
+                    "request_rate",
+                    "burstiness",
+                )
+            )
+            if workload is None:
+                workload = identity
+            if identity != workload:
+                raise ValueError("benchmark workload differs between runs")
+            timings.append(_timing(run, args.count, args.concurrency))
+        # Scoring is an independent full run and contributes no timing repetition.
+        quality = _quality(run, ids, args.locale)
+        quality_ok &= quality["wer"] <= args.max_wer and quality["sim"] >= args.min_sim
+        result[arm] = {
+            "timing_rtfs": timings[:-1],
+            "mean_rtf": statistics.fmean(timings[:-1]),
+            **quality,
+        }
+    gain = 1 - result["candidate"]["mean_rtf"] / result["baseline"]["mean_rtf"]
+    return {
+        **result,
+        "relative_rtf_reduction": gain,
+        "observed_gates_met": quality_ok and gain >= args.min_reduction,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, required=True, help="ordered Seed-TTS meta.lst")
+    for arm in ("baseline", "candidate"):
+        parser.add_argument(f"--{arm}", type=Path, nargs="+", required=True)
+        parser.add_argument(f"--{arm}-quality", type=Path, required=True)
+    parser.add_argument("--locale", required=True)
+    parser.add_argument("--count", type=int, required=True)
+    parser.add_argument("--concurrency", type=int, required=True)
+    parser.add_argument("--max-wer", type=float, required=True)
+    parser.add_argument("--min-sim", type=float, required=True)
+    parser.add_argument("--min-reduction", type=float, required=True)
+    args = parser.parse_args()
+    try:
+        result = compare(args)
+    except (KeyError, TypeError, ValueError, OSError, OverflowError) as exc:
+        parser.exit(2, f"incomplete or invalid benchmark evidence: {exc}\n")
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0 if result["observed_gates_met"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

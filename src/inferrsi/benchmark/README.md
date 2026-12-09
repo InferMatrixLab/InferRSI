@@ -30,6 +30,27 @@ delivers Knowledge context where the workflow calls for it.
   and descriptive scoring rules for two Indexer `RankingPolicy` arms over
   normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).
 
+## Compare Seed-TTS streaming results
+
+Use the detailed JSON from `vllm bench serve --omni --save-result --save-detailed`.
+Run separate quality passes with per-utterance WER and SIM enabled. Use numeric
+gates from the governing acceptance issue. For example:
+
+```sh
+python -m inferrsi.benchmark.validators.seed_tts \
+  --manifest "$manifest" --locale "$locale" --count "$count" --concurrency "$concurrency" \
+  --baseline base-1.json base-2.json --baseline-quality base-quality.json \
+  --candidate opt-1.json opt-2.json --candidate-quality opt-quality.json \
+  --min-reduction "$reduction" --max-wer "$wer" --min-sim "$sim"
+```
+
+The comparison recomputes interval overlap and averages the per-request audio
+RTFs. Quality rows must cover the ordered manifest. Timing-only client JSON
+omits utterance IDs, so record the dataset hash, ordering, command, server
+revision, deployment hash and scorer versions alongside the runs. Exit codes
+are 0 for observed gates met, 1 for a missed gate and 2 for invalid evidence.
+A campaign verdict also requires the issue-scoped plan and provenance.
+
 ## Add an engineering task
 
 1. Create a package under [`tasks/`](tasks/) with `task.json`, `TASK.md`, and
