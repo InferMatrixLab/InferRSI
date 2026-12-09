@@ -1183,3 +1183,88 @@ def test_multistage_reenrollment_rejects_mismatched_connector_generation(tmp_pat
         importlib.invalidate_caches()
 
 
+def test_multistage_enrollment_enforces_has_kv_cache_and_reset_clears_kv_cache():
+    profile = minimax_h3_disaggregated_profile()
+    svc0 = SimpleNamespace(endpoint=SimpleNamespace(identity=Identity("i0", "l", "s0", 0, "a0")))
+    svc1 = SimpleNamespace(endpoint=SimpleNamespace(identity=Identity("i1", "l", "s1", 0, "a0")))
+    conn = VersionedStageConnector(
+        "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+    )
+    pipe_id = Identity("pipe-kv", "lease-kv", "pipeline", 0, "act-0")
+
+    # Default StageResetState(0, "ar_encoder") has has_kv_cache=False, conflicting with stage 0.
+    default_encoder_p0 = StageParticipant(
+        0,
+        "ar_encoder",
+        0,
+        svc0,
+        lambda: ResidencyWitness(0, "ar_encoder", 0, 6000, "ar-1", "wt-0"),
+        StageResetState(0, "ar_encoder"),
+    )
+    valid_dit_p1 = StageParticipant(
+        1,
+        "dit_diffusion",
+        0,
+        svc1,
+        lambda: ResidencyWitness(1, "dit_diffusion", 0, 6001, "dit-1", "wt-1"),
+        StageResetState(1, "dit_diffusion", has_kv_cache=False),
+    )
+    with pytest.raises(BoxError) as enc_exc:
+        MultiStageCoordinator(profile, [default_encoder_p0, valid_dit_p1], [conn], pipe_id)
+    assert enc_exc.value.code == "restart_required"
+    assert "has_kv_cache" in str(enc_exc.value)
+
+    # Stage 1 declares has_kv_cache=False, so setting has_kv_cache=True is also rejected.
+    valid_encoder_state = StageResetState(
+        0,
+        "ar_encoder",
+        has_kv_cache=True,
+        kv_cache={"req-1": "kv-a", "req-2": "kv-b"},
+    )
+    valid_encoder_p0 = StageParticipant(
+        0,
+        "ar_encoder",
+        0,
+        svc0,
+        lambda: ResidencyWitness(0, "ar_encoder", 0, 6000, "ar-1", "wt-0"),
+        valid_encoder_state,
+    )
+    mismatched_dit_p1 = StageParticipant(
+        1,
+        "dit_diffusion",
+        0,
+        svc1,
+        lambda: ResidencyWitness(1, "dit_diffusion", 0, 6001, "dit-1", "wt-1"),
+        StageResetState(1, "dit_diffusion", has_kv_cache=True),
+    )
+    with pytest.raises(BoxError) as dit_exc:
+        MultiStageCoordinator(profile, [valid_encoder_p0, mismatched_dit_p1], [conn], pipe_id)
+    assert dit_exc.value.code == "restart_required"
+    assert "has_kv_cache" in str(dit_exc.value)
+
+    # Reset state whose (stage_id, model_role) disagrees with the participant is also rejected.
+    wrong_addr_p0 = StageParticipant(
+        0,
+        "ar_encoder",
+        0,
+        svc0,
+        lambda: ResidencyWitness(0, "ar_encoder", 0, 6000, "ar-1", "wt-0"),
+        StageResetState(1, "dit_diffusion", has_kv_cache=True),
+    )
+    with pytest.raises(BoxError) as addr_exc:
+        MultiStageCoordinator(profile, [wrong_addr_p0, valid_dit_p1], [conn], pipe_id)
+    assert addr_exc.value.code == "restart_required"
+    assert "address" in str(addr_exc.value)
+
+    # Aligned encoder state enrolls cleanly and clears populated kv_cache on reset.
+    coord = MultiStageCoordinator(profile, [valid_encoder_p0, valid_dit_p1], [conn], pipe_id)
+    coord.boot()
+    res = coord.execute_reset(
+        Command("reset_state", "tx-kv-rst", "tx-kv-rst", monotonic() + 30.0, coord.identity, {})
+    )
+    assert res["code"] == "ok"
+    assert valid_encoder_state.kv_cache == {}
+    assert res["details"]["reset"]["stages"][0]["cleared_kv_entries"] == 2
+    assert res["details"]["reset"]["stages"][1]["cleared_kv_entries"] == 0
+
+

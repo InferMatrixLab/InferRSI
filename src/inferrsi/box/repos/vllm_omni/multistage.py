@@ -363,6 +363,7 @@ class MultiStageCoordinator:
         expected_connectors: set[str] = set()
         connector_sources: dict[str, int] = {}
         connector_targets: dict[str, int] = {}
+        stages_by_address = {stage.address: stage for stage in self.profile.stages}
         for stage in self.profile.stages:
             for rank in range(stage.num_ranks):
                 expected_keys.add((stage.stage_id, stage.model_role, rank))
@@ -379,12 +380,31 @@ class MultiStageCoordinator:
                 f"{sorted(expected_keys)}",
             )
         for key, participant in sorted(self._participants.items()):
+            stage = stages_by_address[participant.address]
             if participant.reset_state.generation != self.pipeline_generation:
                 raise BoxError(
                     "restart_required",
                     f"participant {key} reset state generation "
                     f"{participant.reset_state.generation} does not match pipeline "
                     f"generation {self.pipeline_generation}",
+                )
+            if (
+                participant.reset_state.stage_id,
+                participant.reset_state.model_role,
+            ) != participant.address:
+                raise BoxError(
+                    "restart_required",
+                    f"participant {key} reset state address "
+                    f"({participant.reset_state.stage_id}, "
+                    f"{participant.reset_state.model_role!r}) "
+                    f"does not match stage address {participant.address}",
+                )
+            if participant.reset_state.has_kv_cache != stage.has_kv_cache:
+                raise BoxError(
+                    "restart_required",
+                    f"participant {key} reset state has_kv_cache="
+                    f"{participant.reset_state.has_kv_cache} does not match stage "
+                    f"has_kv_cache={stage.has_kv_cache}",
                 )
         if set(self._connectors) != expected_connectors:
             raise BoxError(
