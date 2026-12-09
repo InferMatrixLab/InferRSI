@@ -3213,3 +3213,41 @@ def test_serve_at_exact_deadline_rejects_without_charging_budget(tmp_path):
     assert rejected["status"] == "rejected"
     assert rejected["reason"] == "lane deadline passed"
     assert not (round_dir / "ledgers" / "L1.json").exists()
+
+
+@requires_posix_round_storage
+def test_fixture_backend_timeout_with_flushed_output_settles_cleanly(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    slow_validation = [
+        sys.executable,
+        "-c",
+        (
+            "import sys, time; "
+            "print('flushed-stdout', flush=True); "
+            "print('flushed-stderr', file=sys.stderr, flush=True); "
+            "time.sleep(30)"
+        ),
+    ]
+    round_dir = tmp_path / "round"
+    prepare(
+        _spec(command_timeout_seconds=1.0, validation=slow_validation),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _tree(work, "8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+
+    result = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+
+    assert result["status"] == "measured"
+    assert result["verdict"] == "INCONCLUSIVE"
+    ledger = json.loads((round_dir / "ledgers" / "L1.json").read_text(encoding="utf-8"))
+    assert [entry["phase"] for entry in ledger["entries"]] == ["finished"]
+    assert ticket_status(round_dir, ticket)["status"] == "measured"
+    val_dir = Path(result["run_dir"]) / "validation"
+    execution = json.loads((val_dir / "execution.json").read_text(encoding="utf-8"))
+    assert execution["status"] == "timeout"
+    assert (val_dir / "stdout.log").read_text(encoding="utf-8") == "flushed-stdout\n"
+    assert (val_dir / "stderr.log").read_text(encoding="utf-8") == "flushed-stderr\n"
