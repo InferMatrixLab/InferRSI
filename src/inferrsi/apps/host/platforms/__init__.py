@@ -4,10 +4,12 @@ import platform
 import re
 
 from .ascend import (
+    _HIGH_SPEED_TOPO_LINKS,
     _NPU_HEALTH_VALUES,
     _framed_cells,
     _is_npu_process_header,
     _npu_smi_records,
+    derive_topology_device_groups,
 )
 from .ascend import inspect_devices as inspect_ascend
 from .ascend import qualify_devices as qualify_ascend
@@ -148,10 +150,12 @@ __all__ = [
     "PLATFORM_PROBES",
     "PLATFORM_QUALIFIERS",
     "PLATFORM_RESERVATION_ENV",
+    "_HIGH_SPEED_TOPO_LINKS",
     "_NPU_HEALTH_VALUES",
     "_framed_cells",
     "_is_npu_process_header",
     "_npu_smi_records",
+    "derive_topology_device_groups",
     "get_platform_qualifier",
     "inspect_ascend",
     "inspect_cpu",
