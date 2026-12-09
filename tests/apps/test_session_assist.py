@@ -1,4 +1,3 @@
-import hashlib
 import json
 import sys
 import time
@@ -20,15 +19,12 @@ from tests.fixtures.diagnosis import diagnosis_args
 
 @pytest.fixture
 def assist(monkeypatch, capsys):
-    def run(session, question, measurement=None, *, provider):
+    def run(session, question, *, provider):
         def make_provider(**_):
             return lambda stage, payload, *, deadline: provider(stage, payload)
 
         monkeypatch.setattr(session_assist, "make_provider", make_provider)
-        role = "knowledge" if measurement is None else "analysis"
-        args = ["session", "assist", role, "--session", str(session), "--question", question]
-        if measurement is not None:
-            args.extend(["--measurement", measurement])
+        args = ["session", "assist", "knowledge", "--session", str(session), "--question", question]
         assert main(args) == 0
         return json.loads(capsys.readouterr().out)
     return run
@@ -36,7 +32,6 @@ def assist(monkeypatch, capsys):
 
 def test_direct_client_needs_no_provider():
     assert consult_session(None, "Which source?") == {"status": "disabled"}
-    assert consult_session(None, "Why?", measurement="summary") == {"status": "disabled"}
 
 
 @pytest.mark.parametrize("options", [[], ["--limit", "50"]], ids=["default", "explicit"])
@@ -98,103 +93,12 @@ def test_research_returns_a_quote_from_the_scoped_read(session, assist):
     assert capture["diagnosis_binding"]["diagnosis_id"] == result["scope"]["diagnosis_id"]
 
 
-def test_analysis_is_advisory_and_uses_bytes(session, assist):
-    measurement = "观测：copy 8 ms; kernel 2 ms"
-    before = (session / "state.json").read_bytes()
-
-    def provider(stage, payload):
-        assert stage == "advise" and payload["excerpts"] == [measurement]
-        return {"excerpt": 0, "quote": "copy 8 ms", "suggestion": "Check copy overlap."}
-
-    result = assist(session, "What should I test?", measurement, provider=provider)
-    assert result["measurement"] == {
-        "input_bytes": len(measurement.encode()), "sent_bytes": len(measurement.encode()),
-        "sent_sha256": hashlib.sha256(measurement.encode()).hexdigest(), "truncated": False,
-    }
-    cite = result["citation"]
-    assert cite["sha256"] == hashlib.sha256(measurement.encode()).hexdigest()
-    assert measurement.encode()[cite["start_byte"]:cite["end_byte"]] == b"copy 8 ms"
-    assert (session / "state.json").read_bytes() == before
-
-
-@pytest.mark.parametrize(("prefix", "suffix"), [
-    ("a" * 4093 + "测", ""),        # Last code point ends exactly at byte 4096.
-    ("a" * 4095, "测量结果"),       # The next code point would straddle the boundary.
-    (" " * 4096, "measurement"),    # No usable evidence in the prefix.
-])
-def test_analysis_reports_bytes_sent_even_without_advice(session, assist, prefix, suffix):
-    calls = []
-
-    def abstain(stage, payload):
-        calls.append(payload["excerpts"])
-
-    measurement = prefix + suffix
-    result = assist(session, "What was measured?", measurement, provider=abstain)
-    assert calls == ([[prefix]] if prefix.strip() else [])
-    delivered = prefix.encode() if calls else b""
-    assert result["status"] == "no_evidence"
-    assert result["measurement"] == {
-        "input_bytes": len(measurement.encode()), "sent_bytes": len(delivered),
-        "sent_sha256": hashlib.sha256(delivered).hexdigest(), "truncated": bool(suffix),
-    }
-
-
-@pytest.mark.parametrize("measurement", ["", "   "])
-def test_blank_measurement_skips_model(session, assist, measurement):
-    result = assist(session, "Why?", measurement, provider=lambda *_: pytest.fail("called"))
-    assert result["status"] == "no_evidence"
-    assert result["measurement"] == {
-        "input_bytes": len(measurement), "sent_bytes": 0,
-        "sent_sha256": hashlib.sha256(b"").hexdigest(), "truncated": bool(measurement),
-    }
-
-
-def test_measurement_byte_limit_still_applies_to_blank_input(session, assist, capsys):
-    with pytest.raises(SystemExit) as refused:
-        assist(session, "Why?", " " * 65537, provider=lambda *_: pytest.fail("called"))
-    assert refused.value.code == 2 and "byte budget" in capsys.readouterr().err
-
-
-def test_analysis_rejects_invented_quote_and_can_abstain(session, capsys, assist):
-    def fabricate(stage, payload):
-        return {"excerpt": 0, "quote": "GPU saturated", "suggestion": "Edit tiling."}
-
-    with pytest.raises(SystemExit) as error:
-        assist(session, "Bottleneck?", "No device trace.", provider=fabricate)
-    assert error.value.code == 2
-    assert "not in the delivered" in capsys.readouterr().err
-    result = assist(session, "Bottleneck?", "No trace.", provider=lambda *_: None)
-    assert result["status"] == "no_evidence"
-
-
-def test_reject_changed_diagnosis_after_inference(session, capsys, assist):
-    def change(*_):
-        assert main(diagnosis_args(session, "benchmarks", "session")) == 0
-        assert json.loads(capsys.readouterr().out)["diagnosis"]
-        return None
-
-    with pytest.raises(SystemExit) as error:
-        assist(session, "What changed?", "One sample.", provider=change)
-    assert error.value.code == 2
-    assert "scope changed" in capsys.readouterr().err
-
-
 def test_project_knowledge_off_rejects_before_query(project, capsys, assist):
     start(project, capsys, extra=("--knowledge", "off"))
     with pytest.raises(SystemExit) as error:
         assist(project[3], "Search?", provider=lambda *_: pytest.fail("called"))
     assert error.value.code == 2
     assert "disabled by the frozen condition" in capsys.readouterr().err
-
-
-def test_project_analysis_before_diagnosis(project, capsys, assist):
-    from tests.apps.test_project_optimization import approved_start, start_arguments
-
-    assert main(approved_start(start_arguments(project))) == 0
-    capsys.readouterr()
-    result = assist(project[3], "Which control?", "Latency rose.", provider=lambda *_: None)
-    assert result["scope"]["diagnosis_id"] is None
-    assert not json.loads((project[3] / "state.json").read_bytes()).get("diagnoses")
 
 
 def test_research_refuses_an_unlisted_hit(session, capsys, assist):
@@ -246,18 +150,20 @@ def test_knowledge_rechecks_diagnosis_after_advice(session, capsys, assist):
     (["--model", "other-codex-model", "--effort", "low"], "other-codex-model", "low"),
 ])
 def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, effort):
+    actions = iter(["cgroupv2", None])
+
     def fake_run(args, *, cwd, deadline, **kwargs):
         assert 0 < deadline - time.monotonic() <= 180
         assert args[args.index("--model") + 1] == model
         settings = [arg for arg in args if arg.startswith("model_reasoning_effort=")]
         expected = [] if effort is None else ["model_reasoning_effort=" + json.dumps(effort)]
         assert settings == expected
-        (cwd / "reply.json").write_text('{"action": null}', encoding="utf-8")
+        (cwd / "reply.json").write_text(json.dumps({"action": next(actions)}), encoding="utf-8")
         return ""
 
     monkeypatch.setattr(session_assist, "_run_until", fake_run)
-    assert main(["session", "assist", "analysis", "--session", str(session), "--question", "Why?",
-                 "--measurement", "No trace.", *options]) == 0
+    assert main(["session", "assist", "knowledge", "--session", str(session),
+                 "--question", "Why?", *options]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
 
 
@@ -290,10 +196,10 @@ def test_codex_jsonl_preserves_unicode_line_separator_in_quote(monkeypatch):
                     deadline=time.monotonic() + 10) == advice
 
 
-@pytest.mark.parametrize("role", ["knowledge", "analysis"])
-def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
+@pytest.mark.parametrize("effort", [None, "low"])
+def test_cli_uses_compatible_endpoint_for_every_stage(effort, session, capsys):
     calls = []
-    actions = iter(["cgroupv2", 0, None] if role == "knowledge" else [None])
+    actions = iter(["cgroupv2", 0, None])
 
     class Endpoint(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -308,25 +214,25 @@ def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            args = ["session", "assist", role, "--session", str(session), "--question", "Why?",
+            args = ["session", "assist", "knowledge", "--session", str(session),
+                    "--question", "Why?",
                     "--provider-base-url", f"http://127.0.0.1:{server.server_port}/v1",
                     "--model", "my-deployed-model"]
-            if role == "analysis":
-                args.extend(["--measurement", "No trace.", "--effort", "low"])
+            if effort:
+                args.extend(["--effort", effort])
             assert main(args) == 0
         finally:
             server.shutdown()
             thread.join()
     assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
-    assert len(calls) == (3 if role == "knowledge" else 1)
+    assert len(calls) == 3
     for path, auth, body in calls:
         assert path == "/v1/chat/completions" and auth is None
         assert body["model"] == "my-deployed-model"
-        assert body.get("reasoning_effort") == ("low" if role == "analysis" else None)
+        assert body.get("reasoning_effort") == effort
 
 
-@pytest.mark.parametrize("role", ["analysis", "knowledge"])
-def test_dot_inside_sequential_session(project, monkeypatch, capsys, assist, role):
+def test_dot_inside_sequential_session(project, monkeypatch, capsys, assist):
     from tests.apps.test_project_optimization import approved_start, start_arguments
 
     root = project[3]
@@ -339,12 +245,11 @@ def test_dot_inside_sequential_session(project, monkeypatch, capsys, assist, rol
     assert main(diagnosis_args(root, "session")) == 0
     capsys.readouterr()
     monkeypatch.chdir(root)
-    measurement = "A sample." if role == "analysis" else None
 
     def abstain(stage, _):
         return "cgroupv2" if stage == "query" else None
 
-    assert assist(".", "Why?", measurement, provider=abstain)["status"] == "no_evidence"
+    assert assist(".", "Why?", provider=abstain)["status"] == "no_evidence"
 
 
 def test_knowledge_stages_share_the_pre_reserve_deadline(session, capsys, monkeypatch):
