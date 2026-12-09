@@ -221,17 +221,33 @@ def admit_attempt(
     plan: dict, ledger: Ledger, lane_id: str, now: datetime, *, token: str | None = None
 ) -> tuple[Ledger, Binding]:
     """Read the lane contract, enforce the deadline, then reserve the next attempt."""
-    lanes = [lane for lane in plan.get("lanes", []) if lane.get("id") == lane_id]
+    if not isinstance(plan, dict):
+        raise BudgetError("round plan must be a mapping")
+    if type(ledger) is not Ledger:
+        raise BudgetError("Invalid ledger or binding")
+    if token is not None:
+        _text(token)
+    expected_key = LaneKey(plan.get("round_digest"), lane_id)
+    raw_lanes = plan.get("lanes")
+    if not isinstance(raw_lanes, list) or not all(isinstance(item, dict) for item in raw_lanes):
+        raise BudgetError("round plan lanes must be a list of mappings")
+    lanes = [lane for lane in raw_lanes if lane.get("id") == lane_id]
     if len(lanes) != 1:
         raise BudgetError("lane is missing from the round plan")
     lane = lanes[0]
-    ensure_open(lane["deadline_utc"], now)
+    if ledger.key != expected_key:
+        raise BudgetError("ledger does not match the round plan lane")
+    cap = lane.get("cap")
+    _amount(cap, positive=True)
+    if ledger.cap != cap:
+        raise BudgetError("ledger cap does not match the round plan")
+    ensure_open(lane.get("deadline_utc"), now)
     ordinal = len(ledger.entries) + 1
     run_id = f"{lane_id}#{ordinal}" if token is None else f"{lane_id}#{ordinal}@{token}"
     binding = Binding(
-        attempt_plan_digest(plan["round_digest"], lane_id, ordinal),
+        attempt_plan_digest(expected_key.round_digest, lane_id, ordinal),
         run_id,
-        lane["per_attempt_worst_case"],
+        lane.get("per_attempt_worst_case"),
     )
     return reserve(ledger, binding), binding
 

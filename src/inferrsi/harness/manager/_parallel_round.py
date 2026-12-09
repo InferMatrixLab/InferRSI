@@ -739,26 +739,50 @@ def _ledger_path(round_dir: Path, lane_id: str) -> Path:
     return round_dir / "ledgers" / f"{lane_id}.json"
 
 
-def _load_ledger(round_dir: Path, plan: dict, lane: dict):
-    path = _ledger_path(round_dir, lane["id"])
+def _load_ledger(round_dir: Path, plan: dict, lane: dict) -> Ledger:
+    if not isinstance(plan, dict) or not isinstance(lane, dict):
+        raise BudgetError("Invalid round plan or lane")
+    expected_key = LaneKey(plan.get("round_digest"), lane.get("id"))
+    expected_cap = lane.get("cap")
+    if type(expected_cap) is not int or expected_cap < 1:
+        raise BudgetError("Expected positive integer lane cap")
+    path = _ledger_path(round_dir, expected_key.lane_id)
     if not path.exists():
-        return empty_ledger(plan["round_digest"], lane["id"], lane["cap"])
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    entries = tuple(
-        Entry(
-            Binding(item["plan_digest"], item["run_id"], item["worst_case"]),
-            item["phase"],
-            item["actual_cost"],
+        return empty_ledger(expected_key.round_digest, expected_key.lane_id, expected_cap)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise BudgetError("Invalid ledger JSON") from exc
+    if not isinstance(raw, dict):
+        raise BudgetError("Invalid ledger document")
+    raw_entries = raw.get("entries")
+    if not isinstance(raw_entries, list) or not all(
+        isinstance(item, dict) for item in raw_entries
+    ):
+        raise BudgetError("Invalid ledger entries")
+    try:
+        entries = tuple(
+            Entry(
+                Binding(item["plan_digest"], item["run_id"], item["worst_case"]),
+                item["phase"],
+                item["actual_cost"],
+            )
+            for item in raw_entries
         )
-        for item in raw["entries"]
-    )
-    return Ledger(
-        LaneKey(raw["round_digest"], raw["lane_id"]),
-        Genesis(raw["evidence"], raw["legacy_charge"]),
-        raw["cap"],
-        raw["revision"],
-        entries,
-    )
+        ledger = Ledger(
+            LaneKey(raw["round_digest"], raw["lane_id"]),
+            Genesis(raw["evidence"], raw["legacy_charge"]),
+            raw["cap"],
+            raw["revision"],
+            entries,
+        )
+    except KeyError as exc:
+        raise BudgetError(f"Missing ledger field: {exc.args[0]}") from exc
+    if ledger.key != expected_key:
+        raise BudgetError("ledger does not match the frozen round plan lane")
+    if ledger.cap != expected_cap:
+        raise BudgetError("ledger cap does not match the frozen round plan")
+    return ledger
 
 
 def _save_ledger(round_dir: Path, ledger) -> None:
