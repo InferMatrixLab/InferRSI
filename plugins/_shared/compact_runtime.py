@@ -67,8 +67,8 @@ def verified_files(archive: zipfile.ZipFile, manifest: dict) -> dict[str, bytes]
     return result
 
 
-def _plain(path: Path, attributes=None) -> None:
-    attributes = path.lstat() if attributes is None else attributes
+def _plain(path: str | Path, attributes=None) -> None:
+    attributes = os.lstat(path) if attributes is None else attributes
     if (stat.S_ISLNK(attributes.st_mode)
             or getattr(attributes, "st_file_attributes", 0)
             & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
@@ -206,22 +206,26 @@ def cache_runtime(
         )
 
     actual = set()
-    pending = [root]
+    # Carry the manifest's slash-separated names alongside native paths.
+    pending = [(str(root), "")]
     while pending:
-        with os.scandir(pending.pop()) as entries:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
             for entry in entries:
                 # Windows DirEntry caches enumeration attributes, avoiding a
                 # separate lstat/is_file round trip for every knowledge file.
                 attributes = entry.stat(follow_symlinks=False)
-                path = Path(entry.path)
-                _plain(path, attributes)
+                _plain(entry.path, attributes)
+                name = prefix + entry.name
                 if stat.S_ISDIR(attributes.st_mode):
-                    pending.append(path)
+                    pending.append((entry.path, name + "/"))
                 elif stat.S_ISREG(attributes.st_mode):
-                    name = path.relative_to(root).as_posix()
                     actual.add(name)
-                    if name not in expected or path.read_bytes() != expected[name]:
+                    if name not in expected:
                         raise mismatch("cached files were modified")
+                    with open(entry.path, "rb") as stream:
+                        if stream.read() != expected[name]:
+                            raise mismatch("cached files were modified")
                 else:
                     raise mismatch("cache contains a special file")
     if actual != set(expected):
