@@ -1230,3 +1230,38 @@ def test_failed_install_leaves_no_mixed_binding(tmp_path, monkeypatch):
     for name in (pkg, f"{pkg}.block"):
         sys.modules.pop(name, None)
     importlib.invalidate_caches()
+
+
+def test_graph_detection_sees_the_pipeline_denoise_runner():
+    class _Runner:
+        num_graphs = 2
+
+    worker = _worker()
+    worker.model_runner.pipeline._denoise_graph_runner = _Runner()
+    reason = detect_diffusion_graph_mode(worker)
+    assert reason is not None
+    assert "_denoise_graph_runner" in reason
+
+    worker.model_runner.pipeline._denoise_graph_runner = type("_Empty", (), {"num_graphs": 0})()
+    assert detect_diffusion_graph_mode(worker) is None
+
+
+def test_graph_detection_sees_process_denoise_runners(monkeypatch):
+    from types import ModuleType
+
+    module = ModuleType("vllm_omni.diffusion.graph")
+
+    class _Runner:
+        num_graphs = 1
+
+    module._RUNNERS = {_Runner()}
+    for name in ("vllm_omni", "vllm_omni.diffusion"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "vllm_omni.diffusion.graph", module)
+
+    reason = detect_diffusion_graph_mode(_worker())
+    assert reason is not None
+    assert "_RUNNERS" in reason
+
+    module._RUNNERS = {type("_Empty", (), {"num_graphs": 0})()}
+    assert detect_diffusion_graph_mode(_worker()) is None

@@ -29,16 +29,24 @@ This adapter covers:
     digest, saved artifact path (when requested), and per-target AST witnesses.
   - `GET /v1/models` provides a zero-hit control workload.
 
-Multi-stage switching (`#1140`), data-parallel replicas, DiT ACLGraph recapture
-(`#1139`), and NPU/CUDA kernel or controlled-config hot-swaps are tracked in
-follow-up slices under #863.
+- Single declared DiT denoise-graph profile (`#1139` PR-1 CPU contracts; single-card
+  Ascend NPU device qualification in PR-2): `dit_graph.py` owns the Omni DiT graph
+  adapter entry (not `AscendGraphEngine`), releases graphs through `vllm_omni/diffusion/graph.py`
+  (`invalidate_denoise_graphs` / `release_denoise_graphs_after_denoise`), enforces
+  unconditional fresh-pool teardown (`#1173`, zero deferred releases in `group_finalize`
+  per `#1117`), proves three-state load-time and per-step replay witnesses, and leaves
+  CUDA Graph interface-only via `DenoiseGraphDeviceOps`.
+
+Multi-stage switching (`#1140`), data-parallel replicas, and NPU/CUDA kernel or
+controlled-config hot-swaps are tracked in follow-up slices under #863.
 
 ## Modules
 
 | Module | Role |
 | --- | --- |
-| `config.py` | `VllmOmniConfig`, `extension_for_device_prefix`, and `parse_omni_workload` for `video_sync` and `models` checks. |
-| `graphs.py` | Fail-closed eager & topology guard (`restart_required` for non-eager, graph capture, `torch.compile`, DP > 1, HSDP when not admitted by the backend or with CFG > 1, or inconsistent parallel factors), plus `hsdp_rank_groups` / `verify_hsdp_rank_groups`. |
+| `config.py` | `VllmOmniConfig` (including optional `dit_graph_profile`), `extension_for_device_prefix`, and `parse_omni_workload` for `video_sync` and `models` checks. |
+| `dit_graph.py` | Omni DiT denoise-graph adapter entry: `DitGraphProfile` / `DitGraphBucket`, `DenoiseGraphDeviceOps` / `AscendDenoiseGraphOps`, `DitDenoiseGraphController` (prepare-keeps-live-graph, upstream release + unconditional fresh-pool recapture, honest post-teardown rollback/isolation), and three-state `DitReplayWitness`. |
+| `graphs.py` | Fail-closed eager, graph-profile, and topology guard (`restart_required` for unmanaged `_RUNNERS`/`_denoise_graph_runner`, non-profile graph capture, `torch.compile`, DP > 1, HSDP when not admitted by the backend or with CFG > 1, or inconsistent parallel factors), plus `hsdp_rank_groups` / `verify_hsdp_rank_groups`. |
 | `backend.py` | Single per-device registry (`AscendDiffusionBackend`, `CudaDiffusionBackend`, `resolve_diffusion_backend`) validating `DiffusionWorker`, device context, synchronization, extension class, and HSDP capability. |
 | `worker.py` | `DiffusionWorkerService`, `AscendDiffusionWorkerExtension`, and `CudaDiffusionWorkerExtension` (`worker_extension_cls`) exposing `box_boot` and `box_group_rpc`. |
 | `engine_hook.py` | Opt-in `sitecustomize` import hook reading `device_prefix` from `launch.json`, injecting `worker_extension_cls` and `distributed_executor_backend`, and starting `DiffusionEngineHost` inside `DiffusionEngine`. |
