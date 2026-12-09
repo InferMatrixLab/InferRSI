@@ -839,6 +839,37 @@ class MultiStageCoordinator:
                 bindings[key] = lead_bindings
         return bindings, sources, structures
 
+    def _verify_modules_absent(
+        self,
+        modules_by_address: Mapping[tuple[int, str], list[tuple[str, str]]],
+        *,
+        context: str,
+    ) -> None:
+        """Fail closed unless every affected rank dropped the named modules from its log.
+
+        ``_collect_module_proofs`` only enumerates the modules a stage lead still
+        exposes, so a follower rank that retained a removed module is invisible to
+        the lead-keyed proof set. Absence is therefore re-checked per rank here.
+        """
+        for address in sorted(modules_by_address):
+            entries = modules_by_address[address]
+            if not entries:
+                continue
+            for participant in self._stage_participants(address):
+                log = getattr(getattr(participant.service, "endpoint", None), "log", None)
+                if log is None:
+                    raise BoxError(
+                        "in_doubt",
+                        f"{context}: rank {participant.key} missing endpoint.log for module "
+                        "absence check",
+                    )
+                retained = sorted({name for _, name in entries if name in log.modules})
+                if retained:
+                    raise BoxError(
+                        "in_doubt",
+                        f"{context}: rank {participant.key} still lists module(s) {retained}",
+                    )
+
     def _cancel_prepared(
         self,
         prepared: list[tuple[StageParticipant, Command]],
@@ -923,6 +954,7 @@ class MultiStageCoordinator:
         cause: str,
         started: float,
         extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+        created_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
         force_isolate: bool = False,
     ) -> dict[str, Any]:
         rollback_errors: list[str] = []
@@ -965,12 +997,33 @@ class MultiStageCoordinator:
             )
         try:
             residency_proof = self.verify_residency()
+            # Reversal removed the modules this install tried to create, so they must not be
+            # re-inspected; only the pre-install manifest and the still-present edits are proven.
+            created_by_address = {
+                address: set(items) for address, items in (created_modules or {}).items()
+            }
+            remaining_extras = (
+                {
+                    address: [
+                        item
+                        for item in items
+                        if item not in created_by_address.get(address, ())
+                    ]
+                    for address, items in extra_modules.items()
+                }
+                if extra_modules
+                else None
+            )
             bindings, sources, structures = self._collect_module_proofs(
-                extra_modules=extra_modules
+                extra_modules=remaining_extras
             )
             if self._active_manifest is not None:
                 self._validate_manifest_sources(
                     self._active_manifest, sources, context="post-rollback verification"
+                )
+            if created_modules:
+                self._verify_modules_absent(
+                    created_modules, context="post-rollback verification"
                 )
         except Exception as res_exc:
             self.isolated = True
@@ -1058,6 +1111,18 @@ class MultiStageCoordinator:
                 for role in (("worker", "core") if edit.role == "all" else (edit.role,))
             ]
             for address, edits in routed.items()
+        }
+        created_modules: dict[tuple[int, str], list[tuple[str, str]]] = {
+            address: [
+                (role, edit.module)
+                for edit in edits
+                if edit.action == "create"
+                for role in (("worker", "core") if edit.role == "all" else (edit.role,))
+            ]
+            for address, edits in routed.items()
+        }
+        created_modules = {
+            address: items for address, items in created_modules.items() if items
         }
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
@@ -1157,6 +1222,7 @@ class MultiStageCoordinator:
                         cause=str(commit_exc),
                         started=started,
                         extra_modules=extra_modules,
+                        created_modules=created_modules,
                     )
                 committed.append((participant, stage_cmd))
 
@@ -1455,6 +1521,7 @@ class MultiStageCoordinator:
 
             restored_manifest: dict[str, str] | None = None
             removed_manifest_keys: set[str] = set()
+            removed_by_address: dict[tuple[int, str], list[tuple[str, str]]] = {}
             try:
                 residency_proof = self.verify_residency()
                 if self._active_manifest is not None:
@@ -1469,6 +1536,9 @@ class MultiStageCoordinator:
                             )
                         restored_manifest = dict(self._baseline_manifest)
                     removed_manifest_keys = set(self._active_manifest) - set(restored_manifest)
+                    for mkey in sorted(removed_manifest_keys):
+                        m_address, m_role, m_module = self._parse_manifest_key(mkey)
+                        removed_by_address.setdefault(m_address, []).append((m_role, m_module))
                 bindings, sources, structures = self._collect_module_proofs(
                     manifest=restored_manifest
                 )
@@ -1483,6 +1553,11 @@ class MultiStageCoordinator:
                             "post-commit uninstall verification: removed module(s) still "
                             f"present: {still_present}",
                         )
+                    # The lead-keyed proofs cannot see a follower rank that kept a removed
+                    # module, so absence is re-checked on every affected rank.
+                    self._verify_modules_absent(
+                        removed_by_address, context="post-commit uninstall verification"
+                    )
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,

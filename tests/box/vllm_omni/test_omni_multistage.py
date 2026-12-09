@@ -1931,3 +1931,309 @@ def test_multistage_compound_create_and_uninstall_restores_manifest(tmp_path, mo
         importlib.invalidate_caches()
 
 
+def test_multistage_partial_commit_with_created_module_rolls_back_cleanly(tmp_path, monkeypatch):
+    """Stage 0 creates a helper and commits; stage 1 then fails commit.
+
+    Reversal drops the created module from the worker log, so post-rollback verification
+    must prove the pre-install manifest without re-inspecting it and must prove the created
+    module absent on every affected rank instead of isolating the restored pipeline.
+    """
+    from inferrsi.box.protocol import encode, runtime_manifest_digest, validate_receipt
+
+    pkg = "omni_multistage_create_rb_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    importlib.import_module(f"{pkg}.ar")
+    dit_mod = importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile(encoder_ranks=1, dit_ranks=1)
+        svc0 = _make_service(0, pkg, rank=0)
+        svc1 = _make_service(1, pkg, rank=0)
+        participants = [
+            StageParticipant(
+                0,
+                "ar_encoder",
+                0,
+                svc0,
+                lambda: ResidencyWitness(0, "ar_encoder", 0, 9200, "ar-0", "wt-ar-0"),
+                StageResetState(0, "ar_encoder", has_kv_cache=True),
+            ),
+            StageParticipant(
+                1,
+                "dit_diffusion",
+                0,
+                svc1,
+                lambda: ResidencyWitness(1, "dit_diffusion", 0, 9201, "dit-0", "wt-dit-0"),
+                StageResetState(1, "dit_diffusion", has_kv_cache=False),
+            ),
+        ]
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        ar_key = module_key("worker", f"{pkg}.ar", stage_id=0, model_role="ar_encoder")
+        dit_key = module_key("worker", f"{pkg}.dit", stage_id=1, model_role="dit_diffusion")
+        helper_name = f"{pkg}.helper"
+        helper_key = module_key("worker", helper_name, stage_id=0, model_role="ar_encoder")
+        baseline_manifest = {ar_key: source_hash(base_ar), dit_key: source_hash(base_dit)}
+        expected_base_artifact = "sha256:" + runtime_manifest_digest(baseline_manifest)
+
+        coord = MultiStageCoordinator(
+            profile,
+            participants,
+            [conn],
+            Identity("pipe-create-rb", "lease-create-rb", "pipeline", 0, "act-0"),
+            allow_compound=True,
+            baseline_modules=baseline_manifest,
+        )
+        coord.boot()
+
+        # Stage 1 fails commit after stage 0 already committed the created helper.
+        def _fail_commit(_cmd):
+            raise RuntimeError("stage1 rank0 commit boom")
+
+        svc1.group_commit = _fail_commit
+        helper_src = "def offset(x):\n    return x + 7\n"
+        patch = CompoundPatchSpec(
+            patch_id="p-create-rb",
+            edits=(
+                PatchSpec(
+                    patch_id="p-create-rb",
+                    module=helper_name,
+                    instance_id="pipe-create-rb",
+                    generation=0,
+                    base_hash=None,
+                    targets=(),
+                    source=helper_src,
+                    baseline_revision="rev-base",
+                    candidate_revision="rev-create-rb",
+                    action="create",
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                PatchSpec(
+                    patch_id="p-create-rb",
+                    module=f"{pkg}.dit",
+                    instance_id="pipe-create-rb",
+                    generation=0,
+                    base_hash=source_hash(base_dit),
+                    targets=("denoise_step",),
+                    source=base_dit.replace("* 2", "* 5"),
+                    baseline_revision="rev-base",
+                    candidate_revision="rev-create-rb",
+                    stage_id=1,
+                    model_role="dit_diffusion",
+                ),
+            ),
+        )
+        cmd = Command(
+            "install",
+            "tx-create-rb",
+            "tx-create-rb",
+            monotonic() + 30.0,
+            coord.identity,
+            patch.payload(),
+        )
+        res = coord.execute_install(cmd)
+        assert res["code"] == "rolled_back"
+        assert res["phase"] == "rolled_back"
+        assert coord.isolated is False
+        assert res["details"]["failed_stage"] == [1, "dit_diffusion", 0]
+        assert res["details"]["artifact_id"] == expected_base_artifact
+        assert res["details"]["manifest_modules"] == baseline_manifest
+        assert coord.artifact_id == expected_base_artifact
+        # The created module is gone from every rank log and from the loaded module set.
+        assert helper_key not in res["details"]["source_hashes"]
+        assert helper_name not in svc0.endpoint.log.modules
+        assert helper_name not in svc1.endpoint.log.modules
+        assert helper_name not in sys.modules
+        assert dit_mod.denoise_step(3) == 6
+        assert svc0.prepared is None and svc1.prepared is None
+        validate_receipt(cmd, encode(res), {}, {}, coord.reset_items)
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit", f"{pkg}.helper"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_multistage_uninstall_withholds_receipt_when_follower_retains_removed_module(
+    tmp_path, monkeypatch
+):
+    """A follower rank that still lists a removed module must withhold the uninstall receipt.
+
+    Both rank logs hold the correct restored baseline manifest, so the lead-keyed proofs
+    cannot see the follower; absence is re-checked per rank before reporting the artifact.
+
+    A second in-process rank cannot run a real ``create`` commit for the same module name
+    (the module slot is process-global), so the follower rank's transaction calls are
+    replaced by a log-level stand-in that keeps the removed module registered.
+    """
+    from inferrsi.box.protocol import encode, receipt
+
+    pkg = "omni_multistage_follower_retain_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    importlib.import_module(f"{pkg}.ar")
+    importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile(encoder_ranks=2, dit_ranks=1)
+        svc0_r0 = _make_service(0, pkg, rank=0)
+        svc0_r1 = _make_service(0, pkg, rank=1)
+        svc1 = _make_service(1, pkg, rank=0)
+        participants = [
+            StageParticipant(
+                0,
+                "ar_encoder",
+                0,
+                svc0_r0,
+                lambda: ResidencyWitness(0, "ar_encoder", 0, 9300, "ar-0", "wt-ar-0"),
+                StageResetState(0, "ar_encoder", has_kv_cache=True),
+            ),
+            StageParticipant(
+                0,
+                "ar_encoder",
+                1,
+                svc0_r1,
+                lambda: ResidencyWitness(0, "ar_encoder", 1, 9301, "ar-1", "wt-ar-1"),
+                StageResetState(0, "ar_encoder", has_kv_cache=True),
+            ),
+            StageParticipant(
+                1,
+                "dit_diffusion",
+                0,
+                svc1,
+                lambda: ResidencyWitness(1, "dit_diffusion", 0, 9302, "dit-0", "wt-dit-0"),
+                StageResetState(1, "dit_diffusion", has_kv_cache=False),
+            ),
+        ]
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        ar_key = module_key("worker", f"{pkg}.ar", stage_id=0, model_role="ar_encoder")
+        dit_key = module_key("worker", f"{pkg}.dit", stage_id=1, model_role="dit_diffusion")
+        helper_name = f"{pkg}.helper"
+        baseline_manifest = {ar_key: source_hash(base_ar), dit_key: source_hash(base_dit)}
+
+        coord = MultiStageCoordinator(
+            profile,
+            participants,
+            [conn],
+            Identity("pipe-retain", "lease-retain", "pipeline", 0, "act-0"),
+            allow_compound=True,
+            baseline_modules=baseline_manifest,
+        )
+        coord.boot()
+
+        # Follower rank stand-in: it registers the created module during install and never
+        # drops it, which is exactly the divergent-follower state the absence check must catch.
+        def _follower_prepare(cmd):
+            return {"authorized": cmd.transaction_id}
+
+        def _follower_commit(cmd):
+            if cmd.operation == "install":
+                svc0_r1.endpoint.log.modules[helper_name] = svc0_r0.endpoint.log.modules[
+                    helper_name
+                ]
+            return encode(
+                receipt(
+                    cmd,
+                    svc0_r1.endpoint.identity,
+                    "ok",
+                    phase="committed",
+                    details={"stage_id": 0},
+                )
+            )
+
+        svc0_r1.prepare = _follower_prepare
+        svc0_r1.group_commit = _follower_commit
+
+        helper_src = "def offset(x):\n    return x + 7\n"
+        patch = CompoundPatchSpec(
+            patch_id="p-retain",
+            edits=(
+                PatchSpec(
+                    patch_id="p-retain",
+                    module=helper_name,
+                    instance_id="pipe-retain",
+                    generation=0,
+                    base_hash=None,
+                    targets=(),
+                    source=helper_src,
+                    baseline_revision="rev-base",
+                    candidate_revision="rev-retain",
+                    action="create",
+                    stage_id=0,
+                    model_role="ar_encoder",
+                ),
+                PatchSpec(
+                    patch_id="p-retain",
+                    module=f"{pkg}.dit",
+                    instance_id="pipe-retain",
+                    generation=0,
+                    base_hash=source_hash(base_dit),
+                    targets=("denoise_step",),
+                    source=base_dit.replace("* 2", "* 5"),
+                    baseline_revision="rev-base",
+                    candidate_revision="rev-retain",
+                    stage_id=1,
+                    model_role="dit_diffusion",
+                ),
+            ),
+        )
+        res_in = coord.execute_install(
+            Command(
+                "install",
+                "tx-retain-in",
+                "tx-retain-in",
+                monotonic() + 30.0,
+                coord.identity,
+                patch.payload(),
+            )
+        )
+        assert res_in["code"] == "ok"
+        assert res_in["phase"] == "committed"
+        assert helper_name in svc0_r0.endpoint.log.modules
+        assert helper_name in svc0_r1.endpoint.log.modules
+
+        res_un = coord.execute_uninstall(
+            Command(
+                "uninstall",
+                "tx-retain-un",
+                "tx-retain-un",
+                monotonic() + 30.0,
+                coord.identity,
+                {"patch_id": "p-retain"},
+            )
+        )
+        # The lead-keyed proofs still show a clean restored manifest, so only the per-rank
+        # absence check can withhold the receipt.
+        assert res_un["code"] == "in_doubt"
+        assert res_un["phase"] == "in_doubt"
+        assert coord.isolated is True
+        assert helper_name in res_un["details"]["reason"]
+        assert "still lists module" in res_un["details"]["reason"]
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit", f"{pkg}.helper"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+

@@ -49,7 +49,10 @@ This adapter covers:
   with a required non-empty `baseline_modules` manifest reusing the `#1133`
   `runtime_manifest_digest` contract; uninstalling a compound patch that created
   modules restores the prior manifest and verifies the created module keys are
-  absent from the runtime).
+  absent from the runtime). Module absence is proven per rank, not per stage lead:
+  every rank of an affected stage must drop a created or removed module from its log,
+  and a rank that exposes no `endpoint.log` fails closed with `in_doubt` and isolates
+  the pipeline instead of being exempted from the parity and absence checks.
 
 Data-parallel replicas and NPU/CUDA kernel or
 controlled-config hot-swaps are tracked in follow-up slices under #863.
