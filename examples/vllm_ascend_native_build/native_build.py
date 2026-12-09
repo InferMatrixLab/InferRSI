@@ -423,9 +423,14 @@ def _seed_inventory(source):
     for path in sorted(source.rglob("*")):
         name = path.relative_to(source).as_posix()
         if path.is_symlink():
-            if not path.resolve(strict=True).is_relative_to(source):
+            # CANN retains optional in-tree links for package layouts it did not build.
+            try:
+                target = path.resolve()
+            except RuntimeError as error:
+                raise ValueError("Incremental build state contains an invalid link") from error
+            if not target.is_relative_to(source):
                 raise ValueError("Incremental build state contains an external link")
-            files[name] = ["link", str(path.readlink())]
+            files[name] = ["link", str(path.readlink()), target.exists()]
         elif path.is_file():
             stat = path.stat()
             files[name] = [_sha256(path), stat.st_mode & 0o777, stat.st_mtime_ns]

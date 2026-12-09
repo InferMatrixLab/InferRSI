@@ -86,6 +86,9 @@ shutil.copy2(build / extension, package / extension)
 
 opp = Path("csrc/build").resolve()
 opp.mkdir(exist_ok=True)
+compat = opp / "compat.so"
+if not compat.is_symlink():
+    compat.symlink_to("optional/compat/not-built.so")
 commands = []
 graph = ['digraph ninja {', '"package" [label="package"]']
 for op in ("rotary", "norm"):
