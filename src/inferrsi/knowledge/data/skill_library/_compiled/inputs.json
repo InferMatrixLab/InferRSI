@@ -1259,7 +1259,7 @@
       "description": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result."
     },
     "files": {
-      "SKILL.md": "21415af73d0cb210c78e84be11425bea268492b74e394f4381b4bffdb6aaaa0c",
+      "SKILL.md": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682",
       "intake.json": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
     }
   },
