@@ -64,14 +64,14 @@ def single(policy, rounds, final, selected, *, final_verified=False, usage=None,
         result["token_usage"] = token_usage()
         return result
     if (final_verified and isinstance(final, dict) and isinstance(selection, dict)
+            and isinstance(selected, dict)
             and selection.get("metric") == "speedup" and selection.get("direction") == "maximize"):
         speedup = final.get("speedup")
         if speedup is None:
             speedup = final.get("score")
         if _number(speedup):
-            selected_kind = selected.get("kind") if isinstance(selected, dict) else None
-            result["final_speedup"] = 1.0 if selected_kind == "baseline" else speedup
-            result["final_kind"] = ("baseline_fallback" if selected_kind == "baseline"
+            result["final_speedup"] = 1.0 if selected.get("kind") == "baseline" else speedup
+            result["final_kind"] = ("baseline_fallback" if selected.get("kind") == "baseline"
                                     else "candidate")
     if result["final_speedup"] is None:
         result["missing_reasons"]["final_speedup"] = ["verified_speedup_final_unavailable"]

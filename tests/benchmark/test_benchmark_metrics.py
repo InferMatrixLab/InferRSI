@@ -186,8 +186,26 @@ def test_single_handles_none_and_non_dict_selected_without_attribute_error(selec
         POLICY, [step(accepted=True)], {"score": 2.0}, selected,
         final_verified=True, selection=SELECTION,
     )
-    assert value["final_speedup"] == 2.0
-    assert value["final_kind"] == "candidate"
+    assert value["final_speedup"] is None
+    assert value["final_kind"] is None
+    assert value["missing_reasons"]["final_speedup"] == ["verified_speedup_final_unavailable"]
+    assert json.dumps(value, allow_nan=False)
+
+
+def test_single_preserves_valid_baseline_and_candidate_selected_dicts():
+    baseline_val = single(
+        POLICY, [step(accepted=True)], {"score": 2.0}, {"kind": "baseline"},
+        final_verified=True, selection=SELECTION,
+    )
+    assert baseline_val["final_speedup"] == 1.0
+    assert baseline_val["final_kind"] == "baseline_fallback"
+
+    candidate_val = single(
+        POLICY, [step(accepted=True)], {"score": 2.0}, {"kind": "candidate"},
+        final_verified=True, selection=SELECTION,
+    )
+    assert candidate_val["final_speedup"] == 2.0
+    assert candidate_val["final_kind"] == "candidate"
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, 2, None, "1"])
