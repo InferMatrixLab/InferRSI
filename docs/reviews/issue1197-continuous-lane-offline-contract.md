@@ -81,7 +81,7 @@ matching `_parallel_round.py` today.
 | `attempt_id` | Monotonic id (`attempt_seq`) |
 | `lane_id` | Logical lane that claimed it |
 | `globs` | Disjoint path ownership |
-| `base_digest` | HEAD digest **at measure time** (required) |
+| `base_digest` | HEAD digest **at claim time** (required; claim-bound measure baseline) |
 | `work_tree` | Lane fork directory |
 | `status` | `claimed` / `measuring` / `pass` / `retain` / `failed` / `queued_merge` / `merged` / `discarded` / `apply_failed` |
 | `metric` | Measured value under the frozen gate |
@@ -116,18 +116,29 @@ Caller remains the director. InferRSI supplies primitives:
 
 1. **Open campaign** — freeze gate, set initial HEAD tree/digest, budget.
 2. **Claim ticket** — idle lane gets a new `attempt_id` and disjoint globs;
-   fork from **current** HEAD.
+   fork from **current** HEAD; **bind** `base_digest` (+ claim-time HEAD
+   tree snapshot) on the ticket at claim. This claim snapshot is the only
+   baseline the lane may use for PASS / RETAIN.
 3. **Serve + measure** — under device lease, against the frozen gate vs the
-   HEAD baseline that was current when measurement started; persist
-   `base_digest` on the ticket.
+   **claim-bound** baseline (`base_digest` / claim snapshot), never against a
+   newer Trunk HEAD that advanced after claim. Persist the metric on the
+   ticket receipt.
 4. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
    immediately (no barrier).
 5. **On PASS** — enqueue into the merge queue; lane may claim the next ticket
-   immediately (does not wait for merge).
-6. **Merge worker** — see Merge policy below; only this path mutates HEAD.
+   immediately (does not wait for merge). Lane PASS is **queue admission
+   only** (beat claim baseline); it is **not** a promote.
+6. **Merge worker** — see Merge policy below; only this path mutates HEAD
+   (always close-measure vs **current** HEAD).
 7. **Stop** when budget is exhausted or caller stops claiming.
 
 There is no round-wide sync barrier. Completion times across lanes may skew.
+
+**Why claim-bound measure:** if HEAD advances after claim, comparing the
+forked work tree to the newer HEAD at lane-measure time can false-RETAIN a
+diff that would still win a later close, or false-PASS relative to a trunk
+the ticket never forked from. Admission stays tied to the claim snapshot;
+truth for promote stays with merge close.
 
 ## Merge policy
 
@@ -202,11 +213,28 @@ M1 is specified here so batch merge is not treated as an afterthought, but
 
 ## In-flight lanes when HEAD advances
 
-- In-flight measure **finishes** and records whatever `base_digest` it started
-  with.
-- It is **not** cancelled by a HEAD advance.
-- If it PASSes against an old baseline, merge M0/M1 re-measure rules apply.
+- In-flight measure **finishes** against the **claim-bound** `base_digest`
+  (see control flow). HEAD advances do not rewrite that baseline mid-measure.
+- The in-flight ticket is **not** cancelled by a HEAD advance.
+- If it PASSes (admission vs claim baseline), merge M0/M1 close rules apply
+  against **current** HEAD at drain time.
 - Optional caller cancellation is outside the harness contract.
+
+## Close crash / recovery (M0 unique settlement)
+
+A merge close that starts for `attempt_id` (or a batch `merge_seq`) must
+settle **exactly once**:
+
+| Failure mode | Settlement |
+| --- | --- |
+| Worker crash / process kill before a merge receipt is appended | Ticket(s) remain `queued_merge` (or return to it); next merge worker may retry the same `attempt_id` / members. **No** extra attempt count. |
+| Close measure starts then fails (boot fail, timeout, infra error) with a receipt | `verdict: discard_members` (or `retain`); tickets → `discarded` / terminal; attempt already counted; **no** second attempt. |
+| Duplicate close submit for the same `merge_seq` / members after a receipt exists | Idempotent no-op (**0** additional attempt / merge). |
+| Crash after HEAD promote + receipt appended | Replay from receipts; do **not** re-promote; trunk stays at `new_head_digest`. |
+
+There is no second “shadow” close path and no silent metric reuse on recovery:
+any successful promote still requires a receipt with
+`close_metric_source: stack_measure` (M0).
 
 ## Budget accounting
 
