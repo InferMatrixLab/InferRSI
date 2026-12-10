@@ -15,6 +15,11 @@ setup. The core bundle needs no pip install. If the launcher or interpreter
 is missing, repair the installed bundle or select a compatible interpreter
 before continuing.
 
+Wait for the installed launcher command to finish and read its output. If the
+command tool returns an active session, poll that same session until it exits.
+Use the launcher for Task entry and Knowledge retrieval. Reading the runtime
+archive or its extraction cache bypasses those operations.
+
 For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
 
 Run in the target workspace. For setup, check readiness without benchmarking
@@ -24,6 +29,8 @@ or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
 For a question about how something works, a fact check or a request for sources,
 run `find "<question>" --json`. Use technical terms from the stack and mechanism.
+For local CANN or vLLM-Ascend operator material, use
+`find "<question>" --backend ascend --no-external --json`.
 Choose a relevant hit and run its `read_args` exactly as returned through the
 same launcher. Answer from the material and cite its source. Follow the
 [search and read details](references/knowledge-search.md) for missing matches
@@ -42,8 +49,9 @@ support this operation; never handle a remote path by falling back to local CLI.
 ## Load the primary inference task
 
 Use this workflow when the user asks you to carry out an inference Task with
-a deliverable below. Choose a row by the requested acceptance result and
-**read its `instructions` before the first Task evidence search**.
+a deliverable below. Choose a row by the requested acceptance result. Execute
+its Task entry command through the installed launcher and **read the returned
+`instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
@@ -65,12 +73,15 @@ use their own commands.
 
 For an explicit request to add either native operator, start with
 `task-performance`'s native operator preflight. Follow its target and caller
-checks within the authorized scope. When the deliverable includes a measured
-performance target on a working baseline, keep the initial preflight read-only.
+checks within the authorized scope. Before implementation, follow the
+[Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides).
+When the deliverable includes a measured performance target on a working
+baseline, keep the initial preflight read-only.
 Complete the intake below and get the brief approved before changing or building
 project code. For an existing performance problem, take the native development
 path only when replayable evidence identifies an Ascend device operator on the
-critical path and the approved brief permits native edits.
+critical path and the approved brief permits native edits. Use the same guide
+lookup for that handoff. Follow the assigned Knowledge condition for frozen runs.
 
 ## Confirm task-performance intake
 

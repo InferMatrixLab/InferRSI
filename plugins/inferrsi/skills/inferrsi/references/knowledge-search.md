@@ -51,3 +51,14 @@ inventory. For model research, run `find`
 for each open question about the model, framework or mechanism. The MiniMax-H3
 residency audit links its component profile and weight inventory. Read them at
 the returned revision. In a campaign, scope each question with `--session DIR`.
+
+## Ascend native operator guides
+
+When Task Knowledge is enabled, run
+`find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
+through the installed launcher after `skills enter task-performance` returns.
+Run the matching guide's `read_args` and follow its Ascend handoff for the
+CANN or vLLM-Ascend target. Run the target hit's `read_args` and any
+`next_read_args` the Read returns. Record the source and revision. If the
+required guide or a pinned Read is unavailable, report the gap before
+implementation.
