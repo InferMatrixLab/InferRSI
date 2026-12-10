@@ -71,7 +71,7 @@ matching `_parallel_round.py` today.
 | `head_digest` | Current trunk digest |
 | `head_tree` | Path to current trunk snapshot |
 | `attempt_seq` | Monotonic counter for claimed tickets |
-| `merge_seq` | Monotonic counter for merge closes that mutate HEAD |
+| `merge_seq` | Monotonic counter for **every** merge-close attempt (promote, retain, discard, `apply_failed`); the merge-budget charge still applies only on `verdict: promote` |
 | `budget` | See Budget |
 
 ### Ticket
@@ -161,15 +161,17 @@ As requested in maintainer review: keep attribution simple.
   path is mandatory; disjoint globs do **not** waive it (runtime interaction
   is possible).
 - **Winning close durable commit point (M0):** after a winning
-  `stack_measure`, the worker must (1) persist the measured stack snapshot,
-  then (2) append the merge receipt keyed by `merge_seq` with
-  `verdict: promote`, `new_head_digest`, `close_metric_source: stack_measure`,
-  and the merge budget charge. That receipt is the **sole** durable commit
-  for the promote. (3) Trunk HEAD is then **derived / restored** from the
-  latest durable promote receipt (readers must not observe a HEAD advance
-  that lacks a matching receipt). Storage implementation is free; the
-  contract requires this ordering and idempotency by `merge_seq` /
-  `attempt_id`.
+  `stack_measure`, the worker must (1) persist the measured stack as a **new
+  immutable snapshot** (new path or content-addressed object — **never**
+  mutate the current HEAD tree in place), then (2) append the merge receipt
+  keyed by `merge_seq` with `verdict: promote`, `new_head_digest`,
+  `close_metric_source: stack_measure`, and the merge budget charge. That
+  receipt is the **sole** durable commit for the promote. (3) Trunk HEAD is
+  then **derived / restored** from campaign-open genesis (initial
+  `head_digest` / `head_tree` in the ledger) plus the latest durable promote
+  receipt (readers must not observe a HEAD advance that lacks a matching
+  receipt). Storage implementation is free; the contract requires this
+  ordering and idempotency by `merge_seq` / `attempt_id`.
 - Failed / regressing tickets (including close that does not beat HEAD) are
   marked `discarded` and do not mutate HEAD.
 
@@ -181,10 +183,18 @@ MVP empirical acceptance (CPU, two lanes) follows the reviewer sketch:
   not overwrite the newer HEAD without winning the re-measure.
 - Fail, timeout, and duplicate submit each settle **at most once** in the
   budget ledger.
-- **Recovery fixture:** interrupt a winning close after measure but before
-  the promote receipt is durable, then run recovery twice. Both recoveries
-  must yield the same HEAD, exactly one winning receipt, one merge charge,
-  and the original attempt count (no re-measure, no double bookkeeping).
+- **Recovery fixture (split at the durable receipt):**
+  - **Pre-receipt:** interrupt after measure returns but before the promote
+    receipt is durable, then recover twice. Assert HEAD and merge budget
+    unchanged, no receipt for that `merge_seq`, ticket still
+    `queued_merge` / retryable with the **original** attempt count (no
+    extra attempt charge). An explicit retry that **re-measures** is
+    permitted here — there is no durable verdict yet.
+  - **Post-receipt:** interrupt after the promote receipt is durable but
+    before the HEAD pointer refresh, then recover twice. Assert exactly one
+    winning receipt (`close_metric_source: stack_measure`), one merge
+    charge, `merged` ticket status, **zero** new measurements, and the same
+    derived HEAD on both recoveries.
 
 ### Milestone M1 (default batch stack; post-MVP)
 
@@ -238,26 +248,34 @@ M1 is specified here so batch merge is not treated as an afterthought, but
 A merge close that starts for `attempt_id` (or a batch `merge_seq`) must
 settle **exactly once**. HEAD, the merge receipt, and the merge budget charge
 are one recoverable settlement keyed by `merge_seq` (and member
-`attempt_id`s). On restart the worker must look up that key and return the
-same result — **no** re-measure and **no** double charge.
+`attempt_id`s). On restart the worker must look up that key:
 
-**Durable promote order:** measured snapshot → promote receipt (`merge_seq`)
-→ HEAD pointer derived from that receipt. Until the promote receipt is
+- If a receipt for `merge_seq` **exists**, return that result — **no**
+  re-measure and **no** double charge (the no-remeasure rule applies **only**
+  when a durable result already exists).
+- If **no** receipt exists yet, the close has not committed; retry is a new
+  close attempt under the same `attempt_id` membership and **may** re-measure
+  (still **no** extra attempt budget charge).
+
+**Durable promote order:** new immutable measured snapshot (not in-place on
+the current HEAD tree) → promote receipt (`merge_seq`) → HEAD pointer derived
+from campaign-open genesis + that receipt. Until the promote receipt is
 durable, trunk HEAD must still equal the pre-close digest; therefore a
 pre-receipt crash cannot leave “HEAD already contains the winner” while the
 retry path thinks the ticket is still pending.
 
 | Failure mode | Settlement |
 | --- | --- |
-| Crash / kill **before** a merge receipt is durable (including after measure, before receipt) | No promote has committed. Ticket(s) stay / return to `queued_merge`; retry same `attempt_id` / members. **No** extra attempt. Safe because HEAD cannot have advanced without a receipt. |
-| Close measure fails (boot fail, timeout, infra) with a non-promote receipt | `verdict: discard_members` (or `retain`); tickets terminal; attempt already counted; **no** second attempt. |
+| Crash / kill **before** a merge receipt is durable (including after measure, before receipt) | No promote has committed. Ticket(s) stay / return to `queued_merge`; retry same `attempt_id` / members. **No** extra attempt. Re-measure on retry is allowed. Safe because HEAD cannot have advanced without a receipt. |
+| Close measure fails (boot fail, timeout, infra) with a non-promote receipt | `verdict: discard_members` (or `retain`); tickets terminal; attempt already counted; **no** second attempt. Receipt still uses a `merge_seq` for idempotent lookup. |
 | Promote receipt durable; crash before / while refreshing a cached HEAD pointer | Replay: restore HEAD from the receipt's `new_head_digest` / snapshot; tickets → `merged`; merge charge already in the receipt. **Do not** re-close or re-measure. |
 | Duplicate close submit after a receipt for that `merge_seq` exists | Idempotent no-op (**0** additional attempt / merge); return the existing receipt / HEAD. |
 
-Forbidden / undefined under M0: publishing a new HEAD digest that readers can
-observe without a matching durable promote receipt, then retrying the same
-ticket into `apply_failed`. That hole is closed by making the receipt the
-commit point and HEAD a projection of receipts.
+Forbidden / undefined under M0: publishing a new HEAD digest (or mutating the
+live HEAD tree in place) that readers can observe without a matching durable
+promote receipt, then retrying the same ticket into `apply_failed`. That hole
+is closed by making the receipt the commit point and HEAD a projection of
+campaign-open genesis + promote receipts.
 
 There is no second “shadow” close path and no silent metric reuse on recovery:
 any successful promote still requires a receipt with
