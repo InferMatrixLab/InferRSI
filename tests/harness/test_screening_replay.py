@@ -1382,6 +1382,38 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
     return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 
+def test_attempt_scoped_replay_checks_frozen_box_round_like_manager(tmp_path, capsys):
+    session = _make_service_campaign(tmp_path, capsys, "box-control")
+    call_service_campaign(session, "start")
+    root = session["root"]
+    plan_path, manifest_path = root / "plan.json", root / "campaign.json"
+    plan, manifest = service_io.read(plan_path), service_io.read(manifest_path)
+    assert plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA
+    assert "box_round" not in plan and "box_round" not in manifest
+
+    def assert_readable():
+        before = _snapshot(root)
+        assert manager.read_session_records(root)[0] == plan
+        replayed, _, mode = screening_replay_module._load_control(root)
+        assert mode == "service" and replayed == plan
+        assert _snapshot(root) == before
+
+    assert_readable()
+    box_round = {"registration": "cpu-fixture", "lease_dir": str(tmp_path / "leases")}
+    plan["box_round"] = manifest["box_round"] = box_round
+    atomic_write_json(plan_path, plan)
+    atomic_write_json(manifest_path, manifest)
+    assert_readable()
+
+    manifest["box_round"] = {**box_round, "lease_dir": str(tmp_path / "other-leases")}
+    atomic_write_json(manifest_path, manifest)
+    before = _snapshot(root)
+    for reader in (manager.read_session_records, screening_replay_module._load_control):
+        with pytest.raises(ValueError, match="Incompatible service campaign records"):
+            reader(root)
+    assert _snapshot(root) == before
+
+
 def test_frozen_schema3_service_control_remains_readable(tmp_path):
     sample = "service-blocked-no-pending"
     archive_path = (Path(__file__).resolve().parents[1] / "fixtures"

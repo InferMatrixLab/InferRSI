@@ -127,7 +127,6 @@ def _control(root):
                 or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
-                or manifest.get("box_round") != plan.get("box_round")
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
                 or manifest.get(static_round.CONFIG) != plan.get(static_round.CONFIG)
                 or manifest.get(static_round.LEVEL_KEY) != plan.get(static_round.LEVEL_KEY)

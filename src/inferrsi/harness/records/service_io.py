@@ -36,6 +36,8 @@ def attempt_execution_policy(guard=None):
 
 
 def require_frozen_execution_policy(plan, manifest):
+    if manifest.get("box_round") != plan.get("box_round"):
+        raise ValueError("Incompatible service campaign records")
     execution_policy = execution_plan_view(plan)
     settings = plan["evaluation_settings"]
     if plan["schema_version"] == ATTEMPT_PLAN_SCHEMA:
