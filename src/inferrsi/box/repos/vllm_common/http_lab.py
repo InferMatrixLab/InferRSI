@@ -1358,8 +1358,8 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", "native HTTP control plane is isolated")
         if not self._profiler_active:
             raise BoxError("invalid_request", "native HTTP profiler session is not active")
-        _remaining(deadline, cancellation)
         try:
+            _remaining(deadline, cancellation)
             status, _ = self._request_raw(
                 "POST",
                 "/stop_profile",

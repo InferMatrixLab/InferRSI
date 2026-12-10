@@ -114,8 +114,6 @@ def test_controller_uds_profiler_lifecycle_guards_and_403_isolation():
         server, thread, calls, _ = _start_fake_uds_server(uds_path)
         lab, ident, proxy = _make_lab_with_uds(uds_path)
         try:
-            # 1. Loopback isolation check proves unauthenticated /start_profile & /stop_profile
-            #    return 403 on base_url without reaching the backend UDS server.
             lab._verify_inference_isolation(monotonic() + 5.0)
             assert ("POST", "/start_profile") not in calls
             assert ("POST", "/stop_profile") not in calls
@@ -132,23 +130,19 @@ def test_controller_uds_profiler_lifecycle_guards_and_403_isolation():
                     resp.read()
                     assert resp.status == 403
 
-            # 2. Stop before start fails closed with invalid_request without isolating lab.
             with pytest.raises(BoxError) as err:
                 lab.stop_profile(monotonic() + 5.0)
             assert err.value.code == "invalid_request"
             assert not lab.isolated and not lab.profiler_active
 
-            # 3. Start over controller UDS transitions to active.
             lab.start_profile(monotonic() + 5.0)
             assert lab.profiler_active is True and not lab.isolated
 
-            # 4. Double-start is rejected cleanly without isolating the session.
             with pytest.raises(BoxError) as err:
                 lab.start_profile(monotonic() + 5.0)
             assert err.value.code == "invalid_request"
             assert lab.profiler_active is True and not lab.isolated
 
-            # 5. pause(), install(), and reset_state() are refused while profiling is active.
             with pytest.raises(BoxError) as err:
                 lab._pause_and_quiesce(monotonic() + 5.0, None, allow_abort_escalation=False)
             assert err.value.code == "invalid_request"
@@ -163,7 +157,6 @@ def test_controller_uds_profiler_lifecycle_guards_and_403_isolation():
                 assert "profiling is active" in reply["details"]["reason"]
             assert lab.profiler_active is True and not lab.isolated
 
-            # 6. Stop over controller UDS clears active state cleanly.
             lab.stop_profile(monotonic() + 5.0)
             assert lab.profiler_active is False and not lab.isolated
             assert [c for c in calls if c[1] in ("/start_profile", "/stop_profile")] == [
@@ -191,6 +184,8 @@ def test_controller_uds_profiler_lifecycle_guards_and_403_isolation():
         ("stop_http_500", {"stop_status": 500}, BoxError, "in_doubt", True),
         ("stop_oversized_ack", {"stop_oversized": True}, BoxError, "in_doubt", True),
         ("stop_timeout", {"stop_hang_seconds": 3.0}, TimeoutError, None, True),
+        ("stop_expired_deadline", {}, TimeoutError, None, True),
+        ("stop_cancelled", {}, TimeoutError, None, True),
     ],
 )
 def test_controller_uds_profiler_error_and_timeout_handling(
@@ -204,7 +199,7 @@ def test_controller_uds_profiler_error_and_timeout_handling(
         uds_dir = Path(td)
         os.chmod(uds_dir, 0o700)
         uds_path = uds_dir / "v.sock"
-        server, thread, _, stop_gate = _start_fake_uds_server(uds_path, **server_kwargs)
+        server, thread, calls, stop_gate = _start_fake_uds_server(uds_path, **server_kwargs)
         lab, _, _ = _make_lab_with_uds(uds_path, start_proxy=False)
         try:
             if case == "missing_start_404":
@@ -217,14 +212,23 @@ def test_controller_uds_profiler_error_and_timeout_handling(
 
             lab.start_profile(monotonic() + 5.0)
             assert lab.profiler_active is True
-            deadline = monotonic() + (0.15 if case == "stop_timeout" else 5.0)
+            cancellation = Event() if case == "stop_cancelled" else None
+            if cancellation is not None:
+                cancellation.set()
+            if case == "stop_timeout":
+                deadline = monotonic() + 0.15
+            elif case == "stop_expired_deadline":
+                deadline = monotonic() - 1.0
+            else:
+                deadline = monotonic() + 5.0
             with pytest.raises(expect_exc) as err:
-                lab.stop_profile(deadline)
+                lab.stop_profile(deadline, cancellation=cancellation)
             if expect_code is not None:
                 assert err.value.code == expect_code
             assert lab.isolated is expect_isolated
+            if case in ("stop_expired_deadline", "stop_cancelled"):
+                assert ("POST", "/stop_profile") not in calls
 
-            # Once isolated, subsequent profiler control calls fail closed immediately.
             with pytest.raises(BoxError) as err2:
                 lab.start_profile(monotonic() + 5.0)
             assert err2.value.code == "in_doubt"
