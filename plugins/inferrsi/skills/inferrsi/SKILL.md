@@ -8,11 +8,12 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 The agent investigates and edits. InferRSI executes and evaluates in the user's
 target workspace.
 
-For local calls, resolve `scripts/inferrsi.py` relative to this Skill and run
-`python -X utf8 "<launcher>" <args>` with Python 3.10+. Check `--plugin-info`
-and `--help` for setup. The core bundle needs no pip install. If the launcher
-or interpreter is missing, repair the installed bundle or select a compatible
-interpreter before continuing.
+For local calls, resolve `scripts/inferrsi.py` relative to this Skill. Run
+`python -X utf8 "<launcher>" <args>` or `python3 -X utf8 "<launcher>" <args>`,
+whichever runs Python 3.10+ on the host. Check `--plugin-info` and `--help` for
+setup. The core bundle needs no pip install. If the launcher or interpreter
+is missing, repair the installed bundle or select a compatible interpreter
+before continuing.
 
 For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
 

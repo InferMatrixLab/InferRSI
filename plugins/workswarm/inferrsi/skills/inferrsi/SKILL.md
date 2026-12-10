@@ -8,8 +8,9 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 Open this Skill with the host reader when only its discovery description is
 visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolute
 `launcher` path and the user's target workspace as cwd. Run
-`python -X utf8 "<launcher>" <args>` with Python 3.10+. For setup, check
-`--plugin-info` and `--help` and report readiness for the intended workspace.
+`python -X utf8 "<launcher>" <args>` or `python3 -X utf8 "<launcher>" <args>`,
+whichever runs Python 3.10+ on the host. For setup, check `--plugin-info` and
+`--help` and report readiness for the intended workspace.
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
 
