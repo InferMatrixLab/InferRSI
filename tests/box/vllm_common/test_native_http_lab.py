@@ -144,7 +144,10 @@ def _serve_public_http(argv: list[str]):
     }
 
     def record_state():
-        (state_dir / "fixture_state.json").write_text(
+        snapshot_path = state_dir / "fixture_state.json"
+        pending_snapshot = snapshot_path.with_suffix(".json.tmp")
+        # Readers in the test process must see a complete snapshot.
+        pending_snapshot.write_text(
             json.dumps(
                 {
                     "reset_cache_calls": state["reset_cache_calls"],
@@ -158,6 +161,7 @@ def _serve_public_http(argv: list[str]):
             ),
             encoding="utf-8",
         )
+        pending_snapshot.replace(snapshot_path)
 
     record_state()
 
@@ -273,6 +277,8 @@ def _serve_public_http(argv: list[str]):
             self._send_json(404, {"detail": "Not Found"})
 
         def do_POST(self):
+            # Closing with an unread request body can drop the HTTP response.
+            request_body = self._read_body()
             parsed = urlparse(self.path)
             route = parsed.path
             query = parse_qs(parsed.query)
@@ -325,7 +331,7 @@ def _serve_public_http(argv: list[str]):
                 return
 
             if route == "/collective_rpc":
-                req = json.loads(self._read_body())
+                req = json.loads(request_body)
                 method = req["method"]
                 args = tuple(req.get("args", ()))
                 timeout = req.get("timeout")
@@ -365,7 +371,7 @@ def _serve_public_http(argv: list[str]):
                     state["in_flight"] += 1
                     abort_event = state["aborted_event"]
                 try:
-                    req = json.loads(self._read_body())
+                    req = json.loads(request_body)
                     if route == "/v1/responses":
                         if req.get("background") is True:
                             self._send_json(
