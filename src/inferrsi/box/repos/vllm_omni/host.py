@@ -34,6 +34,9 @@ def _require(proof: object, reason: str) -> None:
         raise BoxError("in_doubt", reason)
 
 
+_UNREPORTED = object()
+
+
 def _fingerprints(bindings: dict) -> dict[str, str]:
     return {name: proof["code_hash"] for name, proof in bindings.items()}
 
@@ -130,6 +133,20 @@ class DiffusionParticipants:
                 and Identity.parse(value["identity"]) == expected,
                 "diffusion worker did not prove boot ownership or stage identity",
             )
+            groups = value.get("hsdp_groups", _UNREPORTED)
+            _require(
+                groups is not _UNREPORTED,
+                "diffusion worker boot did not report its own HSDP group identity",
+            )
+            _require(
+                groups is None
+                or (
+                    isinstance(groups, (list, tuple))
+                    and len(groups) == 2
+                    and all(type(item) is int for item in groups)
+                ),
+                "diffusion worker reported a malformed HSDP group identity",
+            )
             boot[rank] = value
         devices = [value["device"] for value in boot.values()]
         _require(len(set(devices)) == len(devices), "diffusion workers share one device")
@@ -204,6 +221,7 @@ class DiffusionParticipants:
                 "pid": frame["pid"],
                 "role": frame["role"],
                 "device": frame["device"],
+                "hsdp_groups": self.boot[frame["rank"]]["hsdp_groups"],
                 "code": replies[label]["code"] if label in replies else frame["error"],
                 "phase": replies[label]["phase"] if label in replies else frame["phase"],
                 "operation_id": frame["operation_id"],
