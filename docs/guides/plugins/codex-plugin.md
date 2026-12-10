@@ -220,7 +220,7 @@ explicit `--backend`. `--platform` applies to CANNBot in ordinary Find.
 The MindIE section shows matched references and `withheld` counts for
 `condition_unknown` and `mismatched`. The native condition gate counts exclusions
 in the approved domain before ranking, so these counts describe domain filtering.
-Use `mindie explain` with an exact versioned ref to inspect a hit. Use
+Run a hit's `read_args` with `inferrsi` to open the exact version. Use
 `--no-external` for local results alone.
 
 Round search import recognizes local hits and versioned MindIE references in
@@ -243,13 +243,17 @@ For the plugin ZIP, set `command` to the Python executable and prepend the
 absolute bundled launcher path to `args`.
 
 For the native MindIE request, use Find with a JSON file that supplies the
-`query` and observed `conditions`. Pass relevant versioned `ref` values
-as `refs` to explain and read the returned `units` and `requires`.
+`query` and observed `conditions`. Each returned `read_args` points to an
+`explain-<n>.json` in the private local `query-*` Find receipt directory.
+The file contains one versioned entry in `refs`, an empty `known_refs` list,
+the query conditions, and the token budget. For a custom batch, pass relevant
+versioned `ref` values as `refs` to `read --input` and inspect the returned
+`units` and `requires`.
 MCP clients can send the same arguments using the two configured tools.
 
 ```sh
 inferrsi find --input query.json
-inferrsi mindie explain --input explain.json
+inferrsi read --input explain.json
 ```
 
 The reader automatically stores receipts under

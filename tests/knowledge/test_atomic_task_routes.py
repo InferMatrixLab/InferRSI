@@ -26,11 +26,13 @@ INTAKE_SOURCES = {
     "task-performance": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
 }
 NATIVE_SOURCE = "80d0a33f24517e0cf4ab725786d380592b758a70"
-NATIVE_ATOMS = {
-    "package:task-performance-navigation",
-    "package:task-performance-intake-prelude",
-    "package:task-performance-support",
-    "package:task-performance-acceptance",
+RETRIEVAL_POLICY_SOURCE = "85baa5263b92ff871ddec4e87638bd3f77381b08"
+PERFORMANCE_ATOM_SOURCES = {
+    "package:task-performance-navigation": NATIVE_SOURCE,
+    "package:task-performance-intake-prelude": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-release-procedure": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-support": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-acceptance": NATIVE_SOURCE,
 }
 INTAKE_RESOURCE = "references/intake.json"
 
@@ -70,15 +72,15 @@ def generation(tmp_path_factory):
     for task in OLD["entries"]:
         spec = copy_descriptor("compositions", task)
         atoms.update(node["ref"].split(":", 1)[1] for node in spec["composition"]["nodes"].values())
-    native = stage / NATIVE_SOURCE
+    source_roots = {
+        OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT,
+    }
     for atom in sorted(atoms):
-        if f"package:{atom}" in NATIVE_ATOMS:
-            stage_library_atom(library / "atoms" / f"{atom}.json", source, native)
+        if commit := PERFORMANCE_ATOM_SOURCES.get(f"package:{atom}"):
+            pinned = source_roots.setdefault(commit, stage / commit)
+            stage_library_atom(library / "atoms" / f"{atom}.json", source, pinned)
         else:
             copy_descriptor("atoms", atom)
-    source_roots = {
-        OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT, NATIVE_SOURCE: native,
-    }
     performance_commit = INTAKE_SOURCES["task-performance"]
     source_roots[performance_commit] = stage / performance_commit
     snapshot = source_roots[performance_commit] / LIBRARY / "tasks/task-performance"
@@ -112,7 +114,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
     guide_commit = (
-        NATIVE_SOURCE if name == "task-performance" else INTAKE_SOURCES.get(name, OLD["commit"])
+        RETRIEVAL_POLICY_SOURCE if name == "task-performance" else INTAKE_SOURCES.get(name, OLD["commit"])
     )
     guide_root = source_roots[guide_commit] / LIBRARY
     expected_guide = (guide_root / before["source"]).read_bytes()
@@ -163,20 +165,23 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
         for data, record in zip(full.bodies, full.receipt["delivered"], strict=True):
             path = record["source_path"].split("/data/skill_library/", 1)[1]
             expected_commit = OLD["commit"]
-            if record["ref"] in NATIVE_ATOMS:
-                expected_commit = NATIVE_SOURCE
+            if record["ref"] in PERFORMANCE_ATOM_SOURCES:
+                expected_commit = PERFORMANCE_ATOM_SOURCES[record["ref"]]
                 assert name == "task-performance" and layer in {"L0", "L1", "L2"}
                 if record["ref"].endswith("intake-prelude"):
                     assert layer == "L2"
+                    assert data.index(b"## Start with the frozen knowledge condition") < data.index(
+                        b"### Run the native operator preflight"
+                    )
+                    assert b"knowledge_allowed: false" in data
                     assert data.index(b"### Run the native operator preflight") < data.index(
                         b"## Collect the measured task inputs"
                     )
             if record["ref"] == "package:task-performance-release-procedure":
-                expected_commit = INTAKE_SOURCES["task-performance"]
                 assert name == "task-performance" and layer == "L2"
-                assert record["source_byte_range"] == [5261, 7280]
                 assert b"If the user chose profiling" in data
                 assert b"If they declined, use existing traces and benchmark evidence" in data
+                assert b"constraint pitfall" in data and b"post-stagnation retrieval" in data
             if path.endswith("/SKILL.md"):
                 raw = (source_roots[expected_commit] / LIBRARY / path).read_bytes()
             else:

@@ -16,8 +16,9 @@ evidence already answers that part, no additional MindIE lookup is needed.
 For a question, use `find "<question>" --backend ascend --external-source mindie-agent`
 from the approved checkout. For native MindIE conditions, graded results and a
 saved query receipt, use `find --input <json>`.
-Read the selected versioned refs with `mindie explain --input <json>`. The
-project's MCP transport exposes the same native query and explain protocol.
+Run the selected hits' `read_args` with `inferrsi` to read exact versions.
+For a custom batch use `read --input <json>`. The project's MCP transport
+exposes the same native query and explain protocol.
 Use `mindie describe` to inspect the existing grant.
 The operator enables a synced domain once per checkout. If discovery reports
 unavailable, state that reason and continue with the available evidence.

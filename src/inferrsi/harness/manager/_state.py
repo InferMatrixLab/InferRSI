@@ -600,17 +600,22 @@ def _prepare_scoped_knowledge(
     return {"reference": reference, "context": document}
 
 
-def _open_knowledge_search(root, campaign, state, step, location, *, service):
+def _registered_knowledge_search(state, ticket, location, kind):
+    return next((entry for entry in state["contexts"] if entry["path"] == location
+                 and entry["kind"] == kind
+                 and entry.get("diagnosis_id") == ticket.diagnosis_id
+                 and entry.get("reference_epoch") == ticket.reference_epoch
+                 and entry.get("stage_id") == state.get("stage_id")), None)
+
+
+def _open_knowledge_search(root, campaign, state, ticket, location, *, service):
     path = Path(location)
     if path.parent.as_posix() != "knowledge" or path.suffix != ".json":
         raise ValueError("Supply a search reference from this campaign")
     if state is not None:
-        number, binding = step
-        ref = next((entry for entry in state["contexts"] if entry["path"] == location
-                    and entry["kind"] == "knowledge_search" and entry.get("round") == number
-                    and entry.get("diagnosis_id") == (binding or {}).get("diagnosis_id")), None)
+        ref = _registered_knowledge_search(state, ticket, location, "knowledge_search")
         if ref is None:
-            raise ValueError("Supply a Find reference from the current round and diagnosis")
+            raise ValueError("Supply a Find reference from the current diagnosis and condition")
         search = (service_io.read(service_io.safe_path(root, location)) if service else
                   knowledge_capture.read_retained(root, ref))
     else:
@@ -689,7 +694,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             )
         else:
             registered_find = _open_knowledge_search(
-                root, campaign, state, step, options["search_ref"], service=service,
+                root, campaign, state, ticket, options["search_ref"], service=service,
             )
             retained_source_for = (
                 (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
@@ -749,14 +754,19 @@ def _knowledge_request(plan, state, *, action, round_number=None):
                              state.get("reference_epoch"), time.time(), round_number)
 
 
+def _check_knowledge_scope(state, ticket):
+    diagnosis = _diagnosis(state)
+    if (ticket.reference_epoch != state.get("reference_epoch")
+            or ticket.diagnosis_id != (diagnosis["id"] if diagnosis else None)):
+        raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
+
+
 def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_source=None):
     """Register a checked delivery while the caller holds the session lock."""
     plan, state = _control(root)
-    diagnosis = _diagnosis(state)
+    _check_knowledge_scope(state, ticket)
     reference, context = delivery["reference"], delivery["context"]
-    if (ticket.reference_epoch != state.get("reference_epoch")
-            or ticket.diagnosis_id != (diagnosis["id"] if diagnosis else None)
-            or context.get("diagnosis_binding") != ticket.binding):
+    if context.get("diagnosis_binding") != ticket.binding:
         raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
     if (reference["path"] != f"knowledge/{ticket.context_id}.json"
             or context.get("context_id") != ticket.context_id):
@@ -841,32 +851,54 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
     with _locked(root):
         plan, state = _load(root)
         number = _knowledge_round(plan, state)
-        if not plan.get("external_knowledge") or (
-            provider is None and external_provider_for is None
-        ):
+        settings = plan.get("external_knowledge")
+        project = plan.get("external_knowledge_project")
+        if (not settings or service_io.is_service_record(plan)
+                or (provider is None and external_provider_for is None)):
             raise ValueError("External knowledge is disabled or unavailable for this session")
-        if type(page) is not int or page < 1:
-            raise ValueError("CANNBot page must be a positive integer")
-        reference = next((entry for entry in state["contexts"]
-                          if entry["path"] == search_ref and entry["kind"] == "external_search"
-                          and entry["round"] == number), None)
+        ticket = _knowledge_request(plan, state, action="external-read", round_number=number)
+        stage_id = state.get("stage_id")
+        reference = next((
+            entry for entry in state["contexts"]
+            if entry["path"] == search_ref and entry["kind"] == "external_search"
+        ), None)
         if reference is None:
-            raise ValueError("Supply a CANNBot search reference from the current round")
+            raise ValueError("Supply an external Find reference from this session")
         search = knowledge_capture.read_retained(root, reference)
-        hit = next((item for item in search["items"] if item["locator"] == locator), None)
-        if search["state"] != "ok" or not search["revision"] or hit is None:
-            raise ValueError("Supply a versioned CANNBot hit from the recorded search")
-        remaining = _knowledge_time(plan, state)
-        if remaining <= 0:
-            raise ValueError("Optimization deadline exhausted, final evaluation time is reserved")
-        revision, card_sha256 = search["revision"], hit["card_sha256"]
-        if external_provider_for is not None:
-            provider = external_provider_for(plan)
-        body = provider.read(locator, revision=revision, card_sha256=card_sha256,
-                             page=page, timeout=remaining)
-        receipt = {"search_ref": search_ref, "channel": search["channel"], "locator": locator,
-                   "revision": revision, "card_sha256": card_sha256, "page": page}
-        delivered = _store_knowledge(root, "external_read", number, receipt)
+        if (search.get("channel") != settings.get("channel")
+                or search.get("backend") != settings.get("backend")
+                or search.get("platform") != settings.get("platform")):
+            raise ValueError("External Find belongs to a different source")
+        local_search = _open_knowledge_search(
+            root, plan, state, ticket, search["context_ref"], service=False,
+        )
+        if local_search.get("request", {}).get("knowledge_generation") is not None:
+            raise ValueError("External knowledge is disabled for a sealed Find")
+        _active(state, reserve=plan["final_reserve_seconds"])
+    if external_provider_for is not None:
+        provider = external_provider_for(plan)
+    receipt, body = indexer.prepare_external_read(
+        provider, search, search_ref=search_ref, locator=locator, page=page,
+        timeout=_knowledge_time(plan, state),
+    )
+    with _locked(root):
+        current_plan, state = _load(root)
+        _check_knowledge_scope(state, ticket)
+        number = _knowledge_round(current_plan, state)
+        if (current_plan.get("external_knowledge") != settings
+                or current_plan.get("external_knowledge_project") != project
+                or state.get("stage_id") != stage_id or reference not in state["contexts"]
+                or knowledge_capture.read_retained(root, reference) != search):
+            raise ValueError("External Find changed while reading its hit")
+        _open_knowledge_search(
+            root, current_plan, state, ticket, search["context_ref"], service=False
+        )
+        assert_current = getattr(provider, "assert_current", None)
+        if assert_current is not None:
+            assert_current()
+        _active(state, reserve=current_plan["final_reserve_seconds"])
+        delivered = _store_knowledge(root, "external_read", number, receipt,
+                                     request_id=ticket.context_id.removeprefix("external-read-"))
         state["contexts"].append(delivered)
         atomic_write_json(root / "state.json", state)
         return {"reference": delivered, "receipt": receipt, "context": body}

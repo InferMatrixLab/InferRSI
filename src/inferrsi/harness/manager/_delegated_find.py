@@ -34,8 +34,6 @@ def _binding(plan, state, options, generation):
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Use the session's frozen runtime")
     number = _state._knowledge_round(plan, state)
-    if number is None:
-        raise ValueError("No remaining knowledge round")
     diagnosis = _state._diagnosis_reference(plan, state)
     return {"plan_digest": state["plan_digest"], "session_started": state["started_at"],
             "round": number,

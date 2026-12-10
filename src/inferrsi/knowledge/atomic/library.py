@@ -289,15 +289,6 @@ class InstalledKnowledge:
             documents = [row for row in documents if row.backend in (None, "", "common", backend)]
         return Corpus(documents, sources=("installed",))
 
-    def find_scoped(self, query, *, kinds, backend, repo, tier, scenario, revisions,
-                    limit, explain, ranking_policy):
-        source = self.find_source(
-            query, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
-            revisions=revisions, limit=limit, explain=explain, ranking_policy=ranking_policy,
-        )
-        tokens, expanded, ranked = source.rank()
-        return source.project(tokens, expanded, len(ranked), ranked[:limit])
-
     def find_source(self, query, *, kinds, backend, repo, tier, scenario, revisions,
                     limit, explain, ranking_policy) -> FindSource:
         """Prepare the generation-scoped corpus and project its pinned revisions."""

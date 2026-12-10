@@ -33,6 +33,13 @@
         "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "sha256": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "85baa5263b92ff871ddec4e87638bd3f77381b08",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
       }
     ],
     "applicability": {
@@ -63,7 +70,7 @@
         },
         "procedure": {
           "ref": "package:task-performance-release-procedure",
-          "revision": "sha256:f1d05048de77e3e3927c0a474a0ebb39f63ac348b5ce44683ab7f9ec352962cb",
+          "revision": "sha256:96093df38bb656ae232bd97df7fc03ea6c3eca6b09ff39db29e50186081ae3a9",
           "requires": [
             "condition",
             "capture"
@@ -71,7 +78,7 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:816f4a91ccbb80d10091b336f64665d5012f813b8a7ee43ba533caeb94106533"
+          "revision": "sha256:8b7ddba83e951e083f804edd2950b0333d7c5f3438aea6cb143ff5177957e7b6"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
@@ -87,7 +94,7 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:0defc22dd0b47616ca6c2aff7c8028605eb863b080a30bb555bdafae1cc82ada"
+          "revision": "sha256:d5b663837d53cb1a1f664625a3220357a012de0559bfebbbc2bdbf99b19a91c5"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",

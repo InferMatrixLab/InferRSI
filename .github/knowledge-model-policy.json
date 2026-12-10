@@ -21,36 +21,65 @@
   ],
   "models": {
     "claude-opus-5-5": {
-      "aliases": ["anthropic.claude-opus-5-5"],
-      "efforts": ["xhigh", "max"],
+      "aliases": [
+        "anthropic.claude-opus-5-5"
+      ],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
       "suspended": false,
       "source": "https://platform.claude.com/docs/en/models/opus-5-5/overview"
     },
     "claude-fable-5-2": {
       "aliases": [],
-      "efforts": ["xhigh", "max"],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
       "suspended": false,
       "source": "https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2"
     },
     "gpt-6.2-astra": {
       "aliases": [],
-      "efforts": ["xhigh", "max"],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
       "suspended": false,
       "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
     },
     "gpt-6.2-sol": {
       "aliases": [],
-      "efforts": ["xhigh", "max"],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
       "suspended": false,
       "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
     },
     "gemini-4-neon": {
       "aliases": [],
-      "efforts": ["xhigh"],
+      "efforts": [
+        "xhigh"
+      ],
       "suspended": false,
       "source": "https://ai.google.dev/gemini-api/docs/models/gemini-4-neon"
+    },
+    "minimax-m4": {
+      "aliases": [
+        "MiniMax-M4"
+      ],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
+      "suspended": false,
+      "source": "https://platform.minimax.io/docs/guides/text-generation"
     }
   },
-  "approval_owners": ["Dong1017"],
+  "approval_owners": [
+    "Dong1017"
+  ],
   "independent_approvers": []
 }

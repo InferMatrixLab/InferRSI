@@ -25,6 +25,19 @@ For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
+## Resolve the task's knowledge condition first
+
+Use the assigned condition in a frozen task and check the campaign's
+`plan.json` before retrieval in a managed session. An assignment of
+`knowledge-off` or `knowledge_allowed: false` in the frozen plan disables
+retrieval for the whole task. Skip the lookup workflows below, including the
+pre-round constraint check and post-stagnation search. Do not invoke `find`
+even for help or a probe, omit `--session` to search separately, or use another
+tool to look up knowledge. Do not ask for external access or suggest searches
+or sources in the handoff. Continue from the target checkout, diagnosis,
+measurements and current run history. When these leave a decision open, report
+the missing local evidence and the smallest check that could resolve it.
+
 ## Preflight a new native Ascend operator
 
 A measured performance target on a working baseline starts with
@@ -39,11 +52,10 @@ current turn ends after local inspection or reading the implementation guide.
    unavailable, stop and report the failure.
 2. Check the target versions, caller contract and authorized checks using the
    Task preflight. When Task Knowledge is enabled, look up and read the target's
-   guide during this preflight. Run
-   `find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
-   through the launcher. Use the returned `read_args` and
-   [the Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
-   to open the implementation and verification material at its fixed revision.
+   guide during this preflight. Follow the
+   [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   through the launcher to open the implementation and verification material
+   at its fixed revision.
 3. Record the source and revision or the specific lookup or Read failure. Run
    only the edits and checks authorized for this turn. Frozen runs keep their
    assigned Task and Knowledge condition.
@@ -103,9 +115,10 @@ Complete the intake below and get the brief approved before changing or building
 project code. For an existing performance problem, take the native development
 path only when replayable evidence identifies an Ascend device operator on the
 critical path and the approved brief permits native edits. Once both are
-confirmed, run the [Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides)
+confirmed and retrieval is enabled, run the
+[Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides)
 and complete the pinned Read during the handoff, including when source edits
-are deferred. Follow the assigned Knowledge condition for frozen runs.
+are deferred.
 
 ## Confirm task-performance intake
 
@@ -163,9 +176,9 @@ For AB/BA, pass the approved dataset version and split to `--quality-benchmark`
 and have the quality script report `dataset`. Report the numeric score's `unit`
 for AB/BA and service reuse, including percentage-point tolerance where approved.
 
-Work in the returned candidate. For a Codex rollout, record the round's
-starting line in a separate tool call before the first `find`. When the frozen
-knowledge condition allows retrieval, follow the
+Work in the returned candidate. When the frozen knowledge condition allows
+retrieval, record the round's starting line in a separate tool call before the
+first `find` in a Codex rollout and follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 Submit each hypothesis and candidate with `session round`, read feedback and
 retain failed rounds. When the approved brief enables Box `screen_only`,
@@ -174,8 +187,9 @@ under an absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional
 matching `--box-lease-dir` for `registered_profile`; frozen local spec without
 `--box-profile` for `ad_hoc_local_search_only`) with no silent downgrade;
 screening records stay `search_only` and require independent cold `session round`
-and `session final`. For a Codex rollout, close the search archive after each round
-using the linked procedure. Collect profiles within the approved scope.
+and `session final`. When a Codex rollout captured searches, close that search
+archive after the round using the linked procedure. Collect profiles within the
+approved scope.
 Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
 `session final`. For early stop, supply `--reason <why>` to retest the retained
 best candidate. `session recover` only collects existing work. Import observed
@@ -227,25 +241,49 @@ verify any existing session before proceeding. The execution chat owns
 measurement and final reporting and runs without delegating again.
 
 In that chat, use `session start benchmark` with the assigned controls and
-read the frozen `TASK.md`. For a Codex rollout, record the round's starting
-line in a separate tool call before the first `find`. When the frozen knowledge
-condition allows retrieval, follow the
+read the frozen `TASK.md`. When the frozen knowledge condition allows retrieval,
+record the round's starting line in a separate tool call before the first
+`find` in a Codex rollout and follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
-When required, run its frozen Find request and read the named card before submitting the first round.
+In that condition, run any required frozen Find request and read the named
+card before submitting the first round.
 Submit each candidate and hypothesis with `session round`, inspect independent
-feedback and retain failures. For a Codex rollout, close the search archive after each round
-using the linked procedure. Complete the frozen budget and `session final`.
+feedback and retain failures. When a Codex rollout captured searches, close
+that search archive after the round using the linked procedure. Complete the
+frozen budget and `session final`.
 Report `summary.json`, round data and observed usage. Recover an interrupted
 attempt with `session recover`.
 
 ## Gather evidence for a Task
 
-Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
-questions. Add `--kinds case` for past observations. Browse sealed libraries
-with `knowledge navigation` and source builds with `knowledge list`.
-Check applicability to the actual workload and stack before using a result.
+When the frozen knowledge condition allows retrieval, run `find` only when
+an open decision question has
+concrete anchors (stage, bottleneck symptom, error code or target stack) and
+target source plus measurements have not already settled it. Do not run broad
+pre-profiling queries, do not use `find` to inspect present-day code in the
+target checkout, and stop after two reformulated `no_match` queries to run a
+minimal discriminating check instead.
+
+Route managed (`--session <dir>`) and standalone queries separately—managed
+`find` uses the session's frozen external grant and rejects standalone flags
+such as `--decision-cards`, `--external-source`, `--platform`,
+`--searchspace-coordinate` and `--external-limit`:
+
+| Need / observed signal | Mode | Command template |
+| --- | --- | --- |
+| Benchmark boundary, profiling or ceiling method | Managed | `find "<method topic>" --session <dir> --kinds skill --no-external` |
+| Diagnosed bottleneck, prior wins or negative cases | Managed | `find "<stage> <symptom> <op>" --session <dir> --kinds case,record --no-external` |
+| Vendor API or hardware error (with frozen external grant) | Managed | `find "<api_or_error>" --session <dir> --backend ascend` |
+| Unresolved Ascend framework lookup via MindIE | Standalone | `find "<symptom>" --backend ascend --external-source mindie-agent` |
+| Standalone lookup with L1 decision-card sizing | Standalone | `find "<api_or_symptom>" --backend ascend --decision-cards` |
+
+Always open selected hits (local or external) with their emitted `read_args`
+and `next_read_args` through the same launcher. Treat external hits as
+`not locally verified` and cross-check them against local target source and
+installed versions before editing. Browse sealed libraries with
+`knowledge navigation` and source builds with `knowledge list`.
 For a Codex search capture, record its starting line in a separate tool call
-before the first search.
+before the first search and run each `find` and `read` as one simple command.
 Open references as needed.
 
 - [Search, pinned reads and resources](references/knowledge-search.md)

@@ -11,6 +11,7 @@ import pytest
 from inferrsi.apps.cli import main
 from inferrsi.harness import indexer
 from inferrsi.harness.executor import _task_protocol
+from inferrsi.harness.indexer import find as indexer_find
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.records import service_io
 from inferrsi.knowledge import ranking_policy
@@ -151,13 +152,13 @@ def test_uncommitted_delivery_must_match_current_ticket(managed_session, capsys,
 def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session, capsys,
                                                               monkeypatch):
     root, _ = managed_session
-    check = indexer.check_find_return
+    check = indexer_find.check_find_return
 
     def changed_ranking(plan, result, **request):
         result["ranking_policy"] = {**result["ranking_policy"], "version": True}
         check(plan, result, **request)
 
-    monkeypatch.setattr(indexer, "check_find_return", changed_ranking)
+    monkeypatch.setattr(indexer_find, "check_find_return", changed_ranking)
     before = session_bytes(root)
     with pytest.raises(SystemExit) as error:
         find_knowledge(root, capsys)
@@ -167,7 +168,7 @@ def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session,
 
 def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys, monkeypatch):
     root, _ = managed_session
-    check = indexer.check_find_return
+    check = indexer_find.check_find_return
     before = session_bytes(root)
     directories = {p.relative_to(root) for p in root.rglob("*") if p.is_dir()}
 
@@ -180,7 +181,7 @@ def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys,
             check(plan, result, **request)
 
         with monkeypatch.context() as reader:
-            reader.setattr(indexer, "check_find_return", different_result)
+            reader.setattr(indexer_find, "check_find_return", different_result)
             with pytest.raises(SystemExit) as rejected:
                 find_knowledge(root, capsys)
         assert rejected.value.code == 2 and "dispatched request" in capsys.readouterr().err

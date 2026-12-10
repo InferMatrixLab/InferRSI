@@ -1,5 +1,9 @@
 # Knowledge search and read details
 
+These procedures apply only when retrieval is enabled. Under frozen
+`knowledge-off` or `knowledge_allowed: false`, use the target checkout and
+current run evidence and leave external lookup out of the handoff.
+
 Use `find "<question>" --json` to rank skills, imported records and casebook
 entries. Add `--kinds case` when you specifically need a past observation.
 Run a promising hit's `read_args` exactly as returned through the same
@@ -54,19 +58,91 @@ the returned revision. In a campaign, scope each question with `--session DIR`.
 
 ## Ascend native operator guides
 
-When Task Knowledge is enabled, use these steps for the native preflight or
-the authorized handoff from a measured performance Task.
+Use these steps to resolve a version-specific implementation or validation
+question in the native preflight or the authorized handoff from a measured
+performance Task. The task's frozen Knowledge condition applies throughout.
 
 1. Through the installed launcher, run
    `find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
-   after `skills enter task-performance` returns. Run the matching guide's
+   after `skills enter task-performance` returns. Add `--session <dir>` to
+   each Find for an active managed session. Run the matching guide's
    `read_args` and continue at the same revision until its Ascend handoff is
    available.
 2. Use that handoff's Find query for the CANN or vLLM-Ascend target, with its
    version and SoC. Run the target hit's `read_args` and any `next_read_args`
    the Read returns. If the implementation guide is a bundle resource, use
-   the exact resource key listed by Read at that revision. A relative link
-   in the skill body may differ from the installed resource key.
+   the exact resource key listed by Read at that revision. Run
+   `read <ref> --revision <revision> --layer L3 --resource <exact-listed-key> --json`
+   with the hit's source selection. A relative link in the skill body may
+   differ from the installed resource key.
 3. Read the target implementation and verification material, and record its
    source and revision. If the required guide or a pinned Read is unavailable,
    report the command and any returned failure in the preflight.
+
+## Information-gap trigger and non-search boundaries
+
+Invoke `find` only when all four conditions hold:
+
+1. The session or task allows retrieval (never run `find` under frozen
+   `knowledge-off` isolation).
+2. An explicit open decision question blocks the next step.
+3. Concrete anchors exist (stage, bottleneck symptom, operator, error code or
+   target backend/hardware).
+4. Current measurements and the target repository source have not already
+   settled the question.
+
+Do not run `find` when:
+
+- Measurements or current target source already decide the action.
+- Baseline measurement and coarse profiling have not yet established a concrete
+  bottleneck (avoid generic queries such as `"optimize <model> faster"`).
+- You need present-day implementation details, default flags or call stacks in
+  the target checkout—read and search the checkout directly instead.
+- Two reformulated queries (switching to corpus vocabulary or underlying
+  mechanism terms) still return `no_match`—stop searching and run the smallest
+  discriminating experiment instead.
+
+For Codex rollout capture, execute each `find` and `read` as an isolated simple
+tool call without pipes, redirections or compound `&&` shell operators.
+
+## Four-factor query formulation
+
+Combine explicit structured flags with 3–5 discriminative terms:
+
+1. **Phase → `--kinds` and channel:** use `--kinds skill` for methodology,
+   `--kinds case,record` for prior wins/rejections, and an authorized external
+   channel for vendor APIs or hardware errors.
+2. **Stack → explicit `--backend`:** pass the task's actual backend (`ascend`,
+   `cuda`, `rocm`, `mlx`, `cpu`) rather than expecting the runtime to infer it
+   from query text.
+3. **Observed evidence → atomic terms:** prefer `stage + symptom + op/error`
+   (e.g. `"ACLGraph fallback decode host gap"`) over long natural-language
+   sentences.
+4. **Negative frontier → exclude refuted directions:** avoid re-querying
+   mechanisms already disproved under the same conditions; pivot terms toward
+   competing explanations or the next exposed hotspot.
+
+## Managed vs. standalone routing and external verification
+
+Managed session search (`find "<query>" --session <dir>`) binds the session's
+frozen external grant and rejects standalone-only flags (`--decision-cards`,
+`--input`, `--external-source`, `--platform`, `--searchspace-coordinate`,
+`--show-searchspace-coordinates`, `--external-limit`, and non-default
+`--external-timeout`). Use standalone `find` (without `--session`) when you
+need `--decision-cards` or explicit `--external-source mindie-agent`.
+
+Every external hit is **`not locally verified`** and stays separated from local
+`items`. Before turning an external hit into a code change, complete four steps:
+
+1. **Locate:** inspect `external[]` entries only when `state == "ok"`, checking
+   that reported platforms match the target device (treat `not_enabled`,
+   `timeout`, `unreachable` and `index_stale` as channel failures, never as
+   "no knowledge exists").
+2. **Read pinned content:** execute the hit's emitted `read_args` (and
+   `next_read_args` for additional pages) through the same launcher; never edit
+   code from a search snippet alone.
+3. **Cross-check locally:** verify API signatures, flags and behavior against
+   the actual target checkout and installed driver/framework versions.
+4. **Validate empirically:** test one bounded hypothesis under the session's
+   formal performance and quality gates, citing the external source and exact
+   revision in `--hypothesis`.

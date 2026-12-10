@@ -345,6 +345,7 @@ def _optimization_session(
             _session_request(args), project=False if args.command == "benchmarks" else None,
             round_receipt=getattr(args, "round_receipt", None),
             cannbot_platform=getattr(args, "cannbot_platform", None),
+            external_source=getattr(args, "external_source", None),
             complete_project=complete_project,
             box_search_profiles=box_search_profiles,
             box_search_lease=box_search_lease,
@@ -897,18 +898,8 @@ def main(
                 )
             elif action == "disable":
                 result = cannbot.project.disable()
-            elif action == "describe":
-                result = cannbot.project.describe()
             else:
-                channel = _channels().named(cannbot.CHANNEL_NAME)
-                if channel is None:
-                    raise cannbot.project.ChannelFailure(
-                        "The CANNBot knowledge channel is unavailable", state="not_enabled",
-                    )
-                result = channel.read_page(
-                    args.locator, page=args.page, expected_sha256=args.sha256,
-                    expected_revision=args.revision,
-                )
+                result = cannbot.project.describe()
             _print(result)
             return 0
         if args.command == "agents":
@@ -1247,13 +1238,32 @@ def main(
                 from ..workflows.session_knowledge import read_in_session
                 from .atomic_knowledge import AtomicKnowledgeCLI
 
+                if args.input is not None or args.sha256 is not None:
+                    raise ValueError("Session reads use the pins in the search receipt")
                 _print(read_in_session(args, _knowledge_reader(args),
                                        sealed_source_for=AtomicKnowledgeCLI.installed))
                 return 0
-            if any(value is not None for value in (args.search_ref, args.locator, args.page)):
-                raise ValueError("--search-ref, --locator and --page require --session")
+            if args.search_ref is not None:
+                raise ValueError("--search-ref requires --session")
+            if args.locator is not None or args.input is not None:
+                from ..integrations.external_channels import external_read
+
+                local_selectors = (
+                    args.id, args.layer, args.finding, args.max_bytes, args.resource,
+                    args.byte_range, args.skill_root, args.store,
+                )
+                if (any(value is not None for value in local_selectors) or args.material
+                        or args.compact or args.omit_resources or args.installed_library):
+                    raise ValueError("External reads cannot include local knowledge options")
+                _print(external_read(
+                    locator=args.locator, input_path=args.input, page=args.page,
+                    expected_sha256=args.sha256, expected_revision=args.revision,
+                ))
+                return 0
+            if args.page is not None or args.sha256 is not None:
+                raise ValueError("--page and --sha256 require an external --locator")
             if args.id is None:
-                argument_parser.error("read requires a knowledge ID or an external session locator")
+                argument_parser.error("read requires a knowledge ID, --locator or --input")
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             explicit_source = args.skill_root is not None or args.store is not None

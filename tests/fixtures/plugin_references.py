@@ -116,12 +116,15 @@ def assert_packaged_skill_references(skill: Path) -> None:
         assert "frozen knowledge condition allows retrieval" in before_link
         _, submission, after_round = after_link.partition("with `session round`")
         assert submission, f"{route} must submit a round after the evidence link"
-        assert "close the search archive after each round" in after_round, route
+        assert (
+            "When a Codex rollout captured searches, close that search archive after the round"
+            in after_round
+        ), route
 
     before_round = sections[BENCHMARK_ROUTE].split("with `session round`", 1)[0]
     assert (
-        "run its frozen Find request and read the named card before submitting the first round"
-        in before_round
+        "In that condition, run any required frozen Find request and read the named card "
+        "before submitting the first round" in before_round
     )
 
     reference = (skill / MANAGED_ROUND_REFERENCE).read_text(encoding="utf-8")

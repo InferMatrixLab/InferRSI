@@ -427,6 +427,7 @@
       "tests/apps/test_cannbot_boundaries.py",
       "tests/apps/test_mindie_runtime.py",
       "tests/apps/test_optimization_session.py",
+      "tests/apps/test_retrieval_routing_replay.py",
       "tests/apps/test_session_external_continuation.py",
       "tests/apps/test_project_optimization.py"
     ],
@@ -479,10 +480,13 @@
     "consumers": [
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
       "src/inferrsi/apps/integrations/mindie/mcp.py",
       "src/inferrsi/apps/integrations/mindie/navigation.py",
       "src/inferrsi/apps/integrations/mindie/project.py",
+      "src/inferrsi/apps/integrations/mindie/round_knowledge.py",
       "src/inferrsi/apps/views/codex_knowledge.py",
+      "src/inferrsi/apps/views/retrieval_projection.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_context.py",
@@ -506,8 +510,10 @@
     "consumers": [
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
       "src/inferrsi/apps/integrations/mindie/mcp.py",
       "src/inferrsi/apps/integrations/mindie/navigation.py",
+      "src/inferrsi/apps/integrations/mindie/round_knowledge.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_project.py",

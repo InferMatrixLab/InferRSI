@@ -1942,6 +1942,8 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
             ("POST", "/pause?mode=wait", None),
             ("POST", "/resume", None),
             ("POST", "/reset_prefix_cache", None),
+            ("POST", "/start_profile", {}),
+            ("POST", "/stop_profile", {}),
             ("POST", "/sleep", None),
             ("POST", "/v1/../pause?mode=wait", None),
             ("POST", "//pause?mode=wait", None),
