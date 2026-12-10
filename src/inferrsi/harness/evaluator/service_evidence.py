@@ -200,6 +200,27 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     stages = windows["stages"]
     native_ranks = plan["box_round"].get("native_tensor_parallel_size")
     native_http = windows["mode"] == "native_vllm_pause"
+    adapter = plan["box_round"].get("adapter")
+    if adapter is not None:
+        runtime_targets = box["install"]["details"].get("runtime_targets")
+        witnesses = box["check"]["details"]["witnesses"]
+        if (
+            not native_http
+            or type(native_ranks) is not int
+            or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
+            != plan["box_round"]["registration"]
+            or not isinstance(runtime_targets, dict)
+            or not runtime_targets
+            or not all(runtime_targets.values())
+            or box.get("runtime_targets") != runtime_targets
+            or not all(
+                witnesses.get(f"{module}:{target}", {}).get(
+                    "policy_satisfied" if native_ranks > 1 else "hit"
+                ) is True
+                for module, targets in runtime_targets.items() for target in targets
+            )
+        ):
+            return False
     if native_ranks is not None:
         workers = box["workers"]
         check = box["check"]["details"]
@@ -294,6 +315,47 @@ def _box_ready(root, plan, record, execution, ready, receipt):
                 if step["id"].split("-", 1)[0] in ("warmup", "measure", "quality")
                 and step["status"] == "completed"}
     return required <= {stage["stage"] for stage in stages}
+
+
+def _box_instrumentation_comparable(plan, execution, role, instrumented, receipt):
+    box = execution["box"]
+    settings = plan["evaluation_settings"]
+    sampling = settings["sampling"][role]
+    limit = plan["box_round"]["adapter"]["max_instrumentation_overhead_percent"]
+    identity = box["activation"]["identity"]
+    reset_items = box["evaluation_reset"]["details"]["reset_items"]
+    switches = box.get("measurement_instrumentation", {})
+    audits = {stage["stage"]: stage for stage in box["drain_window_verification"]["stages"]}
+    uninstrumented = []
+    for enabled, prefix, mode in (
+        (False, "uninstrumented-", "uninstrumented"), (True, "", "instrumented"),
+    ):
+        if switches.get(mode) != [
+            {
+                "identity": identity, "rank": worker["rank"], "pid": worker["pid"],
+                "enabled": enabled, "reset_items": reset_items,
+            } for worker in box["workers"]
+        ]:
+            return False
+        for phase, count in (("warmup", sampling["warmups"]), ("measure", sampling["repetitions"])):
+            for i in range(count):
+                name = f"{phase}-{prefix}{i + 1:03d}"
+                if audits.get(name, {}).get("instrumentation_enabled") is not enabled:
+                    return False
+                document = receipt(name)
+                if document["status"] != "completed":
+                    return False
+                if phase == "measure" and not enabled:
+                    uninstrumented.append(document)
+    comparison = service.compare_service_instrumentation(
+        service.aggregate_service_measurements(settings, uninstrumented, role),
+        instrumented,
+        limit,
+    )
+    return (
+        comparison["within_tolerance"]
+        and comparison == execution.get("instrumentation_comparison")
+    )
 
 
 def evaluation_reason(root, plan, record):
@@ -415,6 +477,12 @@ def evaluation_reason(root, plan, record):
         measured = service.aggregate_service_measurements(settings, docs, role)
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
+        if (
+            execution.get("evaluation_path") == "box"
+            and plan["box_round"].get("adapter") is not None
+            and not _box_instrumentation_comparable(plan, execution, role, measured, receipt)
+        ):
+            return "unverifiable_box_instrumentation"
         gate = service.service_trial_gate(
             plan, record, measured, final_baseline=execution.get("final_baseline")
         )

@@ -261,22 +261,19 @@ absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
 `search_only`; independent cold `session baseline`, `session round` and
 `session final` remain mandatory.
 
-For formal managed rounds, set `protocol.hot_reload_box=on` in intake and provide
-`--box-profile <profile.json>` during launch preparation and approval. The
-registered profile must include a `round_qualification` evidence reference and
-match the frozen service configuration. Use the host's absolute
-`INFERRSI_BOX_LEASE_DIR`. The profile and lease directory are retained at launch.
-Normal `session round` calls read them automatically. Box uses the same frozen
-performance, quality and selection flow as a cold start. It retains a selected
-patch, removes only the rejected round's patch, and retires an incompatible
-resident service before a cold fallback. The independent final still uses a
-cold start. Registered protocols with profiling must complete capture and drain
-requests before the service can be reused.
+For formal managed rounds, set `protocol.hot_reload_box=on` in intake. For a
+qualified native eager adapter, put `box_adapter` in the managed evaluation
+configuration and use the host's absolute `INFERRSI_BOX_LEASE_DIR`. Launch
+preparation checks the independently recorded `qualified_registration` and
+freezes the adapter and its qualification in the session plan.
+The formal round derives module and target bindings from the submitted Git
+diff and the live workers. A campaign without a matching adapter or a frozen
+instrumentation tolerance uses normal cold evaluation.
 
-For a native vLLM or vLLM-Ascend service, use a registered profile with
-`native_serve`. This includes single-host tensor-parallel deployments such as
-TP8. The launcher and rank evidence are configured once in the profile.
-See [native managed rounds](service-reuse-campaigns.md#native-managed-rounds).
+Previously frozen registered-profile campaigns keep their existing reader.
+Hot and cold rounds use the same frozen performance, quality, and selection
+flow. The independent final starts cold. See
+[native managed rounds](service-reuse-campaigns.md#native-managed-rounds).
 
 Start rechecks the selected gate and the approved launch before creating the
 campaign. Missing, stale and mismatched approval exits with status 2. A matching

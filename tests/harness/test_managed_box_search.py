@@ -327,6 +327,31 @@ def test_legacy_registration_digests():
     )
 
 
+def test_runtime_box_source_scope_cannot_be_declared_as_companion_tests():
+    policy = dict(
+        id="fixture", qualification="cpu", round_qualification="cpu", device="cpu",
+        conditions_digest="conditions", protocol_digest="protocol",
+        workload="generate", workload_input={"prompt": "sample"},
+        reset_items=["requests"], warmup_requests=1,
+        participant="worker", native_serve={"model": "test", "source_roots": {
+            "operators": "{candidate}/src/operators",
+            "standalone": "{candidate}",
+        }},
+    )
+    adapter = box_search.runtime_box_round_adapter({**policy, "companion_test_paths": ["tests/"]})
+    def nominated(path, is_package=True):
+        return adapter.module_for_path(path, package_exists=lambda _: is_package)
+
+    assert nominated("src/operators/layer.py").module == "operators.layer"
+    assert nominated("src/operators/operators.py").module == "operators.operators"
+    assert nominated("src/operators/operators.py", is_package=False).module == "operators"
+    assert nominated("standalone.py").module == "standalone"
+    assert nominated("operators_extra.py") is None
+    for overlap in ("src", "src/operators/layer.py", "standalone.py"):
+        with pytest.raises(ValueError, match="Companion tests overlap"):
+            box_search.runtime_box_round_adapter({**policy, "companion_test_paths": [overlap]})
+
+
 def test_compound_profile_cli_enrollment(tmp_path):
     from inferrsi.apps.cli import _box_search_profile
 

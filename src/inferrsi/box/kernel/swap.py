@@ -741,6 +741,10 @@ class SourcePlan:
     guarded: dict = field(default_factory=dict)
     branch: ActiveBranch | None = None
 
+    @property
+    def runtime_targets(self):
+        return self.codes.keys() | self.additions.keys()
+
 
 @dataclass(frozen=True)
 class ClassPlan:
@@ -1174,6 +1178,7 @@ class ManagedModule:
         self._imports = {}
         self._removed = set()
         self._instrumented = False
+        self._witness_targets: frozenset[str] | None = None
 
     @classmethod
     def inspect(
@@ -1221,14 +1226,21 @@ class ManagedModule:
     def instrumented(self) -> bool:
         return self._instrumented
 
+    @property
+    def registered_bindings(self):
+        if self._witness_targets is None:
+            return self.bindings
+        return {name: binding for name, binding in self.bindings.items()
+                if name in self._witness_targets}
+
     def activate(self) -> None:
-        """Install AST-instrumented live code onto all managed target functions."""
+        """Install AST-instrumented live code onto registered target functions."""
         if self._instrumented:
             return
         ensure_hook()
         journal = Journal()
         try:
-            for binding in self.bindings.values():
+            for binding in self.registered_bindings.values():
                 if binding.kernel is None:
                     journal.attr(binding.function, "__code__", binding.live_code)
         except BaseException:
@@ -1237,8 +1249,8 @@ class ManagedModule:
         self._instrumented = True
 
     def deactivate(self) -> None:
-        """Restore uninstrumented canonical code onto all targets of an unregistered module."""
-        for binding in reversed(self.bindings.values()):
+        """Restore uninstrumented canonical code onto registered targets."""
+        for binding in reversed(self.registered_bindings.values()):
             if binding.kernel is None:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
@@ -1246,7 +1258,7 @@ class ManagedModule:
                 binding.jit_scope = None
         self._instrumented = False
 
-    def verify(self, *, quiescent: bool = False) -> None:
+    def verify(self, *, quiescent: bool = False, quiescent_targets=None) -> None:
         if self.ephemeral:
             parent, _, leaf = self.module.__name__.rpartition(".")
             if (
@@ -1274,8 +1286,11 @@ class ManagedModule:
         if self._instrumented and getattr(builtins, HIT_HOOK, None) is not record_hit:
             raise BoxError("binding_mismatch", "witness hook binding changed")
         for name, binding in self.bindings.items():
+            instrumented = self._instrumented and (
+                self._witness_targets is None or name in self._witness_targets
+            )
             if (
-                not binding.live_matches(_resolve(self.module, name), self._instrumented)
+                not binding.live_matches(_resolve(self.module, name), instrumented)
                 or any(getter() is not value for getter, value in binding.aliases)
                 or any(
                     _global_value(binding.function, key) is not value
@@ -1284,8 +1299,12 @@ class ManagedModule:
             ):
                 raise BoxError("binding_mismatch", "live target, alias, or dependency changed")
         if quiescent:
+            targets = self.registered_bindings if quiescent_targets is None else (
+                self.bindings.keys() & quiescent_targets
+            )
             codes = set()
-            for binding in self.bindings.values():
+            for name in targets:
+                binding = self.bindings[name]
                 for code in (binding.live_code, binding.canonical_code):
                     codes.add(id(code))
                     codes.update(map(id, _nested_codes(code)))
@@ -1356,7 +1375,9 @@ class ManagedModule:
             "source": self.source,
             "source_hash": source_hash(self.source),
             "structure_hash": self.fingerprint(),
-            "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
+            "bindings": {
+                name: binding.describe() for name, binding in self.registered_bindings.items()
+            },
         }
 
     def prepare(
@@ -1709,6 +1730,16 @@ class ManagedModule:
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
+                if self._witness_targets is not None and any(
+                    isinstance(value, CodeType) for value in canonical.co_consts
+                ):
+                    # Scoring toggles must preserve the code identities of escaped closures.
+                    nested_codes = (value for value in canonical.co_consts
+                                    if isinstance(value, CodeType))
+                    replacement = replacement.replace(co_consts=tuple(
+                        next(nested_codes) if isinstance(value, CodeType) else value
+                        for value in replacement.co_consts
+                    ))
                 previous = self.bindings.get(target)
                 if target in plan.repairs:
                     repair, previous = plan.repairs[target]
@@ -1730,7 +1761,7 @@ class ManagedModule:
                             )
                         repair.bind_numbers(parent, replacement)
                     repair.resolve()
-                original = previous.live_code if before is not None else None
+                original = previous.function.__code__ if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}
                 new_signatures = _nested_signatures(path[-1])
                 capture_edit = original is not None and (

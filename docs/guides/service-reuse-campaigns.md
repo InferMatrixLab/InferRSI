@@ -264,30 +264,39 @@ separate service from the selected frozen revision.
 
 ## Native managed rounds
 
-With Box approved for formal rounds at `session start project`, a registered Box
-profile may include `native_serve`. Set its `backend` to `vllm` or `vllm_ascend`
-and provide the model and serving options. For one host and one tensor-parallel
-group, set `engine_args.tensor_parallel_size` to the group size and keep data and
-pipeline parallel sizes at 1. For TP greater than 1, use
-`workload_input.witness_policy: all_ranks` and an enrolled workload that exercises
-the changed code on each worker. The formal ready and activation records bind
-every rank to its PID and to the owned service.
+For opt-in formal rounds, the evaluation configuration can declare a qualified
+`box_adapter` for native eager `vllm` or `vllm_ascend`. Supply `id`, `device`,
+`participant`, the `qualification` and `round_qualification` evidence references,
+`reset_items`, `workload`, `workload_input`, `warmup_requests`, and `native_serve`.
+Set `qualified_registration` to the registration recorded in that qualification
+evidence for the approved adapter, conditions, and evaluation protocol. The
+registration can be recorded during qualification with
+`runtime_box_round_adapter(...).registration`, using `conditions_digest` and
+`protocol_digest` for the qualified inputs. A missing or mismatched registration
+routes the round to cold evaluation.
+Use `workload_input.witness_policy: all_ranks` for tensor parallel size greater
+than one. The ready and activation records bind every rank to its PID.
 
-The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
-`env` can use retained path replacements such as `{protocol}` and `{candidate}`.
-The frozen project's `service` command handles independent starts. A Box-managed
-cold fallback starts the submitted revision directly. After evaluation and
-profiling, the manager keeps that service if the candidate becomes the new
-comparison parent and retires it otherwise. For a hot round, the manager keeps
-the service and retains or removes the patch according to the round selection.
+The adapter supplies the launcher. Its executable, serving arguments and
+environment can use retained path replacements such as `{protocol}` and
+`{candidate}`. In `native_serve.source_roots`, map each qualified Python package
+to its directory under `{candidate}`. For a standalone module, use the directory
+containing its Python file. New helpers require a qualified `create_module_roots`
+entry. The project service command supplies independent starts.
 
-The next `session round` checks whether the resident matches its comparison
-parent and supports the new delta. When it does, Box patches the same service.
-When there is no resident, the manager checks the profile, changed files and
-source rules that can be decided before launch. An admitted candidate proceeds
-from Box startup directly to the patch transaction. A rejected candidate starts
-cold from its submitted revision. Box can still require a cold fallback when
-the patch transaction encounters a restriction in the live process.
+The round checks the complete Git diff against the approved source scope and
+verifies each changed callable on every participating rank. A hot transaction
+owns any bindings it first registers. A selected round keeps them with its
+patch. Rollback removes the round's registrations and restores the hot parent.
+An inadmissible round uses the submitted revision after verified retirement.
+
+Set `max_instrumentation_overhead_percent` from the accepted measurement
+tolerance before running the campaign. Box verifies the worker ranks and resets
+request state before each measurement window. It runs the frozen warmup and
+performance collectors with Python instrumentation off and on for the same
+candidate on the same instance. Every formal objective must stay within the
+tolerance. Both sets of measurement receipts are retained. Unproved hot scoring
+falls back to cold evaluation after safe retirement.
 
 Use the same performance and quality collectors on both paths. Native hot
 rounds check the owned inference proxy's completed request counts for each

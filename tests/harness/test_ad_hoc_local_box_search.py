@@ -27,6 +27,7 @@ from inferrsi.harness.executor.serving.box_search import (
     NativeVllmBoxSearch,
     conditions_digest,
     protocol_digest,
+    runtime_box_round_adapter,
 )
 from inferrsi.harness.manager import (
     BaselineSession,
@@ -478,6 +479,8 @@ def _native_campaign(
     resident=False,
     control_plane=None,
     formal_ranks=None,
+    runtime_adapter=False,
+    runtime_fault="",
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -499,12 +502,68 @@ def _native_campaign(
             )
             .replace("return value + 1", "return native_worker.offset(value) + 1", 1)
         )
+    if runtime_adapter:
+        worker_source = "def offset(value):\n    return value\n"
+        (repo / "native_worker.py").write_text(worker_source)
+        (repo / "native_other").mkdir()
+        (repo / "native_other/__init__.py").touch()
+        (repo / "native_other/native_other.py").write_text(
+            "def bias(value):\n    return value\n\ndef gain(value):\n    return value\n",
+        )
+        fixture_src = fixture_src.replace(
+            "from fake_jit",
+            "from native_other import native_other\nimport native_worker\nfrom fake_jit",
+        ).replace(
+            "return value + 1",
+            "return native_other.gain(native_other.bias(native_worker.offset(value))) + 1", 1,
+        )
+        fixture_src += """
+class RuntimeExtension(CudaExtension):
+    def __init__(self, caching, rank):
+        import sys
+
+        super().__init__(caching, rank)
+        if rank == 1 and os.environ.get("BOX_RUNTIME_FAULT") == "missing_rank":
+            sys.modules.pop("native_other.native_other")
+
+    def box_set_instrumentation_json(self, payload_json):
+        reply = super().box_set_instrumentation_json(payload_json)
+        if self.rank == 0 and os.environ.get("BOX_RUNTIME_FAULT") == "overhead":
+            import json
+            from pathlib import Path
+
+            directory = Path(json.loads(os.environ["BOX_HTTP_FIXTURE_FLAGS"])["state_dir"])
+            (directory / "instrumented-measure").write_text(str(reply["enabled"]))
+        return reply
+
+    def box_boot(self, *args):
+        reply = super().box_boot(*args)
+        fault = os.environ.get("BOX_RUNTIME_FAULT")
+        if "error" in reply or self.rank != 1 or fault not in ("partial_commit", "rollback_loss"):
+            return reply
+        commit = self.box_service.group_commit
+        rollback = self.box_service.group_rollback
+
+        def commit_fault(data, cache_cleared):
+            command = Command.parse(data)
+            edits = command.payload.get("edits", [])
+            if any(edit["module"] == "native_other.native_other" for edit in edits):
+                raise RuntimeError("injected runtime binding commit fault")
+            return commit(data, cache_cleared)
+
+        def rollback_fault(data):
+            if fault == "rollback_loss":
+                raise RuntimeError("injected unverified runtime binding rollback")
+            return rollback(data)
+
+        self.box_service.group_commit = commit_fault
+        self.box_service.group_rollback = rollback_fault
+        return reply
+"""
     baseline = _commit(repo, "native_fixture.py", fixture_src)
     candidate = tmp_path / "cand-native"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
-    edited_src = fixture_src.replace(
-        "return value + 1", "return value + 6", 1
-    )
+    edited_src = fixture_src.replace("return value + 1", "return value + 6", 1)
     if compound:
         (candidate / "native_helpers/extra.py").write_text(
             "def add_two(value):\n    return value + 2\n"
@@ -514,9 +573,13 @@ def _native_campaign(
             "def offset(value):\n    return add_two(value)\n"
         )
         edited_src = fixture_src
-    else:
+    elif not runtime_adapter:
         assert edited_src != fixture_src
-    cand_rev = _commit(candidate, "native_fixture.py", edited_src)
+    if runtime_adapter:
+        changed_worker = worker_source.replace("return value", "return value + 5")
+        cand_rev = _commit(candidate, "native_worker.py", changed_worker)
+    else:
+        cand_rev = _commit(candidate, "native_fixture.py", edited_src)
 
     http_cli = tmp_path / "vllm-http-cli"
     http_cli.write_text(
@@ -530,7 +593,22 @@ def _native_campaign(
     )
     http_cli.chmod(0o700)
 
-    (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
+    script = _NATIVE_PROTOCOL_SCRIPT
+    if runtime_fault == "overhead":
+        marker = str(tmp_path / "instrumented-measure")
+        script = script.replace('    if phase == "measure":\n        body["scenarios"]', (
+            '    if phase == "measure":\n'
+            '        if (os.environ.get("INFERRSI_BOX_STAGE")\n'
+            f'                and Path({marker!r}).read_text() == "True"):\n'
+            '            latency += 8\n'
+            '        body["scenarios"]'
+        ))
+    if runtime_fault == "missing_measurement":
+        script = script.replace(
+            'if phase == "measure" and os.environ.get("TEST_NATIVE_SKIP_MEASURE_HTTP") == "1":',
+            'if phase == "measure" and result_path.parent.name == "measure-uninstrumented-001":',
+        )
+    (protocol / "protocol.py").write_text(script, encoding="utf-8")
     # Independent baseline uses the same simple protocol via a tiny HTTP server wrapper.
     base_srv = protocol / "independent_srv.py"
     base_srv.write_text(
@@ -658,17 +736,50 @@ def _native_campaign(
         local.pop("adapter")
         local.pop("rebuild")
         local.pop("sizes")
-        profile = BoxSearchProfile(
-            **local, id="cpu-native-formal", qualification="CPU HTTP fixture",
-            round_qualification="CPU managed rounds",
-            conditions_digest=conditions_digest(configuration["conditions"]),
-            protocol_digest=protocol_digest(
-                protocol, configuration, python=sys.executable, prefix=[],
-            ),
-        )
-        configuration["box_search_profile"] = profile.registration
-        profile_path = tmp_path / "box-profile.json"
-        atomic_write_json(profile_path, asdict(profile))
+        qualification = {
+            **local, "id": "cpu-native-formal", "qualification": "CPU HTTP fixture",
+            "round_qualification": "CPU managed rounds",
+        }
+        profile_args = []
+        if runtime_adapter:
+            include.extend(("native_worker.py", "native_other"))
+            qualification["native_serve"]["source_roots"] = {
+                "native_worker": "{candidate}",
+                "native_other": "{candidate}/native_other",
+            }
+            qualification["native_serve"]["env"]["BOX_RUNTIME_FAULT"] = runtime_fault
+            qualification["native_serve"]["engine_args"]["worker_extension_cls"] = (
+                "native_fixture.RuntimeExtension"
+            )
+            for key in ("module", "module_path", "targets"):
+                qualification.pop(key)
+            adapter = configuration["box_adapter"] = {
+                **qualification,
+                "max_instrumentation_overhead_percent": (
+                    None if runtime_fault == "no_tolerance" else 1
+                ),
+            }
+            adapter["qualified_registration"] = runtime_box_round_adapter(
+                adapter,
+                conditions=conditions_digest(configuration["conditions"]),
+                protocol=protocol_digest(protocol, configuration, python=sys.executable, prefix=[]),
+            ).registration
+            if runtime_fault == "bad_probe":
+                adapter["workload_input"].pop("prompt")
+            elif runtime_fault == "qualification_drift":
+                (protocol / "protocol.py").write_text(script + "\n# Changed collector\n")
+        else:
+            profile = BoxSearchProfile(
+                **qualification,
+                conditions_digest=conditions_digest(configuration["conditions"]),
+                protocol_digest=protocol_digest(
+                    protocol, configuration, python=sys.executable, prefix=[],
+                ),
+            )
+            configuration["box_search_profile"] = profile.registration
+            profile_path = tmp_path / "box-profile.json"
+            atomic_write_json(profile_path, asdict(profile))
+            profile_args = ["--box-profile", str(profile_path)]
     config_path = tmp_path / "evaluation.json"
     atomic_write_json(config_path, configuration)
     instructions = tmp_path / "TASK.md"
@@ -685,7 +796,7 @@ def _native_campaign(
             "--instructions", str(instructions), "--evaluation-config", str(config_path),
             "--target-review", str(review), "--rounds", "3", "--max-minutes", "4",
             "--evaluation-timeout-seconds", "40", "--final-reserve-seconds", "30",
-            "--python", sys.executable, "--box-profile", str(profile_path),
+            "--python", sys.executable, *profile_args,
         ]
         assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     else:
@@ -1901,5 +2012,131 @@ def test_native_formal_cold_round_handoff(
         assert sorted(
             service_io.read(path)["revision"] for path in root.glob("search/*/service/owner.json")
         ) == sorted(started_revisions)
+    finally:
+        retire_resident_box(root)
+
+
+
+@pytest.mark.parametrize(
+    "fault", [
+        "", "missing_rank", "partial_commit", "rollback_loss", "overhead", "no_tolerance",
+        "bad_probe", "qualification_drift", "missing_measurement",
+    ],
+)
+def test_formal_round_binds_previously_unregistered_modules(
+    tmp_path, monkeypatch, capsys, fault,
+):
+    lease_dir = tmp_path / "leases"
+    lease_dir.mkdir()
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    root, _, (first, first_rev), _ = _native_campaign(
+        tmp_path, formal_ranks=2, runtime_adapter=True, runtime_fault=fault,
+    )
+    assert not (root / "frozen/box-round-profile.json").exists()
+    second = tmp_path / "candidate-new-module"
+    _git(first, "worktree", "add", "--quiet", "--detach", str(second), first_rev)
+    _commit(
+        second, "native_other/native_other.py",
+        "def bias(value):\n    return value - 3\n\ndef gain(value):\n    return value - 2\n",
+    )
+
+    def evaluate(number, candidate):
+        capsys.readouterr()
+        status = cli_main([
+            "session", "round", "--session", str(root), "--candidate", str(candidate),
+            "--hypothesis", "Verify Box runtime bindings",
+        ])
+        output = capsys.readouterr()
+        path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
+        record = service_io.read(path / "observation.json")
+        assert status == 0 or fault == "rollback_loss", (output.out, output.err, record)
+        return record
+
+    try:
+        record = evaluate(1, first)
+        first_run = record["execution"]
+        assert record["selected"], first_run
+        intake_reasons = {
+            "no_tolerance": "missing_box_instrumentation_tolerance",
+            "bad_probe": "invalid_box_adapter",
+            "qualification_drift": "unqualified_box_adapter",
+        }
+        if fault in intake_reasons:
+            assert first_run["evaluation_path"] == "cold"
+            assert first_run["box_fallback"]["reason"] == intake_reasons[fault]
+            assert not read_owner_record(root)
+            return
+        if fault == "missing_measurement":
+            assert first_run["evaluation_path"] == "cold"
+            fallback = first_run["box_fallback"]
+            assert fallback["reason"] == "box_instrumentation_unproved"
+            admission = service_io.read(root / fallback["admission_receipt"])
+            assert admission["failed_stage"] == "measure-uninstrumented-001"
+            assert admission["box"]["handoff"]["retained"] is False
+            assert fallback["retirement"]["lease_released"]
+            return
+        if fault == "overhead":
+            assert first_run["evaluation_path"] == "cold"
+            fallback = first_run["box_fallback"]
+            assert fallback["reason"] == "box_instrumentation_not_comparable"
+            assert fallback["retirement"]["domain_empty"]
+            assert fallback["retirement"]["lease_released"]
+            admission = service_io.read(root / fallback["admission_receipt"])
+            comparison = admission["instrumentation_comparison"]
+            assert comparison["uninstrumented"] == {"latency": 80.0}
+            assert comparison["instrumented"] == {"latency": 88.0}
+            assert comparison["difference_percent"] == {"latency": 10.0}
+            assert comparison["within_tolerance"] is False
+            assert admission["box"]["handoff"]["retained"] is False
+            return
+        assert first_run["evaluation_path"] == "box", first_run.get("box_fallback")
+        initial = first_run["box"]
+        assert initial["install"]["details"]["first_bindings"] == ["native_worker"]
+        assert initial["runtime_targets"] == {"native_worker": ["offset"]}
+        assert first_run["instrumentation_comparison"]["difference_percent"] == {"latency": 0.0}
+        assert {
+            step["id"]: step["box_request_audit"]["instrumentation_enabled"]
+            for step in first_run["steps"] if step["id"].startswith(("warmup-", "measure-"))
+        } == {
+            "warmup-uninstrumented-001": False, "measure-uninstrumented-001": False,
+            "warmup-001": True, "measure-001": True,
+        }
+
+        result = evaluate(2, second)
+        run = result["execution"]
+        assert not result["selected"]
+        if fault == "rollback_loss":
+            assert not run["cleanup_verified"] or run["assessment"]["verdict"] == "INCONCLUSIVE"
+            assert "box_fallback" not in run
+            return
+        if fault:
+            assert run["evaluation_path"] == "cold" and run["cleanup_verified"]
+            assert run["box_fallback"]["retirement"]["domain_empty"]
+            assert run["box_fallback"]["retirement"]["lease_released"]
+            attempt = service_io.read(root / run["box_fallback"]["admission_receipt"])
+            install = attempt["box"]["install"]
+            assert install["phase"] == (
+                "rejected" if fault == "missing_rank" else "rolled_back"
+            )
+            assert not read_owner_record(root)
+            return
+        active = run["box"]
+        assert run["evaluation_path"] == "box", run.get("box_fallback")
+        assert run["resident"]["reused"]
+        assert active["workers"] == initial["workers"]
+        assert active["install"]["details"]["first_bindings"] == ["native_other.native_other"]
+        assert active["runtime_targets"] == {"native_other.native_other": ["bias", "gain"]}
+        assert all(active["check"]["details"]["witnesses"][f"native_other.native_other:{name}"][
+            "policy_satisfied"
+        ] for name in ("bias", "gain"))
+        assert active["uninstall"]["details"]["source_hashes"] == (
+            initial["activation"]["modules"]
+        )
+        owner = read_owner_record(root)
+        assert owner["binding"]["parent_revision"] == first_rev
+        assert owner["patch_stack"] == [initial["patch_id"]]
+        assert active["source_after"]["native_worker"]["details"]["bindings"] == (
+            initial["source_retained"]["native_worker"]["details"]["bindings"]
+        )
     finally:
         retire_resident_box(root)

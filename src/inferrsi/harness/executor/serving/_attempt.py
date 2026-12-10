@@ -12,6 +12,7 @@ from subprocess import SubprocessError
 
 from ... import evaluator
 from ...evaluator import service_evidence
+from ...evaluator.service import compare_service_instrumentation
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
@@ -63,6 +64,11 @@ def execute_service_attempt(
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
     native_box = formal and plan["box_round"].get("native_tensor_parallel_size") is not None
+    box_adapter = plan["box_round"].get("adapter") if native_box else None
+    compare_box = (
+        box_adapter is not None and managed_search is not None and not resident_cold
+        and pending["role"] == "candidate"
+    )
     if managed_search is not None and not (searching or formal):
         raise ValueError("Box requires an enrolled search or managed round")
     if resident_cold and (not formal or managed_search is None or managed_search.reused):
@@ -338,6 +344,60 @@ def execute_service_attempt(
     prepared_profile = None
     profile_ready_deadline = None
 
+    def warmup(role, prefix=""):
+        for index in range(sampling[role]["warmups"]):
+            stage(f"warmup-{prefix}{index + 1:03d}")
+
+    def measure(role, prefix=""):
+        docs = []
+        first_failure = None
+        for i in range(sampling[role]["repetitions"]):
+            name = f"measure-{prefix}{i + 1:03d}"
+            try:
+                docs.append(stage(name))
+            except (ValueError, TypeError, KeyError, OSError) as error:
+                if searching and managed_search:
+                    raise
+                if first_failure is None:
+                    first_failure = (name, error)
+                step = record["steps"][-1]
+                if step["status"] in ("running", "completed"):
+                    step["status"] = "failed"
+                step["reason"] = str(error)
+                save()
+                if process.poll() is not None or time.monotonic() >= end:
+                    break
+        if first_failure is not None:
+            record["failed_stage"], error = first_failure
+            raise error
+        return evaluator.aggregate_service_measurements(settings, docs, role)
+
+    def measure_box(role):
+        reason = "box_instrumentation_unproved"
+        try:
+            managed_search.set_measurement_instrumentation(False, end)
+            try:
+                warmup(role, "uninstrumented-")
+                uninstrumented = measure(role, "uninstrumented-")
+            finally:
+                if record.get("client_cleanup_verified") is not False:
+                    managed_search.set_measurement_instrumentation(True, end)
+            warmup(role)
+            instrumented = measure(role)
+            comparison = compare_service_instrumentation(
+                uninstrumented, instrumented, box_adapter["max_instrumentation_overhead_percent"],
+            )
+            record["instrumentation_comparison"] = comparison
+            if comparison["within_tolerance"]:
+                return instrumented
+            reason = "box_instrumentation_not_comparable"
+            raise ValueError(reason)
+        except (ValueError, TypeError, KeyError, OSError):
+            if record.get("client_cleanup_verified") is not False:
+                managed_search.settle_round(record["box"], keep=False)
+                record["box"].update(restart_required=True, fallback_reason=reason)
+            raise
+
     def evaluate(role):
         nonlocal measured, gate, score, quality_ok
         parent, initial = pending.get("parent"), pending.get("initial")
@@ -366,28 +426,7 @@ def execute_service_attempt(
                 record["screening"] = {"error": str(error)}
                 record["steps"][-1].update(status="failed", reason=str(error))
                 save()
-        docs = []
-        first_failure = None
-        for i in range(sampling[role]["repetitions"]):
-            name = f"measure-{i + 1:03d}"
-            try:
-                docs.append(stage(name))
-            except (ValueError, TypeError, KeyError, OSError) as error:
-                if searching and managed_search:
-                    raise
-                if first_failure is None:
-                    first_failure = (name, error)
-                step = record["steps"][-1]
-                if step["status"] in ("running", "completed"):
-                    step["status"] = "failed"
-                step["reason"] = str(error)
-                save()
-                if process.poll() is not None or time.monotonic() >= end:
-                    break
-        if first_failure is not None:
-            record["failed_stage"], error = first_failure
-            raise error
-        measured = evaluator.aggregate_service_measurements(settings, docs, role)
+        measured = measure_box(role) if compare_box else measure(role)
         gate = evaluator.service_trial_gate(plan, pending, measured, final_baseline=final_baseline)
         decision = evaluator.service_measurement_decision(
             role, pending.get("reference_kind"), gate, settings["quality"],
@@ -747,8 +786,10 @@ def execute_service_attempt(
                     ):
                         raise ValueError("Service readiness/ownership unverified")
                     role = pending["role"]
-                    for index in range(sampling[role]["warmups"]):
-                        stage(f"warmup-{index + 1:03d}")
+                    if not compare_box:
+                        warmup(role)
+                    elif settings.get("screening"):
+                        warmup(role, "screening-")
                     if standalone:
                         capture_profile()
                         record["assessment"] = evaluator.service_assessment(

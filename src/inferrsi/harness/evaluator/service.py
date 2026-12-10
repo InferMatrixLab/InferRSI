@@ -50,6 +50,29 @@ def aggregate_service_measurements(settings, documents, role):
     return {"values": aggregates, "samples": samples}
 
 
+def compare_service_instrumentation(uninstrumented, instrumented, limit):
+    reference, candidate = uninstrumented["values"], instrumented["values"]
+    differences = {}
+    for objective, value in reference.items():
+        observed = candidate[objective]
+        if value == observed:
+            difference = 0.0
+        elif value == 0:
+            difference = None
+        else:
+            difference = 100 * abs((float(observed) - float(value)) / float(value))
+        differences[objective] = difference if service_io.finite_number(difference) else None
+    return {
+        "uninstrumented": reference,
+        "instrumented": candidate,
+        "difference_percent": differences,
+        "tolerance_percent": limit,
+        "within_tolerance": service_io.finite_number(limit) and limit >= 0 and all(
+            difference is not None and difference <= limit for difference in differences.values()
+        ),
+    }
+
+
 def service_metric_change(obj, candidate, reference):
     sign = 1 if obj["direction"] == "maximize" else -1
     delta = sign * (candidate - reference)

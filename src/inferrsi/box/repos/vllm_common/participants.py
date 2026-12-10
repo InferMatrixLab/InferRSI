@@ -251,6 +251,8 @@ class Participants:
                 else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
                 proof.get("structure_hashes", {}),
+                proof.get("runtime_targets"),
+                proof.get("first_bindings"),
             )
             participants[label].update(
                 source_hashes=sig[0],

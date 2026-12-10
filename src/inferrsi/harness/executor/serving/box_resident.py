@@ -24,14 +24,17 @@ from ...records.artifact_primitives import file_lock
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..device_lease import DeviceLease, LeaseError
 from .box_search import (
+    BoxMeasurementUnproved,
     BoxSearchError,
     BoxSearchProfile,
     CompoundBoxSearchProfile,
     LocalBoxSearchSpec,
     ManagedBoxSearch,
     NativeVllmBoxSearch,
+    RuntimeBoxRoundAdapter,
     compound_module_fields,
     decode_module_source,
+    runtime_box_round_adapter,
 )
 
 OWNER_RECORD_NAME = "service-search-owner.json"
@@ -190,6 +193,8 @@ def read_round_profile(root, registration):
 
 
 def _reconstruct_spec(kind: str, data: dict):
+    if kind == "runtime_adapter":
+        return runtime_box_round_adapter(data)
     fields = {**data, "reset_items": tuple(data["reset_items"])}
     if data.get("modules"):
         fields.update(compound_module_fields(data))
@@ -624,7 +629,7 @@ class _ResidentSupervisor:
                 if (
                     self.spec.is_compound
                     and any(self.managed.parent_hashes.get(name) != digest
-                            for name, digest in self.binding["parent_hashes"].items())
+                            for name, digest in self.binding.get("parent_hashes", {}).items())
                 ):
                     raise BoxSearchError("resident Box differs from the bound parent modules")
                 live = self._live_identity_fields(process=process, owner=owner)
@@ -660,6 +665,19 @@ class _ResidentSupervisor:
                 "service_receipt": str(self.managed.service_receipt),
                 **live,
             }
+        if action == "measurement_instrumentation":
+            if self.isolated or self.state != "busy" or not isinstance(
+                self.managed.profile, RuntimeBoxRoundAdapter
+            ):
+                return {"ok": False, "error": "Runtime Box instrumentation is unavailable"}
+            self.last_activity = time.monotonic()
+            try:
+                deadline = time.monotonic() + float(req["remaining_seconds"])
+                self.managed.set_measurement_instrumentation(req["enabled"], deadline)
+            except Exception as error:
+                self.isolated = True
+                return {"ok": False, "error": str(error)}
+            return {"ok": True}
         if action == "begin_stage":
             self.last_activity = time.monotonic()
             try:
@@ -681,6 +699,8 @@ class _ResidentSupervisor:
             try:
                 deadline = time.monotonic() + float(req["remaining_seconds"])
                 self.managed.finish_stage(scope, req["document"], deadline, definition)
+            except BoxMeasurementUnproved as error:
+                return {"ok": False, "error": str(error), "measurement_unproved": True}
             except Exception as error:
                 self.isolated = True
                 return {
@@ -712,7 +732,7 @@ class _ResidentSupervisor:
                 self.managed.settle_round(evidence, keep=req["keep"] is True)
                 self.parent_restored = True
                 self.binding["parent_revision"] = self.managed.parent_revision
-                if self.spec.is_compound:
+                if "parent_hashes" in self.binding:
                     hashes = {key: self.managed.parent_hashes[key]
                               for key in self.binding["parent_hashes"]}
                     self.binding.update(parent_hashes=hashes,
@@ -1067,6 +1087,13 @@ class ResidentBoxProxy:
         scope = reply.get("scope")
         return tuple(scope) if scope is not None else None
 
+    def set_measurement_instrumentation(self, enabled, deadline):
+        remaining = max(0.0, deadline - time.monotonic())
+        self._call(
+            "measurement_instrumentation", timeout=remaining + 5.0,
+            enabled=enabled, remaining_seconds=remaining,
+        )
+
     def finish_stage(self, scope, document, deadline, definition):
         remaining = max(0.0, deadline - time.monotonic())
         reply = _rpc(
@@ -1087,6 +1114,8 @@ class ResidentBoxProxy:
         if self._current_evidence is not None and isinstance(reply.get("evidence"), dict):
             self._current_evidence.clear()
             self._current_evidence.update(reply["evidence"])
+        if reply.get("measurement_unproved") is True:
+            raise BoxMeasurementUnproved(reply["error"])
         if not reply.get("ok"):
             raise BoxSearchError(reply.get("error") or "resident finish_stage failed")
 
@@ -1226,7 +1255,10 @@ def resident_binding(
     parent: dict,
     selected_spec: BoxSearchProfile | CompoundBoxSearchProfile | LocalBoxSearchSpec,
 ) -> dict:
-    if selected_spec.is_compound:
+    if isinstance(selected_spec, RuntimeBoxRoundAdapter):
+        # Dynamic manifests are verified by the resident at each activation.
+        modules = {}
+    elif selected_spec.is_compound:
         timeout = plan["evaluation_settings"]["sampling"]["stage_timeout_seconds"]
         hashes = {}
         for module in selected_spec.runtime_modules:
@@ -1594,7 +1626,9 @@ def verify_and_acquire_resident(
     lease_id = uuid4().hex
     startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
-    if isinstance(selected_spec, LocalBoxSearchSpec):
+    if isinstance(selected_spec, RuntimeBoxRoundAdapter):
+        spec_kind = "runtime_adapter"
+    elif isinstance(selected_spec, LocalBoxSearchSpec):
         spec_kind = "local"
     else:
         spec_kind = "compound_profile" if selected_spec.is_compound else "profile"

@@ -42,6 +42,7 @@ class Endpoint:
         repair_root=None,
         pristine_field: Callable[[object, str], bool] | None = None,
         observe_check: Callable[[Command, dict], dict] | None = None,
+        auto_bind_modules: bool = False,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
             raise BoxError("restart_required", "worker requires registered modules")
@@ -57,6 +58,7 @@ class Endpoint:
             allowed_import=allowed_import,
             repair_root=repair_root,
             pristine_field=pristine_field,
+            auto_bind_modules=auto_bind_modules,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
@@ -195,7 +197,7 @@ class Endpoint:
             targets = {
                 f"{module_name}:{target}": binding
                 for module_name, module in self.log.modules.items()
-                for target, binding in module.bindings.items()
+                for target, binding in module.registered_bindings.items()
             }
             if self._observe_check is None:
                 try:
