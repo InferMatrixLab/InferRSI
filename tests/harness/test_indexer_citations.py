@@ -101,7 +101,7 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
     ):
         with pytest.raises(
             ValueError,
-            match=r"^Cite a delivered context or CANNBot read receipt from this session$",
+            match=r"^Cite a delivered context or external read receipt from this session$",
         ):
             indexer.verify_knowledge_refs(contexts, [bad_ref], read_retained=read_retained)
 

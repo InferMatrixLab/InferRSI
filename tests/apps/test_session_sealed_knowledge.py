@@ -98,4 +98,4 @@ def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
         environment.delenv("INFERRSI_KNOWLEDGE_GENERATION")
         reject(hit["read_args"], "original Find generation")
     run(diagnosis_args(session, "benchmarks", "session"))
-    reject(hit["read_args"], "current round and diagnosis")
+    reject(hit["read_args"], "current diagnosis and condition")

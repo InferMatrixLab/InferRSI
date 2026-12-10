@@ -1237,9 +1237,54 @@ def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     retrieval, = data["managed_retrievals"]
     assert retrieval["round"] == 1 and "external" not in retrieval
     assert data["candidates"][0]["knowledge_uses"] == []
+    assert main(hit["read_args"]) == 0
+    reused = json.loads(capsys.readouterr().out)
+    latest = json.loads((session / "state.json").read_bytes())["contexts"][-1]
+    assert latest == {
+        **reused["reference"], "round": 2, "diagnosis_id": observation["diagnosis_id"],
+        "search_ref": found["reference"]["path"],
+    }
+    diagnose(session, capsys)
     with pytest.raises(SystemExit):
         main(hit["read_args"])
-    assert "current round and diagnosis" in capsys.readouterr().err
+    assert "current diagnosis and condition" in capsys.readouterr().err
+
+
+def test_local_knowledge_remains_available_after_candidate_limit(tmp_path, task, capsys):
+    root = tmp_path / "session"
+    assert main([
+        "benchmarks", "session", "start", task.name, "--session", str(root),
+        "--rounds", "1", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+        "--condition", "synthetic-current-agent", "--evaluation-args", "",
+    ]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    find = ["find", "cache per-step masks ran out of device memory", "--session", str(root),
+            "--limit", "1"]
+    assert main(find) == 0
+    before = json.loads(capsys.readouterr().out)
+
+    submit(root, 2, capsys)
+    with pytest.raises(SystemExit):
+        main(round_arguments(root, 3))
+    assert "Round budget consumed" in capsys.readouterr().err
+
+    assert main(find) == 0
+    after = json.loads(capsys.readouterr().out)
+    assert [{key: hit[key] for key in ("ref", "revision")} for hit in after["items"]] == [
+        {key: hit[key] for key in ("ref", "revision")} for hit in before["items"]
+    ]
+    assert len(after["items"]) == 1
+    for search in (before, after):
+        hit, = search["items"]
+        assert main(hit["read_args"]) == 0
+        read = json.loads(capsys.readouterr().out)
+        latest = json.loads((root / "state.json").read_bytes())["contexts"][-1]
+        assert latest["path"] == read["reference"]["path"] and latest["round"] is None
+        assert latest["search_ref"] == search["reference"]["path"]
+    retained = json.loads((root / "state.json").read_bytes())["contexts"]
+    search_ref = next(ref for ref in retained if ref["path"] == after["reference"]["path"])
+    assert search_ref["round"] is None
 
 
 def test_round_cites_the_cuda_skill_read_and_rejects_the_search(session, capsys):
@@ -1521,6 +1566,17 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     (unrelated / ".git").mkdir(parents=True)
     monkeypatch.chdir(approved)
 
+    upstream = tmp_path / "cannbot"
+    (upstream / "knowledge").mkdir(parents=True)
+    script = upstream / project._SCRIPT
+    script.parent.mkdir(parents=True)
+    script.touch()
+    grant = {"upstream": str(upstream), "backend": "ascend"}
+
+    def load_grant(root):
+        assert root == approved.resolve()
+        return grant
+
     def describe(root, **kwargs):
         assert root == approved.resolve()
         return {"state": "ok", "revision": revision}
@@ -1538,16 +1594,19 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
             ],
         }
 
-    def read(ref, *, expected_revision, expected_sha256, page, timeout, root, expected_checkout):
+    def read(ref, *, expected_revision, expected_sha256, page, timeout, root, expected_checkout,
+             expected_grant_sha256):
         assert ref in (locator, uncited)
         assert root == approved.resolve()
         assert expected_checkout == checkout_identity(approved.resolve())
+        assert expected_grant_sha256 == project.grant_digest(grant)
         assert (expected_revision, expected_sha256, page) == (
             revision, digest, 2 if ref == locator else 1,
         )
         return {"state": "ok", "locator": ref, "revision": revision, "card_sha256": digest,
                 "page": page, "pages": 2, "text": card_text}
 
+    monkeypatch.setattr(project, "load_grant", load_grant)
     monkeypatch.setattr(project, "describe", describe)
     monkeypatch.setattr(project, "search", search)
     monkeypatch.setattr(project, "read", read)
@@ -1611,7 +1670,7 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     read_args = ext_hit["read_args"][:-1]
     with pytest.raises(SystemExit):
         main([*read_args, "ops/ascendc/not-from-search"])
-    assert "from the recorded search" in capsys.readouterr().err
+    assert "from the recorded external Find" in capsys.readouterr().err
     capsys.readouterr()
     assert main([*read_args, uncited]) == 0
     capsys.readouterr()
@@ -1655,10 +1714,8 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     assert main([*round_args, "--knowledge-ref", receipt_path,
                  "--knowledge-ref", local_path + "#" + local_item]) == 0
     capsys.readouterr()
-    with pytest.raises(SystemExit):
-        main([*read_args, locator])
-    assert "from the current round" in capsys.readouterr().err
-    capsys.readouterr()
+    assert main([*read_args, locator, "--page", "2"]) == 0
+    assert json.loads(capsys.readouterr().out)["reference"]["round"] == 2
 
     monkeypatch.setattr(executor, "execute_ordinary", execute)
     phase["items"] = [uncited]

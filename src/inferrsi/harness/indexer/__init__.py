@@ -1,6 +1,7 @@
 """Prepare and check managed knowledge deliveries against their frozen policy."""
 
 import hashlib
+import re
 from typing import NamedTuple
 
 from ..records import atomic_capture, knowledge_capture, service_io
@@ -138,11 +139,10 @@ def prepare_find(
     settings = plan.get("external_knowledge")
     external_enabled = (
         settings and not scope["no_external"]
+        and sealed is None and plan.get("evaluation_mode") != "service_reuse"
         and (backend is None or backend == settings["backend"])
     )
     if external_enabled:
-        if ticket.round_number is None:
-            raise ValueError("Round budget consumed, run independent final evaluation")
         query = sanitized_text(query, "", limit=None)
     find_options = dict(
         kinds=tuple(k.strip() for k in scope["kinds"].split(",") if k.strip()),
@@ -150,14 +150,10 @@ def prepare_find(
         revisions=scope["revisions"],
         limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
     )
-    if ticket.round_number is None and sealed is None:
-        result = reader.find(query, **find_options, retained_source=retained_source,
-                             pin_material=True)
-    else:
-        source = (reader.find_source(query, **find_options, retained_source=retained_source)
-                  if sealed is None else sealed.find_source(query, **find_options))
-        tokens, expanded, ranked = source.rank()
-        result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
+    source = (reader.find_source(query, **find_options, retained_source=retained_source)
+              if sealed is None else sealed.find_source(query, **find_options))
+    tokens, expanded, ranked = source.rank()
+    result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
     check_find_return(plan, result, query=query, limit=scope["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
@@ -197,6 +193,37 @@ def prepare_find(
     delivery = prepare_delivery(request=request, items=items, display=display)
     external_search = {**external, **settings} if external is not None else None
     return PreparedFind(delivery, external_search)
+
+
+def prepare_external_read(provider, search, *, search_ref, locator, page, timeout):
+    """Deliver a pinned channel hit and return the scalar record for Manager."""
+    if type(page) is not int or page < 1:
+        raise ValueError("The knowledge page must be a positive integer")
+    hit = next((item for item in search.get("items", ()) if item["locator"] == locator), None)
+    if search.get("state") != "ok" or hit is None:
+        raise ValueError("Supply a versioned hit from the recorded external Find")
+    revision = hit.get("revision") or search.get("revision")
+    if not revision:
+        raise ValueError("The recorded external hit is missing its revision")
+    expected_sha256 = hit.get("content_sha256") or hit.get("card_sha256")
+    result = provider.read(locator, revision=revision, expected_sha256=expected_sha256,
+                           page=page, timeout=timeout)
+    if not isinstance(result, dict):
+        raise ValueError("Invalid native knowledge delivery")
+    digest = result.get("content_sha256")
+    body = result.get("text")
+    if (result.get("state") != "ok" or result.get("locator") != locator
+            or result.get("revision") != revision or type(result.get("page")) is not int
+            or result["page"] != page or type(result.get("pages")) is not int
+            or result["pages"] < page or not isinstance(body, str) or not body.strip()
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("Invalid native knowledge delivery")
+    expected_digest = expected_sha256 or hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if digest != expected_digest:
+        raise ValueError("Native knowledge delivery differs from its recorded digest")
+    receipt = {"search_ref": search_ref, "channel": search["channel"], "locator": locator,
+               "revision": revision, "status": "delivered", "content_sha256": digest, "page": page}
+    return receipt, {"text": body, "page": page, "pages": result["pages"]}
 
 
 _READ_DISPLAY = (
@@ -306,7 +333,7 @@ def verify_knowledge_refs(contexts, refs, *, read_retained) -> list[str]:
         path, separator, item = ref.partition("#")
         reference = delivered.get(path)
         if reference is None or (separator and reference["kind"] != "delivered_context"):
-            raise ValueError("Cite a delivered context or CANNBot read receipt from this session")
+            raise ValueError("Cite a delivered context or external read receipt from this session")
         if reference["kind"] == "delivered_context":
             capture = read_retained(reference)
             if not any(not separator or entry["ref"] == item
