@@ -1312,3 +1312,383 @@ def test_forked_child_uninstalls_forksafe_guards_while_parent_stays_guarded(tmp_
         ping2 = zygote_rpc(campaign.socket_path, {"cmd": "ping"}, timeout_s=5.0)
         assert ping2["npu_initialized"] is False
         assert ping2["guard_counts"] == ping1["guard_counts"]
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression tests for tolerance validation, PermissionError PGID safety,
+#    lost-ack drain fencing & history eviction, startup/recovery serialization,
+#    failed promote drain retention, receipt replay repair, and relative paths
+# ---------------------------------------------------------------------------
+
+
+def test_non_finite_hbm_tolerance_and_timeouts_fail_closed(tmp_path: Path):
+    """NaN, +/-inf, negative, or bool tolerances must never pass config or recovery checks."""
+    for bad_tol in (float("nan"), float("inf"), float("-inf"), -1.0, True):
+        with pytest.raises(ValueError, match="hbm_tolerance_mb"):
+            ZygoteCampaignConfig(
+                campaign_dir=tmp_path / "bad_tol",
+                device_id="npu-0",
+                hbm_tolerance_mb=bad_tol,  # type: ignore[arg-type]
+            ).validate()
+
+    for bad_timeout in (float("nan"), float("inf"), 0.0, -5.0, False):
+        with pytest.raises(ValueError, match="hbm_timeout_seconds"):
+            ZygoteCampaignConfig(
+                campaign_dir=tmp_path / "bad_to",
+                device_id="npu-0",
+                hbm_timeout_seconds=bad_timeout,  # type: ignore[arg-type]
+            ).validate()
+
+    # Even with a 12 MB baseline and a 7000 MB post reading, non-finite tolerance fails closed!
+    for bad_tol in (float("nan"), float("inf"), -10.0):
+        post, ok, reason = zygote_campaign_mod._check_hbm_baseline(
+            lambda _devs: {"0": 7000.0},
+            (0,),
+            {"0": 12.0},
+            bad_tol,
+            1.0,
+        )
+        assert post is None
+        assert ok is False
+        assert reason is not None and "hbm_tolerance_mb" in reason
+
+    # reconcile_campaign() rejects non-finite tolerance overrides up front.
+    for bad_tol in (float("nan"), float("inf"), -0.1):
+        with pytest.raises(ValueError, match="hbm_tolerance_mb"):
+            reconcile_campaign(
+                tmp_path / "nonexistent",
+                hbm_probe=lambda _devs: {"0": 7000.0},
+                hbm_tolerance_mb=bad_tol,
+            )
+
+
+@POSIX_ONLY
+def test_pgid_probe_permission_error_with_absent_leader_stays_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """PermissionError on killpg must NOT treat absent leader as an empty process group."""
+    monkeypatch.setattr(zygote_campaign_mod, "_live_pgid_members_linux", lambda *_a, **_k: None)
+    monkeypatch.setattr(zygote_campaign_mod, "_pgid_reused_by_other_linux", lambda *_a, **_k: False)
+
+    def _raise_eperm(_pgid: int, _sig: int) -> None:
+        raise PermissionError("EPERM on group probe")
+
+    def _raise_esrch(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError("leader gone, descendants unknown")
+
+    monkeypatch.setattr(os, "killpg", _raise_eperm)
+    monkeypatch.setattr(os, "kill", _raise_esrch)
+
+    assert zygote_campaign_mod._pgid_is_empty(424242) is None
+
+    # Full reconcile_campaign must keep the group in remaining_consumer_pgids and quarantined!
+    camp_dir = tmp_path / "eperm_camp"
+    camp_dir.mkdir()
+    owner_doc = {
+        "schema_version": 2,
+        "campaign_id": "zc-eperm",
+        "device_id": "npu-0",
+        "physical_devices": [0],
+        "generation": "gen-eperm",
+        "socket_path": None,
+        "zygote_pid": None,
+        "zygote_pgid": None,
+        "zygote_start_ticks": None,
+        "consumer_pgids": [424242],
+        "consumer_identities": {},
+        "shm_paths": [],
+        "pending_generation": None,
+        "retired_generations": [],
+        "baseline_hbm_mb": {"0": 4750.0},
+        "hbm_tolerance_mb": 128.0,
+        "hbm_timeout_seconds": 1.0,
+        "state": "active",
+    }
+    (camp_dir / zygote_campaign_mod.OWNER_RECORD_FILE).write_text(
+        json.dumps(owner_doc), encoding="utf-8"
+    )
+    receipt = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe, drain_seconds=0.2)
+    assert receipt.consumers_empty is False
+    assert 424242 in receipt.remaining_consumer_pgids
+    assert receipt.cleanup_complete is False
+    assert receipt.quarantine_reason is not None
+
+
+@POSIX_ONLY
+def test_lost_spawn_ack_fences_on_drain_failure_and_on_evicted_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sleeper_dir = tmp_path / "lost_ack_edge_mod"
+    sleeper_dir.mkdir()
+    (sleeper_dir / "fast_child.py").write_text("import sys\n", encoding="utf-8")
+    (sleeper_dir / "hold_child.py").write_text("import time; time.sleep(120)\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": f"{sleeper_dir}{os.pathsep}{SRC}"}
+    real_rpc = zygote_campaign_mod.zygote_rpc
+    real_drain = zygote_campaign_mod._terminate_and_drain_pgid
+
+    # Case 1: Lost ACK finds child, drain fails -> MUST fence campaign so later launches fail!
+    cfg1 = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "lost_drain_fail",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        startup_timeout_seconds=30.0,
+    )
+    camp1 = ZygoteCampaign(cfg1, hbm_probe=_fake_hbm_probe)
+    camp1.start()
+    forked_pgid: list[int] = []
+
+    def _drop_ack_once(sock, payload, timeout_s=30.0):
+        resp = real_rpc(sock, payload, timeout_s=timeout_s)
+        if payload.get("cmd") == "spawn":
+            forked_pgid.append(int(resp["pgid"]))
+            raise TimeoutError("simulated lost ACK")
+        return resp
+
+    drain_calls = {"count": 0}
+
+    def _fail_first_drain(pgid, **kwargs):
+        if forked_pgid and pgid == forked_pgid[0] and drain_calls["count"] == 0:
+            drain_calls["count"] += 1
+            return False
+        return real_drain(pgid, **kwargs)
+
+    monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", _drop_ack_once)
+    monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", _fail_first_drain)
+    cold_calls = {"count": 0}
+
+    @contextmanager
+    def _count_cold(argv: list[str], launch_number: int):
+        cold_calls["count"] += 1
+        with _make_cold_launch(tmp_path, env)(argv, launch_number) as dom:
+            yield dom
+
+    try:
+        launcher1 = camp1.launcher(cold_launch=_count_cold, changed_files=())
+        with pytest.raises(RuntimeError, match="drain failed; fenced campaign"):
+            with launcher1([sys.executable, "-m", "hold_child"], 1):
+                pass
+        assert cold_calls["count"] == 0
+        assert camp1.is_fenced() is True
+        owner_after = json.loads(camp1.owner_path.read_text(encoding="utf-8"))
+        assert owner_after["state"] in {"fenced", "cleaned", "quarantined"}
+        # Subsequent launch on the fenced campaign MUST be refused!
+        with pytest.raises(RuntimeError, match="fenced or closed"):
+            with launcher1([sys.executable, "-m", "fast_child"], 2):
+                pass
+    finally:
+        monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", real_rpc)
+        monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", real_drain)
+        camp1.close()
+
+    # Case 2: Evicted spawn history vs confirmed unstarted request!
+    cfg2 = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "lost_evicted",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        max_spawn_history=2,
+        startup_timeout_seconds=30.0,
+    )
+    camp2 = ZygoteCampaign(cfg2, hbm_probe=_fake_hbm_probe)
+    camp2.start()
+    try:
+        # Execute 3 real launches so seq=1 is evicted (max_spawn_history=2 keeps seq 2, 3).
+        launcher2 = camp2.launcher(cold_launch=_make_cold_launch(tmp_path, env), changed_files=())
+        for idx in (1, 2, 3):
+            with launcher2([sys.executable, "-m", "fast_child"], idx) as (proc, _owner):
+                assert proc.wait(timeout=15) == 0
+
+        # Querying an evicted sequence (seq=1) reports evicted_unknown; newer unstarted (seq=99)
+        # reports confirmed not_found!
+        st_evicted = real_rpc(
+            camp2.socket_path,
+            {"cmd": "spawn_status", "request_id": "stale-evicted-req", "spawn_seq": 1},
+            timeout_s=5.0,
+        )
+        assert st_evicted["ok"] is True
+        assert st_evicted["found"] is False
+        assert st_evicted["evicted"] is True
+        assert st_evicted["status"] == "evicted_unknown"
+
+        st_unstarted = real_rpc(
+            camp2.socket_path,
+            {"cmd": "spawn_status", "request_id": "never-started-req", "spawn_seq": 99},
+            timeout_s=5.0,
+        )
+        assert st_unstarted["ok"] is True
+        assert st_unstarted["found"] is False
+        assert st_unstarted["evicted"] is False
+        assert st_unstarted["status"] == "not_found"
+
+        # Lost-ack reconciliation on an evicted outcome MUST fence & raise, never run cold!
+        with pytest.raises(RuntimeError, match="evicted spawn history"):
+            launcher2._reconcile_lost_spawn_ack(camp2.socket_path, "stale-evicted-req", 1)
+        assert camp2.is_fenced() is True
+    finally:
+        camp2.close()
+
+
+@POSIX_ONLY
+def test_startup_rechecks_state_and_never_reactivates_reconciled_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """If reconcile_campaign cleans a starting generation, start() must not transition to active."""
+    camp_dir = tmp_path / "race_start_camp"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    orig_wait = camp._wait_zygote_ready
+
+    def _wait_then_interleave_reconcile(proc, socket_path, ready_file, generation):
+        # Verify PID/PGID were ALREADY persisted under lock before wait began!
+        doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        assert doc["state"] == "starting"
+        assert doc["zygote_pid"] == proc.pid
+        assert doc["zygote_pgid"] == proc.pid
+        ping = orig_wait(proc, socket_path, ready_file, generation)
+        # Interleave recovery right before start() publishes state="active".
+        rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        assert rec.cleanup_complete is True
+        return ping
+
+    monkeypatch.setattr(camp, "_wait_zygote_ready", _wait_then_interleave_reconcile)
+    with pytest.raises(RuntimeError, match="fenced or reconciled during startup"):
+        camp.start()
+
+    # Owner record MUST stay cleaned (never flipped back to active) alongside its receipt!
+    final_doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+    assert final_doc["state"] == "cleaned"
+    assert final_doc["last_cleanup_receipt"]["cleanup_complete"] is True
+    assert (camp_dir / zygote_campaign_mod.CLEANUP_RECEIPT_FILE).is_file()
+    assert camp.is_fenced() is True
+
+
+@POSIX_ONLY
+def test_failed_promote_with_undrained_pending_keeps_record_and_fences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Readiness failure + failed drain in promote() must keep pending_generation and fence."""
+    camp_dir = tmp_path / "promote_drain_fail"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp.start()
+    real_drain = zygote_campaign_mod._terminate_and_drain_pgid
+    pending_procs: list[subprocess.Popen[bytes]] = []
+
+    def _timeout_wait(proc, _socket_path, _ready_file, _generation):
+        pending_procs.append(proc)
+        raise TimeoutError("simulated promote readiness timeout")
+
+    def _fail_pending_drain(pgid, **kwargs):
+        if pending_procs and pgid == pending_procs[0].pid:
+            return False
+        return real_drain(pgid, **kwargs)
+
+    monkeypatch.setattr(camp, "_wait_zygote_ready", _timeout_wait)
+    monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", _fail_pending_drain)
+    try:
+        with pytest.raises(TimeoutError, match="simulated promote readiness timeout"):
+            camp.promote()
+
+        assert camp.is_fenced() is True
+        doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        assert doc["state"] == "fenced"
+        assert isinstance(doc["pending_generation"], dict)
+        assert doc["pending_generation"]["zygote_pgid"] == pending_procs[0].pid
+    finally:
+        monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", real_drain)
+        receipt = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        assert receipt.cleanup_complete is True
+        assert receipt.zygote_empty is True
+        assert receipt.sockets_removed is True
+        # Reap the dead direct child of this test process, then confirm PGID is gone.
+        pending_procs[0].wait(timeout=5)
+        if camp._proc is not None:
+            camp._proc.wait(timeout=5)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pending_procs[0].pid, 0)
+
+
+@POSIX_ONLY
+def test_reconcile_replay_repairs_missing_cleanup_receipt_without_signaling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """If cleanup-receipt.json is missing/corrupt on a cleaned record, replay restores it."""
+    camp_dir = tmp_path / "receipt_repair"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
+        assert camp.is_healthy()
+
+    receipt_path = camp_dir / zygote_campaign_mod.CLEANUP_RECEIPT_FILE
+    assert receipt_path.is_file()
+    expected = json.loads(receipt_path.read_text(encoding="utf-8"))
+
+    # Simulate missing standalone receipt file after owner record marked cleaned.
+    receipt_path.unlink()
+    assert not receipt_path.exists()
+
+    def _forbid_signal(*_a, **_k):
+        raise AssertionError("replay must not signal historical process groups")
+
+    monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", _forbid_signal)
+    replayed = reconcile_campaign(camp_dir, hbm_probe=None)
+    assert replayed.cleanup_complete is True
+    assert receipt_path.is_file()
+    assert json.loads(receipt_path.read_text(encoding="utf-8")) == expected
+
+
+@POSIX_ONLY
+def test_relative_campaign_and_socket_paths_with_separate_parent_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Relative campaign_dir/socket_dir must resolve before spawning Zygote in parent_root."""
+    caller_cwd = tmp_path / "caller_cwd"
+    caller_cwd.mkdir()
+    checkout_root = tmp_path / "separate_checkout"
+    p_base, _, _ = _write_synthetic_package(checkout_root, "rel-base", "rel-hot")
+
+    monkeypatch.chdir(caller_cwd)
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=Path("runs/example"),
+        socket_dir=Path("socks/s1"),
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("zyfixture.base_mod",),
+            excluded_prefixes=("zyfixture.hot_mod",),
+            enable_forksafe_npu=False,
+        ),
+        parent_root=checkout_root,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
+        assert camp.campaign_dir == (caller_cwd / "runs" / "example").resolve()
+        assert camp.socket_path is not None and camp.socket_path.is_absolute()
+        assert str(p_base.resolve()) in camp.preloaded_files
+
+        out = tmp_path / "rel_out.json"
+        launcher = camp.launcher(
+            cold_launch=_make_cold_launch(tmp_path, dict(os.environ)),
+            changed_files=(),
+        )
+        with launcher([sys.executable, "-m", "zyfixture.runner_cli", str(out)], 1) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "zygote"
+        assert json.loads(out.read_text(encoding="utf-8"))["base_tag"] == "rel-base"
+
+    assert camp.cleanup_receipt is not None and camp.cleanup_receipt.cleanup_complete is True
+    assert (caller_cwd / "runs" / "example" / zygote_campaign_mod.CLEANUP_RECEIPT_FILE).is_file()

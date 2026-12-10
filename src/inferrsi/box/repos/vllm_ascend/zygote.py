@@ -182,8 +182,9 @@ class AscendZygoteServer:
         bind_pdeathsig: bool = False,
         ready_file: Path | None = None,
         probed_npu: Mapping[str, Any] | None = None,
+        max_spawn_history: int = _MAX_EXIT_HISTORY,
     ) -> None:
-        self.socket_path = Path(socket_path)
+        self.socket_path = Path(socket_path).resolve()
         self.generation = generation
         self.policy = policy or ZygotePreloadPolicy()
         self.policy.validate()
@@ -192,8 +193,9 @@ class AscendZygoteServer:
         )
         self.parent_fd = parent_fd
         self.bind_pdeathsig = bind_pdeathsig
-        self.ready_file = Path(ready_file) if ready_file is not None else None
+        self.ready_file = Path(ready_file).resolve() if ready_file is not None else None
         self.probed_npu = dict(probed_npu) if probed_npu is not None else None
+        self.max_spawn_history = max(1, int(max_spawn_history))
 
         self._start_env: dict[str, str] = dict(os.environ)
         self._import_mutated_keys: set[str] = set()
@@ -205,6 +207,9 @@ class AscendZygoteServer:
         self._live_children: dict[int, Path | None] = {}
         self._exit_codes: OrderedDict[int, int] = OrderedDict()
         self._spawn_outcomes: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._spawn_history_evicted = False
+        self._unsequenced_evicted = False
+        self._max_evicted_spawn_seq = 0
 
     def preload(self) -> dict[str, Any]:
         """Execute layered pre-import while asserting NPU stays uninitialized."""
@@ -579,9 +584,22 @@ class AscendZygoteServer:
                     return False
                 outcome = self._spawn_outcomes.get(request_id)
                 if outcome is None:
+                    req_seq = req.get("spawn_seq")
+                    valid_seq = isinstance(req_seq, int) and not isinstance(req_seq, bool)
+                    evicted_possible = self._spawn_history_evicted and (
+                        self._unsequenced_evicted
+                        or not valid_seq
+                        or req_seq <= self._max_evicted_spawn_seq
+                    )
                     send_frame(
                         conn,
-                        {"ok": True, "found": False, "request_id": request_id},
+                        {
+                            "ok": True,
+                            "found": False,
+                            "evicted": evicted_possible,
+                            "status": "evicted_unknown" if evicted_possible else "not_found",
+                            "request_id": request_id,
+                        },
                     )
                 else:
                     child_pid = int(outcome["pid"])
@@ -590,6 +608,8 @@ class AscendZygoteServer:
                         {
                             "ok": True,
                             "found": True,
+                            "evicted": False,
+                            "status": "found",
                             "request_id": request_id,
                             "exited": child_pid in self._exit_codes,
                             **outcome,
@@ -692,18 +712,32 @@ class AscendZygoteServer:
                 exit_path_raw = req.get("exit_status_path")
                 exit_path = Path(exit_path_raw) if exit_path_raw else None
                 self._live_children[pid] = exit_path
+                raw_seq = req.get("spawn_seq")
+                spawn_seq = (
+                    raw_seq
+                    if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq > 0
+                    else None
+                )
                 outcome = {
                     "pid": pid,
                     "pgid": pid,
                     "start_ticks": _read_start_ticks(pid),
+                    "spawn_seq": spawn_seq,
                     "generation": self.generation,
                     "fork_ms": round(fork_ms, 2),
                 }
                 request_id = req.get("request_id")
                 if isinstance(request_id, str) and request_id:
                     self._spawn_outcomes[request_id] = outcome
-                    while len(self._spawn_outcomes) > _MAX_EXIT_HISTORY:
-                        self._spawn_outcomes.popitem(last=False)
+                    while len(self._spawn_outcomes) > self.max_spawn_history:
+                        _evicted_id, evicted_outcome = self._spawn_outcomes.popitem(last=False)
+                        self._spawn_history_evicted = True
+                        evicted_seq = evicted_outcome.get("spawn_seq")
+                        if isinstance(evicted_seq, int):
+                            if evicted_seq > self._max_evicted_spawn_seq:
+                                self._max_evicted_spawn_seq = evicted_seq
+                        else:
+                            self._unsequenced_evicted = True
                 send_frame(conn, {"ok": True, **outcome})
                 return False
 
@@ -747,6 +781,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             bind_pdeathsig=bool(cfg.get("bind_pdeathsig", False)),
             ready_file=Path(ready_file_raw) if ready_file_raw else None,
             probed_npu=cfg.get("probed_npu"),
+            max_spawn_history=int(cfg.get("max_spawn_history", _MAX_EXIT_HISTORY)),
         )
         server.serve_forever()
         return 0

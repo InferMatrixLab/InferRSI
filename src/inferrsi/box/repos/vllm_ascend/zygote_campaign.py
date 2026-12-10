@@ -139,8 +139,31 @@ def _pgid_reused_by_other_linux(pgid: int, expected_start_ticks: int | None) -> 
     return False
 
 
+def _validate_finite_float(
+    value: Any,
+    label: str,
+    *,
+    allow_zero: bool = False,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number, got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite, got {value!r}")
+    if allow_zero:
+        if fval < 0.0:
+            raise ValueError(f"{label} must be non-negative, got {value!r}")
+    elif fval <= 0.0:
+        raise ValueError(f"{label} must be positive, got {value!r}")
+    return fval
+
+
 def _pgid_is_empty(pgid: int, *, expected_start_ticks: int | None = None) -> bool | None:
-    """Return True iff POSIX process group ``pgid`` has zero live matching members."""
+    """Return True iff POSIX process group ``pgid`` has zero live matching members.
+
+    Returns ``None`` (unknown) when the OS refuses permission to probe the group,
+    because descendants can outlive the process-group leader.
+    """
     if pgid <= 0:
         return True
     if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
@@ -154,14 +177,13 @@ def _pgid_is_empty(pgid: int, *, expected_start_ticks: int | None = None) -> boo
     except ProcessLookupError:
         return True
     except PermissionError:
-        # On BSD/macOS, killpg on a detached session leader can return EPERM;
-        # fall back to probing the leader PID directly.
+        # PermissionError on killpg does not prove descendants are gone even if
+        # the leader PID has exited; return False if leader is alive, else None
+        # (unknown) so callers fail closed and preserve quarantine.
         try:
             os.kill(pgid, 0)
             return False
-        except ProcessLookupError:
-            return True
-        except PermissionError:
+        except (ProcessLookupError, PermissionError):
             return None
 
 
@@ -296,17 +318,23 @@ def _check_hbm_baseline(
     hbm_probe: HbmProbe | None,
     physical_devices: tuple[int, ...],
     baseline_hbm_mb: Any,
-    tolerance_mb: float,
-    timeout_seconds: float,
+    tolerance_mb: Any,
+    timeout_seconds: Any,
 ) -> tuple[dict[str, float] | None, bool, str | None]:
-    """Require positive finite baseline and post-cleanup HBM evidence for every reserved device."""
+    """Require positive finite baseline, tolerance, and post-cleanup HBM evidence."""
+    try:
+        tol = _validate_finite_float(tolerance_mb, "hbm_tolerance_mb", allow_zero=True)
+        timeout = _validate_finite_float(timeout_seconds, "hbm_timeout_seconds", allow_zero=False)
+    except ValueError as exc:
+        return None, False, str(exc)
+
     baseline, base_err = _validate_hbm_readings(baseline_hbm_mb, physical_devices, "baseline")
     if base_err is not None or baseline is None:
         return None, False, base_err or "invalid baseline HBM record"
     if hbm_probe is None:
         return None, False, "post-cleanup HBM probe omitted; positive HBM evidence is required"
 
-    deadline = time.monotonic() + max(0.1, timeout_seconds)
+    deadline = time.monotonic() + max(0.1, timeout)
     last_post: dict[str, float] | None = None
     last_reason = "post-cleanup HBM probe failed"
     while True:
@@ -323,10 +351,10 @@ def _check_hbm_baseline(
                 last_post = post
                 exceeded: list[str] = []
                 for dev_key, base_val in baseline.items():
-                    if post[dev_key] > base_val + tolerance_mb:
+                    if post[dev_key] > base_val + tol:
                         exceeded.append(
                             f"device {dev_key} HBM {post[dev_key]:.1f} MB > "
-                            f"baseline {base_val:.1f} + {tolerance_mb:.1f} MB"
+                            f"baseline {base_val:.1f} + {tol:.1f} MB"
                         )
                 if not exceeded:
                     return post, True, None
@@ -358,6 +386,7 @@ class ZygoteCampaignConfig:
     startup_timeout_seconds: float = 120.0
     campaign_id: str | None = None
     probed_npu: Mapping[str, Any] | None = None
+    max_spawn_history: int | None = None
 
     def validate(self) -> None:
         _validate_single_segment(self.device_id, "device_id")
@@ -377,10 +406,18 @@ class ZygoteCampaignConfig:
             raise ValueError(
                 f"physical_devices must contain non-negative ints: {self.physical_devices!r}"
             )
-        if self.hbm_tolerance_mb < 0:
-            raise ValueError("hbm_tolerance_mb must be non-negative")
-        if self.drain_seconds <= 0 or self.startup_timeout_seconds <= 0:
-            raise ValueError("drain_seconds and startup_timeout_seconds must be positive")
+        _validate_finite_float(self.hbm_tolerance_mb, "hbm_tolerance_mb", allow_zero=True)
+        _validate_finite_float(self.hbm_timeout_seconds, "hbm_timeout_seconds", allow_zero=False)
+        _validate_finite_float(self.drain_seconds, "drain_seconds", allow_zero=False)
+        _validate_finite_float(
+            self.startup_timeout_seconds, "startup_timeout_seconds", allow_zero=False
+        )
+        if self.max_spawn_history is not None and (
+            type(self.max_spawn_history) is not int or self.max_spawn_history <= 0
+        ):
+            raise ValueError(
+                f"max_spawn_history must be a positive int, got {self.max_spawn_history!r}"
+            )
         self.policy.validate()
 
 
@@ -614,7 +651,13 @@ def reconcile_campaign(
     - Positive finite HBM readings for every reserved physical device are mandatory
       to mark ``cleanup_complete = True``.
     """
-    campaign_dir = Path(campaign_dir)
+    if hbm_tolerance_mb is not None:
+        _validate_finite_float(hbm_tolerance_mb, "hbm_tolerance_mb", allow_zero=True)
+    if hbm_timeout_seconds is not None:
+        _validate_finite_float(hbm_timeout_seconds, "hbm_timeout_seconds", allow_zero=False)
+    drain_seconds = _validate_finite_float(drain_seconds, "drain_seconds", allow_zero=False)
+
+    campaign_dir = Path(campaign_dir).resolve()
     owner_path = campaign_dir / OWNER_RECORD_FILE
     receipt_path = campaign_dir / CLEANUP_RECEIPT_FILE
     lock_path = campaign_dir / RECOVERY_LOCK_FILE
@@ -627,7 +670,8 @@ def reconcile_campaign(
             raise ValueError("Campaign owner record must be a JSON object")
 
         # Short-circuit idempotent replay after verified completion: never re-signal
-        # historical numeric PGIDs that the OS may have reused for another process.
+        # historical numeric PGIDs that the OS may have reused for another process,
+        # while verifying and atomically restoring cleanup-receipt.json if missing or drifted.
         last_rec = record.get("last_cleanup_receipt")
         if (
             record.get("state") == "cleaned"
@@ -649,18 +693,30 @@ def reconcile_campaign(
                 if isinstance(s, str) and s and (Path(s).exists() or Path(s).is_symlink())
             ]
             if not sock_present and not shm_present:
-                return CampaignCleanupReceipt.from_dict(last_rec)
+                expected_receipt = CampaignCleanupReceipt.from_dict(last_rec)
+                expected_dict = expected_receipt.to_dict()
+                receipt_ok = False
+                if receipt_path.is_file():
+                    try:
+                        receipt_ok = (
+                            json.loads(receipt_path.read_text(encoding="utf-8")) == expected_dict
+                        )
+                    except (OSError, ValueError):
+                        receipt_ok = False
+                if not receipt_ok:
+                    _atomic_write_json(receipt_path, expected_dict)
+                return expected_receipt
 
         campaign_id = str(record["campaign_id"])
         generation = str(record.get("generation", ""))
         device_id = str(record["device_id"])
         phys_devs = tuple(int(d) for d in record.get("physical_devices", (0,)))
-        tol = float(
+        tol: Any = (
             record.get("hbm_tolerance_mb", 128.0)
             if hbm_tolerance_mb is None
             else hbm_tolerance_mb
         )
-        hbm_timeout = float(
+        hbm_timeout: Any = (
             record.get("hbm_timeout_seconds", 10.0)
             if hbm_timeout_seconds is None
             else hbm_timeout_seconds
@@ -826,8 +882,8 @@ def reconcile_campaign(
         }
         record["state"] = "cleaned" if cleanup_complete else "quarantined"
         record["last_cleanup_receipt"] = receipt.to_dict()
-        _atomic_write_json(owner_path, record)
         _atomic_write_json(receipt_path, receipt.to_dict())
+        _atomic_write_json(owner_path, record)
         return receipt
 
 
@@ -844,7 +900,7 @@ class ZygoteCampaign:
         self.config = config
         self.hbm_probe = hbm_probe
         self.campaign_id = config.campaign_id or f"zc-{uuid4().hex[:12]}"
-        self.campaign_dir = Path(config.campaign_dir)
+        self.campaign_dir = Path(config.campaign_dir).resolve()
         self.owner_path = self.campaign_dir / OWNER_RECORD_FILE
         self.lock_path = self.campaign_dir / RECOVERY_LOCK_FILE
 
@@ -862,9 +918,14 @@ class ZygoteCampaign:
         self._prior_parent_roots: set[Path] = (
             {self._parent_root} if self._parent_root is not None else set()
         )
+        self._next_spawn_seq = 0
         self._fenced = False
         self._closed = False
         self.cleanup_receipt: CampaignCleanupReceipt | None = None
+
+    def next_spawn_seq(self) -> int:
+        self._next_spawn_seq += 1
+        return self._next_spawn_seq
 
     @property
     def generation(self) -> str | None:
@@ -970,6 +1031,8 @@ class ZygoteCampaign:
         }
         if self.config.probed_npu is not None:
             bootstrap["probed_npu"] = dict(self.config.probed_npu)
+        if self.config.max_spawn_history is not None:
+            bootstrap["max_spawn_history"] = self.config.max_spawn_history
         _atomic_write_json(bootstrap_file, bootstrap)
 
         env = self._build_zygote_env(
@@ -1059,11 +1122,16 @@ class ZygoteCampaign:
 
         generation = f"gen-{uuid4().hex[:10]}"
 
-        # Under exclusive lock, verify no uncleaned prior campaign record would be clobbered.
+        # Hold the exclusive recovery lock continuously across prior-state check,
+        # writing "starting", spawning the resident Zygote, and recording its PID/PGID
+        # so reconcile_campaign() can never observe a window with state="starting" and
+        # zygote_pid=None for a live process.
         with _exclusive_file_lock(self.lock_path):
+            prior_owner_bytes: bytes | None = None
             if self.owner_path.exists():
                 try:
-                    existing = json.loads(self.owner_path.read_text(encoding="utf-8"))
+                    prior_owner_bytes = self.owner_path.read_bytes()
+                    existing = json.loads(prior_owner_bytes.decode("utf-8"))
                 except (OSError, ValueError) as exc:
                     raise RuntimeError(
                         f"Existing campaign record {self.owner_path} is unreadable; "
@@ -1088,13 +1156,13 @@ class ZygoteCampaign:
                     )
 
             self._socket_dir = (
-                Path(self.config.socket_dir)
+                Path(self.config.socket_dir).resolve()
                 if self.config.socket_dir is not None
                 else _make_short_socket_dir(self.campaign_dir, self.campaign_id)
             )
             self._socket_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self._socket_dir, 0o700)
-            socket_path = self._socket_dir / f"z-{generation}.sock"
+            socket_path = (self._socket_dir / f"z-{generation}.sock").resolve()
 
             owner_record: dict[str, Any] = {
                 "schema_version": 2,
@@ -1126,22 +1194,30 @@ class ZygoteCampaign:
                     receipt_path.unlink()
             _atomic_write_json(self.owner_path, owner_record)
 
-        proc, watchdog_w, ready_file = self._spawn_zygote_process(
-            generation, socket_path, self._parent_root
-        )
-        self._proc = proc
-        self._watchdog_w = watchdog_w
-        self._generation = generation
-        self._socket_path = socket_path
-        start_ticks = _read_start_ticks(proc.pid)
+            try:
+                proc, watchdog_w, ready_file = self._spawn_zygote_process(
+                    generation, socket_path, self._parent_root
+                )
+            except BaseException:
+                # No process was created; restore prior cleaned record or remove new one.
+                if prior_owner_bytes is not None:
+                    self.owner_path.write_bytes(prior_owner_bytes)
+                else:
+                    with contextlib.suppress(OSError):
+                        self.owner_path.unlink()
+                raise
 
-        # Persist PID, PGID, and durable start_ticks immediately so crash recovery can reap.
-        with _exclusive_file_lock(self.lock_path):
-            rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
-            rec["zygote_pid"] = proc.pid
-            rec["zygote_pgid"] = proc.pid
-            rec["zygote_start_ticks"] = start_ticks
-            _atomic_write_json(self.owner_path, rec)
+            start_ticks = _read_start_ticks(proc.pid)
+            self._proc = proc
+            self._watchdog_w = watchdog_w
+            self._generation = generation
+            self._socket_path = socket_path
+            self._next_spawn_seq = 0
+
+            owner_record["zygote_pid"] = proc.pid
+            owner_record["zygote_pgid"] = proc.pid
+            owner_record["zygote_start_ticks"] = start_ticks
+            _atomic_write_json(self.owner_path, owner_record)
 
         try:
             ping = self._wait_zygote_ready(proc, socket_path, ready_file, generation)
@@ -1153,8 +1229,42 @@ class ZygoteCampaign:
         self._preloaded_modules = tuple(ping.get("preloaded_modules") or ())
         self._preload_summary = dict(ping.get("preload") or {})
 
+        # Re-verify expected owner, generation, PID, and starting state under lock
+        # so a generation fenced or cleaned during startup never transitions back to active.
         with _exclusive_file_lock(self.lock_path):
-            rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            rec: Any = None
+            if self.owner_path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            still_starting = (
+                isinstance(rec, dict)
+                and rec.get("campaign_id") == self.campaign_id
+                and rec.get("generation") == generation
+                and rec.get("zygote_pid") == proc.pid
+                and rec.get("state") == "starting"
+            )
+            if not still_starting:
+                self._fenced = True
+                self._closed = True
+                if self._watchdog_w is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(self._watchdog_w)
+                    self._watchdog_w = None
+                drained = _terminate_and_drain_pgid(
+                    proc.pid,
+                    expected_start_ticks=start_ticks,
+                    drain_seconds=self.config.drain_seconds,
+                )
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.5)
+                if drained:
+                    with contextlib.suppress(OSError):
+                        if socket_path.exists() or socket_path.is_symlink():
+                            socket_path.unlink()
+                raise RuntimeError(
+                    f"ZygoteCampaign generation {generation} was fenced or reconciled during "
+                    "startup; refusing to transition to active"
+                )
             rec["state"] = "active"
             rec["preloaded_files_count"] = len(self._preloaded_files)
             rec["modules_loaded"] = len(self._preloaded_modules)
@@ -1185,7 +1295,7 @@ class ZygoteCampaign:
         assert self._socket_path is not None
 
         new_gen = f"gen-{uuid4().hex[:10]}"
-        new_sock = self._socket_dir / f"z-{new_gen}.sock"
+        new_sock = (self._socket_dir / f"z-{new_gen}.sock").resolve()
         resolved_root = (
             Path(new_parent_root).resolve() if new_parent_root is not None else self._parent_root
         )
@@ -1193,8 +1303,24 @@ class ZygoteCampaign:
             r for r in self._prior_parent_roots if resolved_root is None or r != resolved_root
         }
 
+        old_gen = self._generation
+        old_sock = self._socket_path
+        old_proc = self._proc
+        old_watchdog_w = self._watchdog_w
+
+        # Hold the recovery lock across verifying active ownership, recording pending
+        # generation, spawning the new Zygote, and persisting its PID/PGID/start_ticks.
         with _exclusive_file_lock(self.lock_path):
             rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(rec, dict)
+                or rec.get("campaign_id") != self.campaign_id
+                or rec.get("generation") != old_gen
+                or rec.get("state") != "active"
+            ):
+                self._fenced = True
+                raise RuntimeError("Cannot promote a fenced, reconciled, or non-active campaign")
+
             rec["pending_generation"] = {
                 "generation": new_gen,
                 "socket_path": str(new_sock),
@@ -1204,60 +1330,79 @@ class ZygoteCampaign:
             }
             _atomic_write_json(self.owner_path, rec)
 
-        new_proc, new_watchdog_w, new_ready = self._spawn_zygote_process(
-            new_gen,
-            new_sock,
-            resolved_root,
-            previous_parent_roots=retired_roots,
-            extra_pythonpath=extra_pythonpath,
-            env_override=env,
-        )
-        new_ticks = _read_start_ticks(new_proc.pid)
+            try:
+                new_proc, new_watchdog_w, new_ready = self._spawn_zygote_process(
+                    new_gen,
+                    new_sock,
+                    resolved_root,
+                    previous_parent_roots=retired_roots,
+                    extra_pythonpath=extra_pythonpath,
+                    env_override=env,
+                )
+            except BaseException:
+                rec["pending_generation"] = None
+                _atomic_write_json(self.owner_path, rec)
+                raise
 
-        with _exclusive_file_lock(self.lock_path):
-            rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            new_ticks = _read_start_ticks(new_proc.pid)
             rec["pending_generation"]["zygote_pid"] = new_proc.pid
             rec["pending_generation"]["zygote_pgid"] = new_proc.pid
             rec["pending_generation"]["zygote_start_ticks"] = new_ticks
             _atomic_write_json(self.owner_path, rec)
+
+        def _rollback_pending() -> None:
+            if new_watchdog_w is not None:
+                with contextlib.suppress(OSError):
+                    os.close(new_watchdog_w)
+            new_empty = _terminate_and_drain_pgid(
+                new_proc.pid,
+                expected_start_ticks=new_ticks,
+                drain_seconds=self.config.drain_seconds,
+            )
+            sock_gone = False
+            if new_empty:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    new_proc.wait(timeout=0.5)
+                with contextlib.suppress(OSError):
+                    if new_sock.exists() or new_sock.is_symlink():
+                        new_sock.unlink()
+                sock_gone = not (new_sock.exists() or new_sock.is_symlink())
+            with _exclusive_file_lock(self.lock_path):
+                rec_rb = json.loads(self.owner_path.read_text(encoding="utf-8"))
+                if new_empty and sock_gone:
+                    if (
+                        isinstance(rec_rb.get("pending_generation"), Mapping)
+                        and rec_rb["pending_generation"].get("generation") == new_gen
+                    ):
+                        rec_rb["pending_generation"] = None
+                else:
+                    # Preserve pending_generation identity and fence the campaign so
+                    # reconcile_campaign() can still locate and drain the surviving group.
+                    self._fenced = True
+                    if rec_rb.get("state") not in {"cleaned", "quarantined"}:
+                        rec_rb["state"] = "fenced"
+                        rec_rb["fenced_at"] = _utc_now()
+                    if old_sock.exists():
+                        with contextlib.suppress(Exception):
+                            zygote_rpc(old_sock, {"cmd": "fence"}, timeout_s=2.0)
+                _atomic_write_json(self.owner_path, rec_rb)
 
         try:
             ping = self._wait_zygote_ready(new_proc, new_sock, new_ready, new_gen)
             if before_switch_hook is not None:
                 before_switch_hook(
                     {
-                        "old_generation": self._generation,
-                        "old_zygote_pgid": self._proc.pid,
+                        "old_generation": old_gen,
+                        "old_zygote_pgid": old_proc.pid,
                         "new_generation": new_gen,
                         "new_zygote_pgid": new_proc.pid,
                     }
                 )
         except BaseException:
-            if new_watchdog_w is not None:
-                with contextlib.suppress(OSError):
-                    os.close(new_watchdog_w)
-            _terminate_and_drain_pgid(
-                new_proc.pid,
-                expected_start_ticks=new_ticks,
-                drain_seconds=self.config.drain_seconds,
-            )
-            with contextlib.suppress(OSError):
-                new_sock.unlink()
-            with _exclusive_file_lock(self.lock_path):
-                rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
-                rec["pending_generation"] = None
-                _atomic_write_json(self.owner_path, rec)
+            _rollback_pending()
             raise
 
-        old_gen = self._generation
-        old_sock = self._socket_path
-        old_proc = self._proc
-        old_watchdog_w = self._watchdog_w
         old_ticks = _read_start_ticks(old_proc.pid)
-
-        with contextlib.suppress(Exception):
-            zygote_rpc(old_sock, {"cmd": "fence"}, timeout_s=2.0)
-
         retired_entry = {
             "generation": old_gen,
             "socket_path": str(old_sock),
@@ -1267,6 +1412,36 @@ class ZygoteCampaign:
         }
         with _exclusive_file_lock(self.lock_path):
             rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            still_promotable = (
+                isinstance(rec, dict)
+                and rec.get("campaign_id") == self.campaign_id
+                and rec.get("generation") == old_gen
+                and rec.get("state") == "active"
+                and isinstance(rec.get("pending_generation"), Mapping)
+                and rec["pending_generation"].get("generation") == new_gen
+            )
+            if not still_promotable:
+                self._fenced = True
+                if new_watchdog_w is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(new_watchdog_w)
+                drained = _terminate_and_drain_pgid(
+                    new_proc.pid,
+                    expected_start_ticks=new_ticks,
+                    drain_seconds=self.config.drain_seconds,
+                )
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    new_proc.wait(timeout=0.5)
+                if drained:
+                    with contextlib.suppress(OSError):
+                        if new_sock.exists() or new_sock.is_symlink():
+                            new_sock.unlink()
+                raise RuntimeError(
+                    f"ZygoteCampaign was fenced or reconciled during promote({new_gen}); "
+                    "refusing to activate new generation"
+                )
+            with contextlib.suppress(Exception):
+                zygote_rpc(old_sock, {"cmd": "fence"}, timeout_s=2.0)
             rec["generation"] = new_gen
             rec["socket_path"] = str(new_sock)
             rec["zygote_pid"] = new_proc.pid
@@ -1283,6 +1458,7 @@ class ZygoteCampaign:
         self._proc = new_proc
         self._watchdog_w = new_watchdog_w
         self._parent_root = resolved_root
+        self._next_spawn_seq = 0
         if resolved_root is not None:
             self._prior_parent_roots.add(resolved_root)
         self._preloaded_files = tuple(ping.get("preloaded_files") or ())
@@ -1299,6 +1475,8 @@ class ZygoteCampaign:
             expected_start_ticks=old_ticks,
             drain_seconds=self.config.drain_seconds,
         )
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            old_proc.wait(timeout=0.5)
         with contextlib.suppress(OSError):
             old_sock.unlink()
         if old_empty and not old_sock.exists():
@@ -1479,10 +1657,12 @@ class ZygoteProcessDomain:
         self.candidate_root = candidate_root
         self.candidate_pythonpath = tuple(str(p) for p in candidate_pythonpath if p)
         self.cold_only_files = cold_only_files
-        self.cwd = cwd
+        self.cwd = Path(cwd).resolve() if cwd is not None else None
         self.base_env = dict(base_env) if base_env is not None else None
         self.extra_env = dict(extra_env) if extra_env is not None else {}
-        self.log_dir = Path(log_dir) if log_dir is not None else campaign.campaign_dir / "launches"
+        self.log_dir = (
+            Path(log_dir).resolve() if log_dir is not None else campaign.campaign_dir / "launches"
+        )
         self.executable_module_map = (
             dict(executable_module_map) if executable_module_map is not None else None
         )
@@ -1493,21 +1673,24 @@ class ZygoteProcessDomain:
         self,
         sock_path: Path,
         request_id: str,
+        spawn_seq: int,
     ) -> RouteDecision:
         """Resolve an interrupted spawn RPC without risking dual-engine device overlap.
 
-        Queries ``spawn_status`` for ``request_id``:
-        - If the server explicitly confirms ``found=False``, no child was forked and
-          falling back to cold spawn is safe.
-        - If ``found=True``, drains and verifies the forked child's PGID empty before
-          allowing a cold fallback (raising if drain fails).
-        - If ``spawn_status`` cannot be confirmed, fences and drains the uncertain
-          campaign and raises so two engines can never share one device.
+        Queries ``spawn_status`` for ``(request_id, spawn_seq)``:
+        - If the server explicitly confirms ``status == "not_found"`` with
+          ``evicted is False``, no child was forked and falling back to cold spawn is safe.
+        - If ``found is True``, drains and verifies the forked child's PGID empty before
+          allowing a cold fallback; if drain fails, fences and reconciles the campaign
+          before raising so no subsequent launch can overlap the surviving group.
+        - If the outcome was evicted (``evicted is True``) or ``spawn_status`` cannot be
+          confirmed, fences and drains the uncertain campaign and raises so two engines
+          can never share one device.
         """
         try:
             status = zygote_rpc(
                 sock_path,
-                {"cmd": "spawn_status", "request_id": request_id},
+                {"cmd": "spawn_status", "request_id": request_id, "spawn_seq": spawn_seq},
                 timeout_s=3.0,
             )
         except Exception as exc:
@@ -1517,7 +1700,12 @@ class ZygoteProcessDomain:
                 f"fenced generation (cleanup_complete={receipt.cleanup_complete})"
             ) from exc
 
-        if status.get("ok") and status.get("found") is False:
+        if (
+            status.get("ok")
+            and status.get("found") is False
+            and status.get("evicted") is False
+            and status.get("status") == "not_found"
+        ):
             return RouteDecision(mode="cold", reason="zygote_spawn_not_forked")
 
         if status.get("ok") and status.get("found") is True:
@@ -1537,16 +1725,23 @@ class ZygoteProcessDomain:
                 reap_hook=_reap_hook,
             )
             if not empty:
+                receipt = self.campaign.close()
                 raise RuntimeError(
                     f"Lost spawn acknowledgement for forked pgid={pgid} and drain failed; "
+                    f"fenced campaign (cleanup_complete={receipt.cleanup_complete}) and "
                     "refusing cold launch to avoid dual-engine overlap"
                 )
             self.campaign.clear_consumer_pgid(pgid)
             return RouteDecision(mode="cold", reason="zygote_lost_ack_drained")
 
         receipt = self.campaign.close()
+        reason_detail = (
+            "evicted spawn history"
+            if status.get("evicted") is True or status.get("status") == "evicted_unknown"
+            else "uncertain spawn outcome"
+        )
         raise RuntimeError(
-            "Uncertain spawn outcome after lost acknowledgement; "
+            f"Lost spawn acknowledgement ({reason_detail}); "
             f"fenced generation (cleanup_complete={receipt.cleanup_complete})"
         )
 
@@ -1608,10 +1803,12 @@ class ZygoteProcessDomain:
         sock_path = self.campaign.socket_path
         generation = self.campaign.generation
         request_id = uuid4().hex
+        spawn_seq = self.campaign.next_spawn_seq()
 
         spawn_req: dict[str, Any] = {
             "cmd": "spawn",
             "request_id": request_id,
+            "spawn_seq": spawn_seq,
             "expected_generation": generation,
             "entrypoint": entrypoint,
             "module": module_name,
@@ -1628,7 +1825,7 @@ class ZygoteProcessDomain:
         except (OSError, EOFError, ValueError):
             if self.campaign.is_fenced():
                 raise RuntimeError("Zygote campaign is fenced; refusing new spawn") from None
-            fallback = self._reconcile_lost_spawn_ack(sock_path, request_id)
+            fallback = self._reconcile_lost_spawn_ack(sock_path, request_id, spawn_seq)
             self.last_route = fallback
             with self.cold_launch(argv, launch_number) as (proc, owner):
                 if isinstance(owner, dict):
