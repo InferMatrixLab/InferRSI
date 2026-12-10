@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from inferrsi.harness.manager import (
 )
 from inferrsi.harness.manager._parallel_round import (
     RoundPlanError,
+    _hold_devices_for_ticket,
     _validate_device_groups,
     hold_devices,
     hold_replica_groups,
@@ -650,3 +652,296 @@ def test_tampered_round_plan_on_disk_fails_closed_on_submit_serve_and_close(
     assert not (round_dir / "ledgers").exists()
     assert not (round_dir / "results").exists()
     assert not (round_dir / "close.json").exists()
+
+
+def _prepare_grouped_qualify_round(
+    tmp_path: Path,
+    *,
+    device_ids: list[str] | None = None,
+    device_groups: list[list[str]] | None = None,
+    device_count: int = 4,
+) -> tuple[Path, Path, str]:
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    round_dir = tmp_path / "round"
+    stamp_device = "import sys; open('build-stamp', 'w').write(sys.argv[1])"
+    overrides: dict = {
+        "device_ids": device_ids or ["0", "1", "2", "3", "4", "5", "6", "7"],
+        "device_model": "MODEL-A",
+        "build": [sys.executable, "-c", stamp_device, "{device}"],
+        "lanes": [
+            {
+                "id": "L1",
+                "entry": "D-01",
+                "plane": "infra",
+                "globs": ["knobs/a.txt"],
+                "cap": 2,
+                "per_attempt_worst_case": 1,
+                "deadline_utc": "2099-01-01T00:00:00+00:00",
+                "device_count": device_count,
+            }
+        ],
+    }
+    if device_groups is not None:
+        overrides["device_groups"] = device_groups
+    prepare_parallel_round(_spec(**overrides), incumbent, round_dir)
+    work = tmp_path / "work"
+    _tree(work, "8")
+    ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    return incumbent, round_dir, ticket
+
+
+@requires_posix_round_storage
+def test_serve_ticket_fails_over_to_next_group_when_first_group_fails_qualification(
+    tmp_path, monkeypatch
+):
+    incumbent, round_dir, ticket = _prepare_grouped_qualify_round(
+        tmp_path,
+        device_groups=[["0", "1", "2", "3"], ["4", "5", "6", "7"]],
+    )
+    monkeypatch.delenv("CUSTOM_VISIBLE_DEVICES", raising=False)
+    seen: list[tuple[int, str, str | None]] = []
+
+    def qualify_failover(*, count: int, device_model: str) -> None:
+        visible = os.environ.get("CUSTOM_VISIBLE_DEVICES")
+        seen.append((count, device_model, visible))
+        if visible == "0,1,2,3":
+            raise ValueError("group 0 busy with external compute process")
+        _assert_all_free(round_dir, ["0", "1", "2", "3"])
+
+    measured = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=qualify_failover,
+        device_env_var="CUSTOM_VISIBLE_DEVICES",
+        clock=lambda: WHEN,
+    )
+    assert measured["status"] == "measured"
+    assert measured["verdict"] == "PASS"
+    assert measured["devices"] == ["4", "5", "6", "7"]
+    assert seen == [(4, "MODEL-A", "0,1,2,3"), (4, "MODEL-A", "4,5,6,7")]
+    assert "CUSTOM_VISIBLE_DEVICES" not in os.environ
+    assert (round_dir / "candidates" / ticket / "build-stamp").read_text(
+        encoding="utf-8"
+    ) == "4,5,6,7"
+    ledger = json.loads((round_dir / "ledgers" / "L1.json").read_text(encoding="utf-8"))
+    assert len(ledger["entries"]) == 1
+    assert ledger["entries"][0]["phase"] == "finished"
+    _assert_all_free(round_dir, ["0", "1", "2", "3", "4", "5", "6", "7"])
+
+
+@requires_posix_round_storage
+def test_serve_ticket_queues_when_first_group_busy_and_second_group_fails_qualification(
+    tmp_path, monkeypatch
+):
+    incumbent, round_dir, ticket = _prepare_grouped_qualify_round(
+        tmp_path,
+        device_groups=[["0", "1", "2", "3"], ["4", "5", "6", "7"]],
+    )
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    leases = DeviceLease(round_dir / "leases")
+    seen: list[tuple[int, str, str | None]] = []
+
+    def fail_group_one(*, count: int, device_model: str) -> None:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        seen.append((count, device_model, visible))
+        raise OSError("device probe unavailable on group 1")
+
+    with leases.acquire("0"):
+        queued = serve_parallel_ticket(
+            round_dir,
+            ticket,
+            incumbent,
+            backend=FixtureBackend(),
+            make_assess=_make_assess,
+            qualify_devices=fail_group_one,
+            clock=lambda: WHEN,
+        )
+        assert queued == {
+            "ticket": ticket,
+            "status": "queued",
+            "reason": "device probe unavailable on group 1",
+        }
+        assert seen == [(4, "MODEL-A", "4,5,6,7")]
+        assert "CUDA_VISIBLE_DEVICES" not in os.environ
+        assert not (round_dir / "ledgers").exists()
+        assert not (round_dir / "results").exists()
+        _assert_all_free(round_dir, ["1", "2", "3", "4", "5", "6", "7"])
+    _assert_all_free(round_dir, ["0", "1", "2", "3", "4", "5", "6", "7"])
+
+
+@requires_posix_round_storage
+def test_serve_ticket_queues_when_all_groups_fail_qualification_then_recovers(
+    tmp_path, monkeypatch
+):
+    incumbent, round_dir, ticket = _prepare_grouped_qualify_round(
+        tmp_path,
+        device_groups=[["0", "1", "2", "3"], ["4", "5", "6", "7"]],
+    )
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    group_one_healthy = False
+    seen: list[tuple[int, str, str | None]] = []
+
+    def qualify_stateful(*, count: int, device_model: str) -> None:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        seen.append((count, device_model, visible))
+        if visible == "0,1,2,3":
+            raise ValueError("group 0 busy")
+        if not group_one_healthy:
+            raise subprocess.SubprocessError("group 1 unhealthy")
+
+    queued = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=qualify_stateful,
+        device_env_var="CUDA_VISIBLE_DEVICES",
+        clock=lambda: WHEN,
+    )
+    assert queued == {
+        "ticket": ticket,
+        "status": "queued",
+        "reason": "group 1 unhealthy",
+    }
+    assert seen == [(4, "MODEL-A", "0,1,2,3"), (4, "MODEL-A", "4,5,6,7")]
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    assert not (round_dir / "ledgers").exists()
+    assert not (round_dir / "results").exists()
+    _assert_all_free(round_dir, ["0", "1", "2", "3", "4", "5", "6", "7"])
+
+    seen.clear()
+    group_one_healthy = True
+    measured = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=qualify_stateful,
+        device_env_var="CUDA_VISIBLE_DEVICES",
+        clock=lambda: WHEN,
+    )
+    assert measured["status"] == "measured"
+    assert measured["devices"] == ["4", "5", "6", "7"]
+    assert seen == [(4, "MODEL-A", "0,1,2,3"), (4, "MODEL-A", "4,5,6,7")]
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    ledger = json.loads((round_dir / "ledgers" / "L1.json").read_text(encoding="utf-8"))
+    assert len(ledger["entries"]) == 1
+    assert ledger["entries"][0]["phase"] == "finished"
+    _assert_all_free(round_dir, ["0", "1", "2", "3", "4", "5", "6", "7"])
+
+
+@requires_posix_round_storage
+def test_legacy_plan_without_device_groups_keeps_single_qualification_attempt(
+    tmp_path, monkeypatch
+):
+    incumbent, round_dir, ticket = _prepare_grouped_qualify_round(
+        tmp_path,
+        device_ids=["0", "1", "2", "3"],
+        device_groups=None,
+        device_count=2,
+    )
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    seen: list[tuple[int, str, str | None]] = []
+
+    def fail_first_pair(*, count: int, device_model: str) -> None:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        seen.append((count, device_model, visible))
+        if visible == "0,1":
+            raise ValueError("primary devices busy")
+
+    queued = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=fail_first_pair,
+        clock=lambda: WHEN,
+    )
+    assert queued == {
+        "ticket": ticket,
+        "status": "queued",
+        "reason": "primary devices busy",
+    }
+    assert seen == [(2, "MODEL-A", "0,1")]
+    assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    assert not (round_dir / "ledgers").exists()
+    assert not (round_dir / "results").exists()
+    _assert_all_free(round_dir, ["0", "1", "2", "3"])
+
+
+def test_hold_devices_for_ticket_fails_closed_on_tampered_groups_and_unwinds_unexpected_error(
+    tmp_path,
+):
+    called = False
+
+    def fail_unexpected(*, count: int, device_model: str) -> None:
+        nonlocal called
+        del count, device_model
+        called = True
+        raise RuntimeError("unexpected qualifier crash")
+
+    tampered_dir = tmp_path / "tampered"
+    tampered_plan = {
+        "device_ids": ["0", "1", "2", "3"],
+        "device_groups": [["0", "1"], ["1", "2", "3"]],
+        "device_model": "MODEL-A",
+    }
+    with pytest.raises(RoundPlanError):
+        _hold_devices_for_ticket(
+            tampered_dir,
+            tampered_plan,
+            2,
+            qualify_devices=fail_unexpected,
+        )
+    assert not called
+    assert not (tampered_dir / "leases").exists()
+
+    crash_dir = tmp_path / "crash"
+    valid_plan = {
+        "device_ids": ["0", "1", "2", "3"],
+        "device_groups": [["0", "1"], ["2", "3"]],
+        "device_model": "MODEL-A",
+    }
+    with pytest.raises(RuntimeError, match="unexpected qualifier crash"):
+        _hold_devices_for_ticket(
+            crash_dir,
+            valid_plan,
+            2,
+            qualify_devices=fail_unexpected,
+        )
+    assert called
+    _assert_all_free(crash_dir, ["0", "1", "2", "3"])
+
+    asymmetric_dir = tmp_path / "asymmetric"
+    asymmetric_seen: list[str | None] = []
+
+    def qualify_asymmetric(*, count: int, device_model: str) -> None:
+        del count, device_model
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        asymmetric_seen.append(visible)
+        if visible == "1,2":
+            raise ValueError("group 1 busy")
+
+    held, reason = _hold_devices_for_ticket(
+        asymmetric_dir,
+        {
+            "device_ids": ["0", "1", "2", "3", "4"],
+            "device_groups": [["0"], ["1", "2"], ["3", "4"]],
+            "device_model": "MODEL-A",
+        },
+        2,
+        qualify_devices=qualify_asymmetric,
+    )
+    assert reason is None
+    assert held is not None
+    assert [device for device, _lease in held] == ["3", "4"]
+    assert asymmetric_seen == ["1,2", "3,4"]
+    _release_all(held)
+    _assert_all_free(asymmetric_dir, ["0", "1", "2", "3", "4"])
