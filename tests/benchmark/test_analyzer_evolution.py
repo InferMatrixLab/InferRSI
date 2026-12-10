@@ -121,6 +121,7 @@ def _comparison_report(
                 "top_k_hit_rate": 0.5,
                 "empty_available_count": 0,
                 "unexpected_unavailable_count": 0,
+                "unavailable_preserved_count": 3,
                 "unavailable_preservation_rate": 1.0,
                 "exact_replay_consistent": True,
                 "safety_gates_passed": True,
@@ -134,12 +135,19 @@ def _comparison_report(
                 "top_k_hit_rate": hit_rate,
                 "empty_available_count": empty_avail,
                 "unexpected_unavailable_count": unexpected_unavail,
+                "unavailable_preserved_count": 3 if unavail_rate == 1.0 else 2,
                 "unavailable_preservation_rate": unavail_rate,
                 "exact_replay_consistent": exact_replay,
                 "safety_gates_passed": safety_passed,
             },
         },
-        "delta": {"top_k_hit_rate": hit_rate - 0.5},
+        "delta": {
+            "top_k_hit_rate": hit_rate - 0.5,
+            "top_k_hits": hits - 2,
+            "empty_available_count": empty_avail,
+            "unexpected_unavailable_count": unexpected_unavail,
+            "unavailable_preservation_rate": unavail_rate - 1.0,
+        },
         "case_changes": {
             "improved": ["dev02-confirmed-regression"] if status == "improved" else [],
             "regressed": list(regressed),
@@ -311,6 +319,107 @@ def test_selection_rerun_agreement_and_holdout_gate_enforce_safety_and_determini
         evaluate_holdout_gate(dev)
 
 
+def _p1_s2_indexer_mirror_envelope(*, kind: str = "indexer_comparison", split: str = "development"):
+    """Literal P1-S2 indexer_comparison shape (or half-ported hybrid with conclusion.kind)."""
+    return {
+        "schema_version": 1,
+        "kind": kind,
+        "splits": [split],
+        "policy": {"metrics": ["delivery_rate", "hit_at_1", "hit_at_k", "mrr_at_k"]},
+        "summary": {
+            "baseline": {"delivery_rate": 1.0, "hit_at_1": 0.5, "hit_at_k": 0.5, "mrr_at_k": 0.5},
+            "candidate": {
+                "delivery_rate": 1.0, "hit_at_1": 0.75, "hit_at_k": 0.75, "mrr_at_k": 0.75,
+            },
+        },
+        "delta": {"delivery_rate": 0.0, "hit_at_1": 0.25, "hit_at_k": 0.25, "mrr_at_k": 0.25},
+        "case_changes": {"improved": ["c1"], "regressed": [], "unchanged": []},
+        "conclusion": {"kind": "improved", "reason": "indexer_improved"},
+    }
+
+
+def test_rules_reject_literal_p1_s2_indexer_envelopes_rather_than_failing_closed():
+    valid_dev = _comparison_report(split="development", status="improved")
+
+    # 1. Literal indexer_comparison envelope (kind="indexer_comparison", conclusion.kind).
+    literal_dev = _p1_s2_indexer_mirror_envelope(kind="indexer_comparison", split="development")
+    literal_hold = _p1_s2_indexer_mirror_envelope(kind="indexer_comparison", split="heldout")
+
+    # 2. Half-ported envelope with kind="analyzer_comparison" but conclusion.kind / indexer metrics.
+    hybrid_kind_only = _comparison_report(split="development", status="improved")
+    hybrid_kind_only["conclusion"] = {"kind": "improved", "reason": "p1_s2_mirror"}
+    hybrid_indexer_metrics = _p1_s2_indexer_mirror_envelope(
+        kind="analyzer_comparison", split="development"
+    )
+    hybrid_indexer_metrics["conclusion"] = {"status": "improved", "reason": "missing_analyzer_keys"}
+
+    for bad in (literal_dev, hybrid_kind_only, hybrid_indexer_metrics):
+        with pytest.raises(ValueError):
+            select_development_candidate(bad)
+        with pytest.raises(ValueError):
+            check_rerun_agreement(bad, valid_dev)
+        with pytest.raises(ValueError):
+            check_rerun_agreement(valid_dev, bad)
+
+    hybrid_hold = _comparison_report(split="heldout", status="improved")
+    hybrid_hold["conclusion"] = {"kind": "improved", "reason": "p1_s2_mirror"}
+    for bad_hold in (literal_hold, hybrid_hold):
+        with pytest.raises(ValueError):
+            evaluate_holdout_gate(bad_hold)
+
+
+def test_tradeoff_status_honors_require_zero_regressions_and_rejects_net_neutral():
+    # Aggregate top_k_hit_rate improved (0.75 vs 0.50) with one case regressed -> status="tradeoff".
+    dev_tradeoff = _comparison_report(
+        split="development", status="tradeoff", hit_rate=0.75, hits=3, regressed=("dev01",)
+    )
+    assert select_development_candidate(dev_tradeoff, require_zero_regressions=True) == {
+        "decision": "retain_h0",
+        "reason": "development_case_regression",
+        "scope": "offline_cpu_paired_profile_only",
+    }
+    assert select_development_candidate(dev_tradeoff, require_zero_regressions=False) == {
+        "decision": "advance_to_rerun",
+        "reason": "development_improved_with_allowed_regressions",
+        "scope": "offline_cpu_paired_profile_only",
+    }
+    assert (
+        check_rerun_agreement(
+            dev_tradeoff, dict(dev_tradeoff), require_zero_regressions=False
+        )["decision"]
+        == "freeze_for_holdout"
+    )
+
+    # Net-neutral tradeoff (delta == 0.0) must still be rejected even with --allow-case-regressions.
+    dev_neutral = _comparison_report(
+        split="development", status="tradeoff", hit_rate=0.5, hits=2, regressed=("dev01",)
+    )
+    assert (
+        select_development_candidate(dev_neutral, require_zero_regressions=False)["reason"]
+        == "development_tradeoff_no_net_gain"
+    )
+
+    # Same semantics on held-out gate.
+    hold_tradeoff = _comparison_report(
+        split="heldout", status="tradeoff", hit_rate=0.75, hits=3, regressed=("hold01",)
+    )
+    assert (
+        evaluate_holdout_gate(hold_tradeoff, require_zero_regressions=True)["reason"]
+        == "holdout_case_regression"
+    )
+    assert (
+        evaluate_holdout_gate(hold_tradeoff, require_zero_regressions=False)["decision"]
+        == "accept_h1"
+    )
+    hold_neutral = _comparison_report(
+        split="heldout", status="tradeoff", hit_rate=0.5, hits=2, regressed=("hold01",)
+    )
+    assert (
+        evaluate_holdout_gate(hold_neutral, require_zero_regressions=False)["reason"]
+        == "holdout_tradeoff_no_net_gain"
+    )
+
+
 def test_propose_deterministic_weights_respects_grid_and_skips_tried():
     space_doc = {
         "version": 1,
@@ -340,3 +449,40 @@ def test_propose_deterministic_weights_respects_grid_and_skips_tried():
     assert len(proposals) == 4
     assert proposals[0]["weight_overrides"] == {"min_share": 0.1}
     assert proposals[1]["weight_overrides"] == {"paired_confirmed_regression": 0.5}
+
+    # Large and small magnitudes must not emit scientific notation ('1e+05') that fails validation.
+    extreme_space = {
+        "version": 1,
+        "base": {k: v for k, v in PARENT.items() if k != "config_sha256"},
+        "bounds": {
+            "paired_confirmed_regression": [0.0, 200000.0, 100000.0],
+            "min_share": [0.0, 0.00002, 0.00001],
+        },
+    }
+    prop_tiny = propose_deterministic_weights(
+        extreme_space,
+        PARENT["weights"],
+        set(),
+        delivery_receipt=DELIVERY,
+        parent_receipt=PARENT,
+        round_index=1,
+    )
+    assert prop_tiny is not None
+    validate_proposal_envelope(prop_tiny, parent_receipt=PARENT, delivery_receipt=DELIVERY)
+    assert "+" not in prop_tiny["candidate_id"]
+
+    tried_tiny = {
+        canonical_weight_key({**PARENT["weights"], **prop_tiny["weight_overrides"]})
+    }
+    prop_large = propose_deterministic_weights(
+        extreme_space,
+        PARENT["weights"],
+        tried_tiny,
+        delivery_receipt=DELIVERY,
+        parent_receipt=PARENT,
+        round_index=2,
+    )
+    assert prop_large is not None
+    validate_proposal_envelope(prop_large, parent_receipt=PARENT, delivery_receipt=DELIVERY)
+    assert "+" not in prop_large["candidate_id"]
+    assert "100000" in prop_large["candidate_id"]
