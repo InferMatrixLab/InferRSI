@@ -1,22 +1,24 @@
-# Offline Continuous Lane contract (Issue #1197)
+# Continuous Lane (offline) — what we are building (#1197)
 
-This document is the concrete offline contract draft for
-[Issue #1197](https://github.com/InferMatrixLab/InferRSI/issues/1197).
-It answers the maintainer review questions on that issue and freezes an MVP
-acceptance slice. It does **not** implement the harness yet, and it does **not**
-change the existing sync `parallel_round` prepare / submit / serve / close
-semantics.
+**Goal:** ship an offline **Continuous Lane** path beside sync `parallel_round`:
+lanes keep claiming tickets with **no round barrier**; PASS tickets drain into a
+**merge batch** that stacks once and measures once; only a winning close
+advances Trunk HEAD. Caller stays director; InferRSI supplies the primitives.
+Online managed session is **out of scope**.
 
-Executable Continuous Lane prototypes stay on **caller / side branches**
-(same posture as the offline cluster path that landed as #268 for
-`parallel_round`): campaigns may exercise the flowchart outside trunk until a
-dedicated harness PR is opened after this contract is stamped. This PR is
-docs-only.
+This document is the **acceptance contract** for that goal (Issue
+[#1197](https://github.com/InferMatrixLab/InferRSI/issues/1197)). It answers
+maintainer review questions and freezes M0 / M1 slices. It does **not** change
+existing sync `parallel_round` prepare / submit / serve / close semantics.
 
-Interactive intent diagram (author-maintained):
+Harness code lands in a **follow-up PR shaped like #268** after this contract is
+stamped. Until then, callers may prototype on side branches without mutating
+trunk RSI. This PR itself carries the contract only.
+
+Intent diagram (author-maintained):
 https://numberwan.github.io/campaign-continuous-lane-flow.html
 
-Sync baseline diagram for comparison:
+Sync baseline for contrast:
 https://numberwan.github.io/campaign-round-flow.html
 
 ## Placement decision
