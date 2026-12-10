@@ -3,9 +3,15 @@
 This document is the concrete offline contract draft for
 [Issue #1197](https://github.com/InferMatrixLab/InferRSI/issues/1197).
 It answers the maintainer review questions on that issue and freezes an MVP
-acceptance slice. It does **not** implement the harness yet, and it does **not**
-change the existing sync `parallel_round` prepare / submit / serve / close
-semantics.
+acceptance slice. It does **not** change the existing sync `parallel_round`
+prepare / submit / serve / close semantics, and it does **not** yet wire
+Ascend device leases into `src/inferrsi/harness/manager/`.
+
+A **reference runtime** that implements the flowchart steps 01–12 now lives at
+[`tools/continuous_lane/`](../../tools/continuous_lane/) (CPU toy measure +
+directory-digest substrate). That package is the executable proof of the
+control flow; harness / apps bind remain gated on maintainer stamp of this
+contract.
 
 Interactive intent diagram (author-maintained):
 https://numberwan.github.io/campaign-continuous-lane-flow.html
@@ -225,23 +231,61 @@ so a promote that is only faster by noise can be audited offline.
 - Pixel-exact quality as the sole promote gate
 - Changing sync `parallel_round` round accounting
 
-## Suggested implementation map (after acceptance)
+## Reference runtime ↔ flowchart (landed in this PR)
+
+Package: [`tools/continuous_lane/`](../../tools/continuous_lane/)
+
+| Flowchart step | Code |
+| --- | --- |
+| 01 HEAD | `ledger.write_head` / `heads/head_NNNN` |
+| 02 Dispatcher | `ContinuousLaneCampaign.run` issue loop |
+| 03 Job ticket | `Ledger` JSONL + `tickets/*.json` (`parent_head` = `base_digest`) |
+| 04 Budget ledger | `budget_spent` / `budget_total` |
+| 05 Fork HEAD | `trees.fork_tree` |
+| 06 Edit only glob | per-lane `edit(...)` |
+| 07 Serve + measure | per-ticket `measure(work)` — **no lane barrier** |
+| 08 Lane result | PASS → `_pending_better` queue; lane may take next ticket |
+| 09 Drain queue → batch | `merge.drain_batch` (`max_batch_size`, default 8) |
+| 10 Stack + 一次測 | `stack_onto_head` then **one** `measure` |
+| 11 Merge → new HEAD | promote stacked tree → new HEAD gen |
+| 12 預算結束 | stop when budget spent and queues empty |
+
+Default matches the flowchart (**merge batch**). Contract M0 is available as
+`max_batch_size=1` with `remasure_stale=True` (apply onto current HEAD and
+re-measure; stale must not silently overwrite).
+
+Smoke (CPU):
+
+```bash
+PYTHONPATH=tools python -m continuous_lane.cli smoke --campaign-dir /tmp/cl-smoke --budget 6
+PYTHONPATH=tools python -m unittest continuous_lane.tests.test_continuous_lane -v
+```
+
+`smoke_proof.no_barrier_observed` must be true (a sibling lane's `lane_result`
+timestamp precedes the slow lane's first result).
+
+## Suggested harness map (after contract stamp)
 
 | Piece | Likely home |
 | --- | --- |
-| Ledger + ticket/merge receipts | `src/inferrsi/harness/manager/_continuous_lane.py` (new) |
-| Offline CLI | `tools/continuous_lane.py` (new), mirroring `tools/parallel_round.py` |
+| Reference runtime (this PR) | `tools/continuous_lane/` |
+| Ledger + ticket/merge receipts (production) | `src/inferrsi/harness/manager/_continuous_lane.py` (new) |
+| Offline CLI bind | thin wrapper next to `tools/parallel_round.py` calling the package |
 | Apps bind / platform qualify | `src/inferrsi/apps/workflows/continuous_lane.py` (new); Ascend qualification noted as dependency where CUDA-only qualify is insufficient |
 | Replay helper | next to existing joint close replay |
-| Tests | interleaved two-lane CPU fixture for M0 |
+| Tests | package unit tests + interleaved two-lane CPU fixture for M0 |
 
 ## Open items for maintainer stamp
 
 1. Accept **separate offline primitive** placement (this doc).
 2. Accept **M0 = single-ticket merge + mandatory stale re-measure** as the
-   first `status:accepted` slice.
+   first `status:accepted` harness slice (`max_batch_size=1`).
 3. Confirm **directory digest substrate** for v1 (this doc).
 4. Confirm budget table (this doc).
-5. After M0, schedule M1 batch stack with binary shrink.
+5. After M0, schedule M1 batch stack with binary shrink (flowchart default;
+   already sketched by the reference runtime).
 
-Until those are stamped, no harness change should land under #1197.
+Until those are stamped, do **not** move Continuous Lane into
+`src/inferrsi/harness/manager/` or change managed-session paths. The
+`tools/continuous_lane/` reference may land with this contract so reviewers can
+run the flowchart end-to-end on CPU.
