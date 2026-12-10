@@ -151,6 +151,9 @@ _WS_RE = re.compile(r"\s*")
 _JSON_WS_RE = re.compile(r"[ \t\n\r]*")
 _STR_PLAIN = re.compile(r'[^"\\\x00-\x1f]+')
 _HEX4 = re.compile(r"[0-9a-fA-F]{4}")
+# Reader limits and internal batch sizes (independent of campaign acceptance thresholds).
+# 256 KiB reads amortize stream I/O; 24 KiB event batches stay below CPython's gen0 GC threshold;
+# 64 KiB skip batches cap peak memory during field skipping; depth 32 bounds skip recursion.
 _MAX_TOTAL_CHARS = 1 << 30
 _MAX_ENTRY_CHARS = 8 << 20
 _READ_CHUNK = 262_144
@@ -441,7 +444,7 @@ class _TraceReader:
             raise ValueError("invalid Chrome trace JSON")
 
     def _skip_any(self, start_offset, budget, depth):
-        ch = self.peek() if depth == 0 else self._peek_json()
+        ch = self._peek_json()
         if not ch:
             raise ValueError("truncated profile")
         self._check_entry_budget(start_offset, budget)
@@ -459,7 +462,7 @@ class _TraceReader:
         self._check_entry_budget(start_offset, budget)
 
     def skip_value(self):
-        if not self.peek():
+        if not self._peek_json():
             raise ValueError("truncated profile")
         self._skip_any(self._offset(), _MAX_ENTRY_CHARS, 0)
 

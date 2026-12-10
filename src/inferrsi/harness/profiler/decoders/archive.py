@@ -2,6 +2,7 @@
 
 import io
 import re
+import sys
 import tarfile
 from decimal import Decimal
 from pathlib import PurePosixPath
@@ -19,7 +20,10 @@ from .kineto import (
 )
 
 MAX_TRACES = 32
+# Bounds for single-pass buffering when origin/process_name metadata may arrive late
+# (independent of any campaign acceptance threshold; overflow falls back to streaming Pass 2).
 _MAX_TORCH_NPU_BUFFER = 32_768
+_MAX_TORCH_NPU_BUFFER_BYTES = 8 << 20
 _MSPROF_TIMESTAMP = re.compile(r"-?[0-9]{1,18}(?:\.[0-9]{1,9})?")
 _NPU_HW_CATS = frozenset({"kernel", "ai_core", "aicore", "aicpu", "ai_cpu"})
 _NPU_SKIP_NAMES = frozenset({"profiling_enable", "profiling_disable", "place_holder_sqe"})
@@ -52,6 +56,18 @@ def _subtract_origin(ts: str, origin: int) -> float:
             return -0.0
         return val
     return float(Decimal(ts) - origin)
+
+
+def _normalize_ts(ts, origin: int, msprof_fullmatch):
+    if type(ts) is str:
+        if msprof_fullmatch(ts):
+            return _subtract_origin(ts, origin)
+        return ts
+    if (type(ts) is float or type(ts) is int) and -1e18 < ts < 1e18:
+        return ts - origin
+    if isinstance(ts, str) and msprof_fullmatch(ts):
+        return _subtract_origin(ts, origin)
+    return ts
 
 
 def _classify_hw_name(name_raw, cache):
@@ -89,87 +105,154 @@ def _extract_distributed_rank(metadata: dict) -> int | None:
     return rank
 
 
-def _stream_torch_npu_pass2(raw, hardware, origin, hw_name_cache):
+def _scalar_retained_bytes(value, limit: int) -> int:
+    if value is None or value is _MISSING or value is _SHAPE_INVALID:
+        return 0
+    vt = type(value)
+    if vt is str or vt is int or vt is float or vt is bool:
+        return sys.getsizeof(value)
+    if isinstance(value, (str, int, float)):
+        return sys.getsizeof(value)
+    return limit + 1
+
+
+def _dims_retained_bytes(dims) -> int:
+    if dims is _MISSING or dims is _SHAPE_INVALID or dims is None:
+        return 0
+    total = sys.getsizeof(dims)
+    for shape in dims:
+        total += sys.getsizeof(shape) + 32 * len(shape)
+    return total
+
+
+def _buffered_entry_bytes(
+    category, name_raw, pid, tid, ts, dur, args_dims, args_dev, args_bytes, limit: int
+) -> int:
+    total = 256 + sys.getsizeof(category) + _dims_retained_bytes(args_dims)
+    for field in (name_raw, pid, tid, ts, dur, args_dev, args_bytes):
+        total += _scalar_retained_bytes(field, limit)
+        if total > limit:
+            return total
+    return total
+
+
+def _record_npu_non_x(acc: _SummaryAccumulator, event: dict, hw_name_cache: dict) -> None:
+    cat_raw = event.get("cat", "")
+    category = cat_raw.lower() if type(cat_raw) is str else str(cat_raw).lower()
+    if category in _NPU_HW_CATS:
+        mapped = _classify_hw_name(event.get("name", _MISSING), hw_name_cache)
+        if not mapped:
+            return
+        acc.record_incomplete(mapped)
+    elif category in ("operator", "cpu_op"):
+        acc.record_incomplete("cpu_op")
+    elif category in _KNOWN_CATS:
+        acc.record_incomplete(category)
+    else:
+        acc.ignored += 1
+
+
+def _record_npu_x(
+    acc: _SummaryAccumulator,
+    category: str,
+    name_raw,
+    pid,
+    tid,
+    ts,
+    dur,
+    args_dims,
+    args_dev,
+    args_bytes,
+    *,
+    hardware: set,
+    has_hw: bool,
+    hw_name_cache: dict,
+    parsed_shape: bool,
+) -> None:
+    if category in _NPU_HW_CATS or (
+        has_hw and ((type(pid) is str or type(pid) is int) or _is_pid(pid)) and pid in hardware
+    ):
+        mapped = _classify_hw_name(name_raw, hw_name_cache)
+        if not mapped:
+            return
+        category = mapped
+    elif category == "operator":
+        category = "cpu_op"
+    if category not in _KNOWN_CATS:
+        acc.ignored += 1
+        return
+    tt = type(ts)
+    td = type(dur)
+    if (
+        (tt is not float and tt is not int)
+        or (td is not float and td is not int)
+        or not (-1e18 < ts < 1e18 and 0 < dur < 1e18 and ts + dur > ts)
+    ):
+        acc.record_incomplete(category)
+        return
+    acc.record_complete(
+        category,
+        "unnamed" if name_raw is _MISSING else name_raw,
+        pid,
+        tid,
+        ts,
+        dur,
+        args_dims,
+        args_dev,
+        args_bytes,
+        parsed_shape=parsed_shape,
+    )
+
+
+def _record_hardware_pid(event: dict, hardware: set) -> None:
+    if event.get("name") != "process_name":
+        return
+    args = event.get("args")
+    label = args.get("name", "") if isinstance(args, dict) else ""
+    pid = event.get("pid")
+    if str(label).lower().startswith(("ascend hardware", "device hardware")) and _is_pid(pid):
+        hardware.add(pid)
+
+
+def _stream_torch_npu_pass2(raw, hardware: set, origin: int | None, hw_name_cache: dict):
     acc = _SummaryAccumulator()
     msprof_fullmatch = _MSPROF_TIMESTAMP.fullmatch
-    hw_cats = _NPU_HW_CATS
-    known_cats = _KNOWN_CATS
     missing = _MISSING
-    record_complete = acc.record_complete
-    record_incomplete = acc.record_incomplete
     has_hw = bool(hardware)
 
     for event in iter_compressed_profile_events(raw, metadata={}):
-        ph = event.get("ph")
-        cat_raw = event.get("cat", "")
-        category = cat_raw.lower() if type(cat_raw) is str else str(cat_raw).lower()
-        pid = event.get("pid", missing)
-        if ph != "X":
-            if category in hw_cats:
-                mapped = _classify_hw_name(event.get("name", missing), hw_name_cache)
-                if not mapped:
-                    continue
-                record_incomplete(mapped)
-            elif category in ("operator", "cpu_op"):
-                record_incomplete("cpu_op")
-            elif category in known_cats:
-                record_incomplete(category)
-            else:
-                acc.ignored += 1
+        if event.get("ph") != "X":
+            _record_npu_non_x(acc, event, hw_name_cache)
             continue
         ts = event.get("ts")
         if origin is not None:
-            if type(ts) is str:
-                if msprof_fullmatch(ts):
-                    ts = _subtract_origin(ts, origin)
-            elif (type(ts) is float or type(ts) is int) and -1e18 < ts < 1e18:
-                ts = ts - origin
-            elif isinstance(ts, str) and msprof_fullmatch(ts):
-                ts = _subtract_origin(ts, origin)
-        name_raw = event.get("name", missing)
-        if category in hw_cats or (
-            has_hw
-            and ((type(pid) is str or type(pid) is int) or _is_pid(pid))
-            and pid in hardware
-        ):
-            mapped = _classify_hw_name(name_raw, hw_name_cache)
-            if not mapped:
-                continue
-            category = mapped
-        elif category == "operator":
-            category = "cpu_op"
-        if category not in known_cats:
-            acc.ignored += 1
-            continue
-        dur = event.get("dur")
-        tt = type(ts)
-        td = type(dur)
-        if (
-            (tt is not float and tt is not int)
-            or (td is not float and td is not int)
-            or not (-1e18 < ts < 1e18 and 0 < dur < 1e18 and ts + dur > ts)
-        ):
-            record_incomplete(category)
-            continue
+            ts = _normalize_ts(ts, origin, msprof_fullmatch)
+        cat_raw = event.get("cat", "")
+        category = cat_raw.lower() if type(cat_raw) is str else str(cat_raw).lower()
         args = event.get("args")
         if type(args) is dict or isinstance(args, dict):
-            args_dims = args.get("Input Dims", missing) if category == "cpu_op" else missing
+            args_dims = args.get("Input Dims", missing)
             args_dev = args.get("device", missing)
-            args_bytes = args.get("bytes", missing) if category == "gpu_memcpy" else missing
+            args_bytes = args.get("bytes", missing)
         else:
             args_dims = missing
             args_dev = missing
             args_bytes = missing
-        record_complete(
+        _record_npu_x(
+            acc,
             category,
-            "unnamed" if name_raw is missing else name_raw,
-            pid,
+            event.get("name", missing),
+            event.get("pid", missing),
             event.get("tid", missing),
             ts,
-            dur,
+            event.get("dur"),
             args_dims,
             args_dev,
             args_bytes,
+            hardware=hardware,
+            has_hw=has_hw,
+            hw_name_cache=hw_name_cache,
+            parsed_shape=False,
         )
     return acc.finalize()
 
@@ -186,12 +269,11 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
     hw_name_cache = {}
     msprof_fullmatch = _MSPROF_TIMESTAMP.fullmatch
     hw_cats = _NPU_HW_CATS
-    known_cats = _KNOWN_CATS
     missing = _MISSING
     shape_invalid = _SHAPE_INVALID
-    record_complete = acc.record_complete
-    record_incomplete = acc.record_incomplete
     max_buffer = _MAX_TORCH_NPU_BUFFER
+    max_buffer_bytes = _MAX_TORCH_NPU_BUFFER_BYTES
+    buffered_bytes = 0
     overflowed = False
 
     for event in iter_compressed_profile_events(raw, metadata=first_metadata):
@@ -205,15 +287,8 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
                     if isinstance(ts, str) and msprof_fullmatch(ts):
                         dot = ts.find(".")
                         origin = int(ts if dot == -1 else ts[:dot])
-            elif ph == "M" and event.get("name") == "process_name":
-                args = event.get("args")
-                label = args.get("name", "") if isinstance(args, dict) else ""
-                pid = event.get("pid")
-                if (
-                    str(label).lower().startswith(("ascend hardware", "device hardware"))
-                    and _is_pid(pid)
-                ):
-                    hardware.add(pid)
+            elif ph == "M":
+                _record_hardware_pid(event, hardware)
             continue
         if ph == "X":
             ts = event.get("ts")
@@ -225,13 +300,7 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
                     ts = _subtract_origin(ts, origin)
                     ts_norm = True
             else:
-                if type(ts) is str:
-                    if msprof_fullmatch(ts):
-                        ts = _subtract_origin(ts, origin)
-                elif (type(ts) is float or type(ts) is int) and -1e18 < ts < 1e18:
-                    ts = ts - origin
-                elif isinstance(ts, str) and msprof_fullmatch(ts):
-                    ts = _subtract_origin(ts, origin)
+                ts = _normalize_ts(ts, origin, msprof_fullmatch)
                 ts_norm = True
             cat_raw = event.get("cat", "")
             category = cat_raw.lower() if type(cat_raw) is str else str(cat_raw).lower()
@@ -239,56 +308,37 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
             name_raw = event.get("name", missing)
             pid_is_scalar = type(pid) is str or type(pid) is int
             pid_key = str(pid) if type(pid) is int else (pid if type(pid) is str else None)
+            has_hw = bool(hardware)
             is_hw = category in hw_cats or (
-                bool(hardware)
-                and (pid_is_scalar or _is_pid(pid))
-                and pid in hardware
+                has_hw and (pid_is_scalar or _is_pid(pid)) and pid in hardware
             )
             if ts_norm and is_hw and pid_key is not None and pid_key not in buffered_pids:
-                mapped = _classify_hw_name(name_raw, hw_name_cache)
-                if not mapped:
-                    continue
-                dur = event.get("dur")
-                tt = type(ts)
-                td = type(dur)
-                if (
-                    (tt is not float and tt is not int)
-                    or (td is not float and td is not int)
-                    or not (-1e18 < ts < 1e18 and 0 < dur < 1e18 and ts + dur > ts)
-                ):
-                    record_incomplete(mapped)
-                    continue
                 args = event.get("args")
                 if type(args) is dict or isinstance(args, dict):
                     args_dev = args.get("device", missing)
-                    args_bytes = args.get("bytes", missing) if mapped == "gpu_memcpy" else missing
+                    args_bytes = args.get("bytes", missing)
                 else:
                     args_dev = missing
                     args_bytes = missing
-                record_complete(
-                    mapped,
-                    "unnamed" if name_raw is missing else name_raw,
+                _record_npu_x(
+                    acc,
+                    category,
+                    name_raw,
                     pid,
                     event.get("tid", missing),
                     ts,
-                    dur,
+                    event.get("dur"),
                     missing,
                     args_dev,
                     args_bytes,
+                    hardware=hardware,
+                    has_hw=has_hw,
+                    hw_name_cache=hw_name_cache,
+                    parsed_shape=False,
                 )
                 continue
-            if len(x_events) >= max_buffer:
-                overflowed = True
-                x_events.clear()
-                buffered_pids.clear()
-                acc = None
-                record_complete = None
-                record_incomplete = None
-                continue
-            if pid_key is not None:
-                buffered_pids.add(pid_key)
-            elif _is_pid(pid):
-                buffered_pids.add(str(pid))
+            tid = event.get("tid", missing)
+            dur = event.get("dur")
             args = event.get("args")
             if type(args) is dict or isinstance(args, dict):
                 raw_dims = args.get("Input Dims", missing)
@@ -303,41 +353,46 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
                 args_dims = missing
                 args_dev = missing
                 args_bytes = missing
+            entry_bytes = _buffered_entry_bytes(
+                category,
+                name_raw,
+                pid,
+                tid,
+                ts,
+                dur,
+                args_dims,
+                args_dev,
+                args_bytes,
+                max_buffer_bytes,
+            )
+            if len(x_events) >= max_buffer or buffered_bytes + entry_bytes > max_buffer_bytes:
+                overflowed = True
+                x_events.clear()
+                buffered_pids.clear()
+                buffered_bytes = 0
+                acc = None
+                continue
+            buffered_bytes += entry_bytes
+            if pid_key is not None:
+                buffered_pids.add(pid_key)
+            elif _is_pid(pid):
+                buffered_pids.add(str(pid))
             x_append((
                 category,
                 name_raw,
                 pid,
-                event.get("tid", missing),
+                tid,
                 ts,
-                event.get("dur"),
+                dur,
                 args_dims,
                 args_dev,
                 args_bytes,
                 ts_norm,
             ))
             continue
-        if ph == "M" and event.get("name") == "process_name":
-            args = event.get("args")
-            label = args.get("name", "") if isinstance(args, dict) else ""
-            pid = event.get("pid")
-            if (
-                str(label).lower().startswith(("ascend hardware", "device hardware"))
-                and _is_pid(pid)
-            ):
-                hardware.add(pid)
-        cat_raw = event.get("cat", "")
-        category = cat_raw.lower() if type(cat_raw) is str else str(cat_raw).lower()
-        if category in hw_cats:
-            mapped = _classify_hw_name(event.get("name", missing), hw_name_cache)
-            if not mapped:
-                continue
-            record_incomplete(mapped)
-        elif category in ("operator", "cpu_op"):
-            record_incomplete("cpu_op")
-        elif category in known_cats:
-            record_incomplete(category)
-        else:
-            acc.ignored += 1
+        if ph == "M":
+            _record_hardware_pid(event, hardware)
+        _record_npu_non_x(acc, event, hw_name_cache)
 
     rank = _extract_distributed_rank(first_metadata) if extract_rank else None
 
@@ -358,39 +413,11 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
             ts_norm,
         ) in x_events:
             if origin is not None and not ts_norm:
-                if type(ts) is str:
-                    if msprof_fullmatch(ts):
-                        ts = _subtract_origin(ts, origin)
-                elif (type(ts) is float or type(ts) is int) and -1e18 < ts < 1e18:
-                    ts = ts - origin
-                elif isinstance(ts, str) and msprof_fullmatch(ts):
-                    ts = _subtract_origin(ts, origin)
-            if category in hw_cats or (
-                has_hw
-                and ((type(pid) is str or type(pid) is int) or _is_pid(pid))
-                and pid in hardware
-            ):
-                mapped = _classify_hw_name(name_raw, hw_name_cache)
-                if not mapped:
-                    continue
-                category = mapped
-            elif category == "operator":
-                category = "cpu_op"
-            if category not in known_cats:
-                acc.ignored += 1
-                continue
-            tt = type(ts)
-            td = type(dur)
-            if (
-                (tt is not float and tt is not int)
-                or (td is not float and td is not int)
-                or not (-1e18 < ts < 1e18 and 0 < dur < 1e18 and ts + dur > ts)
-            ):
-                record_incomplete(category)
-                continue
-            record_complete(
+                ts = _normalize_ts(ts, origin, msprof_fullmatch)
+            _record_npu_x(
+                acc,
                 category,
-                "unnamed" if name_raw is missing else name_raw,
+                name_raw,
                 pid,
                 tid,
                 ts,
@@ -398,6 +425,9 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
                 args_dims,
                 args_dev,
                 args_bytes,
+                hardware=hardware,
+                has_hw=has_hw,
+                hw_name_cache=hw_name_cache,
                 parsed_shape=True,
             )
         x_events.clear()

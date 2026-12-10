@@ -569,6 +569,10 @@ def test_strict_mode_rejects_non_finite_constants_in_skipped_and_kept_fields(tok
 @pytest.mark.parametrize(
     "template",
     [
+        '{{"skip":{ws}{{"a":1}},"traceEvents":{ev}}}',
+        '{{"skip":{ws}[1,2],"traceEvents":{ev}}}',
+        '{{"skip":{ws}"abc","traceEvents":{ev}}}',
+        '{{"skip":{ws}123,"traceEvents":{ev}}}',
         '{{"skip":{{{ws}"a":1}},"traceEvents":{ev}}}',
         '{{"skip":{{"a"{ws}:1}},"traceEvents":{ev}}}',
         '{{"skip":{{"a":{ws}1}},"traceEvents":{ev}}}',
@@ -650,3 +654,235 @@ def test_compile_profile_trace_ignores_huge_int_float_overflow_events(bad_event:
     assert overview["event_count"] == 1
     assert overview["start_us"] == 1
     assert overview["duration_us"] == 2
+
+
+def test_torch_npu_large_field_byte_budget_triggers_pass2_fallback(monkeypatch):
+    large_name_a = "op_alpha_" + ("a" * 200_000)
+    large_name_b = "op_beta_" + ("b" * 200_000)
+    large_name_c = "op_gamma_" + ("c" * 200_000)
+    doc = {
+        "distributedInfo": {"rank": 3},
+        "traceEvents": [
+            {
+                "ph": "X",
+                "cat": "operator",
+                "name": large_name_a,
+                "pid": 100,
+                "tid": 1,
+                "ts": "1000.5",
+                "dur": 5.0,
+            },
+            {
+                "ph": "X",
+                "name": large_name_b,
+                "pid": 12,
+                "tid": 2,
+                "ts": "1010.0",
+                "dur": 4.0,
+            },
+            {
+                "ph": "X",
+                "cat": "operator",
+                "name": large_name_c,
+                "pid": 100,
+                "tid": 1,
+                "ts": "1020.0",
+                "dur": 3.0,
+            },
+            {
+                "ph": "M",
+                "name": "process_name",
+                "pid": 12,
+                "args": {"name": "Ascend Hardware"},
+            },
+        ],
+    }
+    raw = gzip.compress(json.dumps(doc).encode("utf-8"), compresslevel=1, mtime=0)
+    real_iter = archive_decoder.iter_compressed_profile_events
+
+    single_calls = []
+
+    def spy_single(data, *, metadata):
+        single_calls.append(dict(metadata))
+        return real_iter(data, metadata=metadata)
+
+    monkeypatch.setattr(archive_decoder, "iter_compressed_profile_events", spy_single)
+    expected_v1 = torch_npu(raw)
+    expected_v2 = torch_npu_v2(raw)
+    assert single_calls == [{}, {"distributedInfo": None}]
+
+    fallback_calls = []
+
+    def spy_fallback(data, *, metadata):
+        fallback_calls.append(dict(metadata))
+        return real_iter(data, metadata=metadata)
+
+    monkeypatch.setattr(archive_decoder, "iter_compressed_profile_events", spy_fallback)
+    monkeypatch.setattr(archive_decoder, "_MAX_TORCH_NPU_BUFFER_BYTES", 350_000)
+    got_v1 = torch_npu(raw)
+    got_v2 = torch_npu_v2(raw)
+    assert fallback_calls == [{}, {}, {"distributedInfo": None}, {}]
+    assert json.dumps(got_v1, sort_keys=True) == json.dumps(expected_v1, sort_keys=True)
+    assert json.dumps(got_v2, sort_keys=True) == json.dumps(expected_v2, sort_keys=True)
+
+    nested_doc = [
+        {
+            "ph": "X",
+            "cat": "operator",
+            "name": "ok",
+            "pid": 100,
+            "tid": 1,
+            "ts": "1000.0",
+            "dur": 5.0,
+            "args": {"device": {"nested": "x" * 100}},
+        }
+    ]
+    nested_calls = []
+
+    def spy_nested(data, *, metadata):
+        nested_calls.append(dict(metadata))
+        return real_iter(data, metadata=metadata)
+
+    monkeypatch.setattr(archive_decoder, "iter_compressed_profile_events", spy_nested)
+    monkeypatch.setattr(archive_decoder, "_MAX_TORCH_NPU_BUFFER_BYTES", 8 << 20)
+    nested_summary = torch_npu(json.dumps(nested_doc).encode("utf-8"))
+    assert len(nested_calls) == 2
+    assert nested_summary["operators"][0]["name"] == "ok"
+
+
+def test_golden_parity_against_pinned_baseline_875c89fd_digests(monkeypatch):
+    stack_frames = _make_stack_frames(2000)
+    kineto_doc = {
+        "schemaVersion": 1,
+        "stackFrames": stack_frames,
+        "distributedInfo": {"rank": 1},
+        "traceEvents": [
+            {
+                "ph": "X",
+                "cat": "user_annotation",
+                "name": "decode_step",
+                "pid": 100,
+                "tid": 101,
+                "ts": 0,
+                "dur": 60.0,
+            },
+            {
+                "ph": "X",
+                "cat": "user_annotation",
+                "name": "host_preparation",
+                "pid": 100,
+                "tid": 101,
+                "ts": 2,
+                "dur": 3,
+            },
+            {
+                "ph": "X",
+                "cat": "cpu_op",
+                "name": "aten::mm",
+                "pid": 100,
+                "tid": 101,
+                "ts": 1,
+                "dur": 8.5,
+                "args": {"Input Dims": [[8, 64], [64, 64]]},
+            },
+            {
+                "ph": "X",
+                "cat": "cuda_runtime",
+                "name": "cudaLaunchKernel",
+                "pid": 100,
+                "tid": 101,
+                "ts": 10,
+                "dur": 1.5,
+            },
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "gemm_f16",
+                "pid": 100,
+                "tid": 7,
+                "ts": 0,
+                "dur": 2.0,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "ncclAllReduce",
+                "pid": 100,
+                "tid": 8,
+                "ts": 10,
+                "dur": 5.0,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "X",
+                "cat": "gpu_memcpy",
+                "name": "Memcpy DtoD",
+                "pid": 100,
+                "tid": 8,
+                "ts": 15,
+                "dur": 5,
+                "args": {"device": 0, "bytes": 4096},
+            },
+            {
+                "ph": "X",
+                "cat": "gpu_memset",
+                "name": "Memset",
+                "pid": 100,
+                "tid": 9,
+                "ts": 12.0,
+                "dur": 4.0,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "s",
+                "cat": "ac2g",
+                "name": "ac2g",
+                "id": 1,
+                "pid": 100,
+                "tid": 101,
+                "ts": 11,
+            },
+        ],
+    }
+    k_raw = json.dumps(kineto_doc, separators=(",", ":")).encode("utf-8")
+    k_gz = gzip.compress(k_raw, compresslevel=1, mtime=0)
+
+    expected_kineto_summary = "445f8f62bea96e57770cf98262bc153e0979c23677733db917ec88a720829ec0"
+    expected_kineto_overview = "20225fb847c56a5fc7b6ee590870c3d7491e2de95041ffb0b9338d7650a91c3f"
+    expected_kineto_compiled_json = (
+        "957c1353f542ad221edfa2d9bf9bf322405ac8f27f39a63bf65a896cfdc5cfaa"
+    )
+
+    compiled_artifacts = []
+    for wire, is_gz in ((k_raw, False), (k_gz, True)):
+        sum_bytes = json.dumps(
+            summarize(wire), sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        assert hashlib.sha256(sum_bytes).hexdigest() == expected_kineto_summary
+        ov, compiled = compile_profile_trace(wire, is_gz)
+        ov_bytes = json.dumps(ov, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        assert hashlib.sha256(ov_bytes).hexdigest() == expected_kineto_overview
+        assert hashlib.sha256(gzip.decompress(compiled)).hexdigest() == (
+            expected_kineto_compiled_json
+        )
+        compiled_artifacts.append(compiled)
+    assert compiled_artifacts[0] == compiled_artifacts[1]
+
+    npu_doc = {**_tricky_torch_npu_doc(), "stackFrames": stack_frames}
+    npu_gz = gzip.compress(
+        json.dumps(npu_doc, separators=(",", ":")).encode("utf-8"), compresslevel=1, mtime=0
+    )
+    expected_npu_v1 = "82859fbe5a538a898f31fb537fa429c47b07ca4f082570d9c49e05960f894eac"
+    expected_npu_v2 = "419e8ca721323d5cac7689536961fa3b2976d89e11cd5d7c4526396af532c163"
+
+    for cap in (32_768, 2, 0):
+        monkeypatch.setattr(archive_decoder, "_MAX_TORCH_NPU_BUFFER", cap)
+        v1_bytes = json.dumps(
+            torch_npu(npu_gz), sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        v2_bytes = json.dumps(
+            torch_npu_v2(npu_gz), sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        assert hashlib.sha256(v1_bytes).hexdigest() == expected_npu_v1
+        assert hashlib.sha256(v2_bytes).hexdigest() == expected_npu_v2
