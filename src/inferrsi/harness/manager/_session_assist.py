@@ -3,7 +3,7 @@
 import time
 from pathlib import Path
 
-from ..records import knowledge_capture
+from ..records import knowledge_capture, service_io
 from . import _state
 from ._runtime import session_runtime_identity
 
@@ -11,7 +11,7 @@ from ._runtime import session_runtime_identity
 def _scope(root):
     with _state._locked(root):
         plan, state = _state._load(root, read_only=True)
-        if plan.get("evaluation_mode") == "service_reuse":
+        if service_io.is_service_record(plan):
             raise ValueError("Assistant prototype requires an ordinary session")
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Session requires its frozen runtime")

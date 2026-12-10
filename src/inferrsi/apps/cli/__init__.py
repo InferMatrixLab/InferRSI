@@ -1434,7 +1434,7 @@ def main(
                 _print(ticket_command(args))
                 return 0
             if args.session_action == "assist":
-                _print(_session_assist(args, argument_parser))
+                _print(_session_assist(args, parser(entry_protocol=entry_protocol)))
                 return 0
             return _session_command(args)
 

@@ -2,7 +2,9 @@ import json
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Event, Thread
+from zipfile import ZipFile
 
 import pytest
 
@@ -15,6 +17,8 @@ from tests.apps.test_optimization_session import task as task
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.service_reuse import call
+from tests.fixtures.service_reuse import campaign as campaign
 
 
 @pytest.fixture
@@ -181,6 +185,31 @@ def test_research_returns_a_quote_from_the_scoped_read(session, assist):
     raw = resource["content"].encode()
     assert raw[cite["start_byte"]:cite["end_byte"]] == cite["quote"].encode()
     assert capture["diagnosis_binding"]["diagnosis_id"] == result["scope"]["diagnosis_id"]
+
+
+@pytest.mark.parametrize("schema", [3, 5], ids=["legacy-service", "attempt-service"])
+def test_service_rejected_before_provider(schema, campaign, tmp_path, monkeypatch, capsys):
+    if schema == 3:
+        sample = "service-blocked-pending"
+        archive = Path(__file__).parents[1] / "fixtures/optimization-session/rfc-766-freeze"
+        with ZipFile(archive / "samples.zip") as frozen:
+            members = [name for name in frozen.namelist() if name.startswith(sample + "/")]
+            frozen.extractall(tmp_path, members)
+        root = tmp_path / sample
+    else:
+        call(campaign, "start")
+        root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["schema_version"] == schema
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Service consultation called the model")
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: unexpected_call)
+    with pytest.raises(SystemExit) as error:
+        main(["session", "assist", "knowledge", "--session", str(root), "--question", "Search?"])
+    assert error.value.code == 2
+    assert "Assistant prototype requires an ordinary session" in capsys.readouterr().err
 
 
 def test_project_knowledge_off_rejects_before_query(project, capsys, assist):
