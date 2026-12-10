@@ -54,11 +54,19 @@ the returned revision. In a campaign, scope each question with `--session DIR`.
 
 ## Ascend native operator guides
 
-When Task Knowledge is enabled, run
-`find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
-through the installed launcher after `skills enter task-performance` returns.
-Run the matching guide's `read_args` and follow its Ascend handoff for the
-CANN or vLLM-Ascend target. Run the target hit's `read_args` and any
-`next_read_args` the Read returns. Record the source and revision. If the
-required guide or a pinned Read is unavailable, report the gap before
-implementation.
+When Task Knowledge is enabled, use these steps for the native preflight or
+the authorized handoff from a measured performance Task.
+
+1. Through the installed launcher, run
+   `find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
+   after `skills enter task-performance` returns. Run the matching guide's
+   `read_args` and continue at the same revision until its Ascend handoff is
+   available.
+2. Use that handoff's Find query for the CANN or vLLM-Ascend target, with its
+   version and SoC. Run the target hit's `read_args` and any `next_read_args`
+   the Read returns. If the implementation guide is a bundle resource, use
+   the exact resource key listed by Read at that revision. A relative link
+   in the skill body may differ from the installed resource key.
+3. Read the target implementation and verification material, and record its
+   source and revision. If the required guide or a pinned Read is unavailable,
+   report the command and any returned failure in the preflight.

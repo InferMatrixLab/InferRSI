@@ -25,12 +25,37 @@ For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
+## Preflight a new native Ascend operator
+
+A measured performance target on a working baseline starts with
+`task-performance` and the read-only
+[performance intake](#confirm-task-performance-intake), including when the
+request also proposes a new operator. Otherwise, a request for a new CANN/ACLNN
+operator or native vLLM-Ascend integration runs this preflight even if the
+current turn ends after local inspection or reading the implementation guide.
+
+1. Run `skills enter task-performance` through the installed launcher. Wait
+   for it to exit and read its returned `instructions`. If the Task is
+   unavailable, stop and report the failure.
+2. Check the target versions, caller contract and authorized checks using the
+   Task preflight. When Task Knowledge is enabled, look up and read the target's
+   guide during this preflight. Run
+   `find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
+   through the launcher. Use the returned `read_args` and
+   [the Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   to open the implementation and verification material at its fixed revision.
+3. Record the source and revision or the specific lookup or Read failure. Run
+   only the edits and checks authorized for this turn. Frozen runs keep their
+   assigned Task and Knowledge condition.
+
 ## Look up knowledge
 
-For a question about how something works, a fact check or a request for sources,
-run `find "<question>" --json`. Use technical terms from the stack and mechanism.
-For local CANN or vLLM-Ascend operator material, use
-`find "<question>" --backend ascend --no-external --json`.
+For a question only about how something works, a fact check or a request for
+sources, run `find "<question>" --json` through the installed launcher. Use
+technical terms from the stack and mechanism. For local CANN/ACLNN or
+vLLM-Ascend operator questions, run
+`find "<question and target versions>" --backend ascend --no-external --json`
+through the launcher without entering a development Task.
 Choose a relevant hit and run its `read_args` exactly as returned through the
 same launcher. Answer from the material and cite its source. Follow the
 [search and read details](references/knowledge-search.md) for missing matches
@@ -38,13 +63,14 @@ and partial reads.
 
 ## Check a task without starting it
 
-For "only check this task" or a `task.preview` request, use the
-[read-only preview procedure](references/task-preview.md). Codex and DSH local
-sessions run `plugin capabilities --json`, then `task preview <authorized-file>
---json` through the installed launcher and the same interpreter. For an inline
-draft, use the documented stdin route. Return `errors`, `blockers` and `sources`
-without filling missing requirements or starting a session. DSH SSH does not
-support this operation; never handle a remote path by falling back to local CLI.
+To check a task definition supplied as a file or draft, or for a `task.preview`
+request, use the [read-only preview procedure](references/task-preview.md).
+Codex and DSH local sessions run `plugin capabilities --json`, then
+`task preview <authorized-file> --json` through the installed launcher and the
+same interpreter. For an inline draft, use the documented stdin route. Return
+`errors`, `blockers` and `sources` without filling missing requirements or
+starting a session. DSH SSH does not support this operation; never handle a
+remote path by falling back to local CLI.
 
 ## Load the primary inference task
 
@@ -71,17 +97,15 @@ evaluations use their assigned Task and knowledge condition, including
 knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
 use their own commands.
 
-For an explicit request to add either native operator, start with
-`task-performance`'s native operator preflight. Follow its target and caller
-checks within the authorized scope. Before implementation, follow the
-[Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides).
 When the deliverable includes a measured performance target on a working
 baseline, keep the initial preflight read-only.
 Complete the intake below and get the brief approved before changing or building
 project code. For an existing performance problem, take the native development
 path only when replayable evidence identifies an Ascend device operator on the
-critical path and the approved brief permits native edits. Use the same guide
-lookup for that handoff. Follow the assigned Knowledge condition for frozen runs.
+critical path and the approved brief permits native edits. Once both are
+confirmed, run the [Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides)
+and complete the pinned Read during the handoff, including when source edits
+are deferred. Follow the assigned Knowledge condition for frozen runs.
 
 ## Confirm task-performance intake
 
