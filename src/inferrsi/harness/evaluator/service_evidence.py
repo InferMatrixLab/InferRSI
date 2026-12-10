@@ -200,6 +200,27 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     stages = windows["stages"]
     native_ranks = plan["box_round"].get("native_tensor_parallel_size")
     native_http = windows["mode"] == "native_vllm_pause"
+    adapter = plan["box_round"].get("adapter")
+    if adapter is not None:
+        runtime_targets = box["install"]["details"].get("runtime_targets")
+        witnesses = box["check"]["details"]["witnesses"]
+        if (
+            not native_http
+            or type(native_ranks) is not int
+            or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
+            != plan["box_round"]["registration"]
+            or not isinstance(runtime_targets, dict)
+            or not runtime_targets
+            or not all(runtime_targets.values())
+            or box.get("runtime_targets") != runtime_targets
+            or not all(
+                witnesses.get(f"{module}:{target}", {}).get(
+                    "policy_satisfied" if native_ranks > 1 else "hit"
+                ) is True
+                for module, targets in runtime_targets.items() for target in targets
+            )
+        ):
+            return False
     if native_ranks is not None:
         workers = box["workers"]
         check = box["check"]["details"]

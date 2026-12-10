@@ -9,7 +9,7 @@ import socket
 import subprocess
 import time
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -35,6 +35,7 @@ from inferrsi.box.protocol import (
     runtime_manifest_digest,
     source_hash,
 )
+from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.serving import exchange
 
 from ... import evaluator
@@ -245,6 +246,81 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
 
 
 @dataclass(frozen=True)
+class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
+    """A qualified native adapter whose targets are supplied by each round."""
+
+    modules: tuple[EnrolledModule, ...] = field(default=(), init=False)
+
+    def __post_init__(self):
+        _RegisteredProfile.__post_init__(self)
+        _validate_modules(self, attached=False, allow_empty=True)
+        native = self.native_serve
+        if (
+            not all(_nonempty_str(value) for value in (
+                self.id, self.device, self.participant, self.workload,
+                self.qualification, self.round_qualification,
+            ))
+            or type(self.warmup_requests) is not int
+            or self.warmup_requests < 0
+            or not self.reset_items
+            or not native
+            or native["engine_args"].get("enforce_eager", True) is not True
+            or not native.get("source_roots")
+            or not isinstance(self.workload_input, dict)
+            or self.workload_input.get("observe_targets")
+        ):
+            raise ValueError("Runtime Box requires qualified native eager serving")
+        try:
+            parse_workload_payload(
+                {"workload": self.workload, "input": self.workload_input}, native_http=True,
+            )
+        except BoxError as error:
+            raise ValueError(f"Invalid runtime Box workload: {error}") from error
+        for package, path in native["source_roots"].items():
+            relative = path.removeprefix("{candidate}/")
+            if not package.isidentifier() or (
+                path != "{candidate}"
+                and (relative == path or not _safe_relative(relative))
+            ):
+                raise ValueError("Runtime Box requires package roots in the candidate checkout")
+            root = Path(relative if path != "{candidate}" else ".")
+            runtime_paths = (root, root / (package + ".py")) if root.name == package else (
+                root / (package + ".py"),
+            )
+            for test in map(Path, self.companion_test_paths):
+                if any(test.is_relative_to(item) or item.is_relative_to(test)
+                       for item in runtime_paths):
+                    raise ValueError("Companion tests overlap the qualified runtime source")
+        for package, directory in self.create_module_roots:
+            if native["source_roots"].get(package) != "{candidate}/" + directory:
+                raise ValueError("New modules must use a qualified package root")
+
+    def supports(self, root, plan, parent, candidates, *, formal=False):
+        declared = plan["evaluation_settings"].get("box_adapter")
+        return (
+            formal and isinstance(declared, dict)
+            and declared.get("qualified_registration") == self.registration
+            and super().supports(root, plan, parent, candidates, formal=formal)
+        )
+
+    def module_for_path(self, path, *, package_exists):
+        if not _safe_relative(path) or not path.endswith(".py"):
+            return None
+        source = Path(path)
+        for package, raw in self.native_serve["source_roots"].items():
+            relative = raw.removeprefix("{candidate}").lstrip("/")
+            root = Path(relative)
+            namesake = source == root / (package + ".py")
+            if namesake and (root.name != package or not package_exists(root)):
+                return EnrolledModule(package, path)
+            if root.name == package and source.is_relative_to(root):
+                parts = source.relative_to(root).with_suffix("").parts
+                if parts[-1] != "__init__" and all(part.isidentifier() for part in parts):
+                    return EnrolledModule(".".join((package, *parts)), path)
+        return None
+
+
+@dataclass(frozen=True)
 class LocalBoxSearchSpec:
     """Frozen ad-hoc local Box specification derived only under explicit search_only approval.
 
@@ -376,7 +452,7 @@ def _under(path, root):
     return path == root or path.startswith(root + "/")
 
 
-def _validate_modules(spec, *, attached):
+def _validate_modules(spec, *, attached, allow_empty=False):
     if type(spec.worker_check_evidence) is not bool or (
         spec.worker_check_evidence and not attached
     ):
@@ -395,7 +471,7 @@ def _validate_modules(spec, *, attached):
             raise ValueError("invalid or overlapping enrolled module")
         paths.add(mod.module_path)
         keys.update(mod.keys)
-    if not paths:
+    if not paths and not allow_empty:
         raise ValueError("compound enrollment needs at least one module")
     roots = []
     for package, directory in spec.create_module_roots:
@@ -633,17 +709,64 @@ def protocol_digest(protocol, settings, *, python, prefix, configuration=None):
         configuration.relative_to(protocol).as_posix()
         if configuration is not None and configuration.is_relative_to(protocol) else None
     )
+    settings = {key: value for key, value in settings.items() if key != "box_search_profile"}
+    if isinstance(settings.get("box_adapter"), dict):
+        settings["box_adapter"] = {
+            key: value for key, value in settings["box_adapter"].items()
+            if key != "qualified_registration"
+        }
     document = {
         "configuration": config_file,
         "files": {
             name: [sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o111]
             for name, path in members(protocol).items() if name != config_file
         },
-        "settings": {key: value for key, value in settings.items() if key != "box_search_profile"},
+        "settings": settings,
         "python": python,
         "launcher_prefix": prefix,
     }
     return "sha256:" + source_hash(encode(document).decode("ascii"))
+
+
+def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
+    if not isinstance(data, dict) or data.get("modules", ()) not in ((), []):
+        raise ValueError("A runtime Box adapter cannot enumerate modules")
+    raw = {key: value for key, value in data.items()
+           if key not in {"modules", "qualified_registration"}}
+    if conditions is not None:
+        raw.update(conditions_digest=conditions, protocol_digest=protocol)
+    roots = raw.get("create_module_roots", ())
+    if isinstance(roots, dict):
+        roots = list(roots.items())
+    if not isinstance(roots, (tuple, list)) or any(
+        not isinstance(pair, (tuple, list)) or len(pair) != 2 for pair in roots
+    ):
+        raise ValueError("create_module_roots must map packages to directories")
+    for name in ("reset_items", "companion_test_paths"):
+        value = raw.get(name, ())
+        if not isinstance(value, (tuple, list)) or any(not _nonempty_str(s) for s in value):
+            raise ValueError(f"{name} must be a string list")
+        raw[name] = tuple(value)
+    raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
+    try:
+        return RuntimeBoxRoundAdapter(**raw)
+    except TypeError as error:
+        raise ValueError("Invalid runtime Box adapter fields") from error
+
+
+def qualified_runtime_box_adapter(root, plan, parent, raw):
+    settings = plan["evaluation_settings"]
+    configuration = (
+        service_io.safe_path(root, parent["stage_protocol"]) if "stage_protocol" in parent else None
+    )
+    return runtime_box_round_adapter(
+        raw,
+        conditions=conditions_digest(parent["conditions"]),
+        protocol=protocol_digest(
+            service_io.safe_path(root, parent["protocol_path"]), settings,
+            python=plan["python"], prefix=plan["evaluation_prefix"], configuration=configuration,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -651,16 +774,25 @@ class CandidateDelta:
     edits: tuple[EnrolledModule, ...]
     creates: tuple[tuple[str, str, str], ...]
     companion_tests: tuple[str, ...]
+    base_hashes: dict[str, str] | None = None
+
+    def payload(self):
+        fields = {name: value for name, value in asdict(self).items() if value is not None}
+        return json.loads(json.dumps(fields))
 
 
 def _classify_candidate_delta(
     parent, candidate, spec, deadline, *, includes=None, sealed=False, before_launch=False,
 ):
     """Bind every changed Git path before a worker can receive candidate code."""
-    outside = (
-        "candidate_delta_outside_enrolled_modules" if spec.is_compound
-        else "candidate_delta_outside_enrolled_module"
-    )
+    dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+    if dynamic:
+        outside = "candidate_delta_outside_box_source_scope"
+    else:
+        outside = (
+            "candidate_delta_outside_enrolled_modules" if spec.is_compound
+            else "candidate_delta_outside_enrolled_module"
+        )
     git = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", candidate["source_repo"]]
     options = {}
 
@@ -674,6 +806,11 @@ def _classify_candidate_delta(
         return subprocess.check_output(
             [*git, *args], stderr=subprocess.DEVNULL, timeout=remaining(), **options,
         )
+
+    def package_exists(directory):
+        init = (directory / "__init__.py").as_posix()
+        entry = read_git("ls-tree", "-z", parent["revision"], "--", init)
+        return entry.startswith((b"100644 blob ", b"100755 blob "))
 
     try:
         if sealed:
@@ -712,6 +849,21 @@ def _classify_candidate_delta(
                 return None, outside
             edits.append(modules[path])
             continue
+        if dynamic and status == b"M" and old_mode == b":" + new_mode and new_mode in regular:
+            try:
+                nominated = spec.module_for_path(path, package_exists=package_exists)
+            except subprocess.CalledProcessError:
+                return None, "cannot_read_enrolled_sources"
+            except subprocess.TimeoutExpired as error:
+                raise BoxSearchError(
+                    "search deadline expired during candidate admission",
+                ) from error
+            if nominated is not None:
+                if nominated.module in names:
+                    return None, "ambiguous_runtime_module"
+                names.add(nominated.module)
+                edits.append(nominated)
+                continue
         if not spec.is_compound or not _safe_relative(path):
             return None, outside
         if any(
@@ -744,21 +896,25 @@ def _classify_candidate_delta(
             return None, outside
     if not edits and not creates:
         return None, "candidate_delta_has_no_runtime_change" if spec.is_compound else outside
-    if before_launch:
+    base_hashes = {} if dynamic else None
+    if before_launch or dynamic:
         try:
             for module in edits:
                 old = read_git("cat-file", "blob", f"{parent['revision']}:{module.module_path}")
-                new = read_git("cat-file", "blob", f"{candidate['revision']}:{module.module_path}")
-                check_unstarted_edit(
-                    decode_module_source(old), validate_source(decode_module_source(new)),
-                )
+                source = decode_module_source(old)
+                if base_hashes is not None:
+                    base_hashes[module.module] = source_hash(source)
+                if before_launch:
+                    new = read_git("cat-file", "blob",
+                                   f"{candidate['revision']}:{module.module_path}")
+                    check_unstarted_edit(source, validate_source(decode_module_source(new)))
         except subprocess.CalledProcessError:
             return None, "cannot_read_enrolled_sources"
         except subprocess.TimeoutExpired as error:
             raise BoxSearchError("search deadline expired during candidate admission") from error
     return CandidateDelta(
         tuple(sorted(edits, key=lambda m: m.module_path)),
-        tuple(sorted(creates, key=lambda row: row[1])), tuple(sorted(tests)),
+        tuple(sorted(creates, key=lambda row: row[1])), tuple(sorted(tests)), base_hashes,
     ), None
 
 
@@ -885,6 +1041,8 @@ class ManagedBoxSearch:
     def _load_parent(self, workspace, revision):
         self.loaded_root = workspace.resolve()
         self.loaded_revision = self.parent_revision = revision
+        if isinstance(self.profile, RuntimeBoxRoundAdapter):
+            return
         for module in self.profile.runtime_modules:
             digest = source_hash(self.module_source(workspace, module.module_path))
             self.parent_hashes.update(dict.fromkeys(module.keys, digest))
@@ -976,13 +1134,20 @@ class ManagedBoxSearch:
         self._current_evidence = evidence
         evidence["enrollment_mode"] = self.profile.enrollment_mode
         evidence["activation"] = self._provenance
-        details = self._check(evidence, "check", self._active_witnesses)
+        try:
+            details = self._check(evidence, "check", self._active_witnesses)
+        except BoxSearchError:
+            if (isinstance(self.profile, RuntimeBoxRoundAdapter)
+                and pending["role"] == "candidate" and not self.box.isolated):
+                self._rollback_for_cold(evidence, "box_runtime_witness_unproved")
+            raise
         if self.profile.worker_check_evidence:
             if details.get("source_hashes") != modules:
                 raise BoxSearchError("Box worker check did not prove the active runtime manifest")
             self._worker_check_identity = self.box.identity
 
     def _install_candidate(self, workspace, revision, pending, evidence, modules, install_kwargs):
+        dynamic = isinstance(self.profile, RuntimeBoxRoundAdapter)
         creates = ()
         edits = self.profile.runtime_modules
         if self.profile.is_compound:
@@ -996,9 +1161,15 @@ class ManagedBoxSearch:
         affected = (*edits, *creates)
         for module in affected:
             source = self.module_source(workspace, module.module_path)
+            base = self.parent_hashes.get(module.keys[0])
+            if dynamic and module not in creates:
+                sealed_base = delta["base_hashes"][module.module]
+                if base is not None and base != sealed_base:
+                    raise BoxSearchError("Box retained source differs from the comparison parent")
+                base = sealed_base
             patches.append(PatchSpec(
                 patch_id, module.module, identity.instance_id, identity.generation,
-                self.parent_hashes.get(module.keys[0]), module.targets, source,
+                base, module.targets, source,
                 self.parent_revision, revision, role=module.role,
                 action="create" if module in creates else "edit",
             ))
@@ -1010,9 +1181,14 @@ class ManagedBoxSearch:
             details = self._receipt(evidence, "install", receipt)
         except BoxSearchError:
             if self.formal:
-                evidence["restart_required"] = (
-                    receipt["code"] == "restart_required" and receipt["phase"] == "rejected"
-                    and not self.box.isolated
+                evidence["restart_required"] = not self.box.isolated and (
+                    (receipt["code"] == "restart_required" and receipt["phase"] == "rejected")
+                    or (dynamic and (
+                        receipt["phase"] == "rolled_back"
+                        or (receipt["phase"] == "rejected" and receipt["code"] in {
+                            "base_mismatch", "binding_mismatch", "no_change", "unsafe_point",
+                        })
+                    ))
                 )
             elif (self.profile.is_compound and receipt["phase"] == "rejected"
                     and not self.box.isolated):
@@ -1022,7 +1198,22 @@ class ManagedBoxSearch:
             raise
         if self.profile.is_compound and details["source_hashes"] != modules:
             raise BoxSearchError("Box install did not prove the materialized candidate")
-        self._active_witnesses = self._witness_groups(affected, details["bindings"])
+        if dynamic:
+            observed = details["runtime_targets"]
+            self._active_witnesses = [
+                {f"{name}:{target}"} for name, targets in observed.items() for target in targets
+            ]
+            evidence["runtime_targets"] = observed
+        else:
+            self._active_witnesses = self._witness_groups(affected, details["bindings"])
+
+    def _rollback_for_cold(self, evidence, reason):
+        undo = self._receipt(evidence, "uninstall", self.box.uninstall(evidence["patch_id"]))
+        if undo["patch_stack"] != self.parent_stack or undo["source_hashes"] != self.parent_hashes:
+            raise BoxSearchError("Box uninstall did not restore the runtime parent")
+        self._prove_parent(evidence, "source_after")
+        evidence.update(restart_required=True, fallback_reason=reason)
+        raise BoxSearchError(reason)
 
     def _witness_groups(self, modules, bindings):
         groups = []
@@ -1163,6 +1354,10 @@ class ManagedBoxSearch:
                 ):
                     raise BoxSearchError("Box uninstall did not prove the retained prefix")
             reset = self._receipt(evidence, "idle_reset", self.box.reset("state"))
+            if isinstance(self.profile, RuntimeBoxRoundAdapter) and not keep:
+                if reset["source_hashes"] != self.parent_hashes:
+                    raise BoxSearchError("Box reset did not restore the runtime manifest")
+                self._prove_parent(evidence, key="source_after")
             if keep:
                 stack = [*self.parent_stack, patch]
                 sources = self._sources(evidence, "source_retained", hashes=self._active_hashes)
@@ -1804,21 +1999,30 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         spec = self.profile
         modules = spec.runtime_modules
+        dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+        source_roots = {key: resolve(path) for key, path in native.get("source_roots", {}).items()}
+        if dynamic and any(
+            not Path(path).resolve().is_relative_to(Path(workspace).resolve())
+            for path in source_roots.values()
+        ):
+            raise BoxError("restart_required", "qualified source escapes the loaded checkout")
         config = cfg_cls(
             model=native["model"],
             engine_args=dict(native["engine_args"]),
-            allowed_modules=tuple(key for m in modules for key in m.keys),
-            allowed_targets=tuple(
+            allowed_modules=None if dynamic else tuple(key for m in modules for key in m.keys),
+            allowed_targets=None if dynamic else tuple(
                 f"{key}:{target}" for m in modules for key in m.keys
                 for target in (m.targets or (("*",) if spec.is_compound else ()))
             ),
+            **({
+                "module_prefixes": tuple(f"{package}." for package in source_roots),
+                "auto_bind_modules": True,
+            } if dynamic else {}),
             preload_modules=tuple(m.module for m in modules) if spec.is_compound else (),
             create_module_prefixes=tuple(prefix for prefix, _ in spec.create_module_roots),
             env=native_env,
             default_sampling_params=dict(native["default_sampling_params"]),
-            source_roots={
-                key: resolve(path) for key, path in native.get("source_roots", {}).items()
-            } if "source_roots" in native else None,
+            source_roots=source_roots if "source_roots" in native else None,
             expected_versions=native.get("expected_versions"),
         )
 
@@ -2370,7 +2574,7 @@ def execute_service_search(
                 if fallback_reason is not None:
                     break
                 if selected_spec.is_compound:
-                    job = {**job, "box_delta": json.loads(json.dumps(asdict(delta)))}
+                    job = {**job, "box_delta": delta.payload()}
                 admitted.append(job)
             else:
                 candidates = tuple(admitted)

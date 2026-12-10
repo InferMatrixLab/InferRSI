@@ -30,8 +30,10 @@ from .box_search import (
     LocalBoxSearchSpec,
     ManagedBoxSearch,
     NativeVllmBoxSearch,
+    RuntimeBoxRoundAdapter,
     compound_module_fields,
     decode_module_source,
+    runtime_box_round_adapter,
 )
 
 OWNER_RECORD_NAME = "service-search-owner.json"
@@ -435,6 +437,8 @@ def read_round_profile(root, registration):
 
 
 def _reconstruct_spec(kind: str, data: dict):
+    if kind == "runtime_adapter":
+        return runtime_box_round_adapter(data)
     fields = {**data, "reset_items": tuple(data["reset_items"])}
     if data.get("modules"):
         fields.update(compound_module_fields(data))
@@ -876,7 +880,7 @@ class _ResidentSupervisor:
                 if (
                     self.spec.is_compound
                     and any(self.managed.parent_hashes.get(name) != digest
-                            for name, digest in self.binding["parent_hashes"].items())
+                            for name, digest in self.binding.get("parent_hashes", {}).items())
                 ):
                     raise BoxSearchError("resident Box differs from the bound parent modules")
                 live = self._live_identity_fields(process=process, owner=owner)
@@ -964,7 +968,7 @@ class _ResidentSupervisor:
                 self.managed.settle_round(evidence, keep=req["keep"] is True)
                 self.parent_restored = True
                 self.binding["parent_revision"] = self.managed.parent_revision
-                if self.spec.is_compound:
+                if "parent_hashes" in self.binding:
                     hashes = {key: self.managed.parent_hashes[key]
                               for key in self.binding["parent_hashes"]}
                     self.binding.update(parent_hashes=hashes,
@@ -1480,7 +1484,10 @@ def resident_binding(
     parent: dict,
     selected_spec: BoxSearchProfile | CompoundBoxSearchProfile | LocalBoxSearchSpec,
 ) -> dict:
-    if selected_spec.is_compound:
+    if isinstance(selected_spec, RuntimeBoxRoundAdapter):
+        # Dynamic manifests are verified by the resident at each activation.
+        modules = {}
+    elif selected_spec.is_compound:
         timeout = plan["evaluation_settings"]["sampling"]["stage_timeout_seconds"]
         hashes = {}
         for module in selected_spec.runtime_modules:
@@ -1897,7 +1904,9 @@ def verify_and_acquire_resident(
     lease_id = uuid4().hex
     startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
-    if isinstance(selected_spec, LocalBoxSearchSpec):
+    if isinstance(selected_spec, RuntimeBoxRoundAdapter):
+        spec_kind = "runtime_adapter"
+    elif isinstance(selected_spec, LocalBoxSearchSpec):
         spec_kind = "local"
     else:
         spec_kind = "compound_profile" if selected_spec.is_compound else "profile"
