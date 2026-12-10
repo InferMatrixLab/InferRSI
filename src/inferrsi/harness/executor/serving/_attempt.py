@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -14,7 +15,7 @@ from ... import evaluator
 from ...evaluator import service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, retain
+from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from ._plan import is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
@@ -617,15 +618,55 @@ def execute_service_attempt(
             job["revision"], private_snapshot=private_snapshot, deadline=deadline,
         )
 
+    def _diff_changed_files(parent_job, candidate_job):
+        source_repo = candidate_job.get("source_repo")
+        parent_repo = parent_job.get("source_repo")
+        parent_rev = parent_job.get("revision")
+        cand_rev = candidate_job.get("revision")
+        if not (source_repo and parent_rev and cand_rev):
+            return None
+        if parent_rev == cand_rev:
+            return []
+        remaining = max(1.0, end - time.monotonic())
+        cmd = [
+            "git", "--no-replace-objects", "--literal-pathspecs",
+            "-C", str(source_repo), "diff", "--name-only", "-z",
+            "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
+            str(parent_rev), str(cand_rev),
+        ]
+        options = {}
+        try:
+            if parent_repo and is_private_service_snapshot(root, Path(source_repo)):
+                objects = subprocess.check_output(
+                    [
+                        "git", "-C", str(parent_repo), "rev-parse",
+                        "--path-format=absolute", "--git-path", "objects",
+                    ],
+                    stderr=subprocess.DEVNULL, timeout=remaining, text=True,
+                ).rstrip("\n")
+                options["env"] = {
+                    **private_git_environment(),
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
+                }
+            raw = subprocess.check_output(
+                cmd, stderr=subprocess.DEVNULL, timeout=remaining, **options,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return [os.fsdecode(part) for part in raw.split(b"\0") if part]
+
     def resident_launch():
         launch_dir = managed_search.directory / "launch"
         launch_workspace = launch_dir / "workspace"
         binding = expected
+        changed_files = None
         if not resident_cold:
             launch_dir.mkdir()
             parent = pending["parent"]
             materialize(parent, launch_workspace, deadline=end)
             binding = {**expected, "revision": parent["revision"]}
+        elif pending.get("parent"):
+            changed_files = _diff_changed_files(pending["parent"], pending)
         request = launch_dir / "request.json"
         atomic_write_json(request, binding)
         config_path = launch_dir / "effective-config.json"
@@ -642,6 +683,7 @@ def execute_service_attempt(
         return {
             "workspace": str(launch_workspace), "expected": binding, "environment": env,
             "cold": resident_cold,
+            **({"changed_files": changed_files} if resident_cold else {}),
             "paths": replacements,
             "prefix": plan["evaluation_prefix"],
             "argv": [*plan["evaluation_prefix"], *command(

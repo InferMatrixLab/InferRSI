@@ -41,6 +41,69 @@ FIXTURE_DIR = Path(__file__).resolve().parent
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
 
 
+@pytest.mark.parametrize("config_cls", [VllmConfig, VllmAscendConfig])
+@pytest.mark.parametrize("enforce_eager", [None, True, False])
+@pytest.mark.parametrize("json_args", [False, True], ids=["dict", "json"])
+def test_native_launch_eager_precedence(config_cls, enforce_eager, json_args, tmp_path):
+    compilation = {
+        "mode": 3,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "compile_mm_encoder": True,
+        "cudagraph_mm_encoder": True,
+        "cudagraph_capture_sizes": [2, 4],
+        "custom_ops": ["all", "-rotary_embedding"],
+    }
+    additional = {
+        "ascend_compilation_config": {
+            "enable_npugraph_ex": True,
+            "enable_static_kernel": True,
+            "enable_super_kernel": True,
+            "fuse_norm_quant": False,
+        },
+        "xlite_graph_config": {"enabled": True, "full_mode": True},
+        "ascend_scheduler_config": {"enabled": True},
+    }
+    engine_args = {
+        "compilation_config": json.dumps(compilation) if json_args else compilation,
+        "cudagraph_capture_sizes": [2, 4],
+        "max_cudagraph_capture_size": 4,
+        "max_model_len": 2048,
+        "worker_extension_cls": "native_fixture.AscendExtension",
+    }
+    if config_cls is VllmAscendConfig:
+        engine_args["additional_config"] = json.dumps(additional) if json_args else additional
+    if enforce_eager is not None:
+        engine_args["enforce_eager"] = enforce_eager
+    config = config_cls(model="fixture", engine_args=engine_args)
+    lab = NativeHttpVllmLab(config, "lease-eager-precedence", None)
+    argv = lab._argv(tmp_path / "env.json", tmp_path / "serve.sock")
+    eager = enforce_eager is not False
+
+    assert ("--enforce-eager" in argv) is eager
+    assert argv[argv.index("--max-model-len") + 1] == "2048"
+    assert ("--cudagraph-capture-sizes" in argv) is not eager
+    assert ("--max-cudagraph-capture-size" in argv) is not eager
+    assert json.loads(argv[argv.index("--compilation-config") + 1]) == (
+        {"mode": 0, "cudagraph_mode": "NONE", "custom_ops": compilation["custom_ops"]}
+        if eager else compilation
+    )
+    if config_cls is VllmAscendConfig:
+        assert json.loads(argv[argv.index("--additional-config") + 1]) == (
+            {
+                "ascend_compilation_config": {
+                    "enable_npugraph_ex": False,
+                    "fuse_norm_quant": False,
+                },
+                "ascend_scheduler_config": {"enabled": True},
+            }
+            if eager else additional
+        )
+        assert additional["xlite_graph_config"]["enabled"] is True
+        assert additional["ascend_compilation_config"]["enable_npugraph_ex"] is True
+    assert compilation["mode"] == 3
+    assert compilation["cudagraph_mode"] == "FULL_DECODE_ONLY"
+
+
 def _stop_on_term(stop_event: Event | None = None):
     def stop(*_):
         if stop_event is not None:

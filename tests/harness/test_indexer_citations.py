@@ -8,7 +8,7 @@ import os
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.harness import indexer
+from inferrsi.harness.indexer import refs as indexer_refs
 from inferrsi.harness.manager import _state as optimization
 from tests.apps.test_optimization_session import session as session
 from tests.apps.test_optimization_session import task as task
@@ -75,7 +75,7 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
         f"knowledge/read-1.json{ITEM_SEP}package:demo.item",
         "knowledge/external-1.json",
     ]
-    result = indexer.verify_knowledge_refs(contexts, valid, read_retained=read_retained)
+    result = indexer_refs.verify_knowledge_refs(contexts, valid, read_retained=read_retained)
     assert result == valid and result is not valid
     assert reads == ["knowledge/read-1.json", "knowledge/read-1.json"]
 
@@ -84,10 +84,10 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
             ValueError,
             match=r"^Knowledge references must be a list of delivered references$",
         ):
-            indexer.verify_knowledge_refs(contexts, bad_refs, read_retained=read_retained)
+            indexer_refs.verify_knowledge_refs(contexts, bad_refs, read_retained=read_retained)
 
     with pytest.raises(ValueError, match=r"^Cite unique delivered knowledge references$"):
-        indexer.verify_knowledge_refs(
+        indexer_refs.verify_knowledge_refs(
             contexts,
             ["knowledge/read-1.json", "knowledge/read-1.json"],
             read_retained=read_retained,
@@ -103,13 +103,13 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
             ValueError,
             match=r"^Cite a delivered context or external read receipt from this session$",
         ):
-            indexer.verify_knowledge_refs(contexts, [bad_ref], read_retained=read_retained)
+            indexer_refs.verify_knowledge_refs(contexts, [bad_ref], read_retained=read_retained)
 
     with pytest.raises(
         ValueError,
         match=r"^Cite an item with delivered resources from this context$",
     ):
-        indexer.verify_knowledge_refs(
+        indexer_refs.verify_knowledge_refs(
             contexts,
             [f"knowledge/read-1.json{ITEM_SEP}package:other.item"],
             read_retained=read_retained,
@@ -119,7 +119,7 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
         ValueError,
         match=r"^Cite an item with delivered resources from this context$",
     ):
-        indexer.verify_knowledge_refs(
+        indexer_refs.verify_knowledge_refs(
             contexts,
             ["knowledge/read-1.json"],
             read_retained=lambda _: _delivered_capture(content=""),
@@ -134,7 +134,7 @@ def test_verify_knowledge_refs_pure_contract_and_error_messages():
             ValueError,
             match=r"^Cite a scoped Read receipt; legacy captures are audit-only$",
         ):
-            indexer.verify_knowledge_refs(
+            indexer_refs.verify_knowledge_refs(
                 contexts, [bad_ref], read_retained=lambda _, doc=capture: doc,
             )
 
@@ -174,13 +174,13 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
         return capture
 
     valid = ["knowledge/read-1.json", f"knowledge/read-1.json{ITEM_SEP}package:demo.item"]
-    result = indexer.verify_service_round_refs(
+    result = indexer_refs.verify_service_round_refs(
         base_contexts, valid, reference_epoch=2, read_capture=read_capture,
     )
     assert result == valid and result is not valid
     assert reads == ["knowledge/read-1.json", "knowledge/read-1.json"]
 
-    assert indexer.verify_service_round_refs(
+    assert indexer_refs.verify_service_round_refs(
         base_contexts,
         ["knowledge/read-none-stage.json"],
         reference_epoch=2,
@@ -188,7 +188,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
         stage_id=None,
     ) == ["knowledge/read-none-stage.json"]
 
-    assert indexer.verify_service_round_refs(
+    assert indexer_refs.verify_service_round_refs(
         base_contexts,
         ["knowledge/read-1.json"],
         reference_epoch=2,
@@ -205,7 +205,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             ValueError,
             match=r"^Cite a Read receipt from the current evaluation stage$",
         ):
-            indexer.verify_service_round_refs(
+            indexer_refs.verify_service_round_refs(
                 base_contexts, [ref], reference_epoch=2,
                 read_capture=read_capture, stage_id=stage,
             )
@@ -215,12 +215,12 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             ValueError,
             match=r"^Knowledge references must be a list of delivered references$",
         ):
-            indexer.verify_service_round_refs(
+            indexer_refs.verify_service_round_refs(
                 base_contexts, bad_refs, reference_epoch=2, read_capture=read_capture,
             )
 
     with pytest.raises(ValueError, match=r"^Cite unique delivered knowledge references$"):
-        indexer.verify_service_round_refs(
+        indexer_refs.verify_service_round_refs(
             base_contexts,
             ["knowledge/read-1.json", "knowledge/read-1.json"],
             reference_epoch=2,
@@ -231,7 +231,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
         ValueError,
         match=r"^Cite a Read receipt retained by this service-reuse session$",
     ):
-        indexer.verify_service_round_refs(
+        indexer_refs.verify_service_round_refs(
             base_contexts, ["knowledge/missing.json"], reference_epoch=2, read_capture=read_capture,
         )
 
@@ -240,7 +240,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             ValueError,
             match=r"^Cite a local Read receipt, not a Find or external result$",
         ):
-            indexer.verify_service_round_refs(
+            indexer_refs.verify_service_round_refs(
                 base_contexts, [bad_kind], reference_epoch=2, read_capture=read_capture,
             )
 
@@ -248,7 +248,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
         ValueError,
         match=r"^Cite a local Read receipt retained from a registered Find$",
     ):
-        indexer.verify_service_round_refs(
+        indexer_refs.verify_service_round_refs(
             base_contexts,
             ["knowledge/read-unregistered-find.json"],
             reference_epoch=2,
@@ -262,7 +262,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             r"read the material again after refreshing references$"
         ),
     ):
-        indexer.verify_service_round_refs(
+        indexer_refs.verify_service_round_refs(
             base_contexts, ["knowledge/read-1.json"], reference_epoch=3, read_capture=read_capture,
         )
 
@@ -276,7 +276,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             ValueError,
             match=r"^Cite a scoped Read receipt from this service-reuse session$",
         ):
-            indexer.verify_service_round_refs(
+            indexer_refs.verify_service_round_refs(
                 base_contexts,
                 ["knowledge/read-1.json"],
                 reference_epoch=2,
@@ -289,7 +289,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
         _delivered_capture(content=""),
     ):
         with pytest.raises(ValueError, match=r"^Cite a Read receipt that delivered resources$"):
-            indexer.verify_service_round_refs(
+            indexer_refs.verify_service_round_refs(
                 base_contexts,
                 ["knowledge/read-1.json"],
                 reference_epoch=2,
@@ -297,7 +297,7 @@ def test_verify_service_round_refs_pure_contract_stage_id_and_error_messages():
             )
 
     with pytest.raises(ValueError, match=r"^Cite an item delivered by this Read receipt$"):
-        indexer.verify_service_round_refs(
+        indexer_refs.verify_service_round_refs(
             base_contexts,
             [f"knowledge/read-1.json{ITEM_SEP}package:other.item"],
             reference_epoch=2,

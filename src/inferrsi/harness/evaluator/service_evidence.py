@@ -290,10 +290,25 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             ):
                 return False
             observed.add(request_id)
+    required_phases = (
+        ("measure", "quality")
+        if _box_warmup_skipped(root, plan)
+        else ("warmup", "measure", "quality")
+    )
     required = {step["id"] for step in execution["steps"]
-                if step["id"].split("-", 1)[0] in ("warmup", "measure", "quality")
+                if step["id"].split("-", 1)[0] in required_phases
                 and step["status"] == "completed"}
     return required <= {stage["stage"] for stage in stages}
+
+
+def _box_warmup_skipped(root, plan) -> bool:
+    box_round = plan.get("box_round")
+    registration = box_round.get("registration") if isinstance(box_round, dict) else None
+    try:
+        data = service_io.read_verified_round_profile_data(root, registration)
+    except (OSError, UnicodeError, TypeError, ValueError):
+        return False
+    return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
 def evaluation_reason(root, plan, record):

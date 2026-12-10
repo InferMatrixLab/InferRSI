@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError
@@ -141,7 +142,7 @@ class VllmConfig:
             object.__setattr__(self, name, value)
 
     def effective_engine_args(self) -> dict[str, Any]:
-        """Merge caller overrides over single-device eager defaults."""
+        """Merge caller overrides and apply eager precedence before engine validation."""
         merged: dict[str, Any] = {
             "model": self.model,
             "enforce_eager": True,
@@ -155,8 +156,23 @@ class VllmConfig:
         }
         merged.update(self.engine_args)
         merged["model"] = self.model
-        if merged.get("enforce_eager", True):
-            merged.setdefault("compilation_config", {"mode": 0, "cudagraph_mode": "NONE"})
+        if merged["enforce_eager"]:
+            compilation = merged.get("compilation_config")
+            if isinstance(compilation, str):
+                try:
+                    compilation = json.loads(compilation)
+                except json.JSONDecodeError:
+                    compilation = None
+            custom_ops = (
+                compilation.get("custom_ops") if isinstance(compilation, Mapping)
+                else getattr(compilation, "custom_ops", None)
+            )
+            merged["compilation_config"] = {"mode": 0, "cudagraph_mode": "NONE"}
+            # vLLM's custom-op selection applies to eager kernels too.
+            if custom_ops is not None:
+                merged["compilation_config"]["custom_ops"] = custom_ops
+            merged.pop("cudagraph_capture_sizes", None)
+            merged.pop("max_cudagraph_capture_size", None)
         return merged
 
     def effective_env(self) -> dict[str, str]:

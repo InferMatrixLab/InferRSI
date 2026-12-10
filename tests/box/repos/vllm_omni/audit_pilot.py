@@ -61,6 +61,12 @@ acceptance contract:
   closed with ``restart_required``; recoverable target refusal keeps the service
   alive; unrecoverable drain timeout enters isolation (HTTP ``503``) until
   verified ``reset("respawn")`` and ``domain_empty`` cleanup.
+- The cold-start and hot-switch timings are derived from the receipts, not from
+  prose: the ``cold-candidate`` arm's own ``startup_s`` and the hot arm's
+  in-flight drain window. Either side missing, non-finite, or not a forward
+  interval refuses the bundle. The two sides do not share a trigger and neither
+  ends at a request succeeding, so the artefact reports them side by side and
+  derives no ratio from them.
 """
 
 from __future__ import annotations
@@ -68,6 +74,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -878,6 +885,8 @@ def _refuse_cold_parents(
     issues: list[tuple[str, str]],
     expected_calls: int,
     expected_calls_source: str,
+    timing: dict[str, Any],
+    timing_issues: list[tuple[str, str]],
 ) -> dict[str, Any]:
     """Refuse the bundle before any parity rule is derived from its cold parents.
 
@@ -886,21 +895,41 @@ def _refuse_cold_parents(
     not freeze a rule at all. Every arm's row carries the bundle-level refusal
     and the arms it names carry their own, so no trial row replays as ``pass``
     while the bundle is refused.
+
+    ``timing`` / ``timing_issues`` keep the paired switch artefact and its own
+    refusals in this report as well, so a bundle refused here is written to
+    ``trials.jsonl`` with the same artefact every other refused bundle carries
+    instead of an empty one.
     """
+    timing_failures = {
+        arm: [issue for named, issue in timing_issues if named == arm] for arm in arm_names
+    }
     return {
         "verified": False,
         "expected_on_path_calls": expected_calls,
         "expected_calls_source": expected_calls_source,
         "parity_rule": {},
         "rollback_verdict": "unattributable",
-        "checks": {check: False},
-        "arm_checks": {arm: {check: False} for arm in arm_names},
+        "paired_switch_timing": timing,
+        "checks": {check: False, "paired_switch_timing": not timing_issues},
+        "arm_checks": {
+            arm: {check: False, "paired_switch_timing": not timing_failures[arm]}
+            for arm in arm_names
+        },
         "arm_failures": {
-            arm: [message, *(issue for named, issue in issues if named == arm)]
+            arm: [
+                message,
+                *(issue for named, issue in issues if named == arm),
+                *timing_failures[arm],
+            ]
             for arm in arm_names
         },
         "comparisons": {},
-        "failures": [message, *(issue for _, issue in issues)],
+        "failures": [
+            message,
+            *(issue for _, issue in issues),
+            *(issue for _, issue in timing_issues),
+        ],
     }
 
 
@@ -932,6 +961,140 @@ def _attribute_bundle_issues(
             failures[arm].append(issue)
             checks[arm][name] = False
     return failures, checks
+
+
+def _is_timing_number(value: Any) -> bool:
+    """True when a receipt field is a real number a timing can be read from.
+
+    ``bool`` subclasses ``int``, so ``isinstance(True, (int, float))`` is True and a
+    receipt recording ``startup_s: true`` would read as one second while
+    ``startup_s: false`` reads as zero. A boolean is a flag, never a measurement,
+    so every timing guard refuses one here instead of reading it as a number.
+    """
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _paired_switch_timing(
+    arms: dict[str, dict[str, Any]],
+    arm_names: tuple[str, ...],
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """Derive the cold-start and hot-switch timings from the arm receipts.
+
+    The two sides are separate measurements and are never divided by each other.
+    Cold restart is the ``cold-candidate`` arm's own ``startup_s``: the wall time
+    the runner measured from constructing ``Box(lab)`` to a ready service, so a
+    fresh process paying worker start and model load. Hot switch is the hot arm's
+    in-flight drain window, from the drain install's own ``started_monotonic`` to
+    ``settled_monotonic``: the interval a resident instance spends between the
+    admission gate closing and the new activation settling. That window includes
+    waiting for the in-flight lease to drain, so it bounds the switch from above
+    instead of isolating the switch itself.
+
+    The pair is not like-for-like and is not a recovery comparison: the two sides
+    start from different events and neither ends at a request succeeding, and no
+    receipt records a first successful probe after a shared trigger on both arms.
+    ``recovery_comparison`` records that in the artefact, and no ratio of the two
+    is emitted. The useful numbers are the drain/settle split of the hot window
+    and the spread of ``startup_s`` across the arms that boot a service, because a
+    single sample of either side is not a measurement of the campaign.
+
+    Returns the artefact plus the ``(arm, refusal)`` pairs that keep it from being
+    a complete, self-consistent measurement. A side the bundle does not record is
+    emitted as ``None`` and refused, never substituted from another measurement.
+
+    ``arm_names`` is every arm this bundle carries, not the frozen six: a bundle
+    with more than two cold parents boots a service for each of them, so those
+    cold starts belong in the spread instead of being dropped from the report.
+    ``cold_restart_s`` is unaffected and stays the cold-candidate arm's own value.
+    """
+    issues: list[tuple[str, str]] = []
+    artefact: dict[str, Any] = {
+        "cold_restart_source": "cold-candidate/evidence.json:startup_s",
+        "hot_switch_source": (
+            "hot/evidence.json:inflight_drain.drain_window"
+            "[settled_monotonic-started_monotonic]"
+        ),
+        "cold_restart_measures": (
+            "a fresh process from Box(lab) construction to a ready service, "
+            "including worker start and model load"
+        ),
+        "hot_switch_measures": (
+            "a resident instance from the admission gate closing to the new "
+            "activation settling, including the wait for the in-flight lease to drain"
+        ),
+        "recovery_comparison": False,
+        "cold_restart_s": None,
+        "hot_switch_s": None,
+        "hot_drain_wait_s": None,
+        "hot_settle_s": None,
+        "cold_startup_s_by_arm": {},
+        "cold_startup_spread_s": {"min": None, "max": None},
+    }
+
+    cold_restart_s = (arms.get("cold-candidate") or {}).get("startup_s")
+    if (
+        not _is_timing_number(cold_restart_s)
+        or not math.isfinite(cold_restart_s)
+        or cold_restart_s <= 0
+    ):
+        issues.append(
+            (
+                "cold-candidate",
+                "paired_switch_timing: cold-candidate records no positive finite startup_s",
+            )
+        )
+    else:
+        artefact["cold_restart_s"] = cold_restart_s
+
+    # Every arm that boots a service records its own cold ``startup_s``. The spread
+    # over those cold starts is the useful cold figure; an arm that records no
+    # usable startup is simply absent from it, and nothing here ever feeds
+    # ``cold_restart_s``, which stays the cold-candidate arm's own value.
+    startup_by_arm: dict[str, Any] = {}
+    for arm in arm_names:
+        startup_s = (arms.get(arm) or {}).get("startup_s")
+        if _is_timing_number(startup_s) and math.isfinite(startup_s) and startup_s > 0:
+            startup_by_arm[arm] = startup_s
+    artefact["cold_startup_s_by_arm"] = startup_by_arm
+    if startup_by_arm:
+        artefact["cold_startup_spread_s"] = {
+            "min": min(startup_by_arm.values()),
+            "max": max(startup_by_arm.values()),
+        }
+
+    window = ((arms.get("hot") or {}).get("inflight_drain") or {}).get("drain_window") or {}
+    started = window.get("started_monotonic")
+    drained = window.get("leases_drained_monotonic")
+    settled = window.get("settled_monotonic")
+    if not all(
+        _is_timing_number(mark) and math.isfinite(mark)
+        for mark in (started, drained, settled)
+    ):
+        issues.append(
+            (
+                "hot",
+                "paired_switch_timing: hot drain_window records no finite "
+                "started/leases_drained/settled monotonic marks",
+            )
+        )
+    elif not started <= drained <= settled:
+        issues.append(
+            (
+                "hot",
+                "paired_switch_timing: hot drain_window is not ordered "
+                "started <= leases_drained <= settled",
+            )
+        )
+    elif settled - started <= 0:
+        issues.append(
+            ("hot", "paired_switch_timing: hot drain_window is not a positive interval")
+        )
+    else:
+        artefact["hot_switch_s"] = settled - started
+        artefact["hot_drain_wait_s"] = drained - started
+        artefact["hot_settle_s"] = settled - drained
+
+    return artefact, issues
 
 
 def audit_pilot_bundle(
@@ -972,6 +1135,7 @@ def audit_pilot_bundle(
     cold1 = arms["cold-parent-1"]
     hot, cold_cand = arms["hot"], arms["cold-candidate"]
     graph_ref, fault_iso = arms["graph-refusal"], arms["fault-isolation"]
+    timing, timing_issues = _paired_switch_timing(arms, arm_names)
 
     target = cold1["target"]
     zero_target = cold1["zero_target"]
@@ -989,17 +1153,30 @@ def audit_pilot_bundle(
             f"bundle carries {len(cold_parents)} cold-parent arm(s) {list(cold_parents)} but "
             f"--min-cold-parents {min_cold_parents} requires at least {min_cold_parents}"
         )
+        timing_failures = {
+            arm: [issue for named, issue in timing_issues if named == arm] for arm in arm_names
+        }
         return {
             "verified": False,
             "expected_on_path_calls": expected_calls,
             "expected_calls_source": expected_calls_source,
             "parity_rule": {},
             "rollback_verdict": "unattributable",
-            "checks": {"cold_parent_minimum": False},
-            "arm_checks": {arm: {"cold_parent_minimum": False} for arm in arm_names},
-            "arm_failures": {arm: [message] for arm in arm_names},
+            "paired_switch_timing": timing,
+            "checks": {
+                "cold_parent_minimum": False,
+                "paired_switch_timing": not timing_issues,
+            },
+            "arm_checks": {
+                arm: {
+                    "cold_parent_minimum": False,
+                    "paired_switch_timing": not timing_failures[arm],
+                }
+                for arm in arm_names
+            },
+            "arm_failures": {arm: [message, *timing_failures[arm]] for arm in arm_names},
             "comparisons": {},
-            "failures": [message],
+            "failures": [message, *(issue for _, issue in timing_issues)],
         }
 
     launch_issues = _cold_parent_launch_issues(arms, cold_parents)
@@ -1016,6 +1193,8 @@ def audit_pilot_bundle(
             issues=launch_issues,
             expected_calls=expected_calls,
             expected_calls_source=expected_calls_source,
+            timing=timing,
+            timing_issues=timing_issues,
         )
 
     request_issues = _cold_parent_request_issues(
@@ -1038,6 +1217,8 @@ def audit_pilot_bundle(
             issues=request_issues,
             expected_calls=expected_calls,
             expected_calls_source=expected_calls_source,
+            timing=timing,
+            timing_issues=timing_issues,
         )
 
     failures: list[str] = []
@@ -1059,12 +1240,16 @@ def audit_pilot_bundle(
     checks["hsdp_topology_consistent"] = not hsdp_issues
     failures.extend(issue for _, issue in hsdp_issues)
 
+    checks["paired_switch_timing"] = not timing_issues
+    failures.extend(issue for _, issue in timing_issues)
+
     arm_failures, arm_checks = _attribute_bundle_issues(
         consistency_issues,
         {
             "multi_rank_topology_recorded": topology_issues,
             "multi_rank_startup_rank_set": startup_rank_issues,
             "hsdp_topology_consistent": hsdp_issues,
+            "paired_switch_timing": timing_issues,
         },
         arm_names,
     )
@@ -1147,11 +1332,19 @@ def audit_pilot_bundle(
             "expected_calls_source": expected_calls_source,
             "parity_rule": {},
             "rollback_verdict": "unattributable",
-            "checks": {"media_digest_binding": False},
-            "arm_checks": {arm: {"media_digest_binding": False} for arm in arm_names},
-            "arm_failures": {arm: list(media_issues) for arm in arm_names},
+            "paired_switch_timing": timing,
+            "checks": {
+                "media_digest_binding": False,
+                "paired_switch_timing": not timing_issues,
+            },
+            "arm_checks": {
+                arm: {**arm_checks[arm], "media_digest_binding": False} for arm in arm_names
+            },
+            "arm_failures": {
+                arm: list(media_issues) + arm_failures[arm] for arm in arm_names
+            },
             "comparisons": {},
-            "failures": media_issues,
+            "failures": media_issues + [issue for _, issue in timing_issues],
         }
 
     # 1b. Bind every check receipt to its media bytes, stage, participant and activation.
@@ -1481,15 +1674,15 @@ def audit_pilot_bundle(
     inflight_answered = dr.get("inflight_answered_monotonic")
     drain_order_ok = (
         same_host_clock
-        and isinstance(srv_in, (int, float))
-        and isinstance(srv_post, (int, float))
-        and isinstance(inflight_answered, (int, float))
-        and isinstance(dw.get("started_monotonic"), (int, float))
-        and isinstance(dw.get("leases_drained_monotonic"), (int, float))
-        and isinstance(dw.get("settled_monotonic"), (int, float))
+        and _is_timing_number(srv_in)
+        and _is_timing_number(srv_post)
+        and _is_timing_number(inflight_answered)
+        and _is_timing_number(dw.get("started_monotonic"))
+        and _is_timing_number(dw.get("leases_drained_monotonic"))
+        and _is_timing_number(dw.get("settled_monotonic"))
         and probe.get("status") == 503
-        and isinstance(probe.get("sent_monotonic"), (int, float))
-        and isinstance(probe.get("answered_monotonic"), (int, float))
+        and _is_timing_number(probe.get("sent_monotonic"))
+        and _is_timing_number(probe.get("answered_monotonic"))
         and srv_in < dw["started_monotonic"]
         and dw["started_monotonic"] <= dw["leases_drained_monotonic"]
         and dw["started_monotonic"] <= inflight_answered <= dw["leases_drained_monotonic"]
@@ -1553,6 +1746,7 @@ def audit_pilot_bundle(
         "expected_calls_source": expected_calls_source,
         "parity_rule": rule.to_dict(),
         "rollback_verdict": rollback_verdict,
+        "paired_switch_timing": timing,
         "checks": checks,
         "arm_checks": arm_checks,
         "arm_failures": arm_failures,
@@ -1737,6 +1931,7 @@ def _replay_rows(root: Path, report: dict[str, Any], archive_id: str) -> list[di
                     "enforce_eager": worker.get("enforce_eager"),
                     "diffusion_use_graph": worker.get("diffusion_use_graph"),
                 },
+                "paired_switch_timing": report.get("paired_switch_timing", {}),
             }
         )
     return rows
@@ -1754,6 +1949,7 @@ def replay_summary(root: Path, report: dict[str, Any]) -> dict[str, Any]:
         "parity_rule_mode": report["parity_rule"].get("mode"),
         "expected_on_path_calls": report["expected_on_path_calls"],
         "expected_calls_source": report["expected_calls_source"],
+        "paired_switch_timing": report.get("paired_switch_timing", {}),
         "failures": report["failures"],
         "limits": list(LIMITS),
     }
