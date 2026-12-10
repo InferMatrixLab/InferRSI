@@ -492,6 +492,34 @@ def test_visible_source_mount_reports_a_backup_that_vanishes_inside_the_body(
     assert record["restored_sha256"] is None
     assert pilot.VISIBLE_PERTURBATION in path.read_text(encoding="utf-8")
     assert not _backup_of(path).exists()
+# --- #1138: the CUDA contract runs four independent cold parents -----------------
+
+
+def test_cli_accepts_any_cold_parent_arm(monkeypatch, tmp_path: Path):
+    """cold-parent-N runs through the same cold-arm path, topology and witness policy."""
+    captured: dict = {}
+
+    def fake_cold_arm(model, out, arm_name, **kwargs):
+        captured["arm"] = arm_name
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(pilot, "run_cold_arm", fake_cold_arm)
+    argv = ["--model", "/models/H3", "--output", str(tmp_path)]
+
+    for arm in ("cold-parent-1", "cold-parent-2", "cold-parent-3", "cold-parent-4"):
+        assert pilot.main(["--arm", arm, *argv]) == 0
+        assert captured["arm"] == arm
+        assert captured["mount_visible_source"] is False
+
+
+def test_cli_refuses_an_arm_that_is_not_a_cold_parent_number(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(pilot, "run_cold_arm", _refuse_to_start)
+
+    for arm in ("cold-parent-0", "cold-parent-01", "cold-parent-x", "cold-parent-"):
+        with pytest.raises(SystemExit) as excinfo:
+            pilot.main(["--arm", arm, "--model", "/models/H3", "--output", str(tmp_path)])
+        assert excinfo.value.code == 2
 
 
 # --- Defect 2: the drain window must not be vacuous on a fast device -----------------

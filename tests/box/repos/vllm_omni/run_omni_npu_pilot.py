@@ -2,7 +2,11 @@
 
 Executes six independent arms inside an isolated single-NPU container against
 the frozen MiniMax-H3 FL2VA checkpoint and records machine-verifiable receipts:
-- ``cold-parent-1`` / ``cold-parent-2``: derive the frozen ``ParityRule``
+- ``cold-parent-1`` / ``cold-parent-2``: derive the frozen ``ParityRule``. The
+  CUDA acceptance contract of #1138 requires four independent cold parents, so
+  ``--arm`` accepts any ``cold-parent-N`` with N >= 1 and runs it through the
+  same cold-arm path, topology and witness policy; the auditor's own minimum
+  stays at two so the Ascend archive replays unchanged.
 - ``hot``: parent baseline, async ``POST /v1/videos`` 404 check, mandatory
   in-process no-op ``install`` -> ``uninstall`` attribution control, visible
   perturbation ``install`` -> ``check`` -> ``reset("state")`` -> ``uninstall``
@@ -40,6 +44,7 @@ import http.client
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -74,6 +79,11 @@ ZERO_TARGET = (
 # ``cold-candidate`` refuses to run unless the registered source carries it.
 VISIBLE_PERTURBATION = "x0 = xt + sigma_t * v * 1.15"
 
+# Every independent cold-parent baseline is an arm of its own; the CUDA contract
+# of #1138 needs four of them, so the arm name is open-ended in N.
+_COLD_PARENT_ARM = re.compile(r"cold-parent-([1-9][0-9]*)")
+FIXED_ARMS = ("cold-candidate", "hot", "graph-refusal", "fault-isolation")
+
 DEFAULT_REQUEST: dict[str, Any] = {
     "prompt": (
         "In a snowy blue-purple forest, Ori carefully walks past a sleeping giant; "
@@ -89,6 +99,16 @@ DEFAULT_REQUEST: dict[str, Any] = {
     "seed": 1101,
     "extra_params": {"task": "t2va", "duration": 4.0},
 }
+
+
+def _arm_name(value: str) -> str:
+    """Accept a fixed arm name or any ``cold-parent-N`` with N >= 1."""
+    if value in FIXED_ARMS or _COLD_PARENT_ARM.fullmatch(value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"unknown arm {value!r}: expected cold-parent-N (N >= 1) or one of "
+        + ", ".join(FIXED_ARMS)
+    )
 
 
 def _sha256_file(path: Path) -> str:
@@ -1456,15 +1476,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--arm",
-        choices=(
-            "cold-parent-1",
-            "cold-parent-2",
-            "cold-candidate",
-            "hot",
-            "graph-refusal",
-            "fault-isolation",
-        ),
+        type=_arm_name,
         required=True,
+        help=(
+            "cold-parent-N (N >= 1; the CUDA contract of #1138 runs four cold parents), "
+            "cold-candidate, hot, graph-refusal or fault-isolation"
+        ),
     )
     parser.add_argument(
         "--device-prefix",
@@ -1546,7 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
         "drain_seconds": args.drain_seconds,
     }
     out = Path(args.output)
-    if args.arm in ("cold-parent-1", "cold-parent-2", "cold-candidate"):
+    if _COLD_PARENT_ARM.fullmatch(args.arm) or args.arm == "cold-candidate":
         run_cold_arm(
             args.model,
             out,
