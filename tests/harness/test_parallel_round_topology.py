@@ -10,7 +10,6 @@ from statistics import median
 
 import pytest
 
-from inferrsi.apps.workflows.parallel_round import serve_ticket
 from inferrsi.harness.executor.confinement import FixtureBackend
 from inferrsi.harness.executor.device_lease import DeviceLease
 from inferrsi.harness.manager import (
@@ -794,9 +793,15 @@ def test_serve_ticket_queues_when_all_groups_fail_qualification_then_recovers(
         if not group_one_healthy:
             raise subprocess.SubprocessError("group 1 unhealthy")
 
-    monkeypatch.setattr("inferrsi.apps.workflows.parallel_round.qualify_devices", qualify_stateful)
-    queued = serve_ticket(
-        round_dir, ticket, incumbent, backend=FixtureBackend(), clock=lambda: WHEN
+    queued = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=qualify_stateful,
+        device_env_var="CUDA_VISIBLE_DEVICES",
+        clock=lambda: WHEN,
     )
     assert queued == {
         "ticket": ticket,
@@ -811,8 +816,15 @@ def test_serve_ticket_queues_when_all_groups_fail_qualification_then_recovers(
 
     seen.clear()
     group_one_healthy = True
-    measured = serve_ticket(
-        round_dir, ticket, incumbent, backend=FixtureBackend(), clock=lambda: WHEN
+    measured = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=_make_assess,
+        qualify_devices=qualify_stateful,
+        device_env_var="CUDA_VISIBLE_DEVICES",
+        clock=lambda: WHEN,
     )
     assert measured["status"] == "measured"
     assert measured["devices"] == ["4", "5", "6", "7"]
