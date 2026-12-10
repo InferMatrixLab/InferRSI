@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.harness import indexer
 from inferrsi.harness.executor import _task_protocol
 from inferrsi.harness.indexer import find as indexer_find
 from inferrsi.harness.manager import _state as optimization
@@ -211,7 +210,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     clock = optimization.time
     now = clock.time()
     assert now < reserve_start
-    prepare_find = indexer.prepare_find
+    prepare_find = indexer_find.prepare_find
 
     def finish_at_reserve(*args, **kwargs):
         nonlocal now
@@ -229,7 +228,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     before = session_bytes(root)
     directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
     with monkeypatch.context() as reader:
-        reader.setattr(indexer, "prepare_find", finish_at_reserve)
+        reader.setattr(indexer_find, "prepare_find", finish_at_reserve)
         with pytest.raises(SystemExit) as rejected:
             find_knowledge(root, capsys)
     assert rejected.value.code == 2

@@ -86,7 +86,7 @@ def _verify_snapshot(root, plan, attempt, identity):
 
 
 def load(root, *, read_only=False, records=None):
-    from .. import indexer
+    from ..indexer import ranking as indexer_ranking
     from . import _state
 
     plan, state = _state._control(root) if records is None else records
@@ -100,7 +100,7 @@ def load(root, *, read_only=False, records=None):
         retained = knowledge_capture.read_retained(root, context)
         if context.get("kind") not in ("external_search", "external_read"):
             _state._check_context_diagnosis(plan, diagnoses, context, retained)
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
         contexts[context["path"]] = context
     for attempt in state["attempts"]:
         directory = attempt["path"]
@@ -850,7 +850,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
 
 
 def run_command(root, request, *, ranking_policy_for=None):
-    from .. import indexer
+    from ..indexer import ranking as indexer_ranking
     from . import _state
     from ._runtime import session_runtime_identity
 
@@ -859,13 +859,13 @@ def run_command(root, request, *, ranking_policy_for=None):
     if action == "status":
         result = inspect_session_status(root, records=(plan, state))
         if not result.get("read_only"):
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
         return result
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
     with _state._locked(root):
         plan, state = _state._control(root)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if action == "recover":
             if request.cleanup_receipt is not None:
                 raise ValueError("One-shot cleanup uses --confirm-domain-empty")

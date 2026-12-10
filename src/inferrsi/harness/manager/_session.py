@@ -111,7 +111,8 @@ def run_session(
     box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run one typed session operation with dependencies supplied by the host."""
-    from .. import evaluator, executor, indexer
+    from .. import evaluator, executor
+    from ..indexer import ranking as indexer_ranking
     from . import _state as state
     from ._runtime import session_runtime_digest, session_runtime_identity
 
@@ -411,7 +412,7 @@ def run_session(
             return result
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
             return state.record_diagnosis(
                 root, request.bottleneck, request.evidence, request.step_results,
@@ -434,7 +435,7 @@ def run_session(
         )
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-    indexer.resolve_frozen_ranking(
+    indexer_ranking.resolve_frozen_ranking(
         plan, ranking_policy_for, read_only=request.action == "status",
     )
     if request.action == "status":

@@ -3,8 +3,9 @@
 import time
 from uuid import uuid4
 
-from .. import evaluator, executor, indexer
+from .. import evaluator, executor
 from ..evaluator import reference_guard
+from ..indexer import ranking as indexer_ranking
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
 from . import _service_stages as stages
@@ -99,7 +100,7 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
         if error := state.get("integrity_error"):
             raise ValueError(error)
         plan, state = control._service_load(root, plan, state)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if "candidate_static_check" in plan:
             raise ValueError("Use session round for the frozen candidate static check")
         if state["state"] != "active" or state["pending"] is not None or stages.due(state):
