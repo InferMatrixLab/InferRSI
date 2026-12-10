@@ -250,3 +250,33 @@ The round and final use their own services. A formal gain-gate failure stays
 a failure, and measured outputs remain available for the functional comparison.
 Managed device qualification for the delivered revision is `INCONCLUSIVE`
 until the independent on-device run records the comparisons and cleanup.
+
+## Opt-in Ascend Zygote warm respawn (screening only)
+
+For single-card (`TP=1`) screening workflows that incur `restart_required` or
+fault recovery, `ZygoteCampaign` and `ZygoteProcessDomain` provide an explicit
+opt-in Tier 2 warm respawn launcher for `NativeHttpVllmLab`:
+
+- **Forksafe layered pre-import (`forksafe_npu.py`, `zygote.py`):** Probes NPU
+  properties once in a short helper subprocess and installs guards under
+  `PYTORCH_HAL_BASED_NPU_CHECK=1` so pre-importing the frozen foundation
+  (`DEFAULT_FROZEN_BASE_MODULES`) keeps `torch.npu.is_initialized() == False`
+  while excluding candidate hot zones (`DEFAULT_HOT_ZONE_PREFIXES`) and
+  preserving import-time environment mutations (such as `ASCEND_CUSTOM_OPP_PATH`).
+- **Fail-closed routing (no `importlib.reload`):** `decide_launch_route()`
+  routes to `cold` whenever `changed_files` is omitted (`None`), contains any
+  unresolvable/unidentifiable path, or overlaps the live `preloaded_files` /
+  `preloaded_modules` snapshot (including worktree-mapped relative paths).
+- **Screening-only & TP=1 guard:** `ZygoteCampaignConfig` rejects
+  `purpose != "screening"` and `tensor_parallel_size != 1`. Formal `round` and
+  `final` evaluations continue to use independent cold spawns.
+- **Campaign cleanup receipt & crash reconciliation (`zygote_campaign.py`):**
+  Persists `campaign-owner.json` (generation, device, socket namespace, consumer
+  PGIDs, pending/retired generations, and pre-campaign HBM baseline) before
+  spawning any resident process. `reconcile_campaign()` runs under an exclusive
+  recovery lock, fences active generations, terminates and confirms empty every
+  consumer and Zygote PGID, removes campaign sockets/SHM paths, verifies HBM
+  within tolerance, and emits `CampaignCleanupReceipt`. Callers paired with
+  `DeviceLease.guard()` confirm cleanup only when `receipt.cleanup_complete` is
+  `True`; incomplete evidence keeps the device quarantined without disturbing
+  unrelated campaigns.
