@@ -100,8 +100,6 @@ def source_files(root):
             package = name.rpartition(".")[0]
         if name != "inferrsi":
             pending.append(name.rpartition(".")[0])
-        # Ordinary module names already encode the relative path. Unusual literals
-        # and a package root resolved as a file keep pathlib's path and error semantics.
         if all(part.isidentifier() for part in parts) and (parts or package == name):
             relative = ("/".join((*parts, "__init__.py")) if package == name
                         else "/".join(parts) + ".py")
