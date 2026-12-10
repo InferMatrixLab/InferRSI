@@ -2286,6 +2286,11 @@ def _make_imported_module_box(tmp_path, monkeypatch, source):
 
 _JIT_IMPORT = "from triton.fixture_exports import jit\n"
 _MIXED_IMPORT = "from triton.fixture_exports import jit, language as tl\n"
+_EARLY_JIT_READ = (
+    "EARLY = (alias := jit)\n"
+    "def helper():\n    return (jit := None)\n"
+    "class Local:\n    value = (jit := None)\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -2294,8 +2299,8 @@ _MIXED_IMPORT = "from triton.fixture_exports import jit, language as tl\n"
         pytest.param(_JIT_IMPORT * 2, _JIT_IMPORT, "jit", False, id="deduplicate"),
         pytest.param(_JIT_IMPORT, _JIT_IMPORT * 2, "jit", False, id="repeat"),
         pytest.param(
-            _MIXED_IMPORT + "EARLY = jit\n" + _JIT_IMPORT,
-            _MIXED_IMPORT + "EARLY = jit\n",
+            _MIXED_IMPORT + _EARLY_JIT_READ + _JIT_IMPORT,
+            _MIXED_IMPORT + _EARLY_JIT_READ,
             "jit",
             False,
             id="deduplicate-overlap",
@@ -2412,6 +2417,27 @@ def test_equivalent_imports_cannot_drop_an_effective_rebinding(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
+    "middle",
+    [
+        pytest.param("default_transform = (transform := abs)\n", id="assignment"),
+        pytest.param("default_transform: (transform := abs) = 0\n", id="annotation"),
+        pytest.param("def helper(default=(transform := abs)):\n    pass\n", id="default"),
+        pytest.param("class Example((transform := object)):\n    pass\n", id="base"),
+        pytest.param(
+            "class Example:\n    global transform\n    default = (transform := abs)\n",
+            id="class-global",
+        ),
+    ],
+)
+def test_equivalent_imports_cannot_drop_a_named_expression_write(tmp_path, monkeypatch, middle):
+    statement = "from math import sqrt as transform\n"
+    before = statement + middle + statement
+    _assert_import_edit_requires_restart(
+        tmp_path, monkeypatch, before, statement + middle, return_expr="transform(x)"
+    )
+
+
+@pytest.mark.parametrize(
     ("before", "after"),
     [
         pytest.param(
@@ -2435,9 +2461,11 @@ def test_equivalent_imports_preserve_first_binding_position(tmp_path, monkeypatc
     _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, after)
 
 
-def _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, after):
+def _assert_import_edit_requires_restart(
+    tmp_path, monkeypatch, before, after, *, return_expr="x + G + 1"
+):
     base = before + BASE
-    candidate = after + BASE.replace("return x + G", "return x + G + 1")
+    candidate = after + BASE.replace("return x + G", f"return {return_expr}")
     with pytest.raises(BoxError) as exc:
         check_unstarted_edit(base, candidate)
     assert exc.value.code == "restart_required"

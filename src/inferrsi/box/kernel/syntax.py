@@ -98,6 +98,31 @@ def _ordinary_imports(node):
             yield ImportBinding(local, source, alias.name)
 
 
+def _eager_expression_writes(node):
+    """Find module names that declaration-time expressions may rebind."""
+    pending = [(node, True)]
+    while pending:
+        node, module_scope = pending.pop()
+        if isinstance(node, ast.NamedExpr) and module_scope:
+            yield node.target.id
+        elif isinstance(node, ast.Global):
+            # An eager class body can write to these names instead of its own namespace.
+            yield from node.names
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            children = [*node.decorator_list, node.args]
+            if node.returns is not None:
+                children.append(node.returns)
+        elif isinstance(node, ast.Lambda):
+            children = (node.args,)
+        elif isinstance(node, ast.ClassDef):
+            pending.extend((child, False) for child in node.body)
+            children = chain(node.decorator_list, node.bases, node.keywords)
+        else:
+            children = ast.iter_child_nodes(node)
+        pending.extend((child, module_scope) for child in children)
+
+
 def _import_history(body):
     keys = [_key(node, False) for node in body]
     counts = Counter(keys)
@@ -117,10 +142,9 @@ def _import_history(body):
         elif key is None or counts[key] > 1 or key[0] in ("import", "typing"):
             last.clear()
             segment += 1
-        elif key[0] in ("function", "class"):
-            last.pop(key[1], None)
-        elif key[0] == "constant":
-            for name in key[1]:
+        elif last and key[0] in ("function", "class", "constant"):
+            names = key[1] if key[0] == "constant" else (key[1],)
+            for name in chain(names, _eager_expression_writes(node)):
                 last.pop(name, None)
     return sites, writes
 
