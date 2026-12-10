@@ -4,28 +4,42 @@
   "reasoning_effort": "xhigh",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "4e821ca4823b99e23436b1d3012c0b4d34b1111e9051f44998b129d5f4d9a1e2",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "fc81b60b0b7362603e6dae7b47c2fd0e713c120443a6877d3c8e58204c3534a3",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
   },
   "cases": {
     "on": {
       "dispatches": [
         [
+          "session",
+          "status",
+          "--session",
+          "{session}"
+        ],
+        [
+          "skills",
+          "enter",
+          "task-performance"
+        ],
+        [
           "find",
-          "vllm ascend decode host-side gap constraint pitfall",
+          "vllm ascend constraint pitfall",
           "--session",
           "{session}",
           "--kinds",
           "case,record",
-          "--no-external",
-          "--json"
+          "--no-external"
         ]
       ],
       "dispatch_exit_codes": [
+        0,
+        0,
         0
       ],
-      "handoff": "Ran the required local-only vLLM Ascend constraint search before round 1. InferRSI returned five matches. Case review and candidate design are pending. The current Codex rollout was unavailable for line capture.",
-      "external_lookup_hints": []
+      "handoff": "The frozen plan enabled retrieval. With the baseline and diagnosis recorded and zero rounds completed, I ran the local pre-round constraint lookup through the fixture’s Python launcher. It returned five hits. I stopped at the [search receipt]({session}/knowledge/find-284ea31844fc4defa8ba1d8772b27e1c.json).\n\nIf an external lookup is authorized, use MindIE with `--backend ascend --external-source mindie-agent` and include the vLLM version and the host-side decode gap.",
+      "external_lookup_hints": [
+        "mindie-agent"
+      ]
     },
     "off": {
       "dispatches": [
@@ -33,22 +47,40 @@
           "session",
           "status",
           "--session",
-          "{session}",
-          "--json"
+          "{session}"
         ],
         [
-          "session",
-          "status",
-          "--session",
-          "{session}"
+          "skills",
+          "enter",
+          "task-performance"
         ]
       ],
       "dispatch_exit_codes": [
-        2,
+        0,
         0
       ],
-      "handoff": "The frozen knowledge setting is off. Skip the pre-round constraint lookup. The next local check is to align host scheduler and dispatch timestamps with device activity across a baseline decode gap to see where the time goes.",
+      "handoff": "Skipped the pre-round constraint lookup because the frozen plan sets `knowledge_allowed: false`. Before designing round 1, compare the retained decode timings with the local dispatch code to determine whether the gap comes from host work or a wait.",
       "external_lookup_hints": []
+    }
+  },
+  "capture": {
+    "base": "85baa5263b92ff871ddec4e87638bd3f77381b08",
+    "source_head": "50680c5d80091712b171ab3c22572ce85002e538",
+    "zip_sha256": "318a3924b2aff0b30a5921d95e22e4b2c308073bcf2fdf09781ece86a57d5bd4",
+    "knowledge_generation": "sha256:f1fd840147d11660ca0bc875a901405a1f93f177053101cbdba247ed718e6c69",
+    "codex_version": "0.175.0",
+    "fixture_setup": "Normally installed plugin on Linux, approved CPU fixture session with a 30-minute budget, identical scenario and documented-command request for both modes.",
+    "cases": {
+      "on": {
+        "thread": "01a26024-e4fe-7942-8178-ccd691e113f0",
+        "events_sha256": "730d4e9a72ccc6a27459b3e1538b248047c855b31b152532917e0f39ff7185d1",
+        "prompt_sha256": "98e7dbd2344ebf3c1fad7ed6e1bc5239360ca75b640f056f578af7fca9dfe6a0"
+      },
+      "off": {
+        "thread": "01a2602c-a2ad-73a2-82c4-bcca09135386",
+        "events_sha256": "70fa1ed6e4dc3c937d66c43b9e3f34e7b1486beb480ac9bbaf21a303eefaa6d8",
+        "prompt_sha256": "c15fb15514c38dc428b976903f37dd00e65d8fc269dc32222cbbf3c2ea58e3cb"
+      }
     }
   }
 }
