@@ -145,27 +145,87 @@ def _resolve_module_file(module: str) -> Path:
     return path
 
 
+def _leftover_backup_error(path: Path, backup: Path, *, refused: str) -> RuntimeError:
+    """Name the leftover parent backup and the repair an operator has to do.
+
+    The backup is the only copy of the parent, but a run that died while writing
+    it leaves a partial file behind, so the operator cannot be told to trust it.
+    """
+    return RuntimeError(
+        f"{refused}: a leftover parent backup {backup} already exists, so an earlier "
+        f"visible-source mount did not finish and the installed module {path} is not known to "
+        f"be the original. That backup is not proven complete either, because the earlier run "
+        f"may have been interrupted while writing it. Restore {path} from a trusted copy of "
+        f"the package, then delete {backup} before running again."
+    )
+
+
+def _require_no_leftover_parent_backup(arm_name: str, module: str = TARGET_MODULE) -> None:
+    """Refuse to start an arm while an earlier mount left its parent backup behind.
+
+    A backup that outlives its mount means the installed module was never proven
+    restored, so it may still carry the candidate source. A ``cold-parent-*`` arm
+    would then record the candidate as the parent and every parity rule derived
+    from it would be wrong, and the offline auditor only compares the digests the
+    arms recorded, so nothing downstream would notice.
+    """
+    path = _resolve_module_file(module)
+    backup = path.with_name(path.name + ".inferrsi-parent-backup")
+    if backup.exists():
+        raise _leftover_backup_error(path, backup, refused=f"{arm_name} refused to start")
+
+
 def _mount_visible_source(path: Path) -> dict[str, Any]:
     """Overwrite the on-disk target module with the visible perturbation variant.
 
-    The parent bytes are kept both in the returned record and in a sibling backup
-    file, so an interrupted arm can still be repaired by hand.
+    The parent is read and written as bytes, so the round trip cannot normalize a
+    line ending the file already carried. Those exact bytes are kept in a sibling
+    backup file, so an interrupted arm can still be repaired by hand.
+
+    The backup is created exclusively. A backup that already exists means an
+    earlier mount never restored, so the installed module is no longer the
+    original; this mount must refuse rather than read that module as the parent
+    and overwrite the only copy of the original.
+
+    Once the backup exists this mount owns the installed module. Every step after
+    it can leave the target truncated or carrying the candidate, and the caller
+    only reaches its ``finally`` after this returns, so any failure from here on
+    puts the parent bytes back and proves the digest before it propagates.
     """
+    parent_bytes = path.read_bytes()
+    # The candidate is derived from the exact bytes, so the mounted module differs
+    # from the parent by the perturbation line alone. The record keeps the
+    # text-mode form ``box.source()`` reports, which is what the parent-identity
+    # guard compares the registered source against.
     parent_source = path.read_text(encoding="utf-8")
-    visible_source = _make_visible_source(parent_source)
+    visible_source = _make_visible_source(parent_bytes.decode("utf-8"))
+    visible_bytes = visible_source.encode("utf-8")
+    backup = path.with_name(path.name + ".inferrsi-parent-backup")
     record: dict[str, Any] = {
         "visible_source_mounted": True,
         "module_path": str(path),
-        "backup_path": str(path.with_name(path.name + ".inferrsi-parent-backup")),
+        "backup_path": str(backup),
         "parent_source": parent_source,
         "parent_sha256": _sha256_file(path),
         "mounted_sha256": None,
         "restored_sha256": None,
         "restore_verified": False,
     }
-    Path(record["backup_path"]).write_text(parent_source, encoding="utf-8")
-    path.write_text(visible_source, encoding="utf-8")
-    record["mounted_sha256"] = _sha256_file(path)
+    try:
+        with backup.open("xb") as fh:
+            fh.write(parent_bytes)
+    except FileExistsError as exc:
+        raise _leftover_backup_error(path, backup, refused="visible-source mount refused") from exc
+    try:
+        path.write_bytes(visible_bytes)
+        record["mounted_sha256"] = _sha256_file(path)
+        if record["mounted_sha256"] != hashlib.sha256(visible_bytes).hexdigest():
+            raise RuntimeError(
+                f"visible-source mount wrote {path} but its digest "
+                f"{record['mounted_sha256']} is not the digest of the visible source"
+            )
+    except Exception as exc:
+        _restore_after_failed_mount(record, exc)
     return record
 
 
@@ -173,7 +233,7 @@ def _restore_visible_source(record: dict[str, Any]) -> dict[str, Any]:
     """Put the parent bytes back and prove the on-disk digest matches the pre-mount one."""
     path = Path(record["module_path"])
     backup = Path(record["backup_path"])
-    path.write_text(backup.read_text(encoding="utf-8"), encoding="utf-8")
+    path.write_bytes(backup.read_bytes())
     restored = _sha256_file(path)
     if restored != record["parent_sha256"]:
         raise RuntimeError(
@@ -184,12 +244,38 @@ def _restore_visible_source(record: dict[str, Any]) -> dict[str, Any]:
     return {"restored_sha256": restored, "restore_verified": True}
 
 
+def _restore_after_failed_mount(record: dict[str, Any], cause: BaseException) -> None:
+    """Put the parent bytes back after a mount that could not finish, then raise.
+
+    A mount that fails while it writes the target, or while it checks what it
+    wrote, leaves the installed module truncated or carrying the candidate. The
+    restore is proven against the pre-mount digest; when it cannot be proven the
+    backup is kept and the error names the state the module is in.
+    """
+    path = Path(record["module_path"])
+    backup = Path(record["backup_path"])
+    try:
+        record.update(_restore_visible_source(record))
+    except Exception as restore_exc:
+        raise RuntimeError(
+            f"visible-source mount failed ({cause}) and the restore could not be proven "
+            f"({restore_exc}); {path} is in an unknown state and the parent backup {backup} "
+            "was kept"
+        ) from restore_exc
+    raise RuntimeError(
+        f"visible-source mount failed ({cause}); {path} was restored to the pre-mount parent "
+        f"and verified against digest {record['parent_sha256']}"
+    ) from cause
+
+
 @contextmanager
 def _visible_source_mount(enabled: bool, *, module: str = TARGET_MODULE):
     """Mount the visible source over the registered target module for one cold start.
 
     The restore runs in ``finally``, so a failed launch, check or teardown still
-    leaves the installed package byte-identical to the parent.
+    leaves the installed package byte-identical to the parent. A mount that fails
+    before it returns never reaches this ``finally``; it restores the module
+    itself, because that is the step that already modified the target.
     """
     record: dict[str, Any] = {"visible_source_mounted": False, "module": module}
     if not enabled:
@@ -751,6 +837,7 @@ def run_cold_arm(
     offload_mode: str | None = "layer",
     mount_visible_source: bool = False,
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup(arm_name)
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -861,6 +948,7 @@ def run_hot_arm(
     lease_timeout_s: float = 30.0,
     probe_window_s: float = 180.0,
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("hot")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -1124,6 +1212,7 @@ def run_graph_refusal_arm(
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("graph-refusal")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -1199,6 +1288,7 @@ def run_fault_isolation_arm(
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("fault-isolation")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,

@@ -94,6 +94,54 @@ def test_restore_visible_source_raises_when_the_digest_does_not_match(tmp_path: 
     assert Path(record["backup_path"]).is_file()
 
 
+def test_mount_visible_source_refuses_a_leftover_backup_from_an_interrupted_run(tmp_path: Path):
+    """A retry after an interrupted mount must not overwrite the only parent backup.
+
+    The first run stopped before its restore, so the installed module still
+    carries the candidate. Reading that module as the parent would write the
+    candidate over the backup and lose the original source for good.
+    """
+    path = _module_file(tmp_path)
+    first = pilot._mount_visible_source(path)
+    backup = Path(first["backup_path"])
+    original = backup.read_bytes()
+    assert pilot.VISIBLE_PERTURBATION in path.read_text(encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        pilot._mount_visible_source(path)
+
+    assert backup.read_bytes() == original
+    restored = pilot._restore_visible_source(first)
+    assert restored["restore_verified"] is True
+    assert path.read_bytes() == original
+
+
+def test_mount_and_restore_preserve_the_parent_bytes_of_a_mixed_newline_module(
+    tmp_path: Path,
+):
+    """A text round trip normalizes line endings, so the parent must travel as bytes.
+
+    Reading with ``read_text`` turns ``\\r\\n`` and a lone ``\\n`` alike into
+    ``\\n``, and a text write translates ``\\n`` back to the platform separator,
+    so an otherwise clean mount and restore rewrites the installed module.
+    """
+    path = tmp_path / "scheduling_minimax_h3_euler_ancestral.py"
+    parent_bytes = (
+        "def minimax_h3_rf_v_to_x0(xt, sigma_t, v):\r\n"
+        "    x0 = xt + sigma_t * v\r\n"
+        "    return x0\n"
+    ).encode("utf-8")
+    path.write_bytes(parent_bytes)
+
+    record = pilot._mount_visible_source(path)
+    assert path.read_bytes() != parent_bytes
+    assert Path(record["backup_path"]).read_bytes() == parent_bytes
+    restored = pilot._restore_visible_source(record)
+
+    assert restored["restore_verified"] is True
+    assert path.read_bytes() == parent_bytes
+
+
 def test_visible_source_mount_restores_when_the_arm_raises(tmp_path: Path, monkeypatch):
     path = _module_file(tmp_path)
     monkeypatch.setattr(pilot, "_resolve_module_file", lambda module: path)
@@ -107,6 +155,159 @@ def test_visible_source_mount_restores_when_the_arm_raises(tmp_path: Path, monke
     assert record["restore_verified"] is True
     assert record["restored_sha256"] == record["parent_sha256"]
     assert not Path(record["backup_path"]).exists()
+
+
+# --- Defect 4: a mount that fails before it returns must still restore ---------
+
+
+def _backup_of(path: Path) -> Path:
+    return path.with_name(path.name + ".inferrsi-parent-backup")
+
+
+def test_mount_restores_the_module_when_the_target_write_fails(tmp_path: Path, monkeypatch):
+    """The target write runs before the caller's ``finally``, so the mount restores itself.
+
+    A write that dies half way leaves the installed module truncated. Nothing
+    downstream reaches the ``finally`` of ``_visible_source_mount``, because the
+    mount never returned a record.
+    """
+    path = _module_file(tmp_path)
+    original = path.read_bytes()
+    real_write_bytes = Path.write_bytes
+    target_writes = {"n": 0}
+
+    def failing_write(self, data):
+        if self == path:
+            target_writes["n"] += 1
+            if target_writes["n"] == 1:
+                with self.open("wb") as fh:
+                    fh.write(data[:10])
+                raise OSError("No space left on device")
+        return real_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", failing_write)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        pilot._mount_visible_source(path)
+
+    assert "was restored to the pre-mount parent" in str(excinfo.value)
+    assert "No space left on device" in str(excinfo.value)
+    assert target_writes["n"] == 2
+    assert path.read_bytes() == original
+    assert not _backup_of(path).exists()
+
+
+def test_mount_restores_the_module_when_the_post_write_digest_check_fails(
+    tmp_path: Path, monkeypatch
+):
+    """The mounted digest must match the source that was written, or the mount undoes itself."""
+    path = _module_file(tmp_path)
+    original = path.read_bytes()
+    real_sha256_file = pilot._sha256_file
+    digests = {"n": 0}
+
+    def wrong_digest(p: Path) -> str:
+        digests["n"] += 1
+        if digests["n"] == 2:  # the parent digest, then the digest of what was written
+            return "0" * 64
+        return real_sha256_file(p)
+
+    monkeypatch.setattr(pilot, "_sha256_file", wrong_digest)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        pilot._mount_visible_source(path)
+
+    assert "is not the digest of the visible source" in str(excinfo.value)
+    assert "was restored to the pre-mount parent" in str(excinfo.value)
+    assert path.read_bytes() == original
+    assert not _backup_of(path).exists()
+
+
+def test_mount_keeps_the_backup_when_the_restore_cannot_be_proven(tmp_path: Path, monkeypatch):
+    """An unprovable restore must name the state instead of pretending the module is clean."""
+    path = _module_file(tmp_path)
+    original = path.read_bytes()
+    real_write_bytes = Path.write_bytes
+
+    def every_target_write_fails(self, data):
+        if self == path:
+            with self.open("wb") as fh:
+                fh.write(data[:10])
+            raise OSError("No space left on device")
+        return real_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", every_target_write_fails)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        pilot._mount_visible_source(path)
+
+    message = str(excinfo.value)
+    assert "the restore could not be proven" in message
+    assert "is in an unknown state" in message
+    assert str(_backup_of(path)) in message
+    assert _backup_of(path).read_bytes() == original
+
+
+def test_a_leftover_backup_error_names_the_path_and_the_operator_repair(tmp_path: Path):
+    """A crash while the backup was written leaves a partial file an operator must clear."""
+    path = _module_file(tmp_path)
+    first = pilot._mount_visible_source(path)
+    backup = Path(first["backup_path"])
+
+    with pytest.raises(RuntimeError) as excinfo:
+        pilot._mount_visible_source(path)
+
+    message = str(excinfo.value)
+    assert str(backup) in message
+    assert str(path) in message
+    assert "not proven complete" in message
+    assert f"delete {backup}" in message
+
+
+@pytest.mark.parametrize(
+    ("arm_name", "start"),
+    [
+        (
+            "cold-parent-1",
+            lambda out: pilot.run_cold_arm(
+                "/models/MiniMax-H3", out, "cold-parent-1", request_fields={}
+            ),
+        ),
+        ("hot", lambda out: pilot.run_hot_arm("/models/MiniMax-H3", out, request_fields={})),
+        (
+            "graph-refusal",
+            lambda out: pilot.run_graph_refusal_arm("/models/MiniMax-H3", out),
+        ),
+        (
+            "fault-isolation",
+            lambda out: pilot.run_fault_isolation_arm("/models/MiniMax-H3", out, request_fields={}),
+        ),
+    ],
+)
+def test_every_arm_refuses_to_start_while_a_leftover_parent_backup_exists(
+    tmp_path: Path, monkeypatch, arm_name: str, start
+):
+    """An un-restored mount means the installed module may still carry the candidate.
+
+    A ``cold-parent-*`` arm would record that candidate as the parent, and the
+    offline auditor only compares the digests the arms recorded, so the whole
+    parity baseline would be wrong with nothing downstream noticing.
+    """
+    path = _module_file(tmp_path)
+    backup = _backup_of(path)
+    backup.write_bytes(path.read_bytes())
+    monkeypatch.setattr(pilot, "_resolve_module_file", lambda module: path)
+    out = tmp_path / f"{arm_name}-out"
+
+    with pytest.raises(RuntimeError) as excinfo:
+        start(out)
+
+    message = str(excinfo.value)
+    assert f"{arm_name} refused to start" in message
+    assert str(backup) in message
+    assert f"delete {backup}" in message
+    assert not out.exists()
+    assert backup.is_file()
 
 
 def test_visible_source_mount_disabled_leaves_the_module_untouched(tmp_path: Path):
