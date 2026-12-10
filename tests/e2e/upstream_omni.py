@@ -1,0 +1,156 @@
+﻿"""Freeze and invoke the performance runner shipped by vLLM-Omni."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from xml.etree import ElementTree
+
+RUNNER = "tests/dfx/perf/scripts/run_benchmark.py"
+CONFIGS = "tests/dfx/perf/tests"
+
+SOURCE_CHECK = '''
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.orig_argv
+if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
+    root = Path(os.environ["INFERRSI_OMNI_SOURCE"]).resolve()
+    spec = importlib.util.find_spec("vllm_omni")
+    source = Path(spec.origin).resolve() if spec and spec.origin else None
+    if source is None or not source.is_relative_to(root):
+        sys.stderr.write("Omni server did not resolve to the requested source snapshot\\n")
+        os._exit(2)
+    directory = Path(os.environ["INFERRSI_OMNI_RECEIPTS"])
+    (directory / f"service-source-{os.getpid()}.json").write_text(
+        json.dumps({"snapshot": str(root), "module": source.relative_to(root).as_posix()})
+    )
+'''
+
+
+def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None):
+    if not names or len(set(names)) != len(names) or any(
+        not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
+    ):
+        raise ValueError("Specify unique upstream pytest test_name values")
+    paths = ["tests", "vllm_omni", "pyproject.toml"]
+    changes = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", *paths], cwd=project,
+    )
+    if changes:
+        raise ValueError("The upstream test and engine checkout must be clean before freezing")
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", *paths], cwd=project)
+    for relative in os.fsdecode(tracked).split("\0"):
+        if not relative:
+            continue
+        source = project / relative
+        if source.is_symlink():
+            raise ValueError(f"Unexpected symlink in upstream test inputs: {relative}")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    cases = {}
+    for file in sorted((destination / CONFIGS).glob("*.json")):
+        tests = json.loads(file.read_text(encoding="utf-8"))
+        if not isinstance(tests, list):
+            continue
+        for test in tests:
+            if isinstance(test, dict) and test.get("test_name") in names:
+                name = test["test_name"]
+                if name in cases or test["server_params"]["model"] != model_id:
+                    raise ValueError(f"Ambiguous or unexpected model for upstream case {name}")
+                cases[name] = test
+    if cases.keys() != set(names):
+        raise ValueError(f"Missing upstream test cases: {sorted(set(names) - cases.keys())}")
+    for case in cases.values():
+        if serve_args:
+            case["server_params"].setdefault("serve_args", {}).update(serve_args)
+        if concurrency is not None:
+            for params in case["benchmark_params"]:
+                loads = params["max_concurrency"]
+                if concurrency not in loads:
+                    raise ValueError(f"Upstream workload {params['name']} has no C{concurrency}")
+                index = loads.index(concurrency)
+                params["max_concurrency"] = [concurrency]
+                params["num_prompts"] = [params["num_prompts"][index]]
+                for metrics in params.get("baseline", {}).values():
+                    for name, values in metrics.items():
+                        metrics[name] = [values[index]]
+    (destination / "cases.json").write_text(
+        json.dumps([cases[name] for name in names]), encoding="utf-8",
+    )
+
+
+def run_upstream(snapshot, output, frozen, *, collect_only):
+    cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
+    runner = output / "upstream-runner"
+    shutil.copytree(frozen / "tests", runner / "tests")
+    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
+    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
+    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
+    bin_dir = runner / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "vllm"
+    shim.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        f"os.chdir({str(frozen)!r})\n"
+        f"os.environ['PYTHONPATH'] = {str(frozen)!r}\n"
+        "os.execv(sys.executable, [sys.executable, '-m', "
+        "'vllm_omni.entrypoints.cli.main', *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    reports = {}
+    for case in cases:
+        name = case["test_name"]
+        directory = output / name
+        directory.mkdir()
+        model = os.environ["INFERRSI_E2E_MODEL_SNAPSHOT"]
+        case["server_params"]["model"] = model
+        config = directory / "case.json"
+        config.write_text(json.dumps([case]), encoding="utf-8")
+        environment = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((str(snapshot), str(runner))),
+            "PATH": os.pathsep.join((str(bin_dir), os.environ["PATH"])),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUNBUFFERED": "1",
+            "BENCHMARK_DIR": str(directory / "reports"),
+            "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
+            "INFERRSI_OMNI_RECEIPTS": str(directory),
+        }
+        Path(environment["BENCHMARK_DIR"]).mkdir()
+        junit = directory / "pytest.xml"
+        with (directory / "pytest.log").open("wb") as log:
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
+                 "-sv", RUNNER, "--test-config-file", str(config), "--run-level", "full_model",
+                 "--junitxml", str(junit),
+                 *(["--collect-only"] if collect_only else [])],
+                cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
+            )
+        if collect_only:
+            continue
+        executed = ElementTree.parse(junit).findall(".//testcase")
+        if not executed or any(item.find("skipped") is not None for item in executed):
+            raise ValueError(f"The upstream test was not executed for {name}")
+        if not list(directory.glob("service-source-*.json")):
+            raise ValueError(f"No upstream server source receipt for {name}")
+        for path in Path(environment["BENCHMARK_DIR"]).glob("result_*.json"):
+            report = json.loads(path.read_text(encoding="utf-8"))
+            key = f"{name}.c{report['max_concurrency']}"
+            if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
+                raise ValueError(f"Invalid upstream benchmark report: {path.name}")
+            reports[key] = report
+        for params in case["benchmark_params"]:
+            for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
+                report = reports.get(f"{name}.c{load}")
+                if report is None or report["completed"] != count:
+                    raise ValueError(f"Missing complete upstream result for {name} C{load}")
+    return reports

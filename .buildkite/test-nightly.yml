@@ -1,0 +1,48 @@
+steps:
+  - group: "Nightly · Real agent optimization"
+    if: build.env("NIGHTLY") == "1"
+    steps:
+      - label: "Build Qwen E2E image · Ascend A2"
+        key: build-qwen-image-agent-a2
+        depends_on: upload-nightly-pipeline
+        mirror_hardwares: cpu
+        timeout_in_minutes: 90
+        command: bash .buildkite/build_image.sh
+      - &qwen_a2_test
+        label: "Qwen-Image 2.1 Turbo · Ascend A2"
+        key: qwen-image-agent-a2
+        if: >-
+          build.env("INFERRSI_E2E_PR_FORK") == null ||
+          build.env("INFERRSI_E2E_PR_FORK") == ""
+        secrets: &qwen_a2_secrets
+          HF_TOKEN: HF_TOKEN
+          YIBU_API_KEY: YIBU_API_KEY
+          INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
+        env:
+          <<: &qwen_a2_env
+            INFERRSI_E2E_CI_RULE: qwen-a2-nightly
+          INFERRSI_E2E_PR_FORK: ""
+        depends_on: build-qwen-image-agent-a2
+        mirror_hardwares: 910B4_1
+        concurrency: 1
+        concurrency_group: inferrsi/qwen-image-agent-a2
+        timeout_in_minutes: 780
+        command: >-
+          INFERRSI_TEST_AGENT_TASK=tests/e2e/task/qwen-image-21-turbo-agent.json
+          INFERRSI_E2E_ARTIFACT_DIRECTORY=buildkite-artifacts
+          python3 -m pytest -sv -p no:cacheprovider
+          --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
+        artifact_paths:
+          - "buildkite-artifacts/*"
+      - <<: *qwen_a2_test
+        label: "Qwen-Image 2.1 Turbo · Ascend A2 Test"
+        key: qwen-image-agent-a2-publish
+        if: >-
+          build.env("INFERRSI_E2E_PR_FORK") != null &&
+          build.env("INFERRSI_E2E_PR_FORK") != ""
+        secrets:
+          <<: *qwen_a2_secrets
+          GH_TOKEN: GH_TOKEN
+          INFERRSI_PR_GIT_NAME: INFERRSI_PR_GIT_NAME
+          INFERRSI_PR_GIT_EMAIL: INFERRSI_PR_GIT_EMAIL
+        env: *qwen_a2_env

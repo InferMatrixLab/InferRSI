@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+
+# The agent has already reserved one physical NPU for this job.
+if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
+  if [[ ! $BUILDKITE_NPU_RESERVED =~ ^[0-9]+$ ]]; then
+    printf 'Expected a single numeric NPU ID from the Buildkite agent hook.\n' >&2
+    exit 2
+  fi
+  export ASCEND_VISIBLE_DEVICES="$BUILDKITE_NPU_RESERVED"
+  # The agent must own the directory so it can unlink files written by Docker.
+  mkdir -p -- buildkite-artifacts || exit 1
+fi

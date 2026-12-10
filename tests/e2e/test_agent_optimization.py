@@ -1,0 +1,550 @@
+"""Run a real optimization agent against an approved project task."""
+
+import hashlib
+import json
+import math
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+
+import pytest
+from agent_measurement import run_agent
+from upstream_omni import freeze_runner
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
+
+
+@contextmanager
+def _stream_upstream_logs(campaign, *attempt_patterns):
+    from inferrsi.harness.records.evidence import sanitized_text
+
+    private_values = sorted({
+        part for key, value in os.environ.items()
+        if any(word in key.upper() for word in ("TOKEN", "KEY", "PASSWORD", "SECRET"))
+        for part in value.splitlines() if part
+    }, key=len, reverse=True)
+    offsets = {}
+    stop = Event()
+
+    def drain(*, complete=False):
+        for pattern in attempt_patterns:
+            logs = sorted(campaign.glob(f"{pattern}/execution/*/*/pytest.log"))
+            logs.extend(sorted(campaign.glob(f"{pattern}/execution/*/stderr.log")))
+            for log in logs:
+                try:
+                    if (log.is_symlink() or not log.is_file()
+                            or not log.resolve().is_relative_to(campaign)):
+                        continue
+                    with log.open("rb") as stream:
+                        stream.seek(offsets.get(log, 0))
+                        while line := stream.readline():
+                            if not complete and not line.endswith(b"\n"):
+                                break
+                            if log not in offsets:
+                                print(f"\nMeasurement log · {log.relative_to(campaign)}")
+                            text = line.decode("utf-8", errors="replace")
+                            for value in private_values:
+                                text = text.replace(value, "[redacted]")
+                            print(sanitized_text(text, limit=None), end="", flush=True)
+                            offsets[log] = stream.tell()
+                except OSError:
+                    continue
+
+    def monitor():
+        while not stop.wait(1):
+            drain()
+
+    reader = Thread(target=monitor, daemon=True)
+    reader.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        reader.join()
+        drain(complete=True)
+
+
+def _find_omni_checkout():
+    configured = os.environ.get("INFERRSI_E2E_PROJECT")
+    if configured:
+        candidates = (Path(configured).expanduser(),)
+    else:
+        candidates = (
+            DEFAULT_OMNI_CHECKOUT,
+            Path.cwd() / "vllm-omni",
+            REPOSITORY / "vllm-omni",
+            REPOSITORY.parent / "vllm-omni",
+        )
+    for candidate in candidates:
+        if (candidate / ".git").exists() and (candidate / "vllm_omni").is_dir():
+            return candidate.resolve()
+    checked = ", ".join(str(path) for path in dict.fromkeys(candidates))
+    raise FileNotFoundError(
+        f"No vLLM-Omni Git checkout found at {checked}. Set INFERRSI_E2E_PROJECT to its path."
+    )
+
+
+def _model_environment(model):
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    repo_id = model["repo_id"]
+    revision = model.get("revision")
+    try:
+        weights = snapshot_download(repo_id, revision=revision, local_files_only=True)
+    except LocalEntryNotFoundError:
+        weights = snapshot_download(repo_id, revision=revision)
+    snapshot = Path(weights).resolve(strict=True)
+    return {"INFERRSI_E2E_MODEL_SNAPSHOT": str(snapshot)}
+
+
+def _codex_command(command, environment, *, prepare):
+    base_url = environment.get("INFERRSI_CODEX_BASE_URL")
+    model = environment.get("INFERRSI_CODEX_MODEL")
+    key_names = ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
+    key_name = next((name for name in key_names if environment.get(name)), None)
+    if not (base_url or model or key_name):
+        return command
+    assert Path(command[0]).stem == "codex", "Custom provider requires a Codex agent command"
+    assert base_url and model, "Set INFERRSI_CODEX_BASE_URL and INFERRSI_CODEX_MODEL"
+    if not prepare:
+        assert key_name, "Set INFERRSI_CODEX_API_KEY or YIBU_API_KEY"
+
+    overrides = {
+        "model": json.dumps(model, ensure_ascii=False),
+        "model_provider": '"inferrsi_runner"',
+        "model_providers.inferrsi_runner.name": '"InferRSI runner"',
+        "model_providers.inferrsi_runner.base_url": json.dumps(base_url, ensure_ascii=False),
+        "model_providers.inferrsi_runner.env_key": json.dumps(key_name or key_names[0]),
+        "model_providers.inferrsi_runner.wire_api": '"responses"',
+        "model_providers.inferrsi_runner.requires_openai_auth": "false",
+        "model_providers.inferrsi_runner.supports_websockets": "false",
+    }
+    argv = [command[0]]
+    for key, value in overrides.items():
+        argv.extend(["-c", f"{key}={value}"])
+    return [*argv, *command[1:]]
+
+
+def _managed_session_options(config):
+    session = config["session"]
+    return {
+        "--instructions": session["instructions"],
+        "--comparison": "reference_then_candidate",
+        "--metric-key": "performance_gate.score",
+        "--metric-unit": "ratio",
+        "--direction": "maximize",
+        "--quality-key": "quality.passed",
+        "--scope": f"{session['workload']} C{config['omni_bench']['concurrency']}",
+        "--repetitions": session["repetitions"],
+        "--warmups": session.get("warmups", 0),
+        "--min-improvement-pct": 0,
+        "--rounds": session["rounds"],
+        "--max-minutes": session["max_minutes"],
+        "--evaluation-timeout-seconds": session["evaluation_timeout_seconds"],
+        "--final-reserve-seconds": session["final_reserve_seconds"],
+    }
+
+
+def _generate_intake(config, options, project, directory, cli, environment, measure, quality):
+    intake = directory / "intake.json"
+    gate = directory / "acceptance.yaml"
+    baseline = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=project, text=True,
+    ).strip()
+    acceptance = {
+        "reference": str(gate), "baseline_revision": baseline,
+        "metric_key": options["--metric-key"], "metric_unit": options["--metric-unit"],
+        "direction": options["--direction"],
+        "min_improvement_pct": float(options["--min-improvement-pct"]),
+    }
+    # JSON is accepted as YAML and produces stable bytes across both invocations.
+    gate_text = json.dumps({"schema_version": 1, "acceptance": acceptance}, indent=2) + "\n"
+    gate.write_text(gate_text, encoding="utf-8")
+    fields = {
+        **config["intake"],
+        "acceptance.reference": str(gate),
+        "optimization.repository": str(project),
+        "optimization.workload": options["--scope"],
+        "optimization.model": config["model"]["repo_id"],
+        "optimization.model_revision": Path(environment["INFERRSI_E2E_MODEL_SNAPSHOT"]).name,
+        "environment.device_model": config["device"]["model"].strip(),
+        "protocol.comparison": options["--comparison"],
+        "protocol.execution_protocol": "task_protocol",
+        "protocol.profiling": "no",
+        "protocol.target_kind": "relative_improvement_pct",
+        "protocol.quality_comparator": "at_least",
+        "protocol.quality_limit": 1,
+        "protocol.quality_unit": "boolean",
+        "protocol.quality_failure_policy": "revert_candidate",
+        "protocol.reference_guard": config["reference_guard"],
+        "protocol.quality_benchmark": config["omni_bench"]["dataset_id"],
+        "protocol.quality_metric": options["--quality-key"],
+        "protocol.timing_boundary": options["--scope"],
+        "protocol.target_value": acceptance["min_improvement_pct"],
+        "environment.repetitions": options["--repetitions"],
+        "environment.rounds": options["--rounds"],
+        "environment.max_minutes": options["--max-minutes"],
+        "environment.baseline_command": measure,
+        "environment.candidate_command": measure,
+        "environment.quality_command": quality,
+    }
+    command = [*cli, "task", "intake", "evaluate", "--task", "task-performance",
+               "--record", str(intake), "--frozen", str(gate), "--source", "prompt", "--json"]
+    for key, value in fields.items():
+        command.extend(["--set", f"{key}={value if isinstance(value, str) else json.dumps(value)}"])
+    result = subprocess.run(command, env=environment, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    return intake
+
+
+def _publish_upstream_pr(settings, fork, project, baseline, patch, export):
+    upstream = settings["repository"]
+    owner, _, name = fork.partition("/")
+    assert owner and name == upstream.split("/")[1] and fork != upstream, (
+        "INFERRSI_E2E_PR_FORK must name a writable fork as OWNER/REPO"
+    )
+    branch = f"inferrsi/{baseline[:12]}-{hashlib.sha256(patch).hexdigest()[:12]}"
+    head = f"{owner}:{branch}"
+    existing = subprocess.check_output(
+        ["gh", "pr", "list", "--repo", upstream, "--head", branch, "--state", "all",
+         "--json", "url,headRepositoryOwner"], text=True,
+    )
+    for pr in json.loads(existing):
+        pr_owner = (pr.get("headRepositoryOwner") or {}).get("login", "")
+        if pr_owner.lower() == owner.lower():
+            return pr["url"]
+
+    body = export / "upstream-pr.md"
+    body.write_text(
+        f"{settings['summary']}\n\n"
+        f"Baseline: `{baseline}`\n\n"
+        "InferRSI independently retested the candidate against the frozen local baseline. "
+        "The performance and request-completion gates passed.\n",
+        encoding="utf-8",
+    )
+    with TemporaryDirectory(prefix="pr-checkout-", dir=export.parent) as checkout:
+        git = ["git", "-C", checkout, "-c", "http.version=HTTP/1.1"]
+        subprocess.run([*git, "init", "--quiet"], check=True)
+        subprocess.run([*git, "remote", "add", "origin", f"https://github.com/{upstream}.git"],
+                       check=True)
+        subprocess.run([*git, "remote", "add", "fork", f"https://github.com/{fork}.git"],
+                       check=True)
+        # Use Git transport to copy only the complete baseline tree, not the
+        # image checkout's partial ancestor history.
+        subprocess.run(
+            [*git, "fetch", "--no-tags", "--depth=1", project.resolve().as_uri(), baseline],
+            check=True,
+        )
+        subprocess.run([*git, "fsck", "--connectivity-only", "--no-dangling", "FETCH_HEAD"],
+                       check=True)
+        subprocess.run([*git, "switch", "-c", branch, "FETCH_HEAD"], check=True)
+        subprocess.run([*git, "apply", "--index", "-p2", "-"], input=patch, check=True)
+        git_name = os.environ["INFERRSI_PR_GIT_NAME"]
+        git_email = os.environ["INFERRSI_PR_GIT_EMAIL"]
+        commit_environment = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": git_name,
+            "GIT_AUTHOR_EMAIL": git_email,
+            "GIT_COMMITTER_NAME": git_name,
+            "GIT_COMMITTER_EMAIL": git_email,
+        }
+        subprocess.run(
+            [*git, "commit", "-s", "-m", settings["title"],
+             "-m", "Agent-assisted-by: Codex (implementation)"],
+            env=commit_environment, check=True,
+        )
+        ref = f"refs/heads/{branch}"
+        if os.environ.get("GH_TOKEN"):
+            git += ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+        if subprocess.check_output([*git, "ls-remote", "--heads", "fork", ref]):
+            subprocess.run([*git, "fetch", "fork", ref], check=True)
+            expected = subprocess.check_output([*git, "rev-parse", "HEAD^{tree}"])
+            actual = subprocess.check_output([*git, "rev-parse", "FETCH_HEAD^{tree}"])
+            assert actual == expected, "The existing publication branch contains different changes"
+        else:
+            subprocess.run([*git, "push", "fork", f"HEAD:{ref}"], check=True)
+        return subprocess.check_output(
+            ["gh", "pr", "create", "--repo", upstream, "--base", settings["base"],
+             "--head", head, "--draft", "--title", settings["title"], "--body-file", str(body)],
+            text=True, cwd=checkout,
+        ).strip()
+
+
+def test_agent_optimization(tmp_path):
+    config_path = os.environ.get("INFERRSI_TEST_AGENT_TASK")
+    if not config_path:
+        pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
+    config_path = Path(config_path).resolve(strict=True)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    if platform := config.get("platform"):
+        assert sys.platform == platform, f"this task requires platform {platform}"
+    prepare = os.environ.get("INFERRSI_E2E_PREPARE_INTAKE") == "1"
+    ci_policy = None if prepare else os.environ.get("INFERRSI_E2E_CI_POLICY_JSON")
+    ci_rule = None if prepare else os.environ.get("INFERRSI_E2E_CI_RULE")
+    assert bool(ci_policy) == bool(ci_rule), "Set both the CI policy and rule ID"
+    assert prepare or ci_rule, (
+        "Formal runs require INFERRSI_E2E_CI_POLICY_JSON and INFERRSI_E2E_CI_RULE. "
+        "For preparation only, set INFERRSI_E2E_PREPARE_INTAKE=1."
+    )
+    project = _find_omni_checkout()
+    fork = os.environ.get("INFERRSI_E2E_PR_FORK")
+    if fork:
+        assert config.get("upstream_pr"), "The task must declare an upstream PR destination"
+        if not prepare:
+            assert all(os.environ.get(key, "").strip() for key in (
+                "INFERRSI_PR_GIT_NAME", "INFERRSI_PR_GIT_EMAIL",
+            )), "Set INFERRSI_PR_GIT_NAME and INFERRSI_PR_GIT_EMAIL to publish the upstream PR"
+        source_revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=project, text=True,
+        ).strip()
+    task_prompt = config["prompt"]
+    assert isinstance(task_prompt, str) and task_prompt.strip()
+    agent_command = config["agent_command"]
+    session = config["session"]
+    options = _managed_session_options(config)
+    includes = session["include"]
+    assert isinstance(includes, list) and includes
+    assert all(isinstance(path, str) and path.strip() for path in includes)
+    start_args = ["--exploratory-target"]
+    for path in includes:
+        start_args.extend(["--include", path])
+    for flag, value in options.items():
+        start_args.extend([flag, str(value)])
+    timeout = config.get("agent_timeout_seconds", session["max_minutes"] * 60)
+    assert isinstance(agent_command, list) and agent_command
+    assert all(isinstance(arg, str) and arg for arg in agent_command)
+    agent_command = _codex_command(agent_command, os.environ, prepare=prepare)
+    assert type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
+    omni_config = config["omni_bench"]
+    assert omni_config["dataset_id"], "Set omni_bench.dataset_id to the approved dataset ID"
+    tolerance = omni_config["performance_gate"]["max_regression_pct"]
+    assert type(tolerance) in (float, int) and math.isfinite(tolerance) and tolerance >= 0
+    assert omni_config["metrics"] and set(omni_config["metrics"].values()) <= {
+        "minimize", "maximize",
+    }
+    staged = tmp_path / "protocol"
+    device = config["device"]
+    model, count = device["model"], device["count"]
+    assert isinstance(model, str) and model.strip(), "Set device.model to a device model"
+    assert type(count) is int and count > 0, "Set device.count to a positive integer"
+    device_scope = f"{count} x {model.strip()}"
+    objective = config["intake"]["optimization.objective"]
+    task_prompt = (
+        f"Optimize {config['model']['repo_id']} on {device_scope}. "
+        f"Run {options['--scope']}. {objective}. "
+        f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
+    )
+    guard = tmp_path / "reference-guard.json"
+    guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
+    staged.mkdir(exist_ok=True)
+    start_args.extend([
+        "--protocol", str(staged), "--reference-guard", str(guard),
+        "--quality-benchmark", omni_config["dataset_id"],
+        "--device-scope", device_scope,
+    ])
+    instructions_index = start_args.index("--instructions") + 1
+    start_args[instructions_index] = str(project / start_args[instructions_index])
+    (staged / "omni-bench.json").write_text(json.dumps(omni_config), encoding="utf-8")
+    freeze_runner(
+        project, staged / "upstream-omni", omni_config["upstream_cases"],
+        config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
+        concurrency=omni_config.get("concurrency"),
+    )
+
+    campaign = tmp_path / "campaign"
+    export = tmp_path / "delivery"
+    cli = [sys.executable, "-X", "utf8", "-m", "inferrsi"]
+    pythonpath = [str(REPOSITORY / "src")]
+    if inherited := os.environ.get("PYTHONPATH"):
+        pythonpath.append(inherited)
+    agent_keys = {"CODEX_API_KEY", "OPENAI_API_KEY", "INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"}
+    environment = {
+        **{key: value for key, value in os.environ.items() if key not in {
+            "BUILDKITE_API_TOKEN", "BUILDKITE_AGENT_JOB_API_TOKEN",
+            "BUILDKITE_AGENT_JOB_API_SOCKET",
+            "GH_TOKEN", "GITHUB_TOKEN", "HF_TOKEN",
+            "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+            "INFERRSI_PR_GIT_NAME", "INFERRSI_PR_GIT_EMAIL",
+            "INFERRSI_E2E_CI_POLICY_JSON", "INFERRSI_E2E_CI_RULE",
+        } | agent_keys},
+        "PYTHONPATH": os.pathsep.join(pythonpath),
+    }
+    benchmark = [sys.executable, str(Path(__file__).with_name("omni_bench_trial.py"))]
+    benchmark_options = ["--campaign", str(campaign)]
+    measure = shlex.join([
+        *benchmark, "measure-snapshot", "{result}", "--snapshot", "{candidate}",
+        "--protocol", "{protocol}", *benchmark_options,
+        "--reference", "{baseline}",
+    ])
+    quality = shlex.join([
+        *benchmark, "validate-snapshot", "{result}", "--snapshot", "{candidate}",
+        "--reference", "{baseline}", "--protocol", "{protocol}", *benchmark_options,
+    ])
+    environment.update(_model_environment(config["model"]))
+    intake = _generate_intake(
+        config, options, project, tmp_path, cli, environment, measure, quality,
+    )
+    start_args.extend(["--intake", str(intake)])
+    policy_file = None
+    try:
+        if ci_rule:
+            policy_path = tmp_path / "ci-policy.json"
+            policy_path.touch(mode=0o600, exist_ok=False)
+            policy_file = policy_path
+            policy_file.write_text(ci_policy, encoding="utf-8")
+            start_args.extend(["--ci-policy", str(policy_file), "--ci-rule", ci_rule])
+        subprocess.run(
+            [
+                *cli, "session", "start", "project", "--repo", str(project),
+                "--directory", str(campaign), "--measure-command", measure,
+                "--quality-command", quality, *start_args,
+                *(["--prepare-intake"] if prepare else []),
+            ],
+            cwd=config_path.parent,
+            env=environment,
+            check=True,
+        )
+    finally:
+        if policy_file is not None:
+            policy_file.unlink(missing_ok=True)
+    if prepare:
+        artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
+        if artifacts:
+            artifact_directory = Path(artifacts)
+            artifact_directory.mkdir(parents=True, exist_ok=True)
+            for name in ("intake.json", "acceptance.yaml"):
+                shutil.copyfile(tmp_path / name, artifact_directory / name)
+        return
+    with _stream_upstream_logs(campaign, "baseline/attempt-*"):
+        subprocess.run(
+            [*cli, "session", "baseline", "--directory", str(campaign)],
+            cwd=config_path.parent, env=environment, check=True,
+        )
+    prompt = (
+        f"{task_prompt.strip()}\n\n"
+        f"Campaign directory: {campaign}\n"
+        "Use the committed local baseline to diagnose the bottleneck. Record the diagnosis with "
+        "session diagnose before submitting a candidate. Edit within the frozen source scope. "
+        "Use recorded feedback to iterate within the approved budget. "
+        "Request independent final retesting. Keep the frozen "
+        "protocol, request inputs and gates intact. Report evidence even if the goal is missed.\n"
+    )
+    agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
+                                          if key in os.environ}}
+    if Path(agent_command[0]).stem == "codex":
+        runtime_home = tmp_path / "agent-home"
+        runtime_home.mkdir(exist_ok=True)
+        agent_environment.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
+        agent_environment["HOME"] = str(runtime_home)
+        mailbox = tmp_path / "agent-measurement"
+        writable_roots = json.dumps(
+            [str(campaign), str(runtime_home), str(mailbox)], ensure_ascii=False,
+        )
+        agent_command = [
+            agent_command[0], "-c", 'sandbox_mode="workspace-write"',
+            "-c", f"sandbox_workspace_write.writable_roots={writable_roots}",
+            *agent_command[1:],
+        ]
+        plugin = tmp_path / "agent-plugin"
+        subprocess.run(
+            [sys.executable, str(REPOSITORY / "tools/build_codex_plugin.py"),
+             "--output", str(plugin)],
+            env=environment, check=True, capture_output=True,
+        )
+        launcher = (plugin / "skills/inferrsi/scripts/inferrsi.py").resolve(strict=True)
+        prefix = shlex.join([sys.executable, str(launcher)])
+        prompt += (
+            f"Use the bundled InferRSI launcher for this session: {prefix} session ... "
+            f"--session {shlex.quote(str(campaign))} for status and diagnosis. "
+            "Keep diagnosis evidence concise.\n"
+        )
+    relay = shlex.join([sys.executable, str(Path(__file__).with_name("agent_measurement.py")),
+                        str(tmp_path / "agent-measurement")])
+    prompt += (
+        f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
+        f"Request independent retesting with {relay} final --reason '<why search stopped>'. "
+        "These commands run the approved measurements on the NPU outside your shell sandbox.\n"
+    )
+    (tmp_path / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
+    with _stream_upstream_logs(
+        campaign, "rounds/round-*/attempt-*", "final/attempt-*",
+    ):
+        run_agent(
+            agent_command, tmp_path / "agent-prompt.txt", tmp_path / "agent.log", project,
+            environment, agent_environment, timeout, cli, campaign,
+        )
+
+    subprocess.run(
+        [*cli, "export", "--input", str(campaign), "--output", str(export)],
+        cwd=config_path.parent,
+        env=environment,
+        check=True,
+    )
+    report = json.loads((export / "campaign-result.json").read_text(encoding="utf-8"))
+    selected = report["selected_candidate"]
+    assert selected and selected.get("kind") == "candidate", report["acceptance"]
+    assert report["final"] and report["final"]["binding"]["verified"], report["acceptance"]
+    assert report["acceptance"]["delivery_accepted"], report["acceptance"]
+    primary = next(
+        metric for metric in report["metrics"]
+        if metric["phase"] == "final" and metric["name"] == "performance_gate.score"
+    )
+    assert primary["comparability"]["comparable"] and primary["baseline"] == 1.0, primary
+    assert primary["direction"] == "maximize" and primary["candidate"] > 1.0, primary
+    assessment = next(
+        check["observation"] for check in report["checks"]
+        if check["phase"] == "final" and check["name"] == "frozen_assessment"
+    )
+    attempt = (campaign / report["final"]["assessment_ref"].removeprefix("source:")).parent
+    receipts = {
+        name: digest for name, digest in assessment["evidence_files"].items()
+        if name.startswith("execution/measurement-") and name.endswith("-candidate/result.json")
+    }
+    assert receipts, "Final retest has no candidate measurement receipts"
+    for name, digest in receipts.items():
+        raw = (attempt / name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == digest
+        gate = json.loads(raw)["performance_gate"]
+        assert gate["max_regression_pct"] == tolerance and gate["passed"], gate
+    assert report["baseline"]["verified"] and selected["verified"]
+    pr_source = tmp_path / "upstream-pr"
+    pr_source.mkdir()
+    for name, entry in (("baseline", report["baseline"]), ("candidate", selected)):
+        snapshot = (campaign / entry["path"]).resolve(strict=True)
+        assert snapshot.is_relative_to(campaign.resolve())
+        shutil.copytree(snapshot, pr_source / name)
+    patch = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--no-index", "--binary",
+         "--no-ext-diff", "--no-textconv", "--", "baseline", "candidate"],
+        cwd=pr_source, capture_output=True,
+    )
+    assert patch.returncode == 1 and patch.stdout, patch.stderr
+    subprocess.run(
+        ["git", "apply", "--check", "-p2", "-"], input=patch.stdout,
+        cwd=pr_source / "baseline",
+        env={**environment, "GIT_CEILING_DIRECTORIES": str(pr_source.resolve())},
+        check=True,
+    )
+    patch_file = export / "vllm-omni-optimization.patch"
+    patch_file.write_bytes(patch.stdout)
+    artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
+    if artifacts:
+        artifact_directory = Path(artifacts)
+        artifact_directory.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(patch_file, artifact_directory / patch_file.name)
+    if fork:
+        url = _publish_upstream_pr(
+            config["upstream_pr"], fork, project, source_revision, patch.stdout, export,
+        )
+        url_file = export / "upstream-pr-url.txt"
+        url_file.write_text(url + "\n", encoding="utf-8")
+        if artifacts:
+            shutil.copyfile(url_file, artifact_directory / url_file.name)
