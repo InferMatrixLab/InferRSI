@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -210,6 +211,7 @@ def _write_bundle(
     world_size: int = 1,
     device_prefix: str | None = None,
     topology: dict | None = None,
+    cold_parents: int = 2,
 ) -> dict[Path, DecodedMedia]:
     parent_media = _media(20, 0.25)
     cand_media = _media(90, 0.75)
@@ -271,7 +273,8 @@ def _write_bundle(
             }
         )
 
-    for arm in ("cold-parent-1", "cold-parent-2"):
+    for index in range(1, cold_parents + 1):
+        arm = f"cold-parent-{index}"
         (root / arm).mkdir(parents=True, exist_ok=True)
         (root / arm / "evidence.json").write_text(
             json.dumps(_arm_doc(arm, parent_media, code_hash=PARENT_HASH, pid=101)),
@@ -1266,4 +1269,86 @@ def test_replay_trials_refuse_every_arm_when_a_capture_cannot_be_bound(tmp_path:
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["verified"] is False
     assert summary["rollback_verdict"] == "unattributable"
+
+
+# --- #1138: the CUDA contract needs four independent cold parents ---------------
+
+
+def _cold_pair_labels(count: int) -> set[str]:
+    arms = [f"cold-parent-{index}" for index in range(1, count + 1)]
+    return {
+        f"cold_parent_{ref.removeprefix('cold-parent-')}_vs_{cand.removeprefix('cold-parent-')}"
+        for index, ref in enumerate(arms)
+        for cand in arms[index + 1 :]
+    }
+
+
+def test_four_cold_parents_derive_six_cold_pairs(tmp_path: Path):
+    """Every discovered cold parent feeds the rule, so four parents give six pairs."""
+    media_map = _write_bundle(tmp_path, cold_parents=4)
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["parity_rule"]["cold_pair_count"] == 6
+    assert report["checks"]["cold_baseline_parity"] is True
+    assert _cold_pair_labels(4) <= set(report["comparisons"])
+
+    for arm in ("cold-parent-3", "cold-parent-4"):
+        assert arm in report["arm_checks"]
+        assert arm in report["arm_failures"]
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-cuda-1138-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert len(rows) == 8
+    assert rows["cold-parent-4"]["status"] == "pass"
+
+
+def test_an_extra_cold_parent_is_bound_instead_of_dropped(tmp_path: Path):
+    """A third cold parent must reach the media digest binding and the per-arm maps."""
+    media_map = _write_bundle(tmp_path, cold_parents=3)
+    (tmp_path / "cold-parent-3" / "cold-parent-3.mp4").write_bytes(b"tampered")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["media_digest_binding"] is False
+    assert any(
+        "cold-parent-3" in failure and "sha256" in failure for failure in report["failures"]
+    )
+    assert "cold-parent-3" in report["arm_failures"]
+
+
+def test_an_extra_cold_parent_must_agree_on_the_parent_code_hash(tmp_path: Path):
+    media_map = _write_bundle(tmp_path, cold_parents=3)
+    path = tmp_path / "cold-parent-3" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["code_hash"] = "c" * 64
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["code_hash_restored"] is False
+
+
+def test_bundle_below_the_required_cold_parent_minimum_is_refused(tmp_path: Path):
+    """A raised minimum names how many cold parents the bundle has and how many it needs."""
+    media_map = _write_bundle(tmp_path)
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=4
+    )
+    assert report["verified"] is False
+    assert report["checks"]["cold_parent_minimum"] is False
+    assert report["parity_rule"] == {}
+    message = report["failures"][0]
+    assert "carries 2 cold-parent" in message
+    assert "requires at least 4" in message
+    assert "cold-parent-1" in message and "cold-parent-2" in message
+
+
+def test_default_minimum_keeps_a_two_parent_archive_replaying(tmp_path: Path):
+    """The #937 Ascend archive carries two cold parents and must stay accepted."""
+    assert inspect.signature(audit_pilot_bundle).parameters["min_cold_parents"].default == 2
+    media_map = _write_bundle(tmp_path)
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=2
+    )
+    assert report["verified"] is True, report["failures"]
+    assert report["parity_rule"]["cold_pair_count"] == 1
+    assert report["parity_rule"]["mode"] == "exact"
 

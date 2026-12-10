@@ -1,9 +1,15 @@
 """Offline receipt auditor for the #937 Ascend 910B1 vLLM-Omni T2VA pilot.
 
-Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
-#937 acceptance contract:
-- >= 2 independent cold-parent baselines derive the frozen ``ParityRule``
-  (strict ``exact`` when cold-to-cold decoded frames/audio/timestamps match).
+Verifies the six frozen arms produced by ``run_omni_npu_pilot.py`` plus every
+extra ``cold-parent-N`` arm the bundle carries against the frozen #937
+acceptance contract:
+- Every ``cold-parent-N`` arm the bundle carries is an independent cold-parent
+  baseline, and all of them derive the frozen ``ParityRule`` (strict ``exact``
+  when every cold-to-cold decoded frame/audio/timestamp pair matches). The CUDA
+  acceptance contract of #1138 requires four cold parents, so the rule is
+  derived from six cold-to-cold pairs; the auditor's own minimum defaults to two
+  so the Ascend #937 archive and every two-parent bundle replay unchanged, and
+  ``--min-cold-parents`` raises that floor.
 - Same-request positive witness (on-path DiT target) and zero witness (off-path
   registered target) bound to the same activation, stage, rank, and worker PID.
 - Multi-rank receipts are validated rank by rank first: every participant rank
@@ -21,7 +27,7 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   startup that booted more or fewer ranks than ``topology.num_gpus`` refuses the
   bundle instead of replaying as consistent.
 - Every arm records the backend (``device_prefix``) and the frozen topology it
-  was launched with, and all six arms must agree on both. An archive that records
+  was launched with, and all arms must agree on both. An archive that records
   no topology at all replays unchanged only while it is confirmed single-rank:
   every arm of a multi-rank bundle must carry a verifiable topology, because the
   independent expected-rank-set check derives its expectation from ``num_gpus``.
@@ -77,6 +83,34 @@ REQUIRED_ARMS = (
     "graph-refusal",
     "fault-isolation",
 )
+
+_COLD_PARENT_PREFIX = "cold-parent-"
+_COLD_PARENT_ARM = re.compile(r"cold-parent-([1-9][0-9]*)")
+
+
+def _cold_parent_arms(root: Path) -> tuple[str, ...]:
+    """Every ``cold-parent-N`` arm directory the bundle carries, ordered by ``N``.
+
+    The CUDA contract of #1138 needs four independent cold parents, so an arm
+    beyond the frozen two must be discovered from the bundle instead of being
+    dropped from the report.
+    """
+    found: list[tuple[int, str]] = []
+    if root.is_dir():
+        for path in root.iterdir():
+            match = _COLD_PARENT_ARM.fullmatch(path.name)
+            if match is None or not (path / "evidence.json").is_file():
+                continue
+            found.append((int(match.group(1)), path.name))
+    return tuple(name for _, name in sorted(found))
+
+
+def _bundle_arms(root: Path) -> tuple[str, ...]:
+    """The six frozen arms plus every extra ``cold-parent-N`` arm present."""
+    required_cold = tuple(arm for arm in REQUIRED_ARMS if arm.startswith(_COLD_PARENT_PREFIX))
+    extra = [arm for arm in _cold_parent_arms(root) if arm not in REQUIRED_ARMS]
+    rest = tuple(arm for arm in REQUIRED_ARMS if not arm.startswith(_COLD_PARENT_PREFIX))
+    return (*required_cold, *extra, *rest)
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -677,6 +711,7 @@ def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[tuple[s
 def _attribute_bundle_issues(
     cross_arm_issues: list[str],
     per_arm_issues: dict[str, list[tuple[str, str]]],
+    arm_names: tuple[str, ...],
 ) -> tuple[dict[str, list[str]], dict[str, dict[str, bool]]]:
     """Split bundle-level refusals into the per-arm rows each one invalidates.
 
@@ -684,14 +719,17 @@ def _attribute_bundle_issues(
     row; a per-arm refusal reaches only the row of the arm it names. The per-arm
     check map mirrors the bundle-level checks, so a failing bundle-level check
     cannot be dropped by a row whose own message filter never sees its text.
+
+    ``arm_names`` carries every arm this bundle has, so an extra cold parent
+    gets its own row instead of being silently dropped from the report.
     """
-    failures = {arm: list(cross_arm_issues) for arm in REQUIRED_ARMS}
+    failures = {arm: list(cross_arm_issues) for arm in arm_names}
     checks = {
         arm: {
             **dict.fromkeys(per_arm_issues, True),
             "cross_arm_backend_topology": not cross_arm_issues,
         }
-        for arm in REQUIRED_ARMS
+        for arm in arm_names
     }
     for name, issues in per_arm_issues.items():
         for arm, issue in issues:
@@ -705,9 +743,17 @@ def audit_pilot_bundle(
     *,
     decoder: Callable[[str | Path], DecodedMedia] = decode_mp4_with_pyav,
     expected_calls: int | None = None,
+    min_cold_parents: int = 2,
 ) -> dict[str, Any]:
-    """Audit all six Ascend 910B1 pilot arms and return a structured verdict."""
+    """Audit the frozen pilot arms plus every extra cold parent, and return a verdict.
+
+    ``min_cold_parents`` is the floor on how many independent ``cold-parent-N``
+    arms the bundle must carry. It defaults to two so the Ascend #937 archive and
+    every two-parent bundle replay unchanged; the CUDA contract of #1138 raises
+    it to four. The six frozen arm names stay required either way.
+    """
     root = Path(root_dir)
+    arm_names = _bundle_arms(root)
     missing_arms = [
         arm for arm in REQUIRED_ARMS if not (root / arm / "evidence.json").is_file()
     ]
@@ -717,13 +763,14 @@ def audit_pilot_bundle(
             "rollback_verdict": "unattributable",
             "missing_arms": missing_arms,
             "checks": {},
-            "arm_checks": {arm: {} for arm in REQUIRED_ARMS},
-            "arm_failures": {arm: [] for arm in REQUIRED_ARMS},
+            "arm_checks": {arm: {} for arm in arm_names},
+            "arm_failures": {arm: [] for arm in arm_names},
             "failures": [f"missing evidence.json for arms: {missing_arms}"],
         }
 
-    arms = {arm: _load_json(root / arm / "evidence.json") for arm in REQUIRED_ARMS}
-    cold1, cold2 = arms["cold-parent-1"], arms["cold-parent-2"]
+    arms = {arm: _load_json(root / arm / "evidence.json") for arm in arm_names}
+    cold_parents = tuple(arm for arm in arm_names if arm.startswith(_COLD_PARENT_PREFIX))
+    cold1 = arms["cold-parent-1"]
     hot, cold_cand = arms["hot"], arms["cold-candidate"]
     graph_ref, fault_iso = arms["graph-refusal"], arms["fault-isolation"]
 
@@ -735,6 +782,26 @@ def audit_pilot_bundle(
         expected_calls_source = "cold-parent-1"
     else:
         expected_calls_source = "cli"
+
+    if len(cold_parents) < min_cold_parents:
+        # Too few independent cold parents cannot derive a rule this contract
+        # accepts, so the whole bundle is refused and every arm's row carries it.
+        message = (
+            f"bundle carries {len(cold_parents)} cold-parent arm(s) {list(cold_parents)} but "
+            f"--min-cold-parents {min_cold_parents} requires at least {min_cold_parents}"
+        )
+        return {
+            "verified": False,
+            "expected_on_path_calls": expected_calls,
+            "expected_calls_source": expected_calls_source,
+            "parity_rule": {},
+            "rollback_verdict": "unattributable",
+            "checks": {"cold_parent_minimum": False},
+            "arm_checks": {arm: {"cold_parent_minimum": False} for arm in arm_names},
+            "arm_failures": {arm: [message] for arm in arm_names},
+            "comparisons": {},
+            "failures": [message],
+        }
 
     failures: list[str] = []
     checks: dict[str, Any] = {}
@@ -762,53 +829,58 @@ def audit_pilot_bundle(
             "multi_rank_startup_rank_set": startup_rank_issues,
             "hsdp_topology_consistent": hsdp_issues,
         },
+        arm_names,
     )
 
     # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
-    media_bindings = {
-        "cold-parent-1": (
-            cold1.get("mp4_path"),
-            "cold-parent-1.mp4",
-            cold1.get("mp4_sha256"),
-        ),
-        "cold-parent-2": (
-            cold2.get("mp4_path"),
-            "cold-parent-2.mp4",
-            cold2.get("mp4_sha256"),
-        ),
-        "cold-candidate": (
-            cold_cand.get("mp4_path"),
-            "cold-candidate.mp4",
-            cold_cand.get("mp4_sha256"),
-        ),
-        "hot.base": (hot["base"].get("mp4_path"), "hot_parent.mp4", hot["base"].get("mp4_sha256")),
-        "hot.noop": (hot["noop"].get("mp4_path"), "hot_noop.mp4", hot["noop"].get("mp4_sha256")),
-        "hot.after_noop_undo": (
-            hot["after_noop_undo"].get("mp4_path"),
-            "hot_after_noop_undo.mp4",
-            hot["after_noop_undo"].get("mp4_sha256"),
-        ),
-        "hot.visible": (
-            hot["visible"].get("mp4_path"),
-            "hot_visible.mp4",
-            hot["visible"].get("mp4_sha256"),
-        ),
-        "hot.restored": (
-            hot["restored"].get("mp4_path"),
-            "hot_restored.mp4",
-            hot["restored"].get("mp4_sha256"),
-        ),
-        "hot.inflight": (
-            hot["inflight_drain"].get("inflight_mp4_path"),
-            "inflight_old_activation.mp4",
-            hot["inflight_drain"].get("inflight_mp4_sha256"),
-        ),
-        "hot.post_settle": (
-            hot["inflight_drain"].get("post_settle_mp4_path"),
-            "post_settle_new_activation.mp4",
-            hot["inflight_drain"].get("post_settle_mp4_sha256"),
-        ),
+    media_bindings: dict[str, tuple[Any, str, Any]] = {
+        arm: (arms[arm].get("mp4_path"), f"{arm}.mp4", arms[arm].get("mp4_sha256"))
+        for arm in cold_parents
     }
+    media_bindings.update(
+        {
+            "cold-candidate": (
+                cold_cand.get("mp4_path"),
+                "cold-candidate.mp4",
+                cold_cand.get("mp4_sha256"),
+            ),
+            "hot.base": (
+                hot["base"].get("mp4_path"),
+                "hot_parent.mp4",
+                hot["base"].get("mp4_sha256"),
+            ),
+            "hot.noop": (
+                hot["noop"].get("mp4_path"),
+                "hot_noop.mp4",
+                hot["noop"].get("mp4_sha256"),
+            ),
+            "hot.after_noop_undo": (
+                hot["after_noop_undo"].get("mp4_path"),
+                "hot_after_noop_undo.mp4",
+                hot["after_noop_undo"].get("mp4_sha256"),
+            ),
+            "hot.visible": (
+                hot["visible"].get("mp4_path"),
+                "hot_visible.mp4",
+                hot["visible"].get("mp4_sha256"),
+            ),
+            "hot.restored": (
+                hot["restored"].get("mp4_path"),
+                "hot_restored.mp4",
+                hot["restored"].get("mp4_sha256"),
+            ),
+            "hot.inflight": (
+                hot["inflight_drain"].get("inflight_mp4_path"),
+                "inflight_old_activation.mp4",
+                hot["inflight_drain"].get("inflight_mp4_sha256"),
+            ),
+            "hot.post_settle": (
+                hot["inflight_drain"].get("post_settle_mp4_path"),
+                "post_settle_new_activation.mp4",
+                hot["inflight_drain"].get("post_settle_mp4_sha256"),
+            ),
+        }
+    )
     media_issues: list[str] = []
     media_paths: dict[str, Path] = {}
     for label, (recorded_path, fallback_name, expected_sha) in media_bindings.items():
@@ -839,8 +911,8 @@ def audit_pilot_bundle(
             "parity_rule": {},
             "rollback_verdict": "unattributable",
             "checks": {"media_digest_binding": False},
-            "arm_checks": {arm: {"media_digest_binding": False} for arm in REQUIRED_ARMS},
-            "arm_failures": {arm: list(media_issues) for arm in REQUIRED_ARMS},
+            "arm_checks": {arm: {"media_digest_binding": False} for arm in arm_names},
+            "arm_failures": {arm: list(media_issues) for arm in arm_names},
             "comparisons": {},
             "failures": media_issues,
         }
@@ -856,20 +928,23 @@ def audit_pilot_bundle(
             return {"stage_id": -1, "rank": -1, "pid": -1}
         return worker
 
-    receipt_map = {
-        "cold-parent-1": (cold1["check_receipt"], cold1, "cold-parent-1"),
-        "cold-parent-2": (cold2["check_receipt"], cold2, "cold-parent-2"),
-        "cold-candidate": (cold_cand["check_receipt"], cold_cand, "cold-candidate"),
-        "hot.base": (hot["base"]["receipt"], hot, "hot.base"),
-        "hot.noop": (hot["noop"]["receipt"], hot, "hot.noop"),
-        "hot.after_noop_undo": (
-            hot["after_noop_undo"]["receipt"],
-            hot,
-            "hot.after_noop_undo",
-        ),
-        "hot.visible": (hot["visible"]["receipt"], hot, "hot.visible"),
-        "hot.restored": (hot["restored"]["receipt"], hot, "hot.restored"),
+    receipt_map: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {
+        arm: (arms[arm]["check_receipt"], arms[arm], arm) for arm in cold_parents
     }
+    receipt_map.update(
+        {
+            "cold-candidate": (cold_cand["check_receipt"], cold_cand, "cold-candidate"),
+            "hot.base": (hot["base"]["receipt"], hot, "hot.base"),
+            "hot.noop": (hot["noop"]["receipt"], hot, "hot.noop"),
+            "hot.after_noop_undo": (
+                hot["after_noop_undo"]["receipt"],
+                hot,
+                "hot.after_noop_undo",
+            ),
+            "hot.visible": (hot["visible"]["receipt"], hot, "hot.visible"),
+            "hot.restored": (hot["restored"]["receipt"], hot, "hot.restored"),
+        }
+    )
     output_request_ids: dict[str, str] = {}
     for media_key, (receipt, doc, label) in receipt_map.items():
         worker = _worker_of(doc, label)
@@ -976,10 +1051,12 @@ def audit_pilot_bundle(
             )
         )
 
-    m_cold1 = decoder(media_paths["cold-parent-1"])
-    m_cold2 = decoder(media_paths["cold-parent-2"])
+    m_cold = {arm: decoder(media_paths[arm]) for arm in cold_parents}
+    m_cold1 = m_cold["cold-parent-1"]
     m_cold_cand = decoder(media_paths["cold-candidate"])
-    rule = derive_parity_rule([m_cold1, m_cold2], require_video=True, require_audio=True)
+    rule = derive_parity_rule(
+        [m_cold[arm] for arm in cold_parents], require_video=True, require_audio=True
+    )
 
     comparisons: dict[str, Any] = {}
 
@@ -994,7 +1071,21 @@ def audit_pilot_bundle(
         }
         return ok
 
-    cold_pair_ok = _compare("cold_parent_1_vs_2", m_cold1, "cold-parent-2")
+    def _cold_label(ref_arm: str, cand_arm: str) -> str:
+        return (
+            f"cold_parent_{ref_arm.removeprefix(_COLD_PARENT_PREFIX)}"
+            f"_vs_{cand_arm.removeprefix(_COLD_PARENT_PREFIX)}"
+        )
+
+    # Every cold-to-cold pair the rule was derived from is replayed against it, so
+    # an extra cold parent is compared instead of only widening the tolerances.
+    cold_pair_ok = True
+    for index, ref_arm in enumerate(cold_parents):
+        for cand_arm in cold_parents[index + 1 :]:
+            cold_pair_ok = (
+                _compare(_cold_label(ref_arm, cand_arm), m_cold[ref_arm], cand_arm)
+                and cold_pair_ok
+            )
     hot_base_ok = _compare("hot_parent_vs_cold_parent", m_cold1, "hot.base")
     noop_ok = _compare("hot_noop_vs_cold_parent", m_cold1, "hot.noop")
     noop_undo_ok = _compare("hot_after_noop_undo_vs_cold_parent", m_cold1, "hot.after_noop_undo")
@@ -1056,11 +1147,8 @@ def audit_pilot_bundle(
     if expected_calls <= 0:
         witness_issues.append(f"expected_calls must be positive, got {expected_calls}")
 
-    for arm_name, arm_doc in (
-        ("cold-parent-1", cold1),
-        ("cold-parent-2", cold2),
-        ("cold-candidate", cold_cand),
-    ):
+    for arm_name in (*cold_parents, "cold-candidate"):
+        arm_doc = arms[arm_name]
         worker = (arm_doc.get("startup") or {}).get("worker") or {}
         if (
             worker.get("enforce_eager") is not True
@@ -1099,14 +1187,13 @@ def audit_pilot_bundle(
         for value in (
             hot.get("parent_code_hash"),
             hot.get("restored_code_hash"),
-            cold1.get("code_hash"),
-            cold2.get("code_hash"),
+            *(arms[arm].get("code_hash") for arm in cold_parents),
             cold_cand.get("code_hash"),
         )
     )
     code_restored = (
         code_hashes_valid
-        and cold2.get("code_hash") == cold1.get("code_hash")
+        and all(arms[arm].get("code_hash") == cold1.get("code_hash") for arm in cold_parents)
         and hot.get("parent_code_hash") == hot.get("restored_code_hash")
         and hot.get("parent_code_hash") == cold1.get("code_hash")
         and cold_cand.get("code_hash") != cold1.get("code_hash")
@@ -1195,7 +1282,7 @@ def audit_pilot_bundle(
         and (fault_iso.get("cleanup_proof") or {}).get("domain_empty") is True
     )
     all_cleanup_ok = all(
-        (arms[a].get("cleanup_proof") or {}).get("domain_empty") is True for a in REQUIRED_ARMS
+        (arms[a].get("cleanup_proof") or {}).get("domain_empty") is True for a in arm_names
     )
 
     checks["async_videos_refused_404"] = async_refused
@@ -1265,7 +1352,7 @@ def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any
             }
         )
     arms = {}
-    for arm in REQUIRED_ARMS:
+    for arm in _bundle_arms(root):
         doc = _load_json(root / arm / "evidence.json")
         arms[arm] = {
             "target": doc.get("target"),
@@ -1387,7 +1474,7 @@ def _arm_result(
 
 def _replay_rows(root: Path, report: dict[str, Any], archive_id: str) -> list[dict[str, Any]]:
     rows = []
-    for arm in REQUIRED_ARMS:
+    for arm in _bundle_arms(root):
         doc = _load_json(root / arm / "evidence.json")
         worker = (doc.get("startup") or {}).get("worker") or {}
         ok, reasons = _arm_result(arm, doc, report)
@@ -1469,10 +1556,22 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Frozen per-rank on-path call count; defaults to the cold-parent-1 observation",
     )
+    parser.add_argument(
+        "--min-cold-parents",
+        type=int,
+        default=2,
+        help=(
+            "Minimum number of independent cold-parent-N arms the bundle must carry "
+            "(default: 2, so the #937 Ascend archive replays unchanged); the CUDA "
+            "acceptance contract of #1138 requires 4"
+        ),
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root)
-    report = audit_pilot_bundle(root, expected_calls=args.expected_calls)
+    report = audit_pilot_bundle(
+        root, expected_calls=args.expected_calls, min_cold_parents=args.min_cold_parents
+    )
     rendered = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
         Path(args.output).write_text(rendered + "\n", encoding="utf-8", newline="\n")

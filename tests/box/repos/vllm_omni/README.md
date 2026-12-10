@@ -28,7 +28,12 @@ qualification pilot for `inferrsi.box.repos.vllm_omni`.
 
 1. `cold-parent-1` & `cold-parent-2`: Two independent cold starts to derive the
    decoded-media `ParityRule` (RGB24 video frames, float32 PCM audio, timestamps,
-   and durations via PyAV).
+   and durations via PyAV). The CUDA acceptance contract of #1138 requires **four**
+   independent cold parents, so `--arm` accepts any `cold-parent-N` with `N >= 1`
+   and the auditor derives the rule from every cold parent the bundle carries
+   (`N*(N-1)/2` cold-to-cold pairs). The auditor's own minimum defaults to **two**
+   (`--min-cold-parents`), so the Ascend `#937` archive and every two-parent bundle
+   replay unchanged; a CUDA bundle is audited with `--min-cold-parents 4`.
 2. `hot`: Single resident instance executing:
    - unqualified async `POST /v1/videos` refusal (`404`);
    - baseline `/v1/videos/sync` with same-request positive/zero witnesses and
@@ -100,6 +105,11 @@ python tests/box/repos/vllm_omni/audit_pilot.py \
   --index-out "$RUN_DIR/receipt_index.json" \
   --archive-id box-vllm-omni-910b1-937-v3 --expected-calls 8
 ```
+
+`--min-cold-parents` (default `2`) is the floor on how many `cold-parent-N` arms
+the bundle must carry; the CUDA contract of #1138 audits with
+`--min-cold-parents 4`, and a bundle below the floor is refused with a message
+naming how many cold parents it has and how many are required.
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each
 arm's target, code hash, media digest, and environment, using paths relative to
