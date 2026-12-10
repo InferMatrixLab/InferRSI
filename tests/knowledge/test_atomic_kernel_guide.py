@@ -6,6 +6,9 @@ from pathlib import PurePosixPath
 
 import pytest
 
+from inferrsi.knowledge.atomic.knowledge_find import find
+from inferrsi.knowledge.atomic.library import InstalledKnowledge
+from inferrsi.knowledge.atomic.read_contract import PinnedRead
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
@@ -28,38 +31,53 @@ NAME = "kernel-writing-guide"
 REF = "checkout:" + NAME
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 RELEASE = json.loads((FIXTURES / "playbook-domain-v0.3.4.json").read_bytes())["refs"][REF]
+NATIVE_COMMIT = "80d0a33f24517e0cf4ab725786d380592b758a70"
+NATIVE_GUIDES = {
+    "CANN Ascend C custom operator ACLNN": "cann-custom-operator-development.md",
+    "vLLM-Ascend custom operator Torch Meta ACLGraph": "vllm-ascend-custom-operator-development.md",
+}
+GUIDE_DIRECTORY = PurePosixPath(RELEASE["entrypoint"]).parent
 
 
 @pytest.fixture(scope="module")
 def installed(tmp_path_factory):
-    root = tmp_path_factory.mktemp("kernel-guide")
+    root = tmp_path_factory.mktemp("kernel-guide").resolve()
     author = make_author_root(root)
-    release = _io_path(root / "release")
-    shutil.copytree(RELEASE_ROOT, release)
+    pinned = _io_path(root / "native")
     spec_file = ATOMS.parent / "compositions" / (NAME + ".json")
     shutil.copyfile(spec_file, author / "compositions" / spec_file.name)
     spec = json.loads(spec_file.read_bytes())
     nodes = spec["metadata"]["composition"]["nodes"]
-    assert spec["directory_resources"].keys() == RELEASE["required_resources"].keys()
+    assert spec["directory_resources"].keys() == RELEASE["required_resources"].keys() | {
+        (GUIDE_DIRECTORY / "references" / filename).as_posix()
+        for filename in NATIVE_GUIDES.values()
+    }
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        raw = stage_library_atom(atom, author, release)
-        assert digest(raw) == RELEASE["required_resources"][logical]
+        source = json.loads(atom.read_bytes())["metadata"]["sources"][0]
+        assert (source["commit"], source["path"]) == (NATIVE_COMMIT, LIBRARY + logical)
+        stage_library_atom(atom, author, pinned)
     target = root / "installed"
     generation = build_generation(
-        author, target, permits=allow, source_roots={RELEASE_COMMIT: release}
+        author, target, permits=allow,
+        source_roots={RELEASE_COMMIT: RELEASE_ROOT, NATIVE_COMMIT: pinned},
     )
     return InstalledGeneration(target, expected=generation)
 
 
-def test_original_paths_permissions_and_released_decision(installed):
-    _, bundle = installed.read_resolved(REF, revision=installed.catalog[REF]["revision"])
-    assert bundle.view()["resources"] == RELEASE["required_resources"]
-    assert len(bundle.content) == 17 and sum(map(len, bundle.content.values())) == 207707
+def test_original_paths_permissions_and_pinned_decision(installed):
+    revision = installed.catalog[REF]["revision"]
+    _, bundle = installed.read_resolved(REF, revision=revision)
+    resources = bundle.view()["resources"]
+    assert len(resources) == len(RELEASE["required_resources"]) + len(NATIVE_GUIDES)
+    for path, expected in RELEASE["required_resources"].items():
+        if path != RELEASE["entrypoint"]:
+            assert resources[path] == expected
     assert bundle.dependencies == RELEASE["dependencies"] == {}
     metadata = dict(bundle.metadata)
     metadata.pop("composition")
     metadata["sources"] = metadata["sources"][1:]
+    metadata["required_resources"] = sorted(RELEASE["required_resources"])
     assert (
         digest(canonical(metadata))
         == "5c4b64f60da59273392e9f3c8a1392f2e37ac64fb2c5bc5fc0d4180c8cde44f2"
@@ -86,7 +104,7 @@ def test_original_paths_permissions_and_released_decision(installed):
             lo, hi = row["source_byte_range"]
             path = row["source_path"].removeprefix(LIBRARY)
             assert body == bundle.content[path][lo:hi]
-            assert row["source"]["commit"] == RELEASE_COMMIT
+            assert row["source"]["commit"] == NATIVE_COMMIT
             assert row["source_range_verification"] == "verified_at_build"
             assert row["source_sha256"] == digest(body)
         layers[level] = result.bodies
@@ -96,32 +114,52 @@ def test_original_paths_permissions_and_released_decision(installed):
     assert layers["L2"][0] == decision and b"".join(layers["L2"]) == bundle.content[guide]
     assert layers["L3"] == tuple(bundle.content[path] for path in sorted(bundle.content))
     _, fields = _skill_search_source(decision.decode())
-    card = DecisionSource(REF, RELEASE["revision"], "skill", guide, guide, fields).project()["card"]
+    card = DecisionSource(REF, revision, "skill", guide, guide, fields).project()["card"]
     assert card["status"] == "partial" and card["missing_fields"] == ["validation"]
-    assert len(canonical(card)) == RELEASE["card_bytes"] == 23742
-    assert digest(canonical(card)) == RELEASE["card_sha256"]
+    read = InstalledKnowledge(installed).read(PinnedRead(REF, revision, layer="L1"))
+    assert read["card"]["revision"] == revision
+    assert read["card"]["decision"] == card["decision"]
 
 
-def test_kernel_guide_reuses_five_case_originals_and_preserves_source_rights(installed):
+@pytest.mark.parametrize(("query", "filename"), NATIVE_GUIDES.items())
+def test_find_and_read_native_guide_at_result_revision(installed, query, filename):
+    knowledge = InstalledKnowledge(installed)
+    corpus = knowledge.corpus(("skill",), backend="ascend")
+    result = find(query, corpus, render=knowledge.find_view)
+    (hit,) = [row for row in result["items"] if row.get("read_args", [])[:2] == ["read", REF]]
+    command, ref, _, revision, *_ = hit["read_args"]
+    assert (command, ref, revision) == ("read", REF, installed.catalog[REF]["revision"])
+    path = (GUIDE_DIRECTORY / "references" / filename).as_posix()
+    read = knowledge.read(PinnedRead(ref, revision, layer="L3", resource=path))
+    assert read["status"] == "delivered" and read["content_resource"] == path
+    assert read["receipt"]["delivered"][0]["source"]["commit"] == NATIVE_COMMIT
+    _, bundle = installed.read_resolved(ref, revision=revision)
+    assert read["content"].encode() == bundle.content[path]
+
+
+def test_kernel_guide_reuses_case_bytes_and_preserves_source_rights(installed):
     _, bundle = installed.read_resolved(REF, revision=installed.catalog[REF]["revision"])
     directory = PurePosixPath(RELEASE["entrypoint"]).parent
     manifest = json.loads((ATOMS.parent / "compositions" / (NAME + ".json")).read_bytes())
     nodes = bundle.metadata["composition"]["nodes"]
-    shared = {}
-    for path, label in manifest["directory_resources"].items():
-        pin = nodes[label]
-        if pin["ref"].startswith("checkout:case."):
-            shared[PurePosixPath(path).name] = pin["ref"].removeprefix("checkout:case.")
-            _, atom = installed.read_resolved(pin["ref"], revision=pin["revision"])
-            assert list(atom.content.values()) == [bundle.content[path]]
-            assert atom.metadata["sources"][0]["path"] == LIBRARY + path
-    assert shared == {
+    shared = {
         "sglang-gdn-source-contract.json": "sglang-gdn-source-contract.original",
         "sglang-gdn-source-contract.md": "sglang-gdn-source-contract.guide",
         "vllm-gdn-causal-conv-contract.md": "vllm-gdn-source-contract.causal-conv",
         "vllm-gdn-source-contract.json": "vllm-gdn-source-contract.original",
         "vllm-gdn-source-contract.md": "vllm-gdn-source-contract.guide",
     }
+    for path, label in manifest["directory_resources"].items():
+        resource = PurePosixPath(path)
+        if resource.parent != directory / "cases" or resource.name not in shared:
+            continue
+        pin = nodes[label]
+        _, atom = installed.read_resolved(pin["ref"], revision=pin["revision"])
+        assert list(atom.content.values()) == [bundle.content[path]]
+        old = json.loads((ATOMS / f"case.{shared[resource.name]}.json").read_bytes())["metadata"]
+        assert atom.metadata["atom"] == old["atom"]
+        assert atom.metadata["sources"][0]["path"] == old["sources"][0]["path"] == LIBRARY + path
+        assert atom.metadata["attribution"] == old["attribution"]
     credits = bundle.metadata["attribution"]
     assert [credit.get("license") for credit in credits] == [
         "BSD-3-Clause", None, "Apache-2.0", "Apache-2.0", "Apache-2.0", "UNKNOWN",

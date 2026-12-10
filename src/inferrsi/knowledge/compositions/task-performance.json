@@ -3,7 +3,7 @@
     "id": "inferrsi.common.skills.task_performance",
     "kind": "skill",
     "title": "task-performance",
-    "summary": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.",
+    "summary": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.",
     "state": "candidate",
     "sources": [
       {
@@ -26,13 +26,20 @@
         "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
         "sha256": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682"
       }
     ],
     "applicability": {
-      "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
-      "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
-      "produced_artifact": "Paired baseline/candidate measurements, quality checks, trade-offs and final replay.",
-      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
+      "scope": "Optimize a specified inference metric under fixed workload, quality and resource constraints, or implement an explicitly requested CANN or vLLM-Ascend native operator.",
+      "input_contract": "For measured optimization, capture the hardware, model, engine, script, flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget. For native development, identify the target versions, checkout, operator contract, baseline/reference and validation boundary.",
+      "produced_artifact": "For measured optimization, report paired baseline/candidate measurements, quality checks, trade-offs and final replay. For native development, produce the smallest supported patch and test evidence for the pinned target, with device checks pending where needed.",
+      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success. An existing performance task requires both device evidence and authorization before changing native code."
     },
     "limitations": [],
     "attribution": "InferRSI contributors",
@@ -48,7 +55,7 @@
       "nodes": {
         "navigation": {
           "ref": "package:task-performance-navigation",
-          "revision": "sha256:fcead58f85b5a7f3b93ecf1600144c8cc4611d2d3d60f3c12588b6e52fcfdbf3"
+          "revision": "sha256:680781210be0683fd3683dc2a814002d135bb50a1543b437e55e7023f95ccbb8"
         },
         "condition": {
           "ref": "package:task-performance-condition",
@@ -64,11 +71,11 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:270277499146648cb46d8f417175c3001c9ced3fef8e781daee38719507896c6"
+          "revision": "sha256:816f4a91ccbb80d10091b336f64665d5012f813b8a7ee43ba533caeb94106533"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
-          "revision": "sha256:4d5c0df36abb1c3d73e70848587fdeaf6ff9f4a502a9167f17a68a9fbec1a273"
+          "revision": "sha256:f33720e95f767c80ed624ede6f5fe91c72c15ac3b2b6fc0aeb5adb962d1b5a80"
         },
         "route-card": {
           "ref": "package:task-performance-route-card",
@@ -80,7 +87,7 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:5cc0fdbfb5e826629625f938244233d5022c7503342d8379552cb7ced3eefcc2"
+          "revision": "sha256:0defc22dd0b47616ca6c2aff7c8028605eb863b080a30bb555bdafae1cc82ada"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",
@@ -110,6 +117,7 @@
         "procedure": {
           "layer": "L2",
           "required": [
+            "intake-prelude",
             "procedure",
             "support",
             "acceptance"
@@ -141,7 +149,7 @@
       },
       "skill": {
         "name": "task-performance",
-        "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.",
+        "description": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.",
         "frontmatter": "release-host-header.yaml",
         "body": "navigation",
         "sections": [
@@ -161,7 +169,7 @@
       "path": "task-performance-header.yaml"
     },
     "release-host-header.yaml": {
-      "text": "---\nname: task-performance\ndescription: Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.\nmetadata:\n  inferrsi: |\n    {\n      \"schema_version\": 1,\n      \"profile\": \"local-skill-v1\",\n      \"kind\": \"skill\",\n      \"discovery_role\": \"task-entry\",\n      \"status\": \"candidate\",\n      \"origin\": [\n        \"first-party\"\n      ],\n      \"consumption_mode\": \"packaged\",\n      \"tags\": [\n        \"inference-task\",\n        \"primary-task\",\n        \"performance\"\n      ],\n      \"empirical_validation\": \"not_run\",\n      \"searchspace_not_applicable\": \"The procedure selects supporting evidence and tests within the caller's declared search space.\",\n      \"applicability\": {\n        \"scope\": \"Optimization of a specified metric under fixed workload, quality and resource constraints.\",\n        \"input_contract\": \"Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.\",\n        \"produced_artifact\": \"Baseline and candidate measurements, quality checks, trade-offs and final replay.\",\n        \"refusal_point\": \"Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success.\"\n      },\n      \"provenance_readsets\": []\n    }\n---\n\n"
+      "text": "---\nname: task-performance\ndescription: Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.\nmetadata:\n  inferrsi: |\n    {\n      \"schema_version\": 1,\n      \"profile\": \"local-skill-v1\",\n      \"kind\": \"skill\",\n      \"discovery_role\": \"task-entry\",\n      \"status\": \"candidate\",\n      \"origin\": [\n        \"first-party\"\n      ],\n      \"consumption_mode\": \"packaged\",\n      \"tags\": [\n        \"inference-task\",\n        \"primary-task\",\n        \"performance\"\n      ],\n      \"empirical_validation\": \"not_run\",\n      \"searchspace_not_applicable\": \"The procedure selects supporting evidence and tests within the caller's declared search space.\",\n      \"applicability\": {\n        \"scope\": \"Measured optimization under fixed conditions or explicitly requested native Ascend operator development.\",\n        \"input_contract\": \"For optimization, the existing baseline, workload, acceptance gate, diagnosis, permitted changes and budget. For a new operator, the target revision and toolchain, caller contract, reference and authorized edits and checks.\",\n        \"produced_artifact\": \"Baseline and final replay for optimization, or a native implementation with caller and correctness checks for a new operator.\",\n        \"refusal_point\": \"Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success.\"\n      },\n      \"provenance_readsets\": []\n    }\n---\n\n"
     }
   },
   "host_original_resources": {

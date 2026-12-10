@@ -1,6 +1,6 @@
 ---
 name: inferrsi
-description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, debugging, accuracy repair, version alignment and runtime development.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, CANN and vLLM-Ascend native operator development, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI
@@ -49,6 +49,7 @@ If it fails, stop and report which Task is unavailable.
 | Requested deliverable | Task entry command |
 | --- | --- |
 | Support a new model on day zero | `skills enter task-day-0` |
+| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `skills enter task-performance` |
 | Meet a performance target on a working baseline | `skills enter task-performance` |
 | Diagnose a crash, hang or execution failure | `skills enter task-debug` |
 | Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
@@ -62,10 +63,19 @@ evaluations use their assigned Task and knowledge condition, including
 knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
 use their own commands.
 
+For an explicit request to add either native operator, start with
+`task-performance`'s native operator preflight. Follow its target and caller
+checks within the authorized scope. When the deliverable includes a measured
+performance target on a working baseline, keep the initial preflight read-only.
+Complete the intake below and get the brief approved before changing or building
+project code. For an existing performance problem, take the native development
+path only when replayable evidence identifies an Ascend device operator on the
+critical path and the approved brief permits native edits.
+
 ## Confirm task-performance intake
 
-After entering `task-performance`, start a fresh record. Before building,
-profiling, measuring or deciding gates, run
+For a measured performance campaign, start a fresh record after entering
+`task-performance`. Before building, profiling, measuring or deciding gates, run
 `task intake evaluate --task task-performance --record <record.json> --json`.
 Use `--source prompt` only for supplied values, `--source repo_inspection`
 for observed facts and `--frozen <user-selected-file>` for a user-selected plan.
