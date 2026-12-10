@@ -844,3 +844,62 @@ def test_verifier_budget_is_fixed_before_landing(suite, tmp_path, monkeypatch):
     ext.run_mode(task, "noop", tmp_path / "out", executor="rootless",
                  proot=sys.executable, python=sys.executable)
     assert seen == {"landing.log": 1800.0, "capture.log": 60.0, "verify.log": 60.0}
+
+
+@pytest.mark.parametrize("bad_ref", [True, False, 10 ** 400, "4.0", float("inf"), float("nan")])
+def test_task_index_rejects_non_finite_or_boolean_ref_speedup(suite, bad_ref):
+    entry = {
+        "bench": "kfc", "task": "fake-planner",
+        "package_root": "tasks/kfc/fake-planner/task", "gpus": 0,
+        "primary_edit_paths": ["/app/repo/planner.py"], "reward_class": "performance",
+        "ref_speedup": bad_ref, "has_oracle": True, "max_submissions": 1,
+    }
+    with pytest.raises(ValueError, match="finite number"):
+        phibench._task(suite, entry)
+
+
+def test_read_reward_rejects_bool_overflow_garbage_txt_and_malformed_reasons(tmp_path):
+    (tmp_path / "reward.json").write_text(json.dumps({
+        "reward": True, "speedup": False, "ref_speedup": 10 ** 400,
+        "hard_fail_reasons": "oom",
+    }))
+    (tmp_path / "reward.txt").write_text("oom: 0\n")
+    (tmp_path / "verifier_state.json").write_text(json.dumps({"hard_fail_reasons": 1}))
+    result = phibench.read_reward(tmp_path)
+    assert result["reward"] is None
+    assert result["speedup"] is None
+    assert result["ref_speedup"] is None
+    assert result["source"] is None
+    assert result["hard_fail_reasons"] == ["invalid_hard_fail_reasons"]
+
+
+@pytest.mark.parametrize(("control", "payload"), [
+    ("noop", "not-a-dict"),
+    ("noop", {"reward": False, "hard_fail_reasons": []}),
+    ("noop", {"reward": 10 ** 400, "hard_fail_reasons": []}),
+    ("noop", {"reward": 0.0, "hard_fail_reasons": "oom"}),
+    ("noop", {"reward": 0.0, "hard_fail_reasons": ["invalid_hard_fail_reasons"]}),
+    ("negative", {"reward": 0.0, "hard_fail_reasons": ["invalid_hard_fail_reasons"]}),
+    ("oracle", {"reward": 0.0, "speedup": -2.0, "ref_speedup": -2.0, "hard_fail_reasons": []}),
+    ("oracle", {"reward": 0.0, "speedup": True, "ref_speedup": True, "hard_fail_reasons": []}),
+    ("oracle", {"reward": 0.0, "speedup": 4.0, "ref_speedup": 0.0, "hard_fail_reasons": []}),
+    ("oracle", {"reward": 0.0, "speedup": 1e308, "ref_speedup": 1e-308, "hard_fail_reasons": []}),
+])
+def test_judge_control_fails_closed_on_malformed_scores(suite, control, payload):
+    task = phibench.get_task(suite, TASK)
+    check = phibench.judge_control(task, control, payload, oracle_tolerance=0.05)
+    assert check["verdict"] == "INCONCLUSIVE"
+
+
+def test_judge_control_handles_missing_and_non_string_hard_fail_reasons(suite):
+    task = phibench.get_task(suite, TASK)
+    impl_task = phibench.PhiTask(**{**task.__dict__, "reward_class": "implementation"})
+    assert phibench.judge_control(impl_task, "oracle", {"reward": 1.0})["verdict"] == "PASS"
+    bool_oracle = phibench.judge_control(impl_task, "oracle", {"reward": True})
+    assert bool_oracle["verdict"] == "INCONCLUSIVE"
+    non_str = phibench.judge_control(
+        task, "oracle", {"reward": 0.0, "speedup": 4.0, "hard_fail_reasons": [1]},
+        oracle_tolerance=0.05,
+    )
+    assert non_str["verdict"] == "FAIL" and "1" in non_str["reason"]
+
