@@ -78,9 +78,13 @@ def validate_analyzer_suite(
 
     allowed = None
     if allowed_splits is not None:
-        allowed = set(allowed_splits)
-        if not allowed or not allowed <= set(CANONICAL_SPLITS):
-            raise ValueError(f"Unsupported allowed_splits {sorted(allowed)!r}")
+        raw_allowed = list(allowed_splits)
+        if not raw_allowed or any(
+            not isinstance(split_name, str) or split_name not in CANONICAL_SPLITS
+            for split_name in raw_allowed
+        ):
+            raise ValueError(f"Unsupported allowed_splits {raw_allowed!r}")
+        allowed = set(raw_allowed)
 
     seen_ids: set[str] = set()
     splits_seen: list[str] = []
@@ -98,8 +102,6 @@ def validate_analyzer_suite(
         split = raw.get("split")
         if split not in CANONICAL_SPLITS:
             raise ValueError(f"Case {cid!r} has unsupported split {split!r}")
-        if allowed is not None and split not in allowed:
-            raise ValueError(f"Case {cid!r} split {split!r} is outside allowed_splits")
         if split not in splits_seen:
             splits_seen.append(split)
 
@@ -182,11 +184,24 @@ def validate_analyzer_suite(
             "raw_sha256": dict(sorted(raw_sha256.items())),
         })
 
+    splits = sorted(splits_seen)
+    if HELDOUT_SPLIT in splits and len(splits) > 1:
+        raise ValueError(
+            "Cannot mix heldout and non-heldout splits in one comparison run: "
+            + ", ".join(splits)
+        )
+    if allowed is not None:
+        disallowed = sorted(set(splits) - allowed)
+        if disallowed:
+            raise ValueError(
+                f"Suite splits {disallowed!r} are outside allowed_splits {sorted(allowed)!r}"
+            )
+
     return {
         "schema_version": SCHEMA_VERSION,
         "label_scope": label_scope,
         "top_k": top_k,
-        "splits": splits_seen,
+        "splits": splits,
         "cases": cases,
     }
 

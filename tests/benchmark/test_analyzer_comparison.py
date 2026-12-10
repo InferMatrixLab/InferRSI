@@ -37,13 +37,18 @@ def test_benchmark_analyzer_comparison_has_no_harness_apps_or_knowledge_imports(
     )
     tree = ast.parse(source)
     forbidden = ("inferrsi.harness", "inferrsi.apps", "inferrsi.knowledge", "pathlib", "os")
+
+    def _is_forbidden(name: str) -> bool:
+        return any(name == prefix or name.startswith(f"{prefix}.") for prefix in forbidden)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith(forbidden), alias.name
+                assert not _is_forbidden(alias.name), alias.name
         elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, node
             mod = node.module or ""
-            assert not mod.startswith(forbidden), mod
+            assert not _is_forbidden(mod), mod
 
 
 def _minimal_case(**overrides) -> dict:
@@ -106,10 +111,27 @@ def test_validate_analyzer_suite_rejects_invalid_inputs(bad_suite, match):
         validate_analyzer_suite(bad_suite)
 
 
-def test_validate_analyzer_suite_enforces_allowed_splits():
+def test_validate_analyzer_suite_enforces_allowed_splits_and_rejects_mixed_splits():
     suite = _minimal_suite(_minimal_case(split="heldout"))
     with pytest.raises(ValueError, match="outside allowed_splits"):
         validate_analyzer_suite(suite, allowed_splits=["development"])
+
+    mixed = _minimal_suite(
+        _minimal_case(id="dev-1", split="development"),
+        _minimal_case(id="hold-1", split="heldout"),
+    )
+    with pytest.raises(ValueError, match="Cannot mix heldout and non-heldout splits"):
+        validate_analyzer_suite(mixed)
+    with pytest.raises(ValueError, match="Cannot mix heldout and non-heldout splits"):
+        validate_analyzer_suite(mixed, allowed_splits=["development", "heldout"])
+    with pytest.raises(ValueError, match="Cannot mix heldout and non-heldout splits"):
+        validate_analyzer_suite(mixed, allowed_splits=["development"])
+    with pytest.raises(ValueError, match="Cannot mix heldout and non-heldout splits"):
+        compare_arms(
+            mixed,
+            {"dev-1": _obs(hotspots=["stage-a"]), "hold-1": _obs(hotspots=["stage-a"])},
+            {"dev-1": _obs(hotspots=["stage-a"]), "hold-1": _obs(hotspots=["stage-a"])},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -374,3 +396,148 @@ def test_cli_benchmarks_analyzer_compare_space_check_output_and_tamper_rejection
         compare_analyzer_policies(
             tampered_root / "development.json", baseline="default", candidate=h1
         )
+
+
+def test_workflow_rejects_missing_raw_sha256_manifest_pins_before_replay(
+    tmp_path, capsys, monkeypatch
+):
+    from inferrsi.apps.workflows import analyzer_comparison as wf
+
+    def _forbid_replay(*_args, **_kwargs):
+        raise AssertionError("compare_manifest must not run when capture pins are missing")
+
+    monkeypatch.setattr(wf, "compare_manifest", _forbid_replay)
+
+    copied_root = tmp_path / "missing-pin-suite"
+    shutil.copytree(FIXTURES_DIR, copied_root)
+    dev_suite = json.loads((copied_root / "development.json").read_text(encoding="utf-8"))
+
+    # Regression 1: drop a single capture pin from a later case while case 0 is intact;
+    # neither policy may run on case 0 before all cases pass pin verification.
+    one_missing = {
+        **dev_suite,
+        "cases": [
+            dev_suite["cases"][0],
+            {
+                **dev_suite["cases"][1],
+                "raw_sha256": {
+                    k: v
+                    for k, v in dev_suite["cases"][1]["raw_sha256"].items()
+                    if k != "capture-candidate-5"
+                },
+            },
+        ],
+    }
+    one_missing_path = copied_root / "one-missing.json"
+    one_missing_path.write_text(json.dumps(one_missing), encoding="utf-8")
+    with pytest.raises(
+        ValueError,
+        match=r"raw_sha256 is missing manifest capture pins: \['capture-candidate-5'\]",
+    ):
+        compare_analyzer_policies(one_missing_path, baseline="default", candidate="default")
+
+    # Regression 2: keep only 1 of 12 pins on dev01-dominant-stage.
+    eleven_missing = {
+        **dev_suite,
+        "cases": [
+            {
+                **dev_suite["cases"][0],
+                "raw_sha256": {
+                    "capture-base-0": dev_suite["cases"][0]["raw_sha256"]["capture-base-0"]
+                },
+            }
+        ],
+    }
+    eleven_missing_path = copied_root / "eleven-missing.json"
+    eleven_missing_path.write_text(json.dumps(eleven_missing), encoding="utf-8")
+    with pytest.raises(ValueError, match="raw_sha256 is missing manifest capture pins"):
+        compare_analyzer_policies(eleven_missing_path, baseline="default", candidate="default")
+
+    # CLI path rejects the incomplete-pin suite as well.
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main([
+            "benchmarks",
+            "analyzer-compare",
+            "--suite",
+            str(one_missing_path),
+            "--candidate",
+            "default",
+        ])
+    assert excinfo.value.code == 2
+    assert "raw_sha256 is missing manifest capture pins" in capsys.readouterr().err
+
+
+def test_workflow_and_cli_reject_mixed_development_and_heldout_suites(
+    tmp_path, capsys, monkeypatch
+):
+    from inferrsi.apps.workflows import analyzer_comparison as wf
+
+    def _forbid_replay(*_args, **_kwargs):
+        raise AssertionError("compare_manifest must not run on mixed-split suites")
+
+    monkeypatch.setattr(wf, "compare_manifest", _forbid_replay)
+
+    dev_doc = json.loads(DEV_SUITE.read_text(encoding="utf-8"))
+    hold_doc = json.loads(HELDOUT_SUITE.read_text(encoding="utf-8"))
+    dev_case = next(c for c in dev_doc["cases"] if c["id"] == "dev02-confirmed-regression")
+    hold_case = next(c for c in hold_doc["cases"] if c["id"] == "hold01-dominant-stage")
+
+    copied_root = tmp_path / "mixed-suite"
+    shutil.copytree(FIXTURES_DIR, copied_root)
+    mixed_doc = {
+        "schema_version": SCHEMA_VERSION,
+        "label_scope": "Mixed development and heldout regression test suite",
+        "top_k": 1,
+        "cases": [dev_case, hold_case],
+    }
+    mixed_path = copied_root / "mixed.json"
+    mixed_path.write_text(json.dumps(mixed_doc), encoding="utf-8")
+
+    # Workflow default (allowed_splits=None) rejects mixed splits before replay.
+    with pytest.raises(ValueError, match="Cannot mix heldout and non-heldout splits"):
+        compare_analyzer_policies(mixed_path, baseline="default", candidate="default")
+
+    # Default CLI path (no --allowed-split) rejects mixed splits.
+    with pytest.raises(SystemExit) as exc_default:
+        cli_main([
+            "benchmarks",
+            "analyzer-compare",
+            "--suite",
+            str(mixed_path),
+            "--candidate",
+            "default",
+        ])
+    assert exc_default.value.code == 2
+    assert "Cannot mix heldout and non-heldout splits" in capsys.readouterr().err
+
+    # Explicit --allowed-split specifying both splits still rejects mixed splits.
+    with pytest.raises(SystemExit) as exc_both:
+        cli_main([
+            "benchmarks",
+            "analyzer-compare",
+            "--suite",
+            str(mixed_path),
+            "--candidate",
+            "default",
+            "--allowed-split",
+            "development",
+            "--allowed-split",
+            "heldout",
+        ])
+    assert exc_both.value.code == 2
+    assert "Cannot mix heldout and non-heldout splits" in capsys.readouterr().err
+
+    # Explicit single-split filter also rejects mixed suite.
+    with pytest.raises(SystemExit) as exc_single:
+        cli_main([
+            "benchmarks",
+            "analyzer-compare",
+            "--suite",
+            str(mixed_path),
+            "--candidate",
+            "default",
+            "--allowed-split",
+            "development",
+        ])
+    assert exc_single.value.code == 2
+    assert "Cannot mix heldout and non-heldout splits" in capsys.readouterr().err

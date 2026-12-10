@@ -27,6 +27,7 @@ from inferrsi.harness.records.optimization_log import read_regular
 MAX_POLICY_BYTES = 64 * 1024
 MAX_SUITE_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
+MAX_BINDINGS_BYTES = 1 << 20
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -117,6 +118,30 @@ def _load_and_verify_case(suite_root: Path, case: Mapping) -> tuple[Path, dict]:
             f"got {manifest_digest}"
         )
 
+    referenced_captures: set[str] = set()
+    for arm in ("baseline", "candidate"):
+        entries = manifest_doc.get(arm)
+        if not isinstance(entries, list):
+            raise ValueError(f"Case {cid!r} manifest arm {arm!r} must be a list")
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, Mapping):
+                raise ValueError(
+                    f"Case {cid!r} manifest arm {arm!r} entry {index} must be a mapping"
+                )
+            capture_id = entry.get("capture_id")
+            if not isinstance(capture_id, str) or not capture_id.strip():
+                raise ValueError(
+                    f"Case {cid!r} manifest arm {arm!r} entry {index} requires a nonempty "
+                    "capture_id"
+                )
+            referenced_captures.add(capture_id)
+
+    missing_pins = sorted(referenced_captures - set(case["raw_sha256"]))
+    if missing_pins:
+        raise ValueError(
+            f"Case {cid!r} raw_sha256 is missing manifest capture pins: {missing_pins}"
+        )
+
     expected_bindings = case["bindings_sha256"]
     if expected_bindings is not None:
         bindings_path = _safe_child(
@@ -124,8 +149,8 @@ def _load_and_verify_case(suite_root: Path, case: Mapping) -> tuple[Path, dict]:
             "profile-evidence/diagnostic-bindings.json",
             label=f"case {cid} diagnostic bindings",
         )
-        bindings_raw = read_regular(bindings_path, 1 << 20)
-        if len(bindings_raw) > (1 << 20):
+        bindings_raw = read_regular(bindings_path, MAX_BINDINGS_BYTES)
+        if len(bindings_raw) > MAX_BINDINGS_BYTES:
             raise ValueError(f"Case {cid!r} diagnostic bindings exceed size limit")
         bindings_digest = _sha256_bytes(bindings_raw)
         if bindings_digest != expected_bindings:
@@ -171,12 +196,9 @@ def _replay_case_observation(
         include_analysis=True,
         analysis_policy=policy,
     )["analysis_report"]
-    exact_replay = (
-        primary == replayed
-        and primary["hotspots"] == replayed["hotspots"]
-        and primary["method"] == replayed["method"]
-        and primary["evidence_references"] == replayed["evidence_references"]
-    )
+    # Full AnalysisReport equality covers hotspots, method, conditions,
+    # retest_request and evidence_references under reversed manifest ordering.
+    exact_replay = primary == replayed
     return {
         "status": primary["status"],
         "method": primary["method"],
@@ -227,12 +249,16 @@ def compare_analyzer_policies(
         }
 
     suite_root = suite_file.parent
+    loaded_cases: list[tuple[dict, Path, dict]] = []
+    for case in validated["cases"]:
+        case_dir, manifest_doc = _load_and_verify_case(suite_root, case)
+        loaded_cases.append((case, case_dir, manifest_doc))
+
     baseline_obs: dict[str, dict] = {}
     candidate_obs: dict[str, dict] = {}
 
-    for case in validated["cases"]:
+    for case, case_dir, manifest_doc in loaded_cases:
         cid = case["id"]
-        case_dir, manifest_doc = _load_and_verify_case(suite_root, case)
         bindings_sha256 = case["bindings_sha256"]
         baseline_obs[cid] = _replay_case_observation(
             case_dir, manifest_doc, bindings_sha256=bindings_sha256, policy=base_policy
