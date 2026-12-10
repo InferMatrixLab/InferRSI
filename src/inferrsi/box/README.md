@@ -237,3 +237,8 @@ For native vLLM serving with eager Ascend workers, see the
 [vLLM-Ascend adapter](repos/vllm_ascend/README.md#native-vllm-serving).
 For native `vllm serve --omni` Diffusion serving on Ascend NPU, see the
 [vLLM-Omni adapter](repos/vllm_omni/README.md).
+
+## Acknowledgements
+
+InferRSI Box is inspired by [RSIPod](https://github.com/hao-ai-lab/rsipod)
+(`hao-ai-lab/rsipod`), a live hot-reload runtime for production ML engines.
