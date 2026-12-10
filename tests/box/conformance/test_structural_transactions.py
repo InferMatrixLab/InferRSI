@@ -2767,15 +2767,20 @@ def test_native_extension_import_commits_cleanly_and_isolates_on_failed_install(
             return None
 
     monkeypatch.setattr(sys, "meta_path", [_FakeExtFinder(), *sys.meta_path])
+    meta_path_before = list(sys.meta_path)
     module, _, _, box = setup
     try:
-        # 1) Committed install + uninstall + reinstall keeps the native extension in sys.modules.
+        # 1) Committed install + uninstall + reinstall keeps the native extension in sys.modules
+        # and leaves its original ExtensionFileLoader and sys.meta_path intact.
         ok_src = (
             f"import {ok_ext}\n"
             + BASE.replace("return x + G", f"return x + {ok_ext}.OFFSET")
         )
         assert box.install(patch(box, module.__name__, ok_src, name="ext-ok-1"))["code"] == "ok"
         assert loads[ok_ext] == 1 and ok_ext in sys.modules and module.value(2) == 11
+        assert type(sys.modules[ok_ext].__spec__.loader) is _FakeExtLoader
+        assert type(sys.modules[ok_ext].__loader__) is _FakeExtLoader
+        assert sys.meta_path == meta_path_before
         assert box.uninstall()["code"] == "ok"
         assert ok_ext not in vars(module) and ok_ext in sys.modules and module.value(2) == 4
         assert box.install(patch(box, module.__name__, ok_src, name="ext-ok-2"))["code"] == "ok"
@@ -2789,6 +2794,75 @@ def test_native_extension_import_commits_cleanly_and_isolates_on_failed_install(
             == "in_doubt"
         )
         assert loads[fail_ext] == 1 and box.isolated
+        assert sys.meta_path == meta_path_before
     finally:
         sys.modules.pop(ok_ext, None)
         sys.modules.pop(fail_ext, None)
+
+
+@pytest.mark.parametrize("fail_phase", ["create_module", "exec_module"])
+def test_native_extension_init_failure_isolates_despite_sys_modules_eviction(
+    setup, tmp_path, monkeypatch, fail_phase
+):
+    """Failing inside ExtensionFileLoader create_module/exec_module still isolates to in_doubt."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
+
+    suffix = uuid4().hex[:8]
+    failing_ext = f"fake_ext_init_fail_{fail_phase}_{suffix}"
+    inspect_only_ext = f"fake_ext_spec_only_{fail_phase}_{suffix}"
+    native_side_effects = []
+
+    class _FailingExtLoader(ExtensionFileLoader):
+        def create_module(self, spec):
+            if spec.name == failing_ext and fail_phase == "create_module":
+                native_side_effects.append("partial_c_init")
+                raise RuntimeError("native create_module failed after partial registration")
+            return None
+
+        def exec_module(self, mod):
+            if mod.__name__ == failing_ext and fail_phase == "exec_module":
+                native_side_effects.append("partial_op_register")
+                raise RuntimeError("native exec_module failed after partial op registration")
+            mod.OFFSET = 1
+
+    class _FailingExtFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname in (failing_ext, inspect_only_ext):
+                return ModuleSpec(fullname, _FailingExtLoader(fullname, f"{fullname}.so"))
+            return None
+
+    # A pure-Python wrapper that only inspects find_spec (never loads) then hits a missing module
+    # must still roll back cleanly rather than falsely isolating.
+    py_probe = f"py_probe_{fail_phase}_{suffix}"
+    (tmp_path / f"{py_probe}.py").write_text(
+        "import importlib.util\n"
+        f"assert importlib.util.find_spec({inspect_only_ext!r}) is not None\n"
+        f"import missing_py_dep_{suffix}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", [_FailingExtFinder(), *sys.meta_path])
+    meta_path_before = list(sys.meta_path)
+    module, _, _, box = setup
+    try:
+        probe_patch = patch(box, module.__name__, f"import {py_probe}\n" + BASE, name="py-probe")
+        assert box.install(probe_patch)["code"] == "rolled_back"
+        assert not box.isolated
+        assert py_probe not in sys.modules and inspect_only_ext not in sys.modules
+        assert sys.meta_path == meta_path_before
+
+        # Direct native init failure: CPython evicts failing_ext from sys.modules before unwinding,
+        # yet Box observed ExtensionFileLoader entry and fails closed to in_doubt.
+        init_fail_patch = patch(
+            box, module.__name__, f"import {failing_ext}\n" + BASE, name="native-init-fail"
+        )
+        assert box.install(init_fail_patch)["code"] == "in_doubt"
+        assert box.isolated
+        assert failing_ext not in sys.modules
+        assert len(native_side_effects) == 1
+        assert sys.meta_path == meta_path_before
+    finally:
+        sys.modules.pop(failing_ext, None)
+        sys.modules.pop(inspect_only_ext, None)
+        sys.modules.pop(py_probe, None)

@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
+from importlib.abc import MetaPathFinder
 from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
@@ -21,6 +23,76 @@ from ..protocol import BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+
+
+class _ObservedExtensionLoader:
+    """Wrap an ExtensionFileLoader to record native initialization even if it raises."""
+
+    def __init__(self, loader: ExtensionFileLoader, on_load: Callable[[str], None]):
+        self._loader = loader
+        self._on_load = on_load
+
+    def create_module(self, spec):
+        self._on_load(spec.name)
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module):
+        spec = getattr(module, "__spec__", None)
+        self._on_load(spec.name if spec is not None else module.__name__)
+        try:
+            return self._loader.exec_module(module)
+        finally:
+            if spec is not None and spec.loader is self:
+                spec.loader = self._loader
+            if getattr(module, "__loader__", None) is self:
+                module.__loader__ = self._loader
+
+    def __getattr__(self, name: str):
+        return getattr(self._loader, name)
+
+
+class _NativeImportObserver(MetaPathFinder):
+    """Scoped meta_path observer recording ExtensionFileLoader create/exec invocations."""
+
+    def __init__(self, on_load: Callable[[str], None]):
+        self._on_load = on_load
+
+    def find_spec(self, fullname, path, target=None):
+        try:
+            idx = sys.meta_path.index(self)
+        except ValueError:
+            return None
+        for finder in tuple(sys.meta_path[idx + 1 :]):
+            find_spec = getattr(finder, "find_spec", None)
+            if find_spec is None:
+                continue
+            spec = find_spec(fullname, path, target)
+            if spec is not None:
+                if isinstance(spec.loader, ExtensionFileLoader) and not isinstance(
+                    spec.loader, _ObservedExtensionLoader
+                ):
+                    spec.loader = _ObservedExtensionLoader(spec.loader, self._on_load)
+                return spec
+        return None
+
+
+@contextmanager
+def _observe_native_imports(checkpoint: Checkpoint | None):
+    if checkpoint is None:
+        yield
+        return
+
+    def record(name: str) -> None:
+        if name not in checkpoint.native_imports:
+            checkpoint.native_imports.append(name)
+
+    observer = _NativeImportObserver(record)
+    sys.meta_path.insert(0, observer)
+    try:
+        yield
+    finally:
+        if observer in sys.meta_path:
+            sys.meta_path.remove(observer)
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -611,7 +683,8 @@ class TransactionLog:
         registered = jit.registry() if (change.plan.additions or track_imports) else None
         before = registered.copy() if registered is not None else None
         try:
-            exec(code, namespace, scratch)
+            with _observe_native_imports(checkpoint):
+                exec(code, namespace, scratch)
         finally:
             if fresh is not None:
                 journal.track_mapping(namespace, fresh)
@@ -631,7 +704,11 @@ class TransactionLog:
                 )
                 if spec is None or spec.name != name or (spec.loader is None and not is_namespace):
                     continue
-                if checkpoint is not None and isinstance(spec.loader, ExtensionFileLoader):
+                if (
+                    checkpoint is not None
+                    and isinstance(spec.loader, ExtensionFileLoader)
+                    and name not in checkpoint.native_imports
+                ):
                     checkpoint.native_imports.append(name)
                 imported_spaces.append(space)
                 journal.record_mapping(sys.modules, name, MISSING)
