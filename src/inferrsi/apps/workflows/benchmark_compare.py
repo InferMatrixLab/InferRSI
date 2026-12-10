@@ -1547,7 +1547,7 @@ def report(root):
               "knowledge_boundary": plan["knowledge_boundary"], "plan_digest": digest(plan),
               "trials": trials, "assessment": summarize(
                   trials, plan["config"]["tasks"], plan["config"]["repeats"],
-                  plan["config"]["policy"], arms=arms,
+                  plan["config"]["policy"], arms=arms, focus=focus,
               )}
     if focus == "indexer":
         result["ranking_policies"] = plan["ranking_policies"]

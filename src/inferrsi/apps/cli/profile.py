@@ -60,20 +60,42 @@ def _resolve_cli_analysis_policy(args):
 
 def _frozen_plan_analysis_policy(root: Path):
     plan_path = Path(root) / "plan.json"
-    if not plan_path.is_file():
+    if not plan_path.is_file() and not plan_path.is_symlink():
         return None
     from ...harness.analyzer.analysis_policy import resolve_frozen_analysis_policy
     from ...harness.analyzer.attribution import bounded_json
+    from ...harness.records import service_io
 
-    plan_doc, _ = bounded_json(plan_path, 256 * 1024)
+    plan_doc, _ = bounded_json(plan_path, service_io.JSON_SIZE_LIMIT)
     if not isinstance(plan_doc, dict):
         return None
+    campaign_path = Path(root) / "campaign.json"
+    campaign_doc = None
+    if campaign_path.is_symlink() or campaign_path.exists():
+        loaded_campaign, _ = bounded_json(campaign_path, service_io.JSON_SIZE_LIMIT)
+        if not isinstance(loaded_campaign, dict):
+            raise ValueError("Campaign record must be a JSON object")
+        campaign_doc = loaded_campaign
+
+    service_mode = service_io.is_service_record(plan_doc) or (
+        campaign_doc is not None and service_io.is_service_record(campaign_doc)
+    )
+    if service_mode and campaign_doc is not None:
+        if any(
+            key in campaign_doc or key in plan_doc
+            for key in ("analysis_policy", "analysis_policy_source")
+        ):
+            if (
+                campaign_doc.get("analysis_policy") != plan_doc.get("analysis_policy")
+                or campaign_doc.get("analysis_policy_source")
+                != plan_doc.get("analysis_policy_source")
+            ):
+                raise ValueError("Frozen analysis policy differs between campaign records")
+            return resolve_frozen_analysis_policy(plan_doc, service_mode=True)
+        return None
+
     if "analysis_policy" not in plan_doc and "analysis_policy_source" not in plan_doc:
         return None
-    eval_settings = plan_doc.get("evaluation_settings")
-    service_mode = plan_doc.get("schema_version") == 3 or (
-        isinstance(eval_settings, dict) and "protocol_id" in eval_settings
-    )
     return resolve_frozen_analysis_policy(plan_doc, service_mode=service_mode)
 
 
