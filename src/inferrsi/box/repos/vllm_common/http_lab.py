@@ -1850,7 +1850,10 @@ class NativeHttpVllmLab(OwnedLab):
             )
             _require(
                 len(replies) == len(expected)
-                and all(isinstance(reply, dict) and reply.get("identity") == activation
+                and all(isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == activation
                         and reply.get("enabled") is enabled
                         and reply.get("reset_items") == list(self.config.reset_items)
                         for reply in replies)

@@ -17,6 +17,7 @@ import pytest
 
 from inferrsi.apps.cli import main as cli_main
 from inferrsi.apps.workflows.session import run
+from inferrsi.harness.evaluator.service_evidence import evaluation_reason
 from inferrsi.harness.executor.device_lease import DeviceLease
 from inferrsi.harness.executor.serving.box_resident import read_owner_record, retire_resident_box
 from inferrsi.harness.executor.serving.box_search import (
@@ -528,8 +529,14 @@ class RuntimeExtension(CudaExtension):
 
     def box_set_instrumentation_json(self, payload_json):
         reply = super().box_set_instrumentation_json(payload_json)
-        if self.rank == 1 and os.environ.get("BOX_RUNTIME_FAULT") == "unproved_hook_removal":
-            reply["enabled"] = True
+        if self.rank == 1:
+            fault = os.environ.get("BOX_RUNTIME_FAULT")
+            if fault == "unproved_hook_removal":
+                reply["enabled"] = True
+            elif fault == "boolean_hook_rank":
+                reply["rank"] = True
+            elif fault == "float_hook_pid":
+                reply["pid"] = float(reply["pid"])
         return reply
 
     def box_boot(self, *args):
@@ -1997,12 +2004,13 @@ def test_native_formal_cold_round_handoff(
 @pytest.mark.parametrize(
     "fault", [
         "", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
-        "bad_probe", "qualification_drift",
+        "boolean_hook_rank", "float_hook_pid", "bad_probe", "qualification_drift",
     ],
 )
 def test_formal_round_binds_previously_unregistered_modules(
     tmp_path, monkeypatch, capsys, fault,
 ):
+    hook_removal_fault = fault in ("unproved_hook_removal", "boolean_hook_rank", "float_hook_pid")
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
@@ -2026,7 +2034,7 @@ def test_formal_round_binds_previously_unregistered_modules(
         output = capsys.readouterr()
         path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
         record = service_io.read(path / "observation.json")
-        assert status == 0 or fault in ("rollback_loss", "unproved_hook_removal"), (
+        assert status == 0 or fault == "rollback_loss" or hook_removal_fault, (
             output.out, output.err, record
         )
         return record
@@ -2043,7 +2051,7 @@ def test_formal_round_binds_previously_unregistered_modules(
     try:
         record = evaluate(1, first)
         first_run = record["execution"]
-        if fault == "unproved_hook_removal":
+        if hook_removal_fault:
             assert not record["selected"]
             assert first_run["assessment"]["verdict"] == "INCONCLUSIVE"
             assert first_run["box"]["check"]["code"] == "ok"
@@ -2075,6 +2083,15 @@ def test_formal_round_binds_previously_unregistered_modules(
             step["id"]
             for step in first_run["steps"] if step["id"].startswith(("warmup-", "measure-"))
         ] == ["warmup-001", "measure-001"]
+
+        if not fault:
+            plan = service_io.read(root / "plan.json")
+            assert evaluation_reason(root, plan, record) is None
+            receipt = initial["measurement_instrumentation"][1]
+            for field, value in (("rank", True), ("pid", float(receipt["pid"]))):
+                with monkeypatch.context() as patch:
+                    patch.setitem(receipt, field, value)
+                    assert evaluation_reason(root, plan, record) == "unverifiable_box_activation"
 
         result = evaluate(2, second)
         run = result["execution"]

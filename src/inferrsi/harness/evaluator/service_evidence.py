@@ -249,6 +249,8 @@ def _box_ready(root, plan, record, execution, ready, receipt):
                 not isinstance(switches, list) or len(switches) != len(workers)
                 or any(
                     not isinstance(switch, dict)
+                    or type(switch.get("rank")) is not int
+                    or type(switch.get("pid")) is not int
                     or switch.get("enabled") is not False
                     or switch.get("identity") != identity
                     or switch.get("rank") != worker["rank"]
