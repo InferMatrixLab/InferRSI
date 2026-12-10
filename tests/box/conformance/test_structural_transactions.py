@@ -2866,3 +2866,64 @@ def test_native_extension_init_failure_isolates_despite_sys_modules_eviction(
         sys.modules.pop(failing_ext, None)
         sys.modules.pop(inspect_only_ext, None)
         sys.modules.pop(py_probe, None)
+
+
+def test_native_import_observer_preserves_meta_path_order_and_single_miss_lookup(
+    setup, tmp_path, monkeypatch
+):
+    """Every sys.meta_path finder is called once in normal order, including on missing imports."""
+    from importlib.abc import MetaPathFinder
+
+    suffix = uuid4().hex[:8]
+    missing_plain = f"missing_plain_{suffix}"
+    missing_box = f"missing_box_{suffix}"
+    hit_mod = f"hit_py_{suffix}"
+    (tmp_path / f"{hit_mod}.py").write_text("VAL = 5\n", encoding="utf-8")
+
+    events: list[tuple[str, str]] = []
+
+    class _CountingMissFinder(MetaPathFinder):
+        def __init__(self, label: str):
+            self.label = label
+
+        def find_spec(self, fullname, path, target=None):
+            if fullname in (missing_plain, missing_box, hit_mod):
+                events.append((self.label, fullname))
+            return None
+
+    first = _CountingMissFinder("first")
+    last = _CountingMissFinder("last")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", [first, *sys.meta_path, last])
+    meta_path_before = list(sys.meta_path)
+    module, _, _, box = setup
+    try:
+        # Control: standard Python import calls each finder once in order on a miss.
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(missing_plain)
+        plain_order = [label for label, name in events if name == missing_plain]
+        assert plain_order == ["first", "last"]
+
+        # Under Box install: missing import calls each finder exactly once in the same order.
+        events.clear()
+        miss_patch = patch(box, module.__name__, f"import {missing_box}\n" + BASE, name="miss-cnt")
+        assert box.install(miss_patch)["code"] == "rolled_back"
+        assert not box.isolated
+        box_order = [label for label, name in events if name == missing_box]
+        assert box_order == plain_order == ["first", "last"]
+        assert all(a is b for a, b in zip(sys.meta_path, meta_path_before, strict=True))
+
+        # On a hit resolved by PathFinder between `first` and `last`, `last` is never called.
+        events.clear()
+        hit_patch = patch(
+            box,
+            module.__name__,
+            f"import {hit_mod}\n" + BASE.replace("return x + G", f"return x + {hit_mod}.VAL"),
+            name="hit-cnt",
+        )
+        assert box.install(hit_patch)["code"] == "ok" and module.value(1) == 6
+        assert [label for label, name in events if name == hit_mod] == ["first"]
+        assert all(a is b for a, b in zip(sys.meta_path, meta_path_before, strict=True))
+        assert box.uninstall()["code"] == "ok"
+    finally:
+        sys.modules.pop(hit_mod, None)

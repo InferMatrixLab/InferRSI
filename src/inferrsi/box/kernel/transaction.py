@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.abc import MetaPathFinder
 from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
@@ -51,29 +50,25 @@ class _ObservedExtensionLoader:
         return getattr(self._loader, name)
 
 
-class _NativeImportObserver(MetaPathFinder):
-    """Scoped meta_path observer recording ExtensionFileLoader create/exec invocations."""
+class _ObservedMetaPathFinder:
+    """Wrap one sys.meta_path entry so find_spec runs once in its normal order."""
 
-    def __init__(self, on_load: Callable[[str], None]):
+    def __init__(self, finder, on_load: Callable[[str], None]):
+        self._finder = finder
         self._on_load = on_load
 
     def find_spec(self, fullname, path, target=None):
-        try:
-            idx = sys.meta_path.index(self)
-        except ValueError:
-            return None
-        for finder in tuple(sys.meta_path[idx + 1 :]):
-            find_spec = getattr(finder, "find_spec", None)
-            if find_spec is None:
-                continue
-            spec = find_spec(fullname, path, target)
-            if spec is not None:
-                if isinstance(spec.loader, ExtensionFileLoader) and not isinstance(
-                    spec.loader, _ObservedExtensionLoader
-                ):
-                    spec.loader = _ObservedExtensionLoader(spec.loader, self._on_load)
-                return spec
-        return None
+        spec = self._finder.find_spec(fullname, path, target)
+        if (
+            spec is not None
+            and isinstance(spec.loader, ExtensionFileLoader)
+            and not isinstance(spec.loader, _ObservedExtensionLoader)
+        ):
+            spec.loader = _ObservedExtensionLoader(spec.loader, self._on_load)
+        return spec
+
+    def __getattr__(self, name: str):
+        return getattr(self._finder, name)
 
 
 @contextmanager
@@ -86,13 +81,20 @@ def _observe_native_imports(checkpoint: Checkpoint | None):
         if name not in checkpoint.native_imports:
             checkpoint.native_imports.append(name)
 
-    observer = _NativeImportObserver(record)
-    sys.meta_path.insert(0, observer)
+    wrapped: dict[int, object] = {}
+    observed = []
+    for finder in sys.meta_path:
+        if hasattr(finder, "find_spec"):
+            proxy = _ObservedMetaPathFinder(finder, record)
+            wrapped[id(proxy)] = finder
+            observed.append(proxy)
+        else:
+            observed.append(finder)
+    sys.meta_path[:] = observed
     try:
         yield
     finally:
-        if observer in sys.meta_path:
-            sys.meta_path.remove(observer)
+        sys.meta_path[:] = [wrapped.get(id(finder), finder) for finder in sys.meta_path]
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
