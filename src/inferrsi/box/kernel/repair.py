@@ -8,6 +8,7 @@ import marshal
 import sys
 from collections import OrderedDict, deque
 from copy import copy, deepcopy
+from itertools import chain
 from types import CodeType, FunctionType, GetSetDescriptorType, MemberDescriptorType, ModuleType
 from weakref import WeakKeyDictionary, ref
 
@@ -410,10 +411,11 @@ def _snapshot(value):
 class _FieldHistory:
     """Undo values share the owner's lifetime, even when a value points back to it."""
 
-    __slots__ = ("state", "existing", "constructed", "__weakref__")
+    __slots__ = ("state", "owner_type", "existing", "constructed", "__weakref__")
 
-    def __init__(self, state):
+    def __init__(self, state, owner_type):
         self.state = state
+        self.owner_type = owner_type
         self.existing = {}
         self.constructed = {}
 
@@ -468,6 +470,7 @@ class InstanceRepair:
         self.receiver, self.statements, replaced, self.anchors, self.numeric_literals = (
             _added_fields(before, after, cls, scope, code, declared, rules, thin_keywords)
         )
+        self.after = after
         self.inherited_fields = {
             field for node in ast.walk(after) if (field := _field(node, self.receiver))
         }
@@ -554,6 +557,18 @@ class InstanceRepair:
         }
 
     def instrument(self):
+        instrumented = {id(stmt) for stmt in self.statements.values()}
+        first = min(i for i, stmt in enumerate(self.after.body) if id(stmt) in instrumented)
+        guard = ast.copy_location(
+            ast.Expr(
+                ast.Call(
+                    ast.Name(self.hook_name, ast.Load()),
+                    [ast.Name(self.receiver, ast.Load())],
+                    [],
+                )
+            ),
+            self.after.body[first],
+        )
         for name, stmt in self.statements.items():
             stmt.value = ast.copy_location(
                 ast.Call(
@@ -563,6 +578,8 @@ class InstanceRepair:
                 ),
                 stmt.value,
             )
+        self.after.body.insert(first, guard)
+        ast.fix_missing_locations(guard)
         for stmt in self.statements.values():
             ast.fix_missing_locations(stmt)
 
@@ -727,6 +744,17 @@ class InstanceRepair:
 
     def verify_uninstall(self):
         self.quiescent()
+        tracked = []
+        for weak, history_ref in tuple(self.owners.values()):
+            obj = weak()
+            if obj is None:
+                continue
+            history = history_ref()
+            if history is None:
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            if type(obj) is not history.owner_type:
+                raise BoxError("in_doubt", "repaired instance changed its class")
+            tracked.append(obj)
         try:
             if self.adding_init:
                 inherited = next(
@@ -737,7 +765,7 @@ class InstanceRepair:
                 if inherited is not self.function or self.function.__code__ is not self.code:
                     syntax.reject("inherited constructor changed during repair")
             checked = set()
-            for obj in _instances(self.root, self.owner):
+            for obj in chain(_instances(self.root, self.owner), tracked):
                 kind = type(obj)
                 if kind is not self.owner and id(kind) not in checked:
                     self._verify_derived(kind)
@@ -755,13 +783,14 @@ class InstanceRepair:
             if (
                 registered[0]() is not obj
                 or history is None
+                or history.owner_type is not type(obj)
                 or (history.state is not state or state.get(self.hook_name) is not history)
             ):
                 raise BoxError("in_doubt", "instance repair metadata changed")
             return history
         if self.hook_name in state:
             raise BoxError("in_doubt", "instance repair metadata is already bound")
-        history = _FieldHistory(state)
+        history = _FieldHistory(state, type(obj))
         if journal is None:
             state[self.hook_name] = history
         else:
@@ -816,9 +845,11 @@ class InstanceRepair:
         else:
             journal.mapping(state, name, value)
 
-    def record(self, obj, name, value):
+    def record(self, obj, name=MISSING, value=MISSING):
         # The constructor's following STORE_ATTR uses native field semantics.
         self._derived_order(type(obj))
+        if name is MISSING:
+            return None
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value, installed_fields=history.existing)
@@ -829,13 +860,13 @@ class InstanceRepair:
             obj = weak()
             if obj is None:
                 continue
-            state = _instance_dict(obj)
             history = history_ref()
-            if (
-                history is None
-                or history.state is not state
-                or state.get(self.hook_name) is not history
-            ):
+            if history is None:
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            if type(obj) is not history.owner_type:
+                raise BoxError("in_doubt", "repaired instance changed its class")
+            state = _instance_dict(obj)
+            if history.state is not state or state.get(self.hook_name) is not history:
                 raise BoxError("in_doubt", "instance repair metadata changed")
             for group in (history.constructed, history.existing):
                 for name, (before, after, initial) in reversed(group.items()):

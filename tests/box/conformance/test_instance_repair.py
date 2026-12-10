@@ -14,7 +14,7 @@ import pytest
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
-from inferrsi.box.protocol import Identity, decode
+from inferrsi.box.protocol import BoxError, Identity, decode
 from tests.box.conformance.test_structural_transactions import LocalLab, State, command, patch
 from tests.box.vllm_common.fake_jit import FakeJit
 
@@ -907,3 +907,163 @@ def test_commit_rechecks_downstream_storage(lab, monkeypatch):
     monkeypatch.setattr(mod.Layer, "tail", property(lambda obj: obj.fast), raising=False)
     assert decode(endpoint.apply_prepared(cmd, prepared))["code"] == "restart_required"
     assert all("fast" not in vars(obj) for obj in root["layers"])
+
+
+CERTIFIED_SUBCLASS_BASE = (
+    BASE
+    + "\n\nclass CertifiedDerived(Layer):\n"
+    + "    def run(self, x):\n"
+    + "        return super().run(x)\n"
+)
+
+
+@pytest.mark.parametrize("lab", [CERTIFIED_SUBCLASS_BASE], indirect=True)
+def test_uncertified_derived_instance_is_rejected_before_rhs_while_certified_subclass_passes(lab):
+    box, _, mod, root, _ = lab
+    rhs_calls = []
+    config = root["config"]
+    config["rhs_calls"] = rhs_calls
+    hook_name = "__inferrsi_box_repair___init___Layer__"
+    source = (
+        CANDIDATE.replace(
+            "self.config = config\n",
+            "self.config = config\n        self.extra = compute_extra(config)\n",
+        )
+        + "\n\nclass CertifiedDerived(Layer):\n"
+        + "    def run(self, x):\n"
+        + "        return super().run(x)\n"
+        + '\ndef compute_extra(cfg):\n    cfg["rhs_calls"].append(cfg)\n    return 9\n'
+    )
+    spec = candidate(box, mod, source=source)
+    spec = replace(spec, repairs={"Layer": {**spec.repairs["Layer"], "extra": {"value": 9}}})
+    assert box.install(spec)["code"] == "ok"
+    assert rhs_calls == []
+
+    class PlainDerived(mod.Layer):
+        pass
+
+    with pytest.raises(BoxError) as plain_exc:
+        PlainDerived(config)
+    assert plain_exc.value.code == "restart_required"
+    assert rhs_calls == []
+
+    captured = []
+
+    class CustomDerived(mod.Layer):
+        def __init__(self, cfg):
+            object.__setattr__(self, "writes", [])
+            object.__setattr__(self, "registry", {})
+            captured.append(self)
+            super().__init__(cfg)
+
+        def __setattr__(self, attr, value):
+            self.writes.append(attr)
+            self.registry[attr] = value
+            object.__setattr__(self, attr, value)
+
+    with pytest.raises(BoxError) as custom_exc:
+        CustomDerived(config)
+    assert custom_exc.value.code == "restart_required"
+    assert rhs_calls == []
+    derived = captured[0]
+    assert derived.writes == ["config"]
+    assert derived.registry == {"config": config}
+    assert hook_name not in vars(derived)
+    assert all(
+        field not in vars(derived)
+        for field in ("extra", "enabled", "group", "max_decode_tokens", "scratch", "shards")
+    )
+
+    fresh = mod.Layer(config, max_decode_tokens=8)
+    certified = mod.CertifiedDerived(config, max_decode_tokens=8)
+    assert rhs_calls == [config, config]
+    assert fresh.extra == 9 and fresh.run(5) == 13
+    assert certified.extra == 9 and certified.run(5) == 13
+    assert box.uninstall()["code"] == "ok" and not box.isolated
+    assert vars(fresh) == {"config": config}
+    assert vars(certified) == {"config": config}
+
+
+@pytest.mark.parametrize("lab", [CERTIFIED_SUBCLASS_BASE], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fresh_guarded",
+        "existing_sibling",
+        "existing_detached_guarded",
+        "existing_other_certified",
+    ],
+)
+def test_repaired_instance_reassigned_class_isolates_without_touching_hooks_or_dict(
+    lab, monkeypatch, case,
+):
+    from inferrsi.box.kernel import repair as repair_kernel
+
+    box, _, mod, root, _ = lab
+    config = root["config"]
+    source = (
+        CANDIDATE
+        + "\n\nclass CertifiedDerived(Layer):\n"
+        + "    def run(self, x):\n"
+        + "        return super().run(x)\n"
+    )
+    assert box.install(candidate(box, mod, source=source))["code"] == "ok"
+
+    attr_hooks = []
+
+    class GuardedDerived(mod.Layer):
+        def __getattribute__(self, name):
+            attr_hooks.append(("get", name))
+            return object.__getattribute__(self, name)
+
+        def __setattr__(self, name, value):
+            attr_hooks.append(("set", name))
+            object.__setattr__(self, name, value)
+
+        def __delattr__(self, name):
+            attr_hooks.append(("del", name))
+            object.__delattr__(self, name)
+
+    class SiblingWithCustomSetattr:
+        def __getattribute__(self, name):
+            attr_hooks.append(("get", name))
+            return object.__getattribute__(self, name)
+
+        def __setattr__(self, name, value):
+            attr_hooks.append(("set", name))
+            object.__setattr__(self, name, value)
+
+        def __delattr__(self, name):
+            attr_hooks.append(("del", name))
+            object.__delattr__(self, name)
+
+    if case == "fresh_guarded":
+        target = mod.Layer(config)
+        new_cls = GuardedDerived
+    elif case == "existing_sibling":
+        target = root["layers"][0]
+        new_cls = SiblingWithCustomSetattr
+    elif case == "existing_detached_guarded":
+        target = root["layers"].pop(0)
+        new_cls = GuardedDerived
+    else:
+        target = root["layers"][0]
+        new_cls = mod.CertifiedDerived
+
+    before_dict = dict(vars(target))
+    target.__class__ = new_cls
+
+    dict_reads = []
+    real_instance_dict = repair_kernel._instance_dict
+
+    def traced_instance_dict(obj):
+        dict_reads.append(obj)
+        return real_instance_dict(obj)
+
+    monkeypatch.setattr(repair_kernel, "_instance_dict", traced_instance_dict)
+
+    result = box.uninstall()
+    assert result["code"] == "in_doubt" and box.isolated
+    assert attr_hooks == []
+    assert all(obj is not target for obj in dict_reads)
+    assert object.__getattribute__(target, "__dict__") == before_dict
