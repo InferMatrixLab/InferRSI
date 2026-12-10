@@ -414,6 +414,53 @@ def test_cli_forwards_the_mount_flag(monkeypatch, tmp_path: Path):
     assert captured["mount_visible_source"] is True
 
 
+# --- Defect 7: a cancellation at the mount handoff must still restore ---------
+
+
+def test_visible_source_mount_restores_when_the_handoff_is_cancelled(tmp_path: Path, monkeypatch):
+    """A cancellation between the proven digest and the ``yield`` must still restore.
+
+    The mount used to finish inside ``_mount_visible_source`` and hand its record
+    back to ``_visible_source_mount``, which only then entered its ``try``. An
+    interrupt delivered in that gap ran after the mount's own cleanup and before
+    the caller's ``finally``, so the candidate stayed installed and the exclusive
+    backup made every later arm refuse to start.
+    """
+    path = _module_file(tmp_path)
+    original = path.read_bytes()
+    monkeypatch.setattr(pilot, "_resolve_module_file", lambda module: path)
+    real_mount = pilot._mount_visible_source
+    cancel = KeyboardInterrupt()
+    mounted: dict = {}
+    body = {"ran": False}
+
+    def mount_then_cancel(*args, **kwargs):
+        mounted["record"] = real_mount(*args, **kwargs)
+        raise cancel
+
+    monkeypatch.setattr(pilot, "_mount_visible_source", mount_then_cancel)
+
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        with pilot._visible_source_mount(True, module="pkg.mod"):
+            body["ran"] = True
+
+    assert body["ran"] is False
+    assert excinfo.value is cancel
+    # The cancellation really landed after the candidate had been installed and
+    # its digest proven, so this is the handoff window and not the write window.
+    record = mounted["record"]
+    assert record["mounted_sha256"] is not None
+    assert record["mounted_sha256"] != record["parent_sha256"]
+    # The installed module carries the parent again and no backup is left, so a
+    # later arm is not sent to repair an installation that was never damaged.
+    assert path.read_bytes() == original
+    assert not _backup_of(path).exists()
+    # The backup is unlinked only after the restored digest matches the pre-mount
+    # one, so its absence proves the restore was verified and not merely written.
+    assert record["restore_verified"] is True
+    assert record["restored_sha256"] == record["parent_sha256"]
+
+
 # --- Defect 2: the drain window must not be vacuous on a fast device -----------------
 
 

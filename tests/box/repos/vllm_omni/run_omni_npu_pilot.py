@@ -175,7 +175,7 @@ def _require_no_leftover_parent_backup(arm_name: str, module: str = TARGET_MODUL
         raise _leftover_backup_error(path, backup, refused=f"{arm_name} refused to start")
 
 
-def _mount_visible_source(path: Path) -> dict[str, Any]:
+def _mount_visible_source(path: Path, record: dict[str, Any] | None = None) -> dict[str, Any]:
     """Overwrite the on-disk target module with the visible perturbation variant.
 
     The parent is read and written as bytes, so the round trip cannot normalize a
@@ -191,11 +191,19 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
     the anchor is a prefix of the perturbation, so this mount refuses before it
     creates a backup or writes the target.
 
+    ``record`` lets a caller hand in the dictionary its cleanup scope already
+    holds. The backup path and the pre-mount digest are written into it in one
+    step as soon as the backup is complete, which is before the first target
+    write, so that scope can put the parent back even when a cancellation lands
+    while this function hands control back to it.
+
     Once the backup exists this mount owns the installed module. Every step after
-    it can leave the target truncated or carrying the candidate, and the caller
-    only reaches its ``finally`` after this returns, so any failure from here on
-    puts the parent bytes back and proves the digest before it propagates.
+    it can leave the target truncated or carrying the candidate, so any failure
+    from here on puts the parent bytes back and proves the digest before it
+    propagates.
     """
+    if record is None:
+        record = {}
     parent_bytes = path.read_bytes()
     # The candidate is derived from the exact bytes, so the mounted module differs
     # from the parent by the perturbation line alone. The record keeps the
@@ -220,21 +228,28 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
         )
     visible_source = _make_visible_source(parent_bytes.decode("utf-8"))
     visible_bytes = visible_source.encode("utf-8")
-    record: dict[str, Any] = {
-        "visible_source_mounted": True,
-        "module_path": str(path),
-        "backup_path": str(backup),
-        "parent_source": parent_source,
-        "parent_sha256": _sha256_file(path),
-        "mounted_sha256": None,
-        "restored_sha256": None,
-        "restore_verified": False,
-    }
     try:
         with backup.open("xb") as fh:
             fh.write(parent_bytes)
     except FileExistsError as exc:
         raise _leftover_backup_error(path, backup, refused="visible-source mount refused") from exc
+    # The backup now holds the parent bytes, so the mount is restorable from here
+    # on. Publish the backup path and the pre-mount digest in a single update
+    # before the target is touched: a cleanup scope opened around this call can
+    # then put the parent back even if the target write, or the handoff back to
+    # that scope, is cancelled.
+    record.update(
+        {
+            "visible_source_mounted": True,
+            "module_path": str(path),
+            "backup_path": str(backup),
+            "parent_source": parent_source,
+            "parent_sha256": _sha256_file(path),
+            "mounted_sha256": None,
+            "restored_sha256": None,
+            "restore_verified": False,
+        }
+    )
     # A cancellation and an interpreter exit are ``BaseException`` without being
     # ``Exception``, so this clause has to be the wider one or a Ctrl-C here
     # leaves the candidate installed with no ``finally`` to undo it.
@@ -302,19 +317,31 @@ def _visible_source_mount(enabled: bool, *, module: str = TARGET_MODULE):
     """Mount the visible source over the registered target module for one cold start.
 
     The restore runs in ``finally``, so a failed launch, check or teardown still
-    leaves the installed package byte-identical to the parent. A mount that fails
-    before it returns never reaches this ``finally``; it restores the module
-    itself, because that is the step that already modified the target.
+    leaves the installed package byte-identical to the parent.
+
+    The scope is opened before the mount touches the target and stays open
+    through ``yield``. The mount publishes the backup path and the pre-mount
+    digest into this record before the first target write, so the ``finally``
+    can put the parent back even when a cancellation lands after the candidate
+    digest was proven and before the ``with`` body runs - the window that used
+    to sit between ``_mount_visible_source`` returning and this ``try`` being
+    entered.
+
+    A mount that failed inside its own handler already restored and proved the
+    parent and unlinked the backup, so there is nothing left for this scope to
+    do; a backup that is still on disk means the installed module is not proven
+    to be the parent and is restored here.
     """
     record: dict[str, Any] = {"visible_source_mounted": False, "module": module}
     if not enabled:
         yield record
         return
-    record.update(_mount_visible_source(_resolve_module_file(module)))
     try:
+        _mount_visible_source(_resolve_module_file(module), record)
         yield record
     finally:
-        record.update(_restore_visible_source(record))
+        if record.get("backup_path") and Path(record["backup_path"]).exists():
+            record.update(_restore_visible_source(record))
 
 
 def _require_visible_source(
