@@ -166,6 +166,33 @@ def probe_ascend_hbm_mb(
     return result
 
 
+def parse_visible_device_env(
+    env: Mapping[str, str] | None = None,
+) -> tuple[tuple[int, ...] | None, str | None]:
+    """Parse and cross-check Ascend visible-device environment variables.
+
+    Returns ``(devices, error_reason)``. Fails closed with an error reason if any
+    set variable in ``_VISIBLE_DEVICE_ENV_VARS`` is malformed, contains duplicate
+    device IDs, or disagrees with another set visible-device variable.
+    """
+    source_env: Mapping[str, str] = os.environ if env is None else env
+    found: tuple[int, ...] | None = None
+    for var in _VISIBLE_DEVICE_ENV_VARS:
+        raw = source_env.get(var)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        tokens = [tok.strip() for tok in raw.split(",")]
+        if not tokens or any(not tok.isdigit() for tok in tokens):
+            return None, "malformed_visible_device_env"
+        parsed = tuple(int(tok) for tok in tokens)
+        if len(set(parsed)) != len(parsed):
+            return None, "duplicate_visible_device_env"
+        if found is not None and found != parsed:
+            return None, "conflicting_visible_device_env"
+        found = parsed
+    return found, None
+
+
 def resolve_ascend_physical_devices(
     device_id: str,
     env: Mapping[str, str] | None = None,
@@ -175,12 +202,24 @@ def resolve_ascend_physical_devices(
     tensor_parallel_size: int = 1,
     required_devices: int | None = None,
 ) -> tuple[int, ...]:
-    """Resolve physical NPU IDs (explicit > visible-device env > observed/fallback).
+    """Resolve physical NPU device IDs for HBM monitoring and rank binding.
 
-    For multi-device topologies without explicit/env IDs, uses the first
-    ``target_count`` sorted ``observed_devices`` IDs, or ``tuple(range(target_count))``
-    (which downstream HBM probing and device-count checks reject fail-closed if
-    those cards are absent).
+    Resolution order and fail-closed invariants:
+    1. Cross-checks ``_VISIBLE_DEVICE_ENV_VARS`` (``ASCEND_RT_VISIBLE_DEVICES``,
+       ``NPU_VISIBLE_DEVICES``, ``ASCEND_VISIBLE_DEVICES``); raises ``ValueError``
+       on malformed, duplicate, or mutually conflicting visible-device variables.
+    2. If ``explicit_devices`` is supplied, validates non-empty non-negative ints
+       and raises ``ValueError`` if a visible-device env var is also set with a
+       different device sequence (including same-length disjoint or reordered sets).
+    3. For single-device topologies (``target_count == 1``): trailing integer in
+       ``device_id`` (or ``(0,)``); inside a single-mapped container exposing only
+       one card in ``observed_devices``, remaps an unresolved single index to that
+       sole observed device.
+    4. For multi-device topologies (``target_count > 1``) without explicit or env
+       devices: uses up to ``target_count`` sorted IDs from ``observed_devices``
+       (returning a short tuple if fewer cards are observed so callers fail closed),
+       or ``tuple(range(target_count))`` when ``observed_devices`` is ``None``
+       (rejected downstream by HBM probing when cards are absent).
     """
     if type(tensor_parallel_size) is not int or tensor_parallel_size < 1:
         raise ValueError(
@@ -189,6 +228,11 @@ def resolve_ascend_physical_devices(
     target_count = tensor_parallel_size if required_devices is None else required_devices
     if type(target_count) is not int or target_count < 1:
         raise ValueError(f"required_devices must be a positive int, got {required_devices!r}")
+
+    env_devices, env_err = parse_visible_device_env(env)
+    if env_err is not None:
+        raise ValueError(f"Invalid visible-device environment: {env_err}")
+
     if explicit_devices is not None:
         if any(type(item) is not int or item < 0 for item in explicit_devices):
             raise ValueError(
@@ -197,22 +241,17 @@ def resolve_ascend_physical_devices(
         devs = tuple(dict.fromkeys(explicit_devices))
         if not devs:
             raise ValueError("explicit_devices must not be empty")
+        if env_devices is not None and devs != env_devices:
+            raise ValueError(
+                f"explicit_devices {list(devs)} conflicts with visible-device "
+                f"environment {list(env_devices)}"
+            )
         return devs
 
-    source_env: Mapping[str, str] = os.environ if env is None else env
-    candidate: tuple[int, ...] | None = None
-    for var in _VISIBLE_DEVICE_ENV_VARS:
-        raw = source_env.get(var)
-        if not isinstance(raw, str) or not raw.strip():
-            continue
-        tokens = [tok.strip() for tok in raw.split(",")]
-        if tokens and all(tok.isdigit() for tok in tokens):
-            candidate = tuple(dict.fromkeys(int(tok) for tok in tokens))
-            break
-
+    candidate = env_devices
     if candidate is None:
         if target_count > 1:
-            if observed_devices is not None and len(observed_devices) >= target_count:
+            if observed_devices is not None:
                 return tuple(sorted(observed_devices)[:target_count])
             return tuple(range(target_count))
         match = _TRAILING_DEVICE_INDEX_RE.search(device_id) if isinstance(device_id, str) else None
@@ -617,6 +656,18 @@ class ZygoteCampaignConfig:
                 f"TP={self.tensor_parallel_size}, PP={self.pipeline_parallel_size}, "
                 f"DP={self.data_parallel_size}, world_size={world_size})"
             )
+        if self.env is not None:
+            env_devs, env_err = parse_visible_device_env(self.env)
+            if env_err is not None:
+                raise ValueError(f"Invalid visible-device env: {env_err}")
+            if (
+                env_devs is not None
+                and env_devs[:world_size] != self.physical_devices[:world_size]
+            ):
+                raise ValueError(
+                    f"physical_devices {list(self.physical_devices)} conflicts with "
+                    f"visible-device env {list(env_devs)}"
+                )
         _validate_finite_float(self.hbm_tolerance_mb, "hbm_tolerance_mb", allow_zero=True)
         _validate_finite_float(self.hbm_timeout_seconds, "hbm_timeout_seconds", allow_zero=False)
         _validate_finite_float(self.drain_seconds, "drain_seconds", allow_zero=False)
@@ -1659,7 +1710,13 @@ class ZygoteCampaign:
         *,
         hbm_probe: HbmProbe,
     ) -> tuple[ZygoteCampaign, bool]:
-        """Attach to an existing live session Zygote or reconcile and start a fresh one."""
+        """Attach to an existing live session Zygote or start a fresh one.
+
+        Returns ``(campaign, reused)``. Reconciles dead, fenced, or incompatible
+        ``active`` records first and fails closed if ``cleanup_complete`` is not
+        ``True``. Refuses to overwrite ``starting``, ``fenced``, or ``quarantined``
+        records.
+        """
         if fcntl is None or not hasattr(os, "fork"):
             raise OSError("ZygoteCampaign requires a POSIX host with fork and fcntl")
         config.validate()

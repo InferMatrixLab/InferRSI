@@ -246,6 +246,25 @@ def test_parse_npu_smi_hbm_mb_and_resolve_physical_devices(monkeypatch: pytest.M
     assert resolve_ascend_physical_devices(
         "npu-0", {}, observed_devices=obs8, tensor_parallel_size=2, required_devices=4
     ) == (0, 1, 2, 3)
+    # Short observed snapshot returns short tuple so callers fail closed on count check.
+    assert resolve_ascend_physical_devices(
+        "npu-0", {}, observed_devices={0: 4750.0, 1: 4750.0}, tensor_parallel_size=4
+    ) == (0, 1)
+    # Explicit devices vs visible-device env conflicts (even equal length) must raise.
+    with pytest.raises(ValueError, match="conflicts with visible-device"):
+        resolve_ascend_physical_devices(
+            "npu-tp4", {"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7"},
+            explicit_devices=[0, 1, 2, 3], tensor_parallel_size=4,
+        )
+    with pytest.raises(ValueError, match="conflicting_visible_device_env"):
+        resolve_ascend_physical_devices(
+            "npu-tp2", {"ASCEND_RT_VISIBLE_DEVICES": "0,1", "NPU_VISIBLE_DEVICES": "2,3"},
+            tensor_parallel_size=2,
+        )
+    with pytest.raises(ValueError, match="malformed_visible_device_env"):
+        resolve_ascend_physical_devices("npu-0", {"ASCEND_RT_VISIBLE_DEVICES": "bad"})
+    with pytest.raises(ValueError, match="duplicate_visible_device_env"):
+        resolve_ascend_physical_devices("npu-tp2", {"ASCEND_RT_VISIBLE_DEVICES": "0,0"})
 
 
 def test_parse_box_zygote_settings_defaults_and_validation(tmp_path: Path):
@@ -1015,8 +1034,141 @@ def test_env_launch_prefix_sets_and_unsets_inside_real_forked_child(tmp_path: Pa
         )
         with launcher([sys.executable, "-m", "env_probe_worker", str(out_file)], 1) as (proc, _):
             assert proc.wait(timeout=15.0) == 0
+        # 15. Authoritative device mapping: conflicts fail closed & child receives synced env.
         assert json.loads(out_file.read_text(encoding="utf-8")) == {
             "drop_me": None, "custom_flag": "42"
         }
     finally:
         assert camp.close().cleanup_complete is True
+
+
+@POSIX_ONLY
+def test_authoritative_rank_device_mapping_rejects_conflicts_and_syncs_child_env(
+    tmp_path: Path,
+):
+    ws = tmp_path / "ws_dev_map"
+    ws.mkdir()
+    out_file = tmp_path / "child_visible.json"
+    (ws / "visible_probe_worker.py").write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[1]).write_text(json.dumps({"
+        "'ascend_rt': os.environ.get('ASCEND_RT_VISIBLE_DEVICES')}))\n",
+        encoding="utf-8",
+    )
+    hbm = _hbm_const()
+
+    # Negative 1: equal-length disjoint sets (explicit 0..3 vs env 4..7) fail closed.
+    s_conflict = NativeVllmBoxSearch(
+        tmp_path / "r_conflict",
+        _make_ascend_spec(device="npu-tp4", tp=4, executable="vllm"),
+        {
+            "sampling": {"stage_timeout_seconds": 10.0},
+            "box_zygote": {"enabled": True, "physical_devices": [0, 1, 2, 3]},
+        },
+        None,
+    )
+    s_conflict._zygote_hbm_probe = hbm
+    with pytest.raises(BoxSearchError, match="conflicts with visible-device env"):
+        s_conflict._build_lab(
+            ws, {"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7"}, {"revision": "r1"}, lambda: None
+        )
+    assert s_conflict._zygote_state["reason"] == "physical_devices_env_conflict"
+    assert s_conflict._zygote_campaign is None
+
+    # Negative 2: equal-length reordered sets (explicit [0,1] vs env "1,0") fail closed.
+    s_order = NativeVllmBoxSearch(
+        tmp_path / "r_order",
+        _make_ascend_spec(device="npu-tp2", tp=2, executable="vllm"),
+        {
+            "sampling": {"stage_timeout_seconds": 10.0},
+            "box_zygote": {"enabled": True, "physical_devices": [0, 1]},
+        },
+        None,
+    )
+    s_order._zygote_hbm_probe = hbm
+    with pytest.raises(BoxSearchError, match="conflicts with visible-device env"):
+        s_order._build_lab(
+            ws, {"ASCEND_RT_VISIBLE_DEVICES": "1,0"}, {"revision": "r1"}, lambda: None
+        )
+    assert s_order._zygote_state["reason"] == "physical_devices_env_conflict"
+
+    # Negative 3: conflicting visible-device env vars fall back (default) / raise (explicit).
+    s_env_def = NativeVllmBoxSearch(
+        tmp_path / "r_env_def",
+        _make_ascend_spec(device="npu-tp2", tp=2, executable="vllm"),
+        {"sampling": {"stage_timeout_seconds": 10.0}},
+        None,
+    )
+    s_env_def._zygote_hbm_probe = hbm
+    s_env_def._build_lab(
+        ws,
+        {"ASCEND_RT_VISIBLE_DEVICES": "0,1", "NPU_VISIBLE_DEVICES": "2,3"},
+        {"revision": "r1"},
+        lambda: None,
+    )
+    assert s_env_def._zygote_state["reason"] == "conflicting_visible_device_env"
+
+    # Positive: explicit physical_devices=[2,3] with unset visible env syncs child env to "2,3".
+    clean_env = {
+        k: v for k, v in os.environ.items()
+        if k not in {"ASCEND_RT_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"}
+    }
+    clean_env["PYTHONPATH"] = f"{ws}{os.pathsep}{SRC_DIR}"
+    s_sync = NativeVllmBoxSearch(
+        tmp_path / "r_sync",
+        _make_ascend_spec(device="npu-tp2", tp=2, executable="fake-vllm"),
+        _zygote_settings(
+            physical_devices=[2, 3],
+            excluded_prefixes=["visible_probe_worker"],
+            executable_module_map={"fake-vllm": "visible_probe_worker"},
+        ),
+        None,
+    )
+    s_sync._zygote_hbm_probe = hbm
+    try:
+        lab = s_sync._build_lab(ws, clean_env, {"revision": "r1"}, lambda: None)
+        s_sync._lab = lab
+        assert s_sync._zygote_state["active"] is True
+        assert s_sync._zygote_state["physical_devices"] == [2, 3]
+        assert s_sync._zygote_state["rank_physical_devices"] == {"0": 2, "1": 3}
+        with lab.launch(["fake-vllm", str(out_file)], 1) as (proc, _):
+            assert proc.wait(timeout=15.0) == 0
+        assert json.loads(out_file.read_text(encoding="utf-8")) == {"ascend_rt": "2,3"}
+    finally:
+        assert s_sync._zygote_campaign is not None
+        assert s_sync._zygote_campaign.close().cleanup_complete is True
+
+
+@POSIX_ONLY
+def test_retire_session_zygote_returns_false_on_busy_or_quarantined_lease(tmp_path: Path):
+    """retire_session_zygote must return False (not raise LeaseError) under lease contention."""
+    session_root = tmp_path / "session_lease_busy"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases")
+    hbm = _hbm_const()
+    camp = ZygoteCampaign(
+        ZygoteCampaignConfig(
+            campaign_dir=session_root / "zygote", device_id="npu-0", purpose="round",
+            policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+            use_watchdog_pipe=False, lease_dir=str(lease.directory.resolve()),
+            startup_timeout_seconds=30.0,
+        ),
+        hbm_probe=hbm,
+    )
+    camp.start()
+    try:
+        # Held lease -> returns False without raising LeaseError.
+        with lease.acquire("npu-0"):
+            assert retire_session_zygote(session_root, lease=lease, hbm_probe=hbm) is False
+
+        # Quarantined lease -> returns False without raising LeaseError.
+        lease.quarantine("npu-0", "pre-existing quarantine")
+        assert retire_session_zygote(session_root, lease=lease, hbm_probe=hbm) is False
+        assert session_zygote_cleanup_pending(session_root, allow_active=False) is True
+
+        # Clearing quarantine allows clean retirement to succeed.
+        lease._marker("npu-0").unlink()
+        assert retire_session_zygote(session_root, lease=lease, hbm_probe=hbm) is True
+        assert session_zygote_cleanup_pending(session_root, allow_active=False) is False
+    finally:
+        _cleanup_zygote(session_root, hbm, reap_hook=camp._reap_owned_procs)

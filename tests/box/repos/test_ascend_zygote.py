@@ -231,6 +231,25 @@ def test_preload_policy_and_campaign_config_guards(tmp_path: Path):
             physical_devices=(0, 0),
         ).validate()
 
+    # Conflicting visible-device env vs physical_devices must be rejected fail-closed.
+    with pytest.raises(ValueError, match="conflicts with visible-device env"):
+        ZygoteCampaignConfig(
+            campaign_dir=tmp_path / "camp_env_conflict",
+            device_id="npu-tp4",
+            physical_devices=(0, 1, 2, 3),
+            tensor_parallel_size=4,
+            purpose="round",
+            env={"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7"},
+        ).validate()
+    with pytest.raises(ValueError, match="conflicting_visible_device_env"):
+        ZygoteCampaignConfig(
+            campaign_dir=tmp_path / "camp_env_dual_conflict",
+            device_id="npu-tp2",
+            physical_devices=(0, 1),
+            tensor_parallel_size=2,
+            purpose="round",
+            env={"ASCEND_RT_VISIBLE_DEVICES": "0,1", "NPU_VISIBLE_DEVICES": "2,3"},
+        ).validate()
     with pytest.raises(ValueError, match="tensor_parallel_size >= 1"):
         ZygoteCampaignConfig(
             campaign_dir=tmp_path / "c3_zero",

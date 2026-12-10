@@ -1382,6 +1382,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self, zcfg, state, workspace, base_env, native_env, resolved_executable, launch,
     ) -> dict | None:
         from inferrsi.box.repos.vllm_ascend import (
+            parse_visible_device_env,
             probe_ascend_hbm_mb,
             query_ascend_hbm_snapshot,
             resolve_ascend_physical_devices,
@@ -1445,6 +1446,31 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             **{k: v for k, v in base_env.items() if k not in prefix_unsets}, **prefix_env,
         }
         zygote_env = {**effective_base_env, **native_env}
+        env_devices, env_err = parse_visible_device_env(zygote_env)
+        if env_err is not None:
+            return _deny(
+                env_err,
+                error=(
+                    f"box_zygote cannot establish authoritative device mapping ({env_err})"
+                    if zcfg["explicit"] else None
+                ),
+            )
+        if (
+            zcfg["physical_devices"] is not None
+            and env_devices is not None
+            and zcfg["physical_devices"] != env_devices
+        ):
+            return _deny(
+                "physical_devices_env_conflict",
+                explicit_devices=list(zcfg["physical_devices"]),
+                env_devices=list(env_devices),
+                error=(
+                    f"box_zygote.physical_devices {list(zcfg['physical_devices'])} conflicts "
+                    f"with visible-device env {list(env_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
         injected_probe = getattr(self, "_zygote_hbm_probe", None)
         if injected_probe is None:
             observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
@@ -1470,6 +1496,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     if zcfg["explicit"] else None
                 ),
             )
+
+        # Single authoritative rank -> physical device mapping shared by child env & HBM checks.
+        authoritative_devices = physical_devices[:world_size]
+        container_single_remap = (
+            zcfg["physical_devices"] is None
+            and env_devices is None
+            and observed is not None
+            and len(observed) == 1
+            and len(authoritative_devices) == 1
+        )
+        child_device_env: dict[str, str] = {}
+        if not container_single_remap:
+            visible_csv = ",".join(str(d) for d in authoritative_devices)
+            child_device_env["ASCEND_RT_VISIBLE_DEVICES"] = visible_csv
+            for alt_var in ("NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"):
+                if alt_var in zygote_env:
+                    child_device_env[alt_var] = visible_csv
+            effective_base_env.update(child_device_env)
+            zygote_env.update(child_device_env)
+        physical_devices = authoritative_devices
 
         raw_hbm = (
             {str(d): observed[d] for d in physical_devices}
@@ -1503,6 +1549,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             "is_cold_launch": is_cold_launch, "changed_files": changed_files,
             "candidate_root": candidate_root, "effective_base_env": effective_base_env,
             "zygote_env": zygote_env, "prefix_env": prefix_env, "prefix_unsets": prefix_unsets,
+            "child_device_env": child_device_env,
             "physical_devices": physical_devices, "hbm_probe": hbm_probe,
         }
 
@@ -1603,6 +1650,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             session_scoped=session_scoped, reused=reused,
             campaign_id=campaign.campaign_id, generation=campaign.generation,
             physical_devices=list(plan["physical_devices"]),
+            rank_physical_devices={str(r): d for r, d in enumerate(plan["physical_devices"])},
             campaign_dir=str(campaign.campaign_dir),
             preloaded_files_count=len(campaign.preloaded_files),
             preloaded_modules_count=len(campaign.preloaded_modules),
@@ -1662,6 +1710,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         extra_child_env: dict[str, str | None] = {
             **plan["prefix_env"],
             **{k: None for k in plan["prefix_unsets"]},
+            **plan["child_device_env"],
         }
         zygote_domain = campaign.launcher(
             cold_launch=cold_launch_domain,

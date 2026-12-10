@@ -327,7 +327,13 @@ def retire_session_zygote(
     lease: DeviceLease | None = None,
     hbm_probe=None,
 ) -> bool:
-    """Synchronously retire an active session-scoped Ascend Zygote under DeviceLease."""
+    """Synchronously retire an active session-scoped Ascend Zygote under DeviceLease.
+
+    Returns True when no session Zygote exists or retirement verified ``cleanup_complete``
+    and ``hbm_verified``. Returns False (and quarantines the device lease when held) if
+    the Zygote is already non-active/unverified, the lease is unavailable or quarantined,
+    or cleanup cannot be proven.
+    """
     zygote_dir = root / "zygote"
     owner_path = zygote_dir / "campaign-owner.json"
     if not owner_path.exists() and not owner_path.is_symlink():
@@ -359,9 +365,12 @@ def retire_session_zygote(
     from inferrsi.box.repos.vllm_ascend import probe_ascend_hbm_mb, reconcile_campaign
 
     probe = probe_ascend_hbm_mb if hbm_probe is None else hbm_probe
-    guard = effective_lease.acquire(device_id) if effective_lease is not None else nullcontext()
     try:
-        with guard:
+        with (
+            effective_lease.acquire(device_id)
+            if effective_lease is not None
+            else nullcontext()
+        ):
             try:
                 receipt = reconcile_campaign(zygote_dir, hbm_probe=probe)
             except Exception as exc:
