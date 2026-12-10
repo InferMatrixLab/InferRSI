@@ -18,6 +18,8 @@ Use `python assets/client_trigger.py` with the following JSON on stdin:
 
 The result is null or a `key` and `mode`. For a qualifying explicit invitation used as a first PR review, include the object key `<repository-id>:<number>:first-review` with the mention key. A first pass and a qualifying mention from the same read round share one publication. In development mode, include the first-pass notes in the initial claim when applicable. Use only a mention key for independent later requests.
 
+Record when the deployer enables development. Pass `development_enabled=true` only for a command created after that time while the mode is still enabled. A replay of a command from a review-only window stays disabled.
+
 | Command | Input or result |
 | --- | --- |
 | `register` | JSON with `target` (`issue:<n>` or `pr:<n>`), `mode`, `keys` from the same poll and the frozen `snapshot`. Include evidence references for the triggering event, authority, Issue revision or PR base/head, native ancestors and delegating Issues. A replay reuses the original job and snapshot. |
@@ -27,6 +29,8 @@ The result is null or a `key` and `mode`. For a qualifying explicit invitation u
 | `finish <job> <stage>` | JSON receipt with GitHub's verified ID or branch ref and the verified author and commit where applicable. |
 
 The review stage is `review`. Development uses `claim`, `branch` and `pr` in order. Each preceding stage needs a verified receipt.
+
+The client reads GitHub to verify authority and traverse the live stop chain. The journal only coordinates local state and cannot decide whether a remote Issue has stopped work. On every wake and before each write, inspect the live target, governing and delegating Issues, and their native ancestors. For each pending job affected by an observed stop or revocation, call `stop <job>` even when the stopped Issue differs from that job's target. Use the saved snapshot to locate the chain and verify it live. Hold publication if any link or stop status cannot be verified. A `write-once` result reserves one writer and carries no GitHub authorization.
 
 ## Write and reconcile
 
