@@ -41,13 +41,14 @@ def _raw(num_gpus: int) -> dict:
     }
 
 
-def _boot_frame(rank: int, pid: int, device: str) -> dict:
+def _boot_frame(rank: int, pid: int, device: str, *, hsdp_groups: list[int] | None = None) -> dict:
     return {
         "identity": dict(IDENTITY),
         "pid": pid,
         "stage_id": 0,
         "rank": rank,
         "device": device,
+        "hsdp_groups": hsdp_groups,
     }
 
 
@@ -126,6 +127,56 @@ def test_single_rank_stage_may_host_its_worker_inline():
     participants = DiffusionParticipants(engine, _raw(1))
     assert participants.ranks == frozenset({0})
     assert participants.boot[0]["device"] == "npu:0"
+
+
+def test_boot_must_report_its_own_hsdp_group_identity(sleepers):
+    """A worker that omits the field is refused: the receipt would have nothing to bind."""
+    frame = _boot_frame(0, sleepers[0], "npu:0")
+    del frame["hsdp_groups"]
+    engine = _FakeEngine({(0, "box_boot"): frame}, num_gpus=1)
+    with pytest.raises(BoxError) as exc_info:
+        DiffusionParticipants(engine, _raw(1))
+    assert exc_info.value.code == "in_doubt"
+    assert "HSDP group identity" in str(exc_info.value)
+
+
+def test_boot_must_report_a_well_formed_hsdp_group_identity(sleepers):
+    engine = _FakeEngine(
+        {(0, "box_boot"): _boot_frame(0, sleepers[0], "npu:0", hsdp_groups=[0])},
+        num_gpus=1,
+    )
+    with pytest.raises(BoxError) as exc_info:
+        DiffusionParticipants(engine, _raw(1))
+    assert "malformed HSDP group identity" in str(exc_info.value)
+
+
+def test_participant_evidence_carries_each_rank_hsdp_groups(sleepers):
+    engine = _FakeEngine(
+        {
+            (0, "box_boot"): _boot_frame(0, sleepers[0], "npu:0", hsdp_groups=[0, 0]),
+            (1, "box_boot"): _boot_frame(1, sleepers[1], "npu:1", hsdp_groups=[0, 1]),
+        },
+        num_gpus=2,
+    )
+    participants = DiffusionParticipants(engine, _raw(2))
+    frames = {
+        f"stage0/rank{rank}": {
+            "stage_id": 0,
+            "rank": rank,
+            "pid": sleepers[rank],
+            "role": "worker",
+            "device": f"npu:{rank}",
+            "operation_id": "op-1",
+            "transaction_id": "tx-1",
+            "identity": dict(IDENTITY),
+            "error": None,
+            "phase": "finish",
+        }
+        for rank in (0, 1)
+    }
+    evidence = participants._evidence(frames, {})
+    assert evidence["stage0/rank0"]["hsdp_groups"] == [0, 0]
+    assert evidence["stage0/rank1"]["hsdp_groups"] == [0, 1]
 
 
 def test_zero_world_size_is_refused():

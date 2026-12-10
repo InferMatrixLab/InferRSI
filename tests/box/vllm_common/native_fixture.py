@@ -4,7 +4,7 @@ import multiprocessing as mp
 import os
 import signal
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from fake_jit import FakeJit
@@ -167,6 +167,14 @@ class TokenLayer:
         return token + self.base_offset
 
 
+@dataclass
+class TokenMetadata:
+    offset: int = field(default=0)
+
+    def adjust(self, token):
+        return token + self.offset
+
+
 class InheritedTokenLayer(TokenLayer):
     def adjust(self, token):
         return super().adjust(token)
@@ -198,7 +206,9 @@ class FakeWorker:
                 "inherited": InheritedTokenLayer,
                 "dependent": DependentTokenLayer,
             }.get(os.environ.get("BOX_FIXTURE_DERIVED_LAYER"), TokenLayer)
-        self.model_runner = SimpleNamespace(execute_model_state=None, layer=layer_type())
+        self.model_runner = SimpleNamespace(
+            execute_model_state=None, layer=layer_type(), metadata=TokenMetadata()
+        )
         self.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(enable_prefix_caching=caching)
         )
@@ -218,6 +228,7 @@ class FakeWorker:
             if desc.cg_mode == "FULL":
                 return index + manager.run_fullgraph(desc)
         index = self.model_runner.layer.adjust(index)
+        index = self.model_runner.metadata.adjust(index)
         return render_kernel.run(index) if self.use_jit else render_token(index)
 
     def box_boot(self, *args):

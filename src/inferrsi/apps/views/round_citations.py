@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 
+from inferrsi.harness.records import service_io
 from inferrsi.harness.records.evidence import read_object, relative_location, sanitized_text
 from inferrsi.harness.records.optimization_log import (
     MAX_LOG_BYTES,
@@ -59,7 +60,7 @@ def read_round_receipt(root, number, *, project=None):
     from inferrsi.harness.manager import read_session_records
 
     plan, state, _ = read_session_records(root)
-    if plan["schema_version"] == 3:
+    if service_io.is_service_record(plan):
         raise ValueError("Round submission receipts require a task-protocol project or benchmark")
     if project is not None and plan["task_source"] != ("project" if project else "benchmark"):
         raise ValueError("Use the status command for the session's project or benchmark")
@@ -107,7 +108,7 @@ def _managed_citations(root, number):
             notes["command"] = (("campaign", "round") if plan["task_source"] == "project"
                                 else ("benchmarks", "session", "round"))
             compact = submission_receipt(root, number, observation)
-            if plan["schema_version"] != 3:
+            if not service_io.is_service_record(plan):
                 if not sequential or verified["rounds"][number - 1]["terminal"]:
                     notes["status_receipt"] = compact
                 if observation["assessment"]["status"] == "infrastructure_failure":

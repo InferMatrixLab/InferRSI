@@ -151,6 +151,13 @@ def service(workspace, receipt_path, binding, mode):
                     invalid = decode(result)
                     invalid["result"]["identity"] = document["command"]["expected"]
                     result = encode(invalid)
+                if (
+                    mode == "ambiguous_second_install" and command is not None
+                    and command.operation == "install" and ", 75" in command.payload["source"]
+                ):
+                    invalid = decode(result)
+                    invalid["result"]["identity"] = document["command"]["expected"]
+                    result = encode(invalid)
                 try:
                     self.wfile.write(result + b"\n")
                 except (BrokenPipeError, ConnectionResetError):
@@ -310,6 +317,13 @@ def client(phase, receipt_path, result_path, binding, mode):
                 "latency": sum(item["latency"] for item in requests) / count,
                 "units": {"latency": "ms"},
             }}
+        elif phase == "profile":
+            trace = result_path.parents[2] / "profile.trace"
+            trace.write_text("synthetic profile\n", encoding="utf-8")
+            body.update(
+                validated=True, artifacts=[trace.name],
+                capture_started_at=time.time(), capture_ended_at=time.time(),
+            )
         if requests[0]["box_request"] is not None:
             body["box_requests"] = [item["box_request"] for item in requests]
             if mode == "stale_sample" and phase == "measure":

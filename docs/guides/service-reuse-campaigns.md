@@ -1,8 +1,12 @@
-# Service-reuse project campaigns
+# Evaluation with a per-attempt service instance
 
-Start a managed service project with `--evaluation-config`. It uses the default
-reference-then-candidate comparison and owns one service per attempt. It is
-independent of `--comparison abba`, which is available only with one-shot commands.
+Start this evaluation with `--evaluation-config`. It uses the default
+reference-then-candidate comparison. By default, one instance handles the warmup,
+measurement, quality checks, and optional profiling within a single attempt.
+A retry on this path starts a new attempt and a new instance in the same logical
+search round. Approved [native Box rounds](#native-managed-rounds) can reuse a
+resident process across rounds.
+One-shot command evaluation can use the same comparison order or select `--comparison abba`.
 Packaged `benchmarks session` tasks keep their existing protocol. Before search,
 supply the model, workload, quality task and numerical acceptance thresholds.
 Include a profiler in the protocol if you need supplementary profiling evidence.
@@ -262,6 +266,44 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
+## Native managed rounds
+
+With Box approved for formal rounds at `session start project`, a registered Box
+profile may include `native_serve`. Set its `backend` to `vllm` or `vllm_ascend`
+and provide the model and serving options. For one host and one tensor-parallel
+group, set `engine_args.tensor_parallel_size` to the group size and keep data and
+pipeline parallel sizes at 1. For TP greater than 1, use
+`workload_input.witness_policy: all_ranks` and an enrolled workload that exercises
+the changed code on each worker. The formal ready and activation records bind
+every rank to its PID and to the owned service.
+
+The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
+`env` can use retained path replacements such as `{protocol}` and `{candidate}`.
+The frozen project's `service` command handles independent starts. A Box-managed
+cold fallback starts the submitted revision directly. After evaluation and
+profiling, the manager keeps that service if the candidate becomes the new
+comparison parent and retires it otherwise. For a hot round, the manager keeps
+the service and retains or removes the patch according to the round selection.
+
+The next `session round` checks whether the resident matches its comparison
+parent and supports the new delta. When it does, Box patches the same service.
+When there is no resident, the manager checks the profile, changed files and
+source rules that can be decided before launch. An admitted candidate proceeds
+from Box startup directly to the patch transaction. A rejected candidate starts
+cold from its submitted revision. Box can still require a cold fallback when
+the patch transaction encounters a restriction in the live process.
+
+Use the same performance and quality collectors on both paths. Native hot
+rounds check the owned inference proxy's completed request counts for each
+evaluation stage, and check the server's success counter when vLLM reports it.
+
+HTTP profiling runs on the live candidate through the same request window. A
+`commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the
+`X-Inferrsi-Box-Profiler` header to `/start_profile` and `/stop_profile`.
+The proxy accepts these calls during the authorized capture window. The HTTP
+profiler driver supplies the header itself and uses the frozen diagnostic
+request counts from `profiler.window`.
+
 ## Failure and recovery
 
 Before inline capture, the harness saves the candidate's formal evidence, quality
@@ -371,7 +413,7 @@ its own service.
 
 ### Continue after an independent FAIL
 
-For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
+For a service-instance evaluation using `--round-mode up_to`, add `--allow-final-continuation`
 when starting the campaign to allow one explicit continuation. After a completed
 independent FAIL with verified cleanup, `session status` reports
 `can_continue: true` when the retained references are valid and a search round
@@ -454,13 +496,19 @@ obtain fresh approval. New campaigns should use `--evaluation-config` without
 the deprecated flag.
 
 The separate intake receipt in `plan/` identifies the approved brief.
-Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
-legacy AB/BA. New service-reuse plans retain the package version and a digest
-of the installed session code. A same-version build with different session
-code opens the records read-only. For older service-reuse plans without that
-digest, recover in the verified original deployment. Use its retained install
-or an artifact matched against that deployment's recorded checksum. When
-neither is available, use read-only inspection.
+New records use plan schema 5 and state schema 2. The plan and campaign manifest
+agree on `comparison.protocol = "reference_then_candidate"` and
+`service_lifetime.scope = "attempt"`. Older schema 3 records require the legacy
+`evaluation_mode: "service_reuse"` in the plan and manifest. Status, summaries,
+Dashboard snapshots, and version 1 delivery keep that value in their output for
+existing consumers.
+
+New plans retain the package version and a digest of the installed session
+code. A same-version build with different session code opens records read-only.
+When an older plan lacks that digest, recover in the verified original
+deployment. Use its retained install or an artifact matched against that
+deployment's recorded checksum. When neither is available, use read-only
+inspection.
 
 Frozen plans marked `stage_parent_only` are read-only in this runtime. To continue searching, start a new campaign with dual
 references. Existing observations remain readable as recorded; they do not

@@ -9,11 +9,15 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_evolution import run_indexer_evolution
+from inferrsi.harness.manager.search.indexer_evolution import collect_session_trace_evidence
+from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
 from inferrsi.knowledge.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     RankingPolicy,
     RankingSpace,
 )
+from tests.fixtures.service_reuse import begin
+from tests.fixtures.service_reuse import campaign as campaign
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_FIXTURE = REPO_ROOT / "tests/fixtures/indexer/development.json"
@@ -273,6 +277,53 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
         json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))
     )
     assert cand.receipt() == report["frozen_candidate"]["candidate_receipt"]
+
+
+def test_indexer_ingests_scoped_captures_from_new_attempt_plan(campaign, tmp_path, capsys):
+    args = campaign["start"]
+    legacy_option = args.index("--evaluation-mode")
+    del args[legacy_option:legacy_option + 2]
+    config = json.loads(campaign["config"].read_text(encoding="utf-8"))
+    guard = {"max_rounds_without_refresh": 3}
+    _write_json(campaign["config"], {**config, "reference_guard": guard})
+    begin(campaign)
+
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    manifest = json.loads((root / "campaign.json").read_bytes())
+    assert plan["schema_version"] == ATTEMPT_PLAN_SCHEMA
+    assert "evaluation_mode" not in plan and "evaluation_mode" not in manifest
+    assert plan["ranking_policy"] == DEFAULT_RANKING_POLICY.configuration()
+
+    assert main(["find", "前缀缓存", "--session", str(root), "--limit", "1", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert main(found["items"][0]["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    captures = [root / receipt["reference"]["path"] for receipt in (found, read)]
+    retained = [path.read_bytes() for path in captures]
+
+    summary, find_entry, read_entry = collect_session_trace_evidence(
+        [root], output_dir=tmp_path / "trace",
+    )
+    assert [find_entry["path"], read_entry["path"]] == captures
+    trace = json.loads(summary["path"].read_bytes())
+    assert "evaluation_mode" not in trace
+    assert trace["comparison"] == {"protocol": "reference_then_candidate"}
+    assert trace["service_lifetime"] == {"scope": "attempt"}
+    assert trace["ranking_policy"] == DEFAULT_RANKING_POLICY.configuration()
+    assert [query["entrypoint"] for query in trace["knowledge_queries"]] == ["find", "read"]
+    assert [path.read_bytes() for path in captures] == retained
+
+    for name, ranking in (
+        ("empty-policy", {}),
+        ("ordinary-receipt", DEFAULT_RANKING_POLICY.receipt()),
+    ):
+        _write_json(root / "plan.json", {**plan, "ranking_policy": ranking})
+        _write_json(root / "campaign.json", {**manifest, "ranking_policy": ranking})
+        output = tmp_path / name
+        with pytest.raises(ValueError, match="Frozen ranking policy"):
+            collect_session_trace_evidence([root], output_dir=output)
+        assert not output.exists()
 
 
 def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):

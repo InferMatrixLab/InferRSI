@@ -14,6 +14,12 @@ the frozen MiniMax-H3 FL2VA checkpoint and records machine-verifiable receipts:
   ``restart_required`` and clean teardown
 - ``fault-isolation``: drain timeout isolates public traffic (HTTP ``503``)
   until verified ``reset("respawn")`` and ``domain_empty`` cleanup
+
+Every arm records the backend and the frozen parallel topology it was launched
+with. Each ``video_sync`` qualification check asks for
+``witness_policy="all_ranks"`` and then requires the merged on-path coverage to
+span every expected rank; the zero-hit ``models`` control stays on the default
+policy.
 """
 
 from __future__ import annotations
@@ -107,14 +113,25 @@ def _make_visible_source(parent_source: str) -> str:
     return parent_source.replace(needle, replacement, 1)
 
 
-def _npu_snapshot() -> dict[str, Any]:
+def _device_snapshot(device_prefix: str = "npu") -> dict[str, Any]:
+    cmd = (
+        [
+            "nvidia-smi",
+            "--query-gpu=index,name,memory.used,memory.total,utilization.gpu",
+            "--format=csv",
+        ]
+        if device_prefix == "cuda"
+        else ["npu-smi", "info"]
+    )
     try:
-        out = subprocess.check_output(
-            ["npu-smi", "info"], text=True, stderr=subprocess.STDOUT, timeout=15
-        )
-        return {"ok": True, "lines": out.splitlines()}
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=15)
+        return {"ok": True, "device_prefix": device_prefix, "lines": out.splitlines()}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "device_prefix": device_prefix, "error": str(exc)}
+
+
+def _npu_snapshot() -> dict[str, Any]:
+    return _device_snapshot("npu")
 
 
 def _package_versions() -> dict[str, str | None]:
@@ -245,16 +262,87 @@ def _post_public_async_videos(
         return resp.status, resp.read()
 
 
+def _frozen_topology(
+    *,
+    device_prefix: str,
+    num_gpus: int,
+    ulysses_degree: int,
+    ring_degree: int,
+    use_hsdp: bool,
+    hsdp_shard_size: int | None,
+    hsdp_replicate_size: int | None,
+    offload_mode: str | None,
+) -> dict[str, Any]:
+    """Record the backend and parallel mesh one campaign is frozen to.
+
+    Every arm writes the same mapping into its ``evidence.json`` so the offline
+    auditor can refuse a bundle whose arms were not launched on one backend and
+    one topology. The CFG degree is not a runner option: ``_validate_hsdp_topology``
+    already refuses CFG > 1, so it is not recorded as if it were configurable.
+    """
+    return {
+        "device_prefix": device_prefix,
+        "num_gpus": num_gpus,
+        "ulysses_degree": ulysses_degree,
+        "ring_degree": ring_degree,
+        "use_hsdp": use_hsdp,
+        "hsdp_shard_size": hsdp_shard_size,
+        "hsdp_replicate_size": hsdp_replicate_size,
+        "offload_mode": offload_mode,
+    }
+
+
+def _require_on_path_rank_coverage(
+    receipt: dict[str, Any], *, label: str, num_gpus: int
+) -> None:
+    """Fail unless every expected rank witnessed the on-path target under ``all_ranks``.
+
+    ``witness_policy="any_rank"`` accepts a positive total from a single rank, so a
+    four-rank stage whose DiT target ran on rank 0 alone still merges to
+    ``policy_satisfied=True``. A multi-rank qualification must therefore ask for
+    ``all_ranks`` and then require the merged coverage to span the whole expected
+    rank set. The zero-hit control targets stay on the default policy.
+    """
+    details = receipt.get("details") or {}
+    policy = details.get("witness_policy")
+    if policy != "all_ranks":
+        raise RuntimeError(f"{label}: check witness policy {policy!r} is not 'all_ranks'")
+    witness = (details.get("witnesses") or {}).get(QUALIFIED_TARGET)
+    if not isinstance(witness, dict):
+        raise RuntimeError(f"{label}: check receipt has no on-path witness for {QUALIFIED_TARGET}")
+    expected = list(range(num_gpus))
+    if witness.get("policy_satisfied") is not True:
+        raise RuntimeError(
+            f"{label}: on-path witness policy_satisfied={witness.get('policy_satisfied')!r} "
+            f"with min_calls={witness.get('min_calls')!r} under all_ranks"
+        )
+    if sorted(witness.get("expected_ranks") or []) != expected:
+        raise RuntimeError(
+            f"{label}: on-path witness expected_ranks={witness.get('expected_ranks')!r} "
+            f"!= {expected}"
+        )
+    if sorted(witness.get("ranks_hit") or []) != expected:
+        raise RuntimeError(
+            f"{label}: on-path witness ranks_hit={witness.get('ranks_hit')!r} does not cover "
+            f"every expected rank {expected}"
+        )
+
+
 def _build_config(
     model_path: str,
     *,
+    device_prefix: str = "npu",
     enforce_eager: bool = True,
     extra_env: dict[str, str] | None = None,
     num_gpus: int = 1,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    use_hsdp: bool = False,
+    hsdp_shard_size: int | None = None,
+    hsdp_replicate_size: int | None = None,
     init_timeout: int | None = None,
     stage_init_timeout: int | None = None,
+    offload_mode: str | None = "layer",
 ) -> VllmOmniConfig:
     env = {
         "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
@@ -262,7 +350,11 @@ def _build_config(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True",
+        **(
+            {"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True"}
+            if device_prefix == "npu"
+            else {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+        ),
         **(extra_env or {}),
     }
     engine_args: dict[str, Any] = {
@@ -271,13 +363,23 @@ def _build_config(
         "distributed_executor_backend": "mp",
         "task_type": "fl2va",
         "trust_remote_code": True,
-        "diffusion_offload_config": {"mode": "layer", "components": ["dit", "text_encoder"]},
         "diffusion_attention_backend": "FLASH_ATTN",
     }
+    if offload_mode and offload_mode != "none":
+        engine_args["diffusion_offload_config"] = {
+            "mode": offload_mode,
+            "components": ["dit", "text_encoder"],
+        }
     if ulysses_degree > 1:
         engine_args["ulysses_degree"] = ulysses_degree
     if ring_degree > 1:
         engine_args["ring_degree"] = ring_degree
+    if use_hsdp:
+        engine_args["use_hsdp"] = True
+    if hsdp_shard_size is not None:
+        engine_args["hsdp_shard_size"] = hsdp_shard_size
+    if hsdp_replicate_size is not None:
+        engine_args["hsdp_replicate_size"] = hsdp_replicate_size
     if init_timeout is not None:
         engine_args["init_timeout"] = init_timeout
     if stage_init_timeout is not None:
@@ -350,26 +452,39 @@ def run_cold_arm(
     arm_name: str,
     *,
     request_fields: dict[str, Any],
+    device_prefix: str = "npu",
     timeout_s: float = 2400.0,
     num_gpus: int = 1,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    use_hsdp: bool = False,
+    hsdp_shard_size: int | None = None,
+    hsdp_replicate_size: int | None = None,
     init_timeout: int | None = None,
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
+    offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
+        device_prefix=device_prefix,
         enforce_eager=True,
         num_gpus=num_gpus,
         ulysses_degree=ulysses_degree,
         ring_degree=ring_degree,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
         init_timeout=init_timeout,
         stage_init_timeout=stage_init_timeout,
+        offload_mode=offload_mode,
     )
     lab = NativeOmniServeLab(
-        cfg, f"omni-{arm_name}", _make_launcher(out_dir, drain_seconds=drain_seconds)
+        cfg,
+        f"omni-{arm_name}",
+        _make_launcher(out_dir, drain_seconds=drain_seconds),
+        device_prefix=device_prefix,
     )
     t0 = monotonic()
     box = Box(lab, timeout=timeout_s)
@@ -384,13 +499,26 @@ def run_cold_arm(
                 "fields": request_fields,
                 "artifact_path": str(mp4),
                 "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
+                "witness_policy": "all_ranks",
             },
         )
         if chk.get("code") != "ok" or not mp4.is_file():
             raise RuntimeError(f"Cold arm {arm_name} check failed: {chk}")
+        _require_on_path_rank_coverage(chk, label=arm_name, num_gpus=num_gpus)
         decoded = decode_mp4_with_pyav(mp4).summary()
         doc: dict[str, Any] = {
             "arm": arm_name,
+            "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
@@ -411,7 +539,8 @@ def run_cold_arm(
         closed = box.close()
     doc["cleanup_ok"] = closed
     doc["cleanup_proof"] = lab.cleanup_proof
-    doc["npu_after"] = _npu_snapshot()
+    doc["device_after"] = _device_snapshot(device_prefix)
+    doc["npu_after"] = doc["device_after"]
     (out_dir / "evidence.json").write_text(
         json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -423,26 +552,39 @@ def run_hot_arm(
     out_dir: Path,
     *,
     request_fields: dict[str, Any],
+    device_prefix: str = "npu",
     timeout_s: float = 2400.0,
     num_gpus: int = 1,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    use_hsdp: bool = False,
+    hsdp_shard_size: int | None = None,
+    hsdp_replicate_size: int | None = None,
     init_timeout: int | None = None,
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
+    offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
+        device_prefix=device_prefix,
         enforce_eager=True,
         num_gpus=num_gpus,
         ulysses_degree=ulysses_degree,
         ring_degree=ring_degree,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
         init_timeout=init_timeout,
         stage_init_timeout=stage_init_timeout,
+        offload_mode=offload_mode,
     )
     lab = NativeOmniServeLab(
-        cfg, "omni-hot", _make_launcher(out_dir, drain_seconds=drain_seconds)
+        cfg,
+        "omni-hot",
+        _make_launcher(out_dir, drain_seconds=drain_seconds),
+        device_prefix=device_prefix,
     )
     t0 = monotonic()
     box = Box(lab, timeout=timeout_s)
@@ -468,10 +610,12 @@ def run_hot_arm(
                     "fields": request_fields,
                     "artifact_path": str(mp4),
                     "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
+                    "witness_policy": "all_ranks",
                 },
             )
             if rec.get("code") != "ok" or not mp4.is_file():
                 raise RuntimeError(f"Hot arm video check {name} failed: {rec}")
+            _require_on_path_rank_coverage(rec, label=f"hot.{name}", num_gpus=num_gpus)
             return {
                 "receipt": rec,
                 "mp4_path": str(mp4),
@@ -483,6 +627,8 @@ def run_hot_arm(
         async_status, _ = _post_public_async_videos(lab.base_url, {"prompt": "async-refused"})
 
         base_out = run_video("hot_parent")
+        # Zero-hit control: it must stay on the default policy and outside the
+        # all_ranks on-path coverage requirement, because no denoising runs here.
         models_out = box.check("models", {"observe_targets": [QUALIFIED_TARGET]})
 
         # Mandatory in-process no-op install -> uninstall control for rollback attribution.
@@ -619,6 +765,17 @@ def run_hot_arm(
 
         doc = {
             "arm": "hot",
+            "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
@@ -651,7 +808,8 @@ def run_hot_arm(
         closed = box.close()
     doc["cleanup_ok"] = closed
     doc["cleanup_proof"] = lab.cleanup_proof
-    doc["npu_after"] = _npu_snapshot()
+    doc["device_after"] = _device_snapshot(device_prefix)
+    doc["npu_after"] = doc["device_after"]
     (out_dir / "evidence.json").write_text(
         json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -662,26 +820,39 @@ def run_graph_refusal_arm(
     model_path: str,
     out_dir: Path,
     *,
+    device_prefix: str = "npu",
     timeout_s: float = 900.0,
     num_gpus: int = 1,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    use_hsdp: bool = False,
+    hsdp_shard_size: int | None = None,
+    hsdp_replicate_size: int | None = None,
     init_timeout: int | None = None,
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
+    offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
+        device_prefix=device_prefix,
         enforce_eager=False,
         num_gpus=num_gpus,
         ulysses_degree=ulysses_degree,
         ring_degree=ring_degree,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
         init_timeout=init_timeout,
         stage_init_timeout=stage_init_timeout,
+        offload_mode=offload_mode,
     )
     lab = NativeOmniServeLab(
-        cfg, "omni-graph-refusal", _make_launcher(out_dir, drain_seconds=drain_seconds)
+        cfg,
+        "omni-graph-refusal",
+        _make_launcher(out_dir, drain_seconds=drain_seconds),
+        device_prefix=device_prefix,
     )
     refused_code = None
     refused_reason = None
@@ -691,8 +862,20 @@ def run_graph_refusal_arm(
     except BoxError as exc:
         refused_code = exc.code
         refused_reason = str(exc)
+    device_after = _device_snapshot(device_prefix)
     doc = {
         "arm": "graph-refusal",
+        "device_prefix": device_prefix,
+        "topology": _frozen_topology(
+            device_prefix=device_prefix,
+            num_gpus=num_gpus,
+            ulysses_degree=ulysses_degree,
+            ring_degree=ring_degree,
+            use_hsdp=use_hsdp,
+            hsdp_shard_size=hsdp_shard_size,
+            hsdp_replicate_size=hsdp_replicate_size,
+            offload_mode=offload_mode,
+        ),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "host_clock": _host_clock_attestation(),
         "model_path": model_path,
@@ -700,7 +883,8 @@ def run_graph_refusal_arm(
         "refused_code": refused_code,
         "refused_reason": refused_reason,
         "cleanup_proof": lab.cleanup_proof,
-        "npu_after": _npu_snapshot(),
+        "device_after": device_after,
+        "npu_after": device_after,
     }
     (out_dir / "evidence.json").write_text(
         json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
@@ -713,26 +897,39 @@ def run_fault_isolation_arm(
     out_dir: Path,
     *,
     request_fields: dict[str, Any],
+    device_prefix: str = "npu",
     timeout_s: float = 2400.0,
     num_gpus: int = 1,
     ulysses_degree: int = 1,
     ring_degree: int = 1,
+    use_hsdp: bool = False,
+    hsdp_shard_size: int | None = None,
+    hsdp_replicate_size: int | None = None,
     init_timeout: int | None = None,
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
+    offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
+        device_prefix=device_prefix,
         enforce_eager=True,
         num_gpus=num_gpus,
         ulysses_degree=ulysses_degree,
         ring_degree=ring_degree,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
         init_timeout=init_timeout,
         stage_init_timeout=stage_init_timeout,
+        offload_mode=offload_mode,
     )
     lab = NativeOmniServeLab(
-        cfg, "omni-fault-isolation", _make_launcher(out_dir, drain_seconds=drain_seconds)
+        cfg,
+        "omni-fault-isolation",
+        _make_launcher(out_dir, drain_seconds=drain_seconds),
+        device_prefix=device_prefix,
     )
     box = Box(lab, timeout=timeout_s)
     try:
@@ -769,6 +966,17 @@ def run_fault_isolation_arm(
         post_respawn_models = box.check("models", {"observe_targets": [QUALIFIED_TARGET]})
         doc = {
             "arm": "fault-isolation",
+            "device_prefix": device_prefix,
+            "topology": _frozen_topology(
+                device_prefix=device_prefix,
+                num_gpus=num_gpus,
+                ulysses_degree=ulysses_degree,
+                ring_degree=ring_degree,
+                use_hsdp=use_hsdp,
+                hsdp_shard_size=hsdp_shard_size,
+                hsdp_replicate_size=hsdp_replicate_size,
+                offload_mode=offload_mode,
+            ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
@@ -784,7 +992,8 @@ def run_fault_isolation_arm(
         closed = box.close()
     doc["cleanup_ok"] = closed
     doc["cleanup_proof"] = lab.cleanup_proof
-    doc["npu_after"] = _npu_snapshot()
+    doc["device_after"] = _device_snapshot(device_prefix)
+    doc["npu_after"] = doc["device_after"]
     (out_dir / "evidence.json").write_text(
         json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -792,7 +1001,9 @@ def run_fault_isolation_arm(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ascend 910B1 vLLM-Omni Box pilot runner")
+    parser = argparse.ArgumentParser(
+        description="vLLM-Omni Box diffusion pilot runner (Ascend NPU and CUDA GPU)"
+    )
     parser.add_argument(
         "--arm",
         choices=(
@@ -805,6 +1016,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
         required=True,
     )
+    parser.add_argument(
+        "--device-prefix",
+        choices=("npu", "cuda"),
+        default="npu",
+        help="Target accelerator prefix passed to NativeOmniServeLab (default: npu)",
+    )
     parser.add_argument("--model", required=True, help="Local path to MiniMax-H3 root directory")
     parser.add_argument("--output", required=True, help="Output directory for this arm")
     parser.add_argument("--steps", type=int, default=4)
@@ -816,6 +1033,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--num-gpus", type=int, default=1)
     parser.add_argument("--ulysses-degree", type=int, default=1)
     parser.add_argument("--ring-degree", type=int, default=1)
+    parser.add_argument("--use-hsdp", action="store_true")
+    parser.add_argument("--hsdp-shard-size", type=int, default=None)
+    parser.add_argument("--hsdp-replicate-size", type=int, default=None)
+    parser.add_argument("--offload-mode", default="layer")
     parser.add_argument("--init-timeout", type=int, default=None)
     parser.add_argument("--stage-init-timeout", type=int, default=None)
     parser.add_argument("--drain-seconds", type=float, default=None)
@@ -830,9 +1051,14 @@ def main(argv: list[str] | None = None) -> int:
         "extra_params": {"task": "t2va", "duration": args.duration},
     }
     topo_kwargs: dict[str, Any] = {
+        "device_prefix": args.device_prefix,
         "num_gpus": args.num_gpus,
         "ulysses_degree": args.ulysses_degree,
         "ring_degree": args.ring_degree,
+        "use_hsdp": args.use_hsdp,
+        "hsdp_shard_size": args.hsdp_shard_size,
+        "hsdp_replicate_size": args.hsdp_replicate_size,
+        "offload_mode": args.offload_mode,
         "init_timeout": args.init_timeout,
         "stage_init_timeout": args.stage_init_timeout,
         "drain_seconds": args.drain_seconds,

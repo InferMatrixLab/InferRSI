@@ -573,6 +573,38 @@ def test_codex_cache_inherits_windows_user_temp_acl(tmp_path, monkeypatch):
         cache_runtime(*args, codex=True)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex read-only cache")
+def test_codex_read_only_reuses_and_verifies_only_the_matching_runtime(tmp_path, monkeypatch):
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    launcher = b"launcher bytes"
+    content = {"inferrsi/__init__.py": b"runtime bytes"}
+    entry = cache_runtime(b"warm manifest", launcher, content, codex=True)
+    cache_parent = entry.parents[4]
+    assert cache_parent.samefile(temp / "inferrsi-codex-runtime-windows")
+
+    def unavailable_temp():
+        raise FileNotFoundError("No usable temporary directory found")
+
+    def reject_mkdir(*args, **kwargs):
+        pytest.fail("A read-only launch must not try to create directories")
+
+    monkeypatch.setattr("tempfile.gettempdir", unavailable_temp)
+    monkeypatch.setattr(Path, "mkdir", reject_mkdir)
+    with pytest.raises(ValueError, match="Run InferRSI once in a writable Codex session"):
+        cache_runtime(b"cold manifest", launcher, content, codex=True)
+    assert list(cache_parent.iterdir()) == [entry.parents[3]]
+
+    assert cache_runtime(b"warm manifest", launcher, content, codex=True) == entry
+    cached_file = entry.parents[3] / "runtime/inferrsi/__init__.py"
+    cached_file.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="Runtime cache verification failed"):
+        cache_runtime(b"warm manifest", launcher, content, codex=True)
+
+
 def test_release_rejects_codex_zip_above_entry_limit(tmp_path):
     archive_path = tmp_path / "over-limit.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:

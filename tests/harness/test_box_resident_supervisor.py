@@ -19,7 +19,11 @@ import pytest
 
 from inferrsi.apps.workflows.session import run
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
-from inferrsi.harness.executor.serving.box_resident import read_owner_record, retire_resident_box
+from inferrsi.harness.executor.serving.box_resident import (
+    ROUND_PROFILE_PATH,
+    read_owner_record,
+    retire_resident_box,
+)
 from inferrsi.harness.executor.serving.box_search import (
     BoxSearchProfile,
     conditions_digest,
@@ -37,6 +41,7 @@ from inferrsi.harness.manager import (
 )
 from inferrsi.harness.records import service_io
 from inferrsi.harness.records.atomic_json import atomic_write_json
+from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_evidence
 from tests.fixtures.service_reuse import settings
 from tests.fixtures.target_review import service_review
@@ -70,20 +75,48 @@ def _op(request, **options):
     return run(request, project=None, **options)
 
 
-def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None):
+def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None, formal=None):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
     _git(repo, "init", "-q")
     baseline = _commit(repo, "value + 1, 100")
     candidates = []
-    for name, source in (("cand-a", "1 + value, 80"), ("cand-b", "value + 0 + 1, 75")):
+    for name, source in (
+        ("cand-a", "1 + value, 80"),
+        ("cand-b", "value + 0 + 1, 100" if formal in ("reject", "static")
+         else "value + 0 + 1, 75"),
+    ):
         candidate = tmp_path / name
         _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
         candidates.append((candidate, _commit(candidate, source)))
 
+    if formal == "runtime":
+        candidate, _ = candidates[-1]
+        # A valid cold candidate changes the enrolled target signature.
+        (candidate / "engine.py").write_text(
+            "def predict(value, offset=0):\n    return value + 1 + offset, 73\n",
+            encoding="utf-8",
+        )
+        _git(candidate, "add", ".")
+        _git(candidate, "commit", "-qm", "Change the loaded signature")
+        candidates[-1] = (candidate, _git(candidate, "rev-parse", "HEAD"))
+    elif formal in ("preflight", "cleanup"):
+        candidate, _ = candidates[-1]
+        (candidate / "outside.txt").write_text("not enrolled\n", encoding="utf-8")
+        _git(candidate, "add", ".")
+        _git(candidate, "commit", "-qm", "Outside the registered module")
+        candidates[-1] = (candidate, _git(candidate, "rev-parse", "HEAD"))
+
     configuration = settings()
-    configuration["commands"].pop("profile")
+    if formal:
+        configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
+        if formal == "ambiguous":
+            fault = "ambiguous_second_install"
+        elif formal == "cleanup":
+            fault = "unknown_cleanup"
+    else:
+        configuration["commands"].pop("profile")
     configuration["conditions"]["effective_config"] = {"fault": fault}
     configuration["sampling"]["stage_timeout_seconds"] = 10.0
     configuration["scenarios"] = [
@@ -106,8 +139,12 @@ def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None):
         module="engine", module_path="engine.py", targets=("predict",),
         workload="predict", workload_input=1, reset_items=("requests",),
         warmup_requests=1, participant="cpu-resident-process",
+        round_qualification="synthetic-formal-cpu-conformance" if formal else None,
     )
     configuration["box_search_profile"] = profile.registration
+    if formal == "off":
+        configuration.pop("box_resident")
+        configuration.pop("box_search_profile")
     config_path = tmp_path / "evaluation.json"
     atomic_write_json(config_path, configuration)
     instructions = tmp_path / "TASK.md"
@@ -116,23 +153,39 @@ def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None):
         root, configuration["conditions"], baseline, configuration, protocol,
         python=sys.executable, evaluation_prefix=[],
     )
-    _op(StartProjectSession(
-        target_review=Path(review),
-        session=root, repo=repo, include=["engine.py"], protocol=protocol,
-        instructions=instructions, evaluation_config=config_path,
-        evaluation_mode="service_reuse",
-        condition="CPU resident fixture", rounds=3, max_minutes=4,
-        evaluation_timeout_seconds=15, final_reserve_seconds=30, python=sys.executable,
-        evaluation_prefix="",
-    ))
-    _op(BaselineSession(session=root))
-    _op(DiagnoseSession(
-        session=root, bottleneck="Synthetic op", evidence=diagnosis_evidence(root),
-    ))
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     profile_path = tmp_path / "box-profile.json"
     profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
+    if formal:
+        from inferrsi.apps.cli import main
+
+        args = [
+            "session", "start", "project", "--session", str(root),
+            "--repo", str(repo), "--include", "engine.py", "--protocol", str(protocol),
+            "--instructions", str(instructions), "--evaluation-config", str(config_path),
+            "--target-review", str(review), "--rounds", "2", "--max-minutes", "4",
+            "--evaluation-timeout-seconds", "40", "--final-reserve-seconds", "30",
+            "--python", sys.executable, "--box-profile", str(profile_path),
+        ]
+        if formal == "static":
+            args += ["--candidate-static-check"]
+        choice = "off" if formal == "off" else "on"
+        assert main(approved_start(args, overrides={"protocol.hot_reload_box": choice})) == 0
+    else:
+        _op(StartProjectSession(
+            target_review=Path(review),
+            session=root, repo=repo, include=["engine.py"], protocol=protocol,
+            instructions=instructions, evaluation_config=config_path,
+            evaluation_mode="service_reuse",
+            condition="CPU resident fixture", rounds=3, max_minutes=4,
+            evaluation_timeout_seconds=15, final_reserve_seconds=30, python=sys.executable,
+            evaluation_prefix="",
+        ))
+    _op(BaselineSession(session=root))
+    _op(DiagnoseSession(
+        session=root, bottleneck="Synthetic op", evidence=diagnosis_evidence(root),
+    ))
     return root, baseline, candidates, profile, profile_path, DeviceLease(lease_dir)
 
 
@@ -156,6 +209,144 @@ def _run_cli_screen(root, candidate_path, profile_path, lease_dir):
     )
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout)
+
+
+def _run_cli_round(root, candidate):
+    completed = subprocess.run(
+        [
+            sys.executable, "-m", "inferrsi", "session", "round",
+            "--session", str(root), "--candidate", str(candidate),
+            "--hypothesis", "Fixture code change",
+        ],
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        capture_output=True, text=True, timeout=75, check=False,
+    )
+    return completed, json.loads(completed.stdout)
+
+
+@pytest.mark.parametrize(
+    "second", [
+        "reject", "preflight", "runtime", "static", "ambiguous", "cleanup",
+        "missing_profile", "invalid_profile",
+    ],
+)
+def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, second):
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    root, baseline, candidates, _, _, _ = _resident_campaign(tmp_path, formal=second)
+    try:
+        completed, view = _run_cli_round(root, candidates[0][0])
+        first_path = next((root / "rounds/round-01").glob("attempt-*"))
+        first = service_io.read(first_path / "observation.json")
+        assert completed.returncode == 0, (first["assessment"], completed.stderr)
+        assert first["selected"]
+        run = first["execution"]
+        assert run["evaluation_path"] == "box"
+        assert first["initial"]["revision"] == first["parent"]["revision"] == baseline
+        assert first["reference_epoch"] == 0
+        assert not list(first_path.glob("*reference-*"))
+        assert first["profiling"]["available"]
+        first_revision = first["revision"]
+        assert view["comparison_parent"]["revision"] == first_revision
+        owner = read_owner_record(root)
+        assert owner["state"] == "idle_ready"
+        assert owner["patch_stack"] == [run["box"]["patch_id"]]
+
+        if second == "missing_profile":
+            (root / ROUND_PROFILE_PATH).unlink()
+        elif second == "invalid_profile":
+            atomic_write_json(root / ROUND_PROFILE_PATH, {})
+        completed, view = _run_cli_round(root, candidates[1][0])
+        second_path = next((root / "rounds/round-02").glob("attempt-*"))
+        rejection = service_io.read(second_path / "observation.json")
+        execution = rejection["execution"]
+        if second in ("ambiguous", "cleanup"):
+            assert completed.returncode == 2, (rejection["assessment"], completed.stderr)
+            assert view["state"] == "blocked"
+            assert read_owner_record(root)["state"] == "unverified_terminal"
+            assert execution["cleanup_verified"] is False
+            assert "box_fallback" not in execution
+            assert not (second_path / "service/owner.json").exists()
+            return
+        assert completed.returncode == 0, (rejection["assessment"], completed.stderr)
+        if second != "static":
+            assert rejection["revision"] == candidates[1][1]
+        assert rejection["initial"]["revision"] == baseline
+        assert rejection["parent"]["revision"] == first_revision
+        assert rejection["reference_epoch"] == first["reference_epoch"]
+        if second in ("reject", "static"):
+            assert rejection["assessment"]["verdict"] == "FAIL"
+            assert not rejection["selected"]
+            assert execution["resident"]["reused"]
+            assert execution["resident"]["service_pid"] == owner["service_pid"]
+            identity = execution["box"]["activation"]["identity"]
+            assert identity["instance_id"] == owner["instance_id"]
+            first_activation = run["box"]["activation"]["identity"]["activation_id"]
+            assert identity["activation_id"] != first_activation
+            assert execution["box"]["uninstall"]["details"]["patch_stack"] == owner["patch_stack"]
+            assert "parent_check" not in execution["box"]
+            assert view["comparison_parent"]["revision"] == first_revision
+            assert rejection["profiling"]["available"]
+            assert read_owner_record(root)["patch_stack"] == owner["patch_stack"]
+        elif second in ("missing_profile", "invalid_profile"):
+            assert execution["evaluation_path"] == "cold"
+            assert execution["box_fallback"] == {
+                "reason": "invalid_frozen_box_round_profile",
+                "retirement": {
+                    "domain_empty": True, "lease_released": True,
+                    "instance_id": owner["instance_id"],
+                },
+            }
+            assert execution["cleanup_verified"] is True
+            assert read_owner_record(root) is None
+            assert rejection["profiling"]["available"]
+        else:
+            assert execution["evaluation_path"] == "cold"
+            assert execution["box_fallback"]["retirement"]["domain_empty"]
+            if second == "runtime":
+                assert execution["box_fallback"]["reason"] == "restart_required"
+            else:
+                assert "outside" in execution["box_fallback"]["reason"]
+            cold = read_owner_record(root)
+            assert cold["state"] == "idle_ready"
+            assert cold["binding"]["parent_revision"] == rejection["revision"]
+            assert cold["service_pid"] != owner["service_pid"]
+            assert cold["patch_stack"] == []
+            assert rejection["profiling"]["available"]
+        final = _op(FinalizeSession(session=root, reason="Fixture rounds complete"))["final"][
+            "execution"
+        ]
+        assert final["assessment"]["verdict"] == "PASS"
+        assert final["evaluation_path"] == "cold"
+        assert final["binding"]["service_id"] != owner["service_id"]
+        assert read_owner_record(root) is None
+    finally:
+        retire_resident_box(root)
+
+
+def test_formal_box_and_cold_use_the_same_candidate_protocol(tmp_path, monkeypatch):
+    observations = []
+    for choice in ("off", "reject"):
+        directory = tmp_path / choice
+        monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(directory / "leases"))
+        root, _, candidates, _, _, _ = _resident_campaign(directory, formal=choice)
+        try:
+            completed, _ = _run_cli_round(root, candidates[0][0])
+            assert completed.returncode == 0, completed.stderr
+            attempt = next((root / "rounds/round-01").glob("attempt-*"))
+            observations.append(service_io.read(attempt / "observation.json"))
+        finally:
+            retire_resident_box(root)
+    cold, hot = observations
+    assert cold["selected"] == hot["selected"] is True
+    assert cold["assessment"] == hot["assessment"]
+    for key in ("measurements", "quality_score"):
+        assert cold["execution"][key] == hot["execution"][key]
+    for stage in ("warmup", "measure", "quality", "profile"):
+        assert [step["id"] for step in cold["execution"]["steps"]
+                if step["id"].split("-")[0] == stage] == [
+            step["id"] for step in hot["execution"]["steps"]
+            if step["id"].split("-")[0] == stage
+        ]
 
 
 def test_cross_process_cli_reuses_resident_box_and_retires_before_round(tmp_path):
@@ -1151,6 +1342,8 @@ def test_batch1_failure_persists_updated_post_launch_instance_id_matching_search
     sup.settings = {"sampling": {"stage_timeout_seconds": 5.0}}
 
     class _FakeManaged:
+        formal = False
+
         def __init__(self):
             self.process = None
             self.owner = None

@@ -370,7 +370,9 @@ def _validate_proof(
             expected_source = edit.base_hash if code == "rolled_back" else source_hash(edit.source)
             roles = ("worker", "core") if edit.role == "all" else (edit.role,)
             for role in roles:
-                module = module_key(role, edit.module)
+                module = module_key(
+                    role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
+                )
                 _require(sources.get(module) == expected_source)
                 if code == "ok":
                     _require(module in bindings)

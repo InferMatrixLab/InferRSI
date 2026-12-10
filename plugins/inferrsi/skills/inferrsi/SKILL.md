@@ -87,9 +87,13 @@ collect missing evidence without silently relaxing a user requirement.
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
 final brief. Resolve reported mismatches. Preparation starts no measurements.
-Omit optional `protocol.hot_reload_box` (default `off`) unless the user
-explicitly asks for Box screening so non-Box cards and briefs stay unchanged;
-explicit `screen_only` requires user confirmation of
+For managed service start on a host with native cards, pass `--ask-box` during
+preparation when the user's Box choice is missing. Present the returned
+`protocol.hot_reload_box` question before the complete brief. Unattended
+starts default to `off`. For `on`, supply the eligible registered
+`--box-profile` at launch and use normal `session round` thereafter. Performance,
+quality and selection use the existing formal workflow, and the final starts
+independently. Explicit `screen_only` requires user confirmation of
 `protocol.box_enrollment_mode` (`registered_profile` or
 `ad_hoc_local_search_only`) and read-back of `task_brief.box_screening`
 (`qualification: search_only`, no silent downgrade, mandatory cold baseline

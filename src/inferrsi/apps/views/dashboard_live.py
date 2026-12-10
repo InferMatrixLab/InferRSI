@@ -145,7 +145,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             body, encoding = self._representation(
                 json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8")
             )
-            if snapshot["data"].get("evaluation_mode") == "service_reuse":
+            if "service_optimization" in snapshot["data"]:
                 self._reply(200, body, content_type="application/json; charset=utf-8",
                             encoding=encoding)
                 return

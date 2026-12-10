@@ -37,6 +37,7 @@ from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import jit, syntax
 from .branches import ActiveBranch
+from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal
 from .repair import InstanceRepair, added_keyword_stub
 from .repair_subclasses import enrolled_classes
@@ -45,7 +46,6 @@ from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
 _NOFREE = getattr(inspect, "CO_NOFREE", 0)
-_FORBIDDEN_METHOD_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _LEGACY_GLOBALS = (MISSING, vars, globals, locals, exec, eval, setattr, delattr)
 _FUTURES = sum(getattr(__future__, name).compiler_flag for name in __future__.all_feature_names)
 _SHELL_METACLASS = "__inferrsi_box_live_body__"
@@ -638,7 +638,7 @@ def _source_binding(module, name, path, parsed, *, constructor=False, branch=Non
     value = _resolve(module, name)
     function = _function(value)
     if (
-        (not constructor and name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES)
+        (not constructor and name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES)
         or not isinstance(function, FunctionType)
         or function.__globals__ is not vars(module)
         or function.__code__.co_flags & _UNSUPPORTED_FLAGS
@@ -684,7 +684,7 @@ def discover_targets(
     discovered: dict[str, tuple[Callable[[], object], ...]] = {}
     seen_codes: set[CodeType] = set()
     for name in candidates:
-        if name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES:
+        if name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES:
             continue
         if allow_target is not None and not allow_target(name):
             continue
@@ -1399,6 +1399,7 @@ class ManagedModule:
         names = {}
         constructed_codes: dict[str, CodeType] = {}
         class_units: dict[str, CodeType] = {}
+        dataclass_changes = {}
         before_declarations = syntax.declarations(old.body)
         after_declarations = syntax.declarations(new.body)
         annotations = {
@@ -1462,15 +1463,10 @@ class ManagedModule:
                     class_code = _definition_unit(after, flags, filename)
                     class_units[after.name] = class_code
                     plan.units.append((key, class_code))
-                elif after is None:
-                    syntax.reject("removing a class requires restart")
                 else:
-                    if any(
-                        _body(getattr(before, field, ())) != _body(getattr(after, field, ()))
-                        for field in ("bases", "keywords", "decorator_list", "type_params")
-                    ):
-                        syntax.reject("existing class bases, metaclass and decorators are fixed")
-                    if not isinstance(_resolve(self.module, after.name), type):
+                    syntax.check_existing_class(before, after)
+                    owner = _resolve(self.module, after.name)
+                    if not isinstance(owner, type):
                         syntax.reject("existing class has no live class binding")
                     body = before.body
                     # An empty subclass often replaces its placeholder with the initializer.
@@ -1483,9 +1479,18 @@ class ManagedModule:
                         and after.body[0].name == "__init__"
                     ):
                         body = []
-                    for (member_kind, *parts), a, b in syntax.differences(
-                        body, after.body, methods=True
-                    ):
+                    added_fields, members = syntax.class_changes(before, after, old_body=body)
+                    if added_fields:
+                        target = f"{after.name}.__init__"
+                        enrolled_class = self.repair_classes.get(after.name)
+                        if (
+                            patch.targets or after.name in patch.repairs
+                            or not self.allow_target(target)
+                            or enrolled_class is None or enrolled_class[0]() is not owner
+                        ):
+                            syntax.reject("dataclass repair requires an enrolled class and target")
+                        dataclass_changes[target] = owner, before, after, added_fields
+                    for (member_kind, *parts), a, b in members:
                         if member_kind == "doc":
                             doc = b.value.value if b is not None else None
                             plan.units.append((("class_doc", after.name), doc))
@@ -1516,6 +1521,14 @@ class ManagedModule:
                 if after is not None:
                     plan.units.append((key, _definition_unit(after, flags, filename)))
                     plan.imports.update(_import_bindings((after,), self.module.__package__))
+
+        for target, (owner, before, after, fields) in dataclass_changes.items():
+            repair = DataclassRepair(
+                owner, self.module, before, after, fields, repair_root, plan.imports,
+                deferred_annotations=bool(flags & __future__.annotations.compiler_flag),
+            )
+            repair.resolve()
+            plan.repairs[target] = repair, None
 
         if patch.targets and (
             set(patch.targets) != names.keys()
@@ -1588,8 +1601,8 @@ class ManagedModule:
                     modules=modules,
                 )
                 plan.repairs[target] = (repair, binding)
-            elif member in _FORBIDDEN_METHOD_NAMES and top not in plan.classes:
-                syntax.reject("constructors of existing classes require restart")
+            elif top not in plan.classes:
+                syntax.check_existing_method(member)
             if after is None:
                 if binding is None:
                     syntax.reject("removed definition is outside managed synchronous bindings")
@@ -1663,7 +1676,10 @@ class ManagedModule:
                 stub = _definition_unit(stub_node, flags, filename, shell=shell, stub=True)
             python[target] = path, canonical, stub, before
 
-        if patch.repairs.keys() != {name.partition(".")[0] for name in plan.repairs}:
+        if patch.repairs.keys() != {
+            name.partition(".")[0]
+            for name, (repair, _) in plan.repairs.items() if isinstance(repair, InstanceRepair)
+        }:
             syntax.reject("repair needs a changed constructor of a live source class")
         plan.removals = tuple(removals)
         missing = plan.deleted | {target for target in removals if "." not in target}
@@ -1680,6 +1696,8 @@ class ManagedModule:
 
         if python:
             for target, (repair, _) in plan.repairs.items():
+                if target not in python:
+                    continue
                 owner = target.partition(".")[0]
                 if any(
                     (unit := names.get(f"{owner}.{field}")) and (unit[0] is None or unit[1] is None)
@@ -1889,6 +1907,9 @@ class ManagedModule:
             for obj, name, value in repair.resolve(applying=True):
                 repair.apply_field(journal, obj, name, value)
             journal.checkpoint_only(fields_mark)
+            if isinstance(repair, DataclassRepair):
+                repair.publish(journal)
+                continue
             hook = repair.record
             journal.mapping(namespace, repair.hook_name, hook)
             journal.mapping(self._declarations, repair.hook_name, hook)
@@ -1946,6 +1967,9 @@ class ManagedModule:
                 del scratch, annotations
         for name, compiled in plan.additions.items():
             self._enroll(name, compiled, journal)
+        for repair, _ in plan.repairs.values():
+            if isinstance(repair, DataclassRepair):
+                repair.verify_imports()
         # Discover native callers after all new definitions have been bound.
         for name, compiled in plan.codes.items():
             if compiled.native is not None:

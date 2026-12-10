@@ -104,7 +104,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
         assert hashlib.sha256(expected_guide).hexdigest() == (
             "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
         )
-        assert host_guide == (ROOT / LIBRARY / before["source"]).read_bytes()
+    # The installed guide follows its sealed source revision even after authoring advances.
     assert host_guide == expected_guide
     for old_ref, old_revision in before["original_refs"].items():
         with pytest.raises(UnavailableRevision):

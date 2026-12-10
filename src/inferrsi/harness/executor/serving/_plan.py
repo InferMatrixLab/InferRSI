@@ -414,6 +414,5 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         "working_candidate": str(source),
         "task_source": "project",
         "task": "project:" + source.name,
-        "evaluation_mode": "service_reuse",
         "selection": {"ranking": settings["ranking"]},
     }

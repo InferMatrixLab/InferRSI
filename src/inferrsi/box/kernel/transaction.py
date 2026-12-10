@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.machinery import PathFinder, all_suffixes
+from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
 from time import monotonic
@@ -19,8 +20,49 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
+from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+
+_IMPORT_AUDIT_STATE = threading.local()
+_IMPORT_AUDIT_LOCK = threading.Lock()
+_IMPORT_AUDIT_STATUS: str | None = None
+_AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
+
+
+def _ensure_import_audit_hook() -> None:
+    global _IMPORT_AUDIT_STATUS
+    if _IMPORT_AUDIT_STATUS == "ready":
+        return
+    if _IMPORT_AUDIT_STATUS == "failed":
+        raise BoxError("restart_required", "import audit hook could not be activated")
+    with _IMPORT_AUDIT_LOCK:
+        if _IMPORT_AUDIT_STATUS == "ready":
+            return
+        if _IMPORT_AUDIT_STATUS == "failed":
+            raise BoxError("restart_required", "import audit hook could not be activated")
+        token = object()
+        confirmed = False
+
+        def hook(event: str, args: tuple) -> None:
+            nonlocal confirmed
+            if event == "import":
+                checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
+                if checkpoint is not None:
+                    checkpoint.unverified_cold_imports = True
+            elif not confirmed and event == _AUDIT_HANDSHAKE_EVENT and args and args[0] is token:
+                confirmed = True
+
+        try:
+            sys.addaudithook(hook)
+            sys.audit(_AUDIT_HANDSHAKE_EVENT, token)
+        except Exception as exc:
+            _IMPORT_AUDIT_STATUS = "failed"
+            raise BoxError("restart_required", "import audit hook could not be activated") from exc
+        if not confirmed:
+            _IMPORT_AUDIT_STATUS = "failed"
+            raise BoxError("restart_required", "import audit hook could not be activated")
+        _IMPORT_AUDIT_STATUS = "ready"
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -162,6 +204,7 @@ class Checkpoint:
     installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
+    unverified_cold_imports: bool = False
 
 
 class TransactionLog:
@@ -185,7 +228,7 @@ class TransactionLog:
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
         self.allowed_created_target = allowed_target
-        self.allowed_import = allowed_import or (lambda _: False)
+        self.allowed_import = allowed_import
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
 
@@ -275,7 +318,8 @@ class TransactionLog:
 
         def allowed(name):
             return (
-                sys.modules.get(name) is not None
+                self.allowed_import is None
+                or sys.modules.get(name) is not None
                 or name in created
                 or name.partition(".")[0] in sys.stdlib_module_names
                 or self.allowed_import(name)
@@ -289,7 +333,13 @@ class TransactionLog:
                 namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
                 exports = changes[source].plan.exports if source in changes else ()
                 locations = None
-                if loaded is None and source not in created and members and allowed(source):
+                if (
+                    self.allowed_import is not None
+                    and loaded is None
+                    and source not in created
+                    and members
+                    and allowed(source)
+                ):
                     locations = _package_search_locations(source, finder_cache)
                 for member in members:
                     child = f"{source}.{member}"
@@ -306,7 +356,7 @@ class TransactionLog:
                         )
                     ):
                         names.add(child)
-            if any(not allowed(item) for item in names):
+            if self.allowed_import is not None and any(not allowed(item) for item in names):
                 syntax.reject(
                     "import needs an already loaded or staged module or an allowed source"
                 )
@@ -386,7 +436,7 @@ class TransactionLog:
                 globals_changed.update(n for n in (*plan.additions, *plan.removals) if "." not in n)
                 if any(r.uses_class_bindings(change.module, globals_changed) for r in repairs):
                     syntax.reject("constructor proof requires stable module bindings")
-                for target in (*plan.codes, *plan.additions, *plan.removals):
+                for target in (*plan.repairs, *plan.codes, *plan.additions, *plan.removals):
                     top, dot, member = target.partition(".")
                     if dot and top not in plan.classes:
                         cls = _resolve(change.module.module, top)
@@ -510,6 +560,9 @@ class TransactionLog:
 
     def _verify_constructor_ownership(self, change, checkpoint):
         for target, (repair, _) in change.plan.repairs.items():
+            if isinstance(repair, DataclassRepair):
+                repair.verify_ownership(self._owned_references(checkpoint))
+                continue
             if not repair.adding_init:
                 continue
             function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
@@ -544,6 +597,11 @@ class TransactionLog:
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
+        if checkpoint.unverified_cold_imports:
+            raise BoxError(
+                "in_doubt",
+                "failed install attempted cold imports whose side effects cannot be verified",
+            )
         if mutated:
             self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
@@ -585,9 +643,9 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
 
-    def _run_source(self, code, namespace, scratch, *, change, journal):
-        cold = change.imports - sys.modules.keys()
-        modules = sys.modules.copy() if cold else {}
+    def _run_source(self, code, namespace, scratch, *, change, journal, checkpoint=None):
+        track_imports = bool(change.imports)
+        modules = sys.modules.copy() if track_imports else {}
         packages = {
             name: space.copy()
             for name, module in modules.items()
@@ -595,26 +653,60 @@ class TransactionLog:
             and "__path__" in (space := syntax.raw_namespace(module))
         }
         fresh = namespace.copy() if namespace is scratch else None
-        registered = jit.registry() if change.plan.additions else None
+        registered = jit.registry() if (change.plan.additions or track_imports) else None
         before = registered.copy() if registered is not None else None
+        prev_checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
+        if checkpoint is not None and self.allowed_import is None:
+            _ensure_import_audit_hook()
+            _IMPORT_AUDIT_STATE.checkpoint = checkpoint
         try:
             exec(code, namespace, scratch)
         finally:
+            _IMPORT_AUDIT_STATE.checkpoint = prev_checkpoint
             if fresh is not None:
                 journal.track_mapping(namespace, fresh)
-            for name in sys.modules.keys() - modules.keys() if cold else ():
+            imported_spaces = []
+            import_mark = journal.mark()
+            for name in sorted(sys.modules.keys() - modules.keys()) if track_imports else ():
                 module = sys.modules[name]
-                space = syntax.raw_namespace(module) if isinstance(module, ModuleType) else {}
-                spec = space.get("__spec__")
-                if spec is None or spec.name != name or spec.loader is None:
+                if not isinstance(module, ModuleType):
                     continue
+                space = syntax.raw_namespace(module)
+                spec = space.get("__spec__")
+                is_namespace = (
+                    spec is not None
+                    and spec.loader is None
+                    and spec.origin is None
+                    and spec.submodule_search_locations is not None
+                )
+                if spec is None or spec.name != name or (spec.loader is None and not is_namespace):
+                    continue
+                if checkpoint is not None and (
+                    self.allowed_import is None
+                    or isinstance(spec.loader, ExtensionFileLoader)
+                    or (
+                        isinstance(spec.loader, type)
+                        and issubclass(spec.loader, ExtensionFileLoader)
+                    )
+                ):
+                    checkpoint.unverified_cold_imports = True
+                imported_spaces.append(space)
                 journal.record_mapping(sys.modules, name, MISSING)
                 parent, _, leaf = name.rpartition(".")
                 if parent in packages:
-                    space = syntax.raw_namespace(modules[parent])
-                    if space.get(leaf) is module:
-                        journal.record_mapping(space, leaf, packages[parent].get(leaf, MISSING))
-            jit.record_registrations(journal, registered, before, namespace, change.plan.additions)
+                    parent_space = syntax.raw_namespace(modules[parent])
+                    if parent_space.get(leaf) is module:
+                        journal.record_mapping(
+                            parent_space, leaf, packages[parent].get(leaf, MISSING)
+                        )
+            if imported_spaces and registered is not None and before is not None:
+                jit.record_imported_registrations(journal, registered, before, imported_spaces)
+            if journal.mark() > import_mark:
+                journal.checkpoint_only(import_mark)
+            if change.plan.additions:
+                jit.record_registrations(
+                    journal, registered, before, namespace, change.plan.additions
+                )
 
     @staticmethod
     def _activate(journal, module):
@@ -641,6 +733,8 @@ class TransactionLog:
         self.verify_plan(changes, stack)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
+        if len(stack) > len(self.stack) and self.allowed_import is None:
+            _ensure_import_audit_hook()
         try:
             if len(stack) > len(self.stack):
                 checkpoint.installed_repairs = tuple(
@@ -674,7 +768,12 @@ class TransactionLog:
                         change.plan,
                         change.source,
                         journal,
-                        partial(self._run_source, change=change, journal=journal),
+                        partial(
+                            self._run_source,
+                            change=change,
+                            journal=journal,
+                            checkpoint=checkpoint,
+                        ),
                     )
                     journal.attr(module, "source", change.source)
                 counts = {

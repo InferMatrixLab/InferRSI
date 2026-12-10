@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from ..evaluator.measurement import explain, profile_evidence, validate_mechanism
-from ..profiler import project
+from ..profiler import project, select_trace
 from ..records import load_profile_receipt, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
@@ -175,21 +175,9 @@ def _compare_profiles(
                     raise ValueError("Diagnostic workload, rank, clock, window or metric mismatch")
                 contract = identity
                 summary = replay_profile(root, receipt)
-                member = c.member
-                if "traces" in summary:
-                    choices = [t for t in summary["traces"]
-                               if (c.member == t["member"] if c.member is not None else
-                                   str(t["summary"]["coverage"]["rank"]) == c.rank)]
-                    if len(choices) != 1:
-                        raise ValueError("Select one unambiguous archive member or trace rank")
-                    member, summary = choices[0]["member"], choices[0]["summary"]
-                elif c.member is not None:
-                    raise ValueError("Single trace cannot select an archive member")
+                member, summary = select_trace(summary, member=c.member, rank=c.rank)
                 if c.clock != summary["coverage"]["clock"]:
                     raise ValueError("Diagnostic clock does not match the trace")
-                trace_rank = summary["coverage"]["rank"]
-                if trace_rank is not None and c.rank != str(trace_rank):
-                    raise ValueError("Diagnostic rank does not match the trace")
                 binding = planned.get(receipt.attempt_id)
                 entry = {**asdict(c), "revision": receipt.revision}
                 if (
@@ -286,6 +274,11 @@ def rank_paired_regions(
         if duration_share < min_share:
             continue
         observed = entry.get("observed")
+        # observed == "increase" comes from paired per-repetition ratio intervals
+        # (measurement.py:_paired_change), whereas cand_med and base_med are
+        # separate arm medians. When they disagree (observed == "increase" yet
+        # cand_med <= base_med), the median-duration delta is non-positive and
+        # intentionally contributes 0.0 here via max(0.0, cand_med - base_med).
         reg_delta_share = (
             max(0.0, cand_med - base_med) / total_cand
             if observed == "increase" and total_cand > 0.0
@@ -333,8 +326,10 @@ def _analysis_report(
     else:
         gap = None if regions else "No projected stage scopes in the retained pairs"
     hotspots = []
+    filtered_scope_count = 0
     if gap is None:
         ranked, _ = rank_paired_regions(regions, policy)
+        filtered_scope_count = len(regions) - len(ranked)
         for name in ranked:
             domain, path = comparison.scopes[name]
             hotspots.append({
@@ -344,6 +339,7 @@ def _analysis_report(
                 "baseline_median_us": regions[name]["baseline_median"],
                 "candidate_median_us": regions[name]["candidate_median"],
             })
+    conditions["filtered_scope_count"] = filtered_scope_count
     method = (
         DEFAULT_PAIRED_METHOD if policy == DEFAULT_ANALYSIS_POLICY else POLICY_PAIRED_METHOD
     )

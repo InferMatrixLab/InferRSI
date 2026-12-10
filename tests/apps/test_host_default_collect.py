@@ -181,18 +181,34 @@ def test_host_find_keeps_an_explicit_checkout_source(bundled, tmp_path, monkeypa
     assert item["read_args"][:2] == ["read", "checkout:analysis-example"]
 
 
+@pytest.mark.parametrize("catalog_args, source", [
+    ([], None),
+    ([], "mindie-agent"),
+    (["--repo-type", "inferrsi"], "mindie-agent"),
+])
 def test_host_find_combines_its_bundled_catalog_with_selected_live_channels(
-    bundled, monkeypatch, capsys,
+    bundled, monkeypatch, capsys, catalog_args, source,
 ):
     _, generation, seal = bundled
     channels = []
     monkeypatch.setattr(cli, "_channels", lambda **options: channels.append(options))
-    args = [*DEFAULT_FIND, "--repo-type", "inferrsi", "--backend", "ascend",
-            "--external-source", "mindie-agent"]
-    for extra in ([], ["--no-external"]):
-        assert cli.main([*args, *extra], bundled_seal=seal) == 0
-        assert json.loads(capsys.readouterr().out)["knowledge_generation"] == generation
-    assert channels == [{"source": "mindie-agent", "standalone_find": True}]
+    args = [*DEFAULT_FIND, "--backend", "ascend", *catalog_args]
+    if source:
+        args.extend(["--external-source", source])
+    assert cli.main([*args, "--no-external"], bundled_seal=seal) == 0
+    local = json.loads(capsys.readouterr().out)
+    assert channels == []
+    assert cli.main(args, bundled_seal=seal) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["knowledge_generation"] == local["knowledge_generation"] == generation
+    assert found["items"] == local["items"]
+    assert channels == [{"source": source, "standalone_find": True}]
+    if not catalog_args:
+        [hit] = found["items"]
+        assert cli.main(hit["read_args"], bundled_seal=seal) == 0
+        read = json.loads(capsys.readouterr().out)
+        assert read["status"] == "delivered"
+        assert (read["revision"], read["knowledge_generation"]) == (hit["read_args"][3], generation)
 
 
 def test_inventory_limits_and_exact_revisions_use_the_installed_source(installed_selection, capsys):

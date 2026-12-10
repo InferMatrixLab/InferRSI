@@ -20,7 +20,15 @@ from ..legacy.reporting import write_report
 from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
-from .arguments import SUPPLIED, command_parser, device_ids, make_spec, parser
+from .arguments import (
+    SUPPLIED,
+    _read_parser,
+    _session_parser,
+    command_parser,
+    device_ids,
+    make_spec,
+    parser,
+)
 
 
 def _print(value: object, *, compact: bool = False) -> None:
@@ -65,21 +73,16 @@ def run_find(args, *, bundled_seal: str | None = None):
     from .atomic_knowledge import AtomicKnowledgeCLI
 
     release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
-    hosted_catalog = bundled_seal is not None and any(
-        value is not None for value in (args.repo_type, args.tier, args.scenario)
-    )
     alternate_source = any(
         value is not None for value in (
             args.store, args.skill_root, args.searchspace_coordinate,
         )
     ) or (
         args.revisions or args.show_searchspace_coordinates
-        or (not (release_default or hosted_catalog)
+        or (bundled_seal is None and not release_default
             and args.external_source and not args.no_external)
     )
-    use_bundle = bundled_seal is not None and not (
-        alternate_source or (backend and not args.no_external and not hosted_catalog)
-    )
+    use_bundle = bundled_seal is not None and not alternate_source
     hosted_local_source = bundled_seal is not None and (
         args.skill_root is not None or args.store is not None
     )
@@ -93,7 +96,7 @@ def run_find(args, *, bundled_seal: str | None = None):
     if atomic is not None:
         if alternate_source:
             raise ValueError("Pinned generation find only supports the installed catalog")
-        live_channels = release_default or (hosted_catalog and (backend or args.external_source))
+        live_channels = release_default or (use_bundle and (backend or args.external_source))
         registry = (
             _channels(source=args.external_source, standalone_find=True)
             if live_channels and not args.no_external else None
@@ -231,6 +234,7 @@ def _box_search_profile(path: Path):
     optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
     if not compound:
         optional = set()
+    optional.update(("round_qualification", "native_serve"))
     expected = {field.name for field in fields(cls)}
     if set(payload) - expected or expected - optional - set(payload):
         missing = sorted(expected - optional - set(payload))
@@ -269,6 +273,11 @@ def _box_search_profile(path: Path):
     warmup = payload["warmup_requests"]
     if type(warmup) is not int or warmup < 0:
         raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    qualification = payload.get("round_qualification")
+    if qualification is not None and (
+        not isinstance(qualification, str) or not qualification.strip()
+    ):
+        raise ValueError("--box-profile round_qualification must name qualification evidence")
     return cls(**{**payload, "reset_items": tuple(reset_items)})
 
 
@@ -787,8 +796,13 @@ def main(
     argv: list[str] | None = None, *, entry_protocol: str | None = None,
     bundled_seal: str | None = None, bundle_identity: dict | None = None,
 ) -> int:
-    argument_parser = parser(entry_protocol=entry_protocol)
     argv = sys.argv[1:] if argv is None else argv
+    build_parser = parser
+    if argv and argv[0] == "read":
+        build_parser = _read_parser
+    elif argv and argv[0] == "session":
+        build_parser = _session_parser
+    argument_parser = build_parser(entry_protocol=entry_protocol)
     replacements = {
         ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
         ("knowledge", "research"): "find QUERY for each research question",
@@ -927,6 +941,11 @@ def main(
                 from ..workflows.indexer_comparison import indexer_compare_command
 
                 _print(indexer_compare_command(args, bundled_seal=bundled_seal))
+                return 0
+            if args.benchmark_action == "analyzer-compare":
+                from ..workflows.analyzer_comparison import analyzer_compare_command
+
+                _print(analyzer_compare_command(args))
                 return 0
             if args.benchmark_action == "indexer-evolve":
                 from ..workflows.indexer_evolution import indexer_evolve_command

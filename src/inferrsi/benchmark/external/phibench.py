@@ -79,6 +79,14 @@ def _task(root: Path, entry: dict) -> PhiTask:
     if root.resolve() not in package.parents:
         raise ValueError(f"Task package escapes the suite root: {entry['package_root']}")
     ref = entry.get("ref_speedup")
+    if ref is None:
+        ref_speedup = None
+    else:
+        ref_speedup = _finite_number(ref)
+        if ref_speedup is None:
+            raise ValueError(
+                f"Task ref_speedup must be a finite number: {ref!r}"
+            )
     return PhiTask(
         suite_root=root.resolve(),
         bench=entry["bench"],
@@ -86,7 +94,7 @@ def _task(root: Path, entry: dict) -> PhiTask:
         package_root=package,
         gpus=int(entry.get("gpus") or 0),
         reward_class=entry.get("reward_class") or "unknown",
-        ref_speedup=float(ref) if ref is not None else None,
+        ref_speedup=ref_speedup,
         primary_edit_paths=tuple(entry.get("primary_edit_paths") or ()),
         has_oracle=bool(entry.get("has_oracle")),
         max_submissions=entry.get("max_submissions"),
@@ -112,12 +120,37 @@ def get_task(root: Path, task_id: str) -> PhiTask:
     raise ValueError(f"Unknown Φ-Bench task: {task_id}")
 
 
-def _finite(value) -> float | None:
+def _finite_number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except OverflowError:
         return None
     return number if math.isfinite(number) else None
+
+
+def _finite(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _merge_hard_fail_reasons(target: list[str], raw_reasons) -> None:
+    if raw_reasons is None:
+        return
+    if not isinstance(raw_reasons, list):
+        if "invalid_hard_fail_reasons" not in target:
+            target.append("invalid_hard_fail_reasons")
+        return
+    for reason in raw_reasons:
+        text = str(reason)
+        if text not in target:
+            target.append(text)
 
 
 def read_reward(verifier_dir: Path) -> dict:
@@ -145,12 +178,13 @@ def read_reward(verifier_dir: Path) -> dict:
                 result[key] = _finite(data.get(key))
         if result["schema_version"] is None:
             result["schema_version"] = data.get("schema_version")
-        for reason in data.get("hard_fail_reasons") or []:
-            if str(reason) not in result["hard_fail_reasons"]:
-                result["hard_fail_reasons"].append(str(reason))
+        _merge_hard_fail_reasons(result["hard_fail_reasons"], data.get("hard_fail_reasons"))
     if result["reward"] is None and (verifier_dir / "reward.txt").is_file():
-        text = re.sub(r"[^0-9eE.+-]", "", (verifier_dir / "reward.txt").read_text().strip())
-        result["reward"] = _finite(text)
+        try:
+            text = (verifier_dir / "reward.txt").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            text = ""
+        result["reward"] = _finite(text) if text else None
         result["source"] = "reward.txt" if result["reward"] is not None else None
     state = verifier_dir / "verifier_state.json"
     if state.is_file():
@@ -158,9 +192,8 @@ def read_reward(verifier_dir: Path) -> dict:
             data = json.loads(state.read_text(encoding="utf-8"))
         except ValueError:
             data = {}
-        for reason in (data.get("hard_fail_reasons") or []) if isinstance(data, dict) else []:
-            if str(reason) not in result["hard_fail_reasons"]:
-                result["hard_fail_reasons"].append(str(reason))
+        if isinstance(data, dict):
+            _merge_hard_fail_reasons(result["hard_fail_reasons"], data.get("hard_fail_reasons"))
     return result
 
 
@@ -187,41 +220,64 @@ def judge_control(task: PhiTask, control: str, score: dict | None, *,
     if control not in CONTROLS:
         raise ValueError(f"Unknown control: {control}")
     validate_oracle_tolerance(oracle_tolerance)
-    if not score or score.get("reward") is None:
+    if not isinstance(score, dict):
         return {"control": control, "verdict": "INCONCLUSIVE",
                 "reason": "grader wrote no readable reward"}
-    reward = score["reward"]
-    if "verifier_timed_out" in score.get("hard_fail_reasons", ()):
+    reward = _finite_number(score.get("reward"))
+    if reward is None:
+        return {"control": control, "verdict": "INCONCLUSIVE",
+                "reason": "grader wrote no readable reward"}
+    raw_reasons = score.get("hard_fail_reasons")
+    if raw_reasons is None:
+        reasons: tuple[str, ...] = ()
+    elif isinstance(raw_reasons, (list, tuple)):
+        reasons = tuple(str(r) for r in raw_reasons)
+    else:
+        return {"control": control, "verdict": "INCONCLUSIVE",
+                "reason": "grader wrote malformed hard_fail_reasons"}
+    if "verifier_timed_out" in reasons:
         # A grader cut off at its timeout measured nothing: its 0 is not a control result.
         return {"control": control, "verdict": "INCONCLUSIVE",
                 "reason": "grader timed out before finishing"}
+    if "invalid_hard_fail_reasons" in reasons:
+        return {"control": control, "verdict": "INCONCLUSIVE",
+                "reason": "grader wrote malformed hard_fail_reasons"}
     if control in ("noop", "negative"):
         if reward == 0.0:
             return {"control": control, "verdict": "PASS", "reason": "reward is 0 as expected"}
         return {"control": control, "verdict": "FAIL",
                 "reason": f"{control} must score 0, got {reward}"}
-    if score["hard_fail_reasons"]:
+    if reasons:
         return {"control": control, "verdict": "FAIL",
-                "reason": "oracle hit hard gates: " + ", ".join(score["hard_fail_reasons"])}
+                "reason": "oracle hit hard gates: " + ", ".join(reasons)}
     if task.reward_class == "implementation":
         if reward == 1.0:
             return {"control": control, "verdict": "PASS", "reason": "oracle scores 1.0"}
         return {"control": control, "verdict": "FAIL",
                 "reason": f"implementation oracle must score 1.0, got {reward}"}
-    anchor = score.get("ref_speedup") or task.ref_speedup
     if oracle_tolerance is None:
         return {"control": control, "verdict": "INCONCLUSIVE",
                 "reason": "no oracle tolerance was frozen for this check"}
-    if score.get("speedup") is None or not anchor:
+    raw_anchor = (
+        score["ref_speedup"]
+        if "ref_speedup" in score and score["ref_speedup"] is not None
+        else task.ref_speedup
+    )
+    speedup = _finite_number(score.get("speedup"))
+    anchor = _finite_number(raw_anchor)
+    if speedup is None or anchor is None or speedup <= 0 or anchor <= 0:
         return {"control": control, "verdict": "INCONCLUSIVE",
-                "reason": "grader reported no speedup or anchor"}
-    ratio = score["speedup"] / anchor
+                "reason": "grader reported no valid positive speedup or anchor"}
+    ratio = speedup / anchor
+    if not math.isfinite(ratio):
+        return {"control": control, "verdict": "INCONCLUSIVE",
+                "reason": "oracle speedup ratio is not finite"}
     if abs(ratio - 1.0) <= oracle_tolerance:
         return {"control": control, "verdict": "PASS",
-                "reason": f"oracle speedup {score['speedup']} reproduces anchor {anchor} "
+                "reason": f"oracle speedup {speedup} reproduces anchor {anchor} "
                           f"(ratio {ratio:.4f}, tolerance {oracle_tolerance})"}
     return {"control": control, "verdict": "FAIL",
-            "reason": f"oracle speedup {score['speedup']} differs from anchor {anchor} "
+            "reason": f"oracle speedup {speedup} differs from anchor {anchor} "
                       f"(ratio {ratio:.4f}, tolerance {oracle_tolerance}); "
                       "re-calibrate on this host"}
 

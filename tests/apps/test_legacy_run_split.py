@@ -198,6 +198,133 @@ def test_trial_metric_applies_the_contract_to_any_reader():
         legacy_run_v0.trial_metric({}, "k", reader=lambda document, key: 0.0)
 
 
+@pytest.mark.parametrize("direction", ["min", "max", "", None, ["minimize"]])
+def test_run_rules_reject_unknown_direction(direction):
+    with pytest.raises(ValueError, match="direction"):
+        legacy_run_v0.RunRules(
+            repetitions=1, required_trial_checks=(), metric_key="metrics.latency_ms",
+            metric_unit="ms", comparison_scope="scope", direction=direction,
+            min_improvement_pct=0.0,
+        )
+
+
+@pytest.mark.parametrize("repetitions", [0, -1, True, False, 1.5, "1"])
+def test_run_rules_reject_invalid_repetitions(repetitions):
+    with pytest.raises(ValueError, match="repetitions"):
+        legacy_run_v0.RunRules(
+            repetitions=repetitions, required_trial_checks=(), metric_key="metrics.latency_ms",
+            metric_unit="ms", comparison_scope="scope", direction="minimize",
+            min_improvement_pct=0.0,
+        )
+
+
+@pytest.mark.parametrize(
+    "threshold", [float("nan"), float("inf"), float("-inf"), -0.1, True, False, 10**400, "5"],
+)
+def test_run_rules_reject_invalid_min_improvement_pct(threshold):
+    with pytest.raises(ValueError, match="min_improvement_pct"):
+        legacy_run_v0.RunRules(
+            repetitions=1, required_trial_checks=(), metric_key="metrics.latency_ms",
+            metric_unit="ms", comparison_scope="scope", direction="minimize",
+            min_improvement_pct=threshold,
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_metric", [0.0, -10.0, 10**400, -10**400, float("nan"), float("inf"), True, "10"],
+)
+def test_evaluate_and_summary_exclude_invalid_raw_metrics(bad_metric):
+    rules = legacy_evaluation.run_rules(RunSpec(repo=".", repetitions=1))
+    assert legacy_run_v0._summary([{"status": "completed", "metric": bad_metric}]) is None
+    mixed = legacy_run_v0._summary([
+        {"status": "completed", "metric": 100.0},
+        {"status": "completed", "metric": bad_metric},
+    ])
+    assert mixed["values"] == [100.0] and mixed["excluded_trials"] == 1
+
+    bad_candidate = legacy_run_v0.evaluate(
+        rules, _trials(100.0), _trials(bad_metric), {"status": "completed"}, {"verified": True}
+    )
+    assert bad_candidate["verdict"] == "INCONCLUSIVE"
+    assert bad_candidate["candidate"] is None
+    assert bad_candidate["improvement_pct"] is None
+    assert any("candidate trial 1:" in reason for reason in bad_candidate["reasons"])
+
+    bad_baseline = legacy_run_v0.evaluate(
+        rules, _trials(bad_metric), _trials(80.0), {"status": "completed"}, {"verified": True}
+    )
+    assert bad_baseline["verdict"] == "INCONCLUSIVE"
+    assert bad_baseline["baseline"] is None
+    assert bad_baseline["improvement_pct"] is None
+    assert any("baseline trial 1:" in reason for reason in bad_baseline["reasons"])
+
+
+def test_negative_metrics_cannot_invert_sign_and_valid_rules_still_pass_or_fail():
+    min_rules = legacy_evaluation.run_rules(
+        RunSpec(repo=".", repetitions=1, direction="minimize", min_improvement_pct=15.0)
+    )
+    neg = legacy_run_v0.evaluate(
+        min_rules, _trials(-10.0), _trials(-5.0), {"status": "completed"}, {"verified": True}
+    )
+    assert neg["verdict"] == "INCONCLUSIVE"
+    assert neg["improvement_pct"] is None
+
+    min_pass = legacy_run_v0.evaluate(
+        min_rules, _trials(100.0), _trials(80.0), {"status": "completed"}, {"verified": True}
+    )
+    assert min_pass["verdict"] == "PASS"
+    assert min_pass["improvement_pct"] == pytest.approx(20.0)
+
+    max_rules = legacy_evaluation.run_rules(
+        RunSpec(repo=".", repetitions=1, direction="maximize", min_improvement_pct=15.0)
+    )
+    max_pass = legacy_run_v0.evaluate(
+        max_rules, _trials(100.0), _trials(120.0), {"status": "completed"}, {"verified": True}
+    )
+    assert max_pass["verdict"] == "PASS"
+    assert max_pass["improvement_pct"] == pytest.approx(20.0)
+
+    max_fail = legacy_run_v0.evaluate(
+        max_rules, _trials(100.0), _trials(110.0), {"status": "completed"}, {"verified": True}
+    )
+    assert max_fail["verdict"] == "FAIL"
+    assert max_fail["improvement_pct"] == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize(
+    "bad_metric", [0.0, -10.0, float("nan"), float("inf"), 10**400, True],
+)
+def test_mixed_batch_with_invalid_metric_returns_inconclusive_never_pass(bad_metric):
+    rules = legacy_evaluation.run_rules(
+        RunSpec(repo=".", repetitions=3, direction="minimize", min_improvement_pct=15.0)
+    )
+    mixed_candidate = legacy_run_v0.evaluate(
+        rules,
+        [{"status": "completed", "metric": value} for value in (100.0, 100.0, 100.0)],
+        [{"status": "completed", "metric": value} for value in (50.0, 50.0, bad_metric)],
+        {"status": "completed"},
+        {"verified": True},
+    )
+    assert mixed_candidate["verdict"] == "INCONCLUSIVE"
+    assert mixed_candidate["improvement_pct"] is None
+    assert mixed_candidate["candidate"]["values"] == [50.0, 50.0]
+    assert mixed_candidate["candidate"]["excluded_trials"] == 1
+    assert any("candidate trial 3:" in reason for reason in mixed_candidate["reasons"])
+
+    mixed_baseline = legacy_run_v0.evaluate(
+        rules,
+        [{"status": "completed", "metric": value} for value in (100.0, 100.0, bad_metric)],
+        [{"status": "completed", "metric": value} for value in (50.0, 50.0, 50.0)],
+        {"status": "completed"},
+        {"verified": True},
+    )
+    assert mixed_baseline["verdict"] == "INCONCLUSIVE"
+    assert mixed_baseline["improvement_pct"] is None
+    assert mixed_baseline["baseline"]["values"] == [100.0, 100.0]
+    assert mixed_baseline["baseline"]["excluded_trials"] == 1
+    assert any("baseline trial 3:" in reason for reason in mixed_baseline["reasons"])
+
+
 @pytest.mark.parametrize("name", ["evaluation", "execution", "reporting"])
 def test_retired_root_entries_no_longer_import(name):
     # #412 R1 deleted the three root forwarders with no alias behind them.

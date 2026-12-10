@@ -3,6 +3,7 @@
 import html
 import json
 
+from ...harness.records.service_io import is_attempt_execution
 from .schema import number
 
 
@@ -177,11 +178,14 @@ def _sections(result):
         sections.insert(0, ("Benchmark metrics", ["Metric", "Value", "Coverage / source"],
                             benchmark_metric_rows(result["benchmark_metrics"])))
     final_attempts = result.get("final_attempts")
-    mode = execution.get("evaluation_mode")
-    if final_attempts and (sequential or mode in ("abba", "service_reuse")):
+    attempt_scoped = is_attempt_execution(execution)
+    legacy_mode = None if attempt_scoped else execution.get("evaluation_mode")
+    if final_attempts and (
+        sequential or attempt_scoped or legacy_mode in ("abba", "service_reuse")
+    ):
         staged = "stage_id" in execution
-        identity_field = "candidate_fingerprint" if mode == "abba" else "revision"
-        identity_column = "Fingerprint" if mode == "abba" else "Revision"
+        identity_field = "candidate_fingerprint" if legacy_mode == "abba" else "revision"
+        identity_column = "Fingerprint" if legacy_mode == "abba" else "Revision"
         sections.insert(3, (
             "Independent final attempts",
             ["Attempt", "Candidate", *([] if sequential else [identity_column]),

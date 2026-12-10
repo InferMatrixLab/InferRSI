@@ -10,6 +10,8 @@ from types import ModuleType
 from ..protocol import BoxError
 from .witness import HIT_HOOK
 
+CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
+
 
 def reject(reason):
     raise BoxError("restart_required", reason)
@@ -106,6 +108,91 @@ def differences(before, after, *, methods=False):
         old, new = previous.get(key), current.get(key)
         if shape(old) != shape(new):
             yield key, old, new
+
+
+def check_existing_class(before, after):
+    if after is None:
+        reject("removing a class requires restart")
+    if any(
+        tuple(map(shape, getattr(before, field, ())))
+        != tuple(map(shape, getattr(after, field, ())))
+        for field in ("bases", "keywords", "decorator_list", "type_params")
+    ):
+        reject("existing class bases, metaclass and decorators are fixed")
+
+
+def check_existing_method(name):
+    if name in CONSTRUCTOR_NAMES:
+        reject("constructors of existing classes require restart")
+
+
+def dataclass_decorator(node):
+    if len(node.decorator_list) != 1:
+        return None
+    decorator = node.decorator_list[0]
+    if isinstance(decorator, ast.Call):
+        if decorator.args or decorator.keywords:
+            return None
+        decorator = decorator.func
+    if isinstance(decorator, ast.Name) and decorator.id == "dataclass" or (
+        isinstance(decorator, ast.Attribute) and decorator.attr == "dataclass"
+    ):
+        return decorator
+    return None
+
+
+def class_changes(before, after, *, old_body=None):
+    """Separate appended dataclass fields from the existing class body policy."""
+    old_body = before.body if old_body is None else old_body
+    old = [node for node in before.body if isinstance(node, ast.AnnAssign)]
+    new = [node for node in after.body if isinstance(node, ast.AnnAssign)]
+    added = new[len(old) :] if dataclass_decorator(after) is not None else []
+    if not added:
+        return (), differences(old_body, after.body, methods=True)
+    if (
+        before.bases or before.keywords
+        or list(map(shape, old)) != list(map(shape, new[: len(old)]))
+    ):
+        reject("dataclass repair requires tail fields on a plain class")
+    for node in added:
+        if not node.simple or node.target.id.startswith("__"):
+            reject("dataclass repair requires an ordinary field name")
+        value = node.value
+        if not (isinstance(value, ast.Constant) and value.value is None) and not (
+            isinstance(value, ast.Call)
+            and not value.args
+            and len(value.keywords) == 1
+            and value.keywords[0].arg == "default_factory"
+            and isinstance(value.keywords[0].value, ast.Name)
+            and value.keywords[0].value.id == "dict"
+        ):
+            reject("dataclass repair requires None or a dict default factory")
+    new_body = [node for node in after.body if node not in added]
+    if not new_body and len(old_body) == 1 and isinstance(old_body[0], ast.Pass):
+        old_body = []
+    return tuple(added), differences(old_body, new_body, methods=True)
+
+
+def check_unstarted_edit(before, after):
+    """Reject source changes provable without a live module or instance repair."""
+    try:
+        old, new = ast.parse(before), ast.parse(after)
+    except (SyntaxError, ValueError, RecursionError):
+        # The worker may use a different Python version.
+        return
+    if (
+        [shape(node) for node in old.body if isinstance(node, ast.If)]
+        != [shape(node) for node in new.body if isinstance(node, ast.If)]
+    ):
+        # Guarded definitions require the worker's active branch.
+        return
+    for key, previous, current in differences(old.body, new.body):
+        if key[0] == "class" and previous is not None:
+            check_existing_class(previous, current)
+            _, changes = class_changes(previous, current)
+            for member, _, _ in changes:
+                if member[0] == "function":
+                    check_existing_method(member[1])
 
 
 def names(node):
