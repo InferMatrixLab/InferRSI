@@ -39,6 +39,16 @@ FOUR_RANK_TOPOLOGY = {
     "offload_mode": "none",
 }
 
+TWO_RANK_TOPOLOGY = {
+    "num_gpus": 2,
+    "ulysses_degree": 2,
+    "ring_degree": 1,
+    "use_hsdp": False,
+    "hsdp_shard_size": None,
+    "hsdp_replicate_size": None,
+    "offload_mode": "none",
+}
+
 
 def _media(px: int, sample: float) -> DecodedMedia:
     return DecodedMedia(
@@ -68,6 +78,7 @@ def _check_receipt(
     output_sha: str,
     world_size: int = 1,
     hsdp_shard: int | None = None,
+    device_prefix: str = "npu",
 ) -> dict:
     ranks = list(range(world_size))
     participants = {}
@@ -78,6 +89,7 @@ def _check_receipt(
             "stage_id": stage,
             "rank": rank,
             "pid": pid + rank,
+            "device": f"{device_prefix}:{rank}",
             "witnesses": {TARGET: calls, ZERO: zero_calls},
         }
         if hsdp_shard is not None:
@@ -159,17 +171,37 @@ def _operation_receipt(
     }
 
 
-def _startup(pid: int) -> dict:
-    return {
+def _startup(
+    pid: int,
+    *,
+    world_size: int = 1,
+    hsdp_shard: int | None = None,
+    device_prefix: str = "npu",
+) -> dict:
+    """One arm's readiness record: the lead worker, plus every booted rank when multi-rank."""
+    worker = {
         "stage_id": 0,
-        "worker": {
-            "stage_id": 0,
-            "rank": 0,
-            "pid": pid,
-            "enforce_eager": True,
-            "diffusion_use_graph": False,
-        },
+        "rank": 0,
+        "pid": pid,
+        "device": f"{device_prefix}:0",
+        "enforce_eager": True,
+        "diffusion_use_graph": False,
     }
+    startup = {"stage_id": 0, "worker": worker}
+    if world_size > 1:
+        workers = []
+        for rank in range(world_size):
+            entry = {
+                **worker,
+                "rank": rank,
+                "pid": pid + rank,
+                "device": f"{device_prefix}:{rank}",
+            }
+            if hsdp_shard is not None:
+                entry["hsdp_groups"] = [rank // hsdp_shard, rank % hsdp_shard]
+            workers.append(entry)
+        startup["workers"] = workers
+    return startup
 
 
 def _write_bundle(
@@ -188,6 +220,7 @@ def _write_bundle(
         "clock_source": "CLOCK_MONOTONIC",
     }
     hsdp_shard = topology.get("hsdp_shard_size") if topology and topology.get("use_hsdp") else None
+    prefix = device_prefix or "npu"
 
     def _stamp(doc: dict) -> dict:
         if device_prefix is not None:
@@ -212,7 +245,12 @@ def _write_bundle(
                 "target": TARGET,
                 "zero_target": ZERO,
                 "host_clock": clock,
-                "startup": _startup(pid),
+                "startup": _startup(
+                    pid,
+                    world_size=world_size,
+                    hsdp_shard=hsdp_shard,
+                    device_prefix=prefix,
+                ),
                 "code_hash": code_hash,
                 "check_receipt": _check_receipt(
                     activation=f"act-{arm}",
@@ -224,6 +262,7 @@ def _write_bundle(
                     pid=pid,
                     world_size=world_size,
                     hsdp_shard=hsdp_shard,
+                    device_prefix=prefix,
                 ),
                 "mp4_path": path,
                 "mp4_sha256": sha,
@@ -266,6 +305,7 @@ def _write_bundle(
                 output_sha=sha,
                 world_size=world_size,
                 hsdp_shard=hsdp_shard,
+                device_prefix=prefix,
             ),
             "mp4_path": path,
             "mp4_sha256": sha,
@@ -276,7 +316,9 @@ def _write_bundle(
         "target": TARGET,
         "zero_target": ZERO,
         "host_clock": clock,
-        "startup": _startup(201),
+        "startup": _startup(
+            201, world_size=world_size, hsdp_shard=hsdp_shard, device_prefix=prefix
+        ),
         "async_videos_route_status": 404,
         "parent_code_hash": PARENT_HASH,
         "restored_code_hash": PARENT_HASH,
@@ -814,6 +856,58 @@ def test_audit_rejects_multi_rank_startup_without_recorded_topology(tmp_path: Pa
     assert report["verified"] is False
     assert report["checks"]["multi_rank_topology_recorded"] is False
     assert any("arm cold-parent-1" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_startup_rank_set_that_disagrees_with_frozen_topology(tmp_path: Path):
+    """A startup that booted four ranks may not replay against a two-rank topology.
+
+    The expected rank set came from ``topology.num_gpus`` alone, so the recorded
+    startup could boot a different number of ranks than the topology and the
+    receipts claim, and the bundle still replayed as consistent.
+    """
+    media_map = _write_bundle(
+        tmp_path, world_size=2, device_prefix="cuda", topology=TWO_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    worker = doc["startup"]["worker"]
+    doc["startup"]["workers"] = [
+        {**worker, "rank": rank, "pid": worker["pid"] + rank, "device": f"cuda:{rank}"}
+        for rank in range(4)
+    ]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["multi_rank_startup_rank_set"] is False
+    assert any(
+        "arm cold-parent-1" in failure and "booted ranks [0, 1, 2, 3]" in failure
+        for failure in report["failures"]
+    )
+
+
+def test_audit_rejects_participant_pid_from_another_ranks_startup_worker(tmp_path: Path):
+    """A participant may not borrow the PID of a different rank's startup worker.
+
+    The PIDs stay distinct and positive and the startup lead stays bound, so only
+    a per-rank binding to the startup record catches the swap.
+    """
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    participants = doc["check_receipt"]["details"]["participants"]
+    rank1, rank2 = participants["stage0/rank1"], participants["stage0/rank2"]
+    rank1["pid"], rank2["pid"] = rank2["pid"], rank1["pid"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert not any("share one PID" in failure for failure in report["failures"])
+    for label in ("stage0/rank1", "stage0/rank2"):
+        assert any(
+            label in failure and "startup worker" in failure for failure in report["failures"]
+        )
 
 
 def test_audit_rejects_rank_reporting_no_hsdp_groups_under_an_hsdp_arm(tmp_path: Path):

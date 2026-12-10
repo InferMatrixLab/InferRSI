@@ -14,6 +14,12 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   merged coverage must span every expected rank. A receipt with more than one
   participant must declare ``witness_policy="all_ranks"``: the ``any_rank``
   default lets one rank alone qualify the whole stage.
+- Every participant is bound to the startup worker of its own rank, not only to
+  the startup lead: the participant rank must exist in the arm's own startup
+  record, and its PID, stage, device and HSDP group must equal that worker's. A
+  multi-rank arm's booted rank set must equal the frozen topology rank set, so a
+  startup that booted more or fewer ranks than ``topology.num_gpus`` refuses the
+  bundle instead of replaying as consistent.
 - Every arm records the backend (``device_prefix``) and the frozen topology it
   was launched with, and all six arms must agree on both. An archive that records
   no topology at all replays unchanged only while it is confirmed single-rank:
@@ -162,6 +168,7 @@ def _check_receipt_binding(
     target: str,
     zero_target: str,
     expected_calls: int,
+    startup_workers: dict[int, dict[str, Any]],
     topology: dict[str, Any] | None = None,
 ) -> tuple[list[str], str | None, int | None, str | None]:
     """Bind a check receipt to the media bytes and the stage it claims to cover.
@@ -177,6 +184,13 @@ def _check_receipt_binding(
     ``expected_calls`` is the frozen on-path count of a single rank. Every
     participant rank is validated against it, and only then is the merged
     aggregate required to equal the sum of the rank counts.
+
+    ``startup_workers`` maps each rank this arm booted to its own startup worker
+    record, so every participant is bound to the worker of its own rank instead
+    of to the startup lead alone. The boot record and the participant frame come
+    from the same worker process, so the PID, stage, device and HSDP group must
+    agree; the activation identity is deliberately not compared, because the hot
+    arm re-activates the same workers under a new activation per phase.
     """
     issues: list[str] = []
     if receipt.get("operation") != "check":
@@ -242,6 +256,26 @@ def _check_receipt_binding(
                 f"{label}: participant {part_label} pid={pid!r} != startup worker "
                 f"pid {expected_pid!r}"
             )
+        startup_worker = startup_workers.get(rank)
+        if startup_worker is None:
+            issues.append(
+                f"{label}: participant {part_label} rank={rank} has no startup worker; the "
+                "startup record does not prove this rank booted"
+            )
+        else:
+            if pid != startup_worker.get("pid"):
+                issues.append(
+                    f"{label}: participant {part_label} pid={pid!r} != startup worker "
+                    f"pid {startup_worker.get('pid')!r} of rank {rank}"
+                )
+            for field in ("stage_id", "device", "hsdp_groups"):
+                if field not in part or field not in startup_worker:
+                    continue
+                if part[field] != startup_worker[field]:
+                    issues.append(
+                        f"{label}: participant {part_label} {field}={part[field]!r} != "
+                        f"startup worker {field} {startup_worker[field]!r} of rank {rank}"
+                    )
         counts = part.get("witnesses") or {}
         for name, expected in ((target, expected_calls), (zero_target, 0)):
             recorded = counts.get(name)
@@ -441,16 +475,13 @@ def _cross_arm_consistency(arms: dict[str, dict[str, Any]]) -> list[str]:
 _HOT_CHECK_STEPS = ("base", "noop", "after_noop_undo", "visible", "restored")
 
 
-def _bundle_check_receipts(arms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every check receipt the bundle carries, across cold arms and hot phases."""
-    receipts: list[dict[str, Any]] = []
-    for doc in arms.values():
-        found = [doc.get("check_receipt")]
-        for step in _HOT_CHECK_STEPS:
-            entry = doc.get(step)
-            found.append(entry.get("receipt") if isinstance(entry, dict) else None)
-        receipts.extend(item for item in found if isinstance(item, dict))
-    return receipts
+def _arm_check_receipts(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every check receipt one arm carries, across its cold receipt and hot phases."""
+    found = [doc.get("check_receipt")]
+    for step in _HOT_CHECK_STEPS:
+        entry = doc.get(step)
+        found.append(entry.get("receipt") if isinstance(entry, dict) else None)
+    return [item for item in found if isinstance(item, dict)]
 
 
 def _is_multi_rank(receipt: dict[str, Any]) -> bool:
@@ -475,6 +506,80 @@ def _declared_rank_count(doc: dict[str, Any]) -> int:
     return len(workers) if isinstance(workers, list) else 0
 
 
+def _startup_workers(doc: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], list[str]]:
+    """Rank -> worker record of one arm's own startup record, plus its problems.
+
+    ``startup.workers`` is the readiness frame the runner accepted, so it proves
+    which ranks the arm actually booted; a legacy single-rank archive records
+    only ``startup.worker``. A rank is trusted only when its worker carries an
+    integer rank and a positive PID, and a repeated rank proves nothing.
+    """
+    startup = doc.get("startup")
+    if not isinstance(startup, dict):
+        return {}, []
+    workers = startup.get("workers")
+    if not isinstance(workers, list):
+        single = startup.get("worker")
+        workers = [single] if isinstance(single, dict) else []
+    by_rank: dict[int, dict[str, Any]] = {}
+    problems: list[str] = []
+    for worker in workers:
+        rank = worker.get("rank") if isinstance(worker, dict) else None
+        pid = worker.get("pid") if isinstance(worker, dict) else None
+        if type(rank) is not int or type(pid) is not int or pid <= 0:
+            problems.append(
+                f"startup worker rank={rank!r} pid={pid!r} does not carry an integer rank "
+                "and a positive pid"
+            )
+            continue
+        if rank in by_rank:
+            problems.append(f"startup workers repeat rank {rank}")
+            continue
+        by_rank[rank] = worker
+    return by_rank, problems
+
+
+def _arm_is_multi_rank(doc: dict[str, Any]) -> bool:
+    """True when one arm proves more than one rank, by its receipts or its startup."""
+    return any(_is_multi_rank(receipt) for receipt in _arm_check_receipts(doc)) or (
+        _declared_rank_count(doc) > 1
+    )
+
+
+def _multi_rank_startup_rank_set_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
+    """Bind every multi-rank arm's booted rank set to the frozen topology rank set.
+
+    ``_declared_rank_count`` only decided whether the bundle was multi-rank, and
+    the expected rank set came from ``num_gpus`` alone, so an archive whose
+    startup booted four workers while its recorded topology and receipts both say
+    two replayed as consistent. The runner enforces ``len(workers) == num_gpus``
+    when it records the startup, so a disagreement is an inconsistent or edited
+    archive. An arm whose topology is not verifiable is left to
+    ``_multi_rank_topology_issues`` rather than reported twice.
+    """
+    issues: list[str] = []
+    for arm, doc in arms.items():
+        ranks, problems = _startup_workers(doc)
+        issues.extend(f"startup: arm {arm} {problem}" for problem in problems)
+        if not _arm_is_multi_rank(doc):
+            continue
+        topology = doc.get("topology")
+        if not (
+            isinstance(topology, dict)
+            and type(topology.get("num_gpus")) is int
+            and topology["num_gpus"] >= 1
+        ):
+            continue
+        expected = list(range(topology["num_gpus"]))
+        if sorted(ranks) != expected:
+            issues.append(
+                f"startup: arm {arm} booted ranks {sorted(ranks)} != {expected} from the "
+                "frozen topology num_gpus; the startup rank set must equal the frozen "
+                "topology rank set"
+            )
+    return issues
+
+
 def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
     """Require a verifiable frozen topology on every arm of a multi-rank bundle.
 
@@ -485,9 +590,7 @@ def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
     receipt may carry more than one participant or expect more than one rank, and
     no arm may have booted more than one worker.
     """
-    multi_rank = any(_is_multi_rank(receipt) for receipt in _bundle_check_receipts(arms)) or any(
-        _declared_rank_count(doc) > 1 for doc in arms.values()
-    )
+    multi_rank = any(_arm_is_multi_rank(doc) for doc in arms.values())
     if not multi_rank:
         return []
     issues: list[str] = []
@@ -551,6 +654,10 @@ def audit_pilot_bundle(
     topology_issues = _multi_rank_topology_issues(arms)
     checks["multi_rank_topology_recorded"] = not topology_issues
     failures.extend(topology_issues)
+
+    startup_rank_issues = _multi_rank_startup_rank_set_issues(arms)
+    checks["multi_rank_startup_rank_set"] = not startup_rank_issues
+    failures.extend(startup_rank_issues)
 
     # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
     media_bindings = {
@@ -665,6 +772,7 @@ def audit_pilot_bundle(
             target=target,
             zero_target=zero_target,
             expected_calls=expected_calls,
+            startup_workers=_startup_workers(doc)[0],
             topology=doc.get("topology"),
         )
         binding_issues.extend(issues)
