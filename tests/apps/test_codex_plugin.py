@@ -326,7 +326,17 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
                            before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
-    assert len(rows) == len(required)
+    expected_row_count = len(required)
+    if (distribution / "plugin.json").is_file():
+        native_operator = (
+            "Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend"
+        )
+        performance = "Meet a performance target on a working baseline"
+        assert rows[native_operator] == rows[performance] == "skills enter task-performance"
+        task_goals = list(rows)
+        assert task_goals.index(native_operator) < task_goals.index(performance)
+        expected_row_count += 1
+    assert len(rows) == expected_row_count
     assert {command.split()[-1] for command in rows.values()} == required
     assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
