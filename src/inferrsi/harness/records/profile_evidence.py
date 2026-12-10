@@ -29,6 +29,8 @@ class DecoderVersion(str, Enum):
     MSPROF = "msprof-tar-v1"
     TORCH_NPU = "torch-npu-trace-v1"
     TORCH_NPU_DIRECTORY = "torch-npu-dir-tar-v1"
+    TORCH_NPU_V2 = "torch-npu-trace-v2"
+    TORCH_NPU_DIRECTORY_V2 = "torch-npu-dir-tar-v2"
 
 
 def raw_limit(version):

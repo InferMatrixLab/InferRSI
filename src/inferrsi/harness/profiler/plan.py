@@ -23,6 +23,12 @@ def validate_trace_pattern(pattern: object) -> str:
     return pattern
 
 
+_TORCH_NPU_DIR_DECODERS = (
+    DecoderVersion.TORCH_NPU_DIRECTORY,
+    DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+)
+
+
 @dataclass(frozen=True)
 class ProfilerPlan:
     driver: str
@@ -39,12 +45,12 @@ class ProfilerPlan:
     trace_pattern: str | None = None
 
     def __post_init__(self) -> None:
-        if self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY and self.driver != "http":
-            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
+        if self.decoder in _TORCH_NPU_DIR_DECODERS and self.driver != "http":
+            raise ValueError(f"{self.decoder.value} requires the http capture driver")
         if self.trace_pattern is not None:
             validate_trace_pattern(self.trace_pattern)
-        elif self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY:
-            raise ValueError("torch-npu-dir-tar-v1 requires an explicit trace_pattern")
+        elif self.decoder in _TORCH_NPU_DIR_DECODERS:
+            raise ValueError(f"{self.decoder.value} requires an explicit trace_pattern")
 
     @classmethod
     def parse(cls, spec, settings):
@@ -87,15 +93,17 @@ class ProfilerPlan:
             DecoderVersion.KINETO_SUMMARY,
             DecoderVersion.TORCH_NPU,
             DecoderVersion.TORCH_NPU_DIRECTORY,
+            DecoderVersion.TORCH_NPU_V2,
+            DecoderVersion.TORCH_NPU_DIRECTORY_V2,
         ):
             raise ValueError("unsupported HTTP decoder")
-        if decoder == DecoderVersion.TORCH_NPU_DIRECTORY and driver != "http":
-            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
+        if decoder in _TORCH_NPU_DIR_DECODERS and driver != "http":
+            raise ValueError(f"{decoder.value} requires the http capture driver")
         trace_pattern = None
         if "trace_pattern" in spec:
             trace_pattern = validate_trace_pattern(spec["trace_pattern"])
-        elif decoder == DecoderVersion.TORCH_NPU_DIRECTORY:
-            raise ValueError("torch-npu-dir-tar-v1 requires an explicit trace_pattern")
+        elif decoder in _TORCH_NPU_DIR_DECODERS:
+            raise ValueError(f"{decoder.value} requires an explicit trace_pattern")
         window = spec["window"]
         if (
             not isinstance(window, dict)
