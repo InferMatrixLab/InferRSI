@@ -3020,3 +3020,145 @@ def test_native_import_observer_preserves_meta_path_identity_and_idempotent_regi
                 sys.meta_path.remove(f)
         sys.modules.pop(shim_pkg, None)
         sys.modules.pop(removable_pkg, None)
+
+
+def test_native_import_observer_preserves_loader_method_descriptors(setup, monkeypatch):
+    """Observer preserves classmethod, staticmethod, and instance-method loader conventions."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
+    from importlib.util import module_from_spec
+
+    from inferrsi.box.kernel.transaction import Checkpoint, _observe_native_imports
+
+    suffix = uuid4().hex[:8]
+    cls_mod = f"cls_ext_{suffix}"
+    cls_sub_mod = f"cls_sub_ext_{suffix}"
+    static_mod = f"static_ext_{suffix}"
+    inst_mod = f"inst_ext_{suffix}"
+    fail_cls_mod = f"fail_cls_ext_{suffix}"
+    calls: list[tuple[str, object]] = []
+
+    class _ClassMethodExtLoader(ExtensionFileLoader):
+        @classmethod
+        def create_module(cls, spec):
+            calls.append(("cls_create", cls))
+            return ModuleType(spec.name)
+
+        @classmethod
+        def exec_module(cls, module):
+            calls.append(("cls_exec", cls))
+            if module.__name__ == fail_cls_mod:
+                raise RuntimeError("class-valued native init boom")
+            module.VAL = 11
+
+    class _SubClassMethodExtLoader(_ClassMethodExtLoader):
+        pass
+
+    class _StaticMethodExtLoader(ExtensionFileLoader):
+        @staticmethod
+        def create_module(spec):
+            calls.append(("static_create", spec.name))
+            return ModuleType(spec.name)
+
+        @staticmethod
+        def exec_module(module):
+            calls.append(("static_exec", module.__name__))
+            module.VAL = 13
+
+    class _InstanceExtLoader(ExtensionFileLoader):
+        def create_module(self, spec):
+            calls.append(("inst_create", self))
+            return ModuleType(spec.name)
+
+        def exec_module(self, module):
+            calls.append(("inst_exec", self))
+            module.VAL = 17
+
+    orig_cls_create = _ClassMethodExtLoader.__dict__["create_module"]
+    orig_cls_exec = _ClassMethodExtLoader.__dict__["exec_module"]
+    orig_static_create = _StaticMethodExtLoader.__dict__["create_module"]
+    orig_static_exec = _StaticMethodExtLoader.__dict__["exec_module"]
+    orig_inst_create = _InstanceExtLoader.__dict__["create_module"]
+    orig_inst_exec = _InstanceExtLoader.__dict__["exec_module"]
+
+    # 1) Direct public importlib calls (module_from_spec + exec_module) during observation.
+    cp = Checkpoint([], [], None, (), None, (), ())
+    with _observe_native_imports(cp):
+        cls_spec = ModuleSpec(cls_mod, _ClassMethodExtLoader)
+        m_cls = module_from_spec(cls_spec)
+        cls_spec.loader.exec_module(m_cls)
+        assert m_cls.VAL == 11
+
+        sub_spec = ModuleSpec(cls_sub_mod, _SubClassMethodExtLoader)
+        m_sub = module_from_spec(sub_spec)
+        sub_spec.loader.exec_module(m_sub)
+        assert m_sub.VAL == 11
+
+        static_spec = ModuleSpec(static_mod, _StaticMethodExtLoader)
+        m_static = module_from_spec(static_spec)
+        static_spec.loader.exec_module(m_static)
+        assert m_static.VAL == 13
+
+        inst_loader = _InstanceExtLoader(inst_mod, f"<{inst_mod}.so>")
+        inst_spec = ModuleSpec(inst_mod, inst_loader)
+        m_inst = module_from_spec(inst_spec)
+        inst_spec.loader.exec_module(m_inst)
+        assert m_inst.VAL == 17
+
+        # Unbound instance-method call on the class also works and records spec/module name.
+        unbound_spec = ModuleSpec(f"unbound_{suffix}", inst_loader)
+        m_unbound = _InstanceExtLoader.create_module(inst_loader, unbound_spec)
+        m_unbound.__spec__ = unbound_spec
+        _InstanceExtLoader.exec_module(inst_loader, m_unbound)
+        assert m_unbound.VAL == 17
+
+    assert cp.native_imports == [cls_mod, cls_sub_mod, static_mod, inst_mod, f"unbound_{suffix}"]
+    assert ("cls_create", _ClassMethodExtLoader) in calls
+    assert ("cls_exec", _ClassMethodExtLoader) in calls
+    assert ("cls_create", _SubClassMethodExtLoader) in calls
+    assert ("cls_exec", _SubClassMethodExtLoader) in calls
+    assert ("static_create", static_mod) in calls
+    assert ("static_exec", static_mod) in calls
+    assert _ClassMethodExtLoader.__dict__["create_module"] is orig_cls_create
+    assert _ClassMethodExtLoader.__dict__["exec_module"] is orig_cls_exec
+    assert _StaticMethodExtLoader.__dict__["create_module"] is orig_static_create
+    assert _StaticMethodExtLoader.__dict__["exec_module"] is orig_static_exec
+    assert _InstanceExtLoader.__dict__["create_module"] is orig_inst_create
+    assert _InstanceExtLoader.__dict__["exec_module"] is orig_inst_exec
+
+    # 2) End-to-end Box install with class-valued classmethod/staticmethod loaders and fail-closed
+    #    isolation when class-valued native init raises.
+    class _DescriptorFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname in (cls_mod, fail_cls_mod):
+                return ModuleSpec(fullname, _ClassMethodExtLoader)
+            if fullname == static_mod:
+                return ModuleSpec(fullname, _StaticMethodExtLoader)
+            return None
+
+    finder = _DescriptorFinder()
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    module, _, _, box = setup
+    try:
+        ok_patch = patch(
+            box,
+            module.__name__,
+            f"import {cls_mod}\nimport {static_mod}\n"
+            + BASE.replace("return x + G", f"return x + {cls_mod}.VAL + {static_mod}.VAL"),
+            name="descriptor-ext-ok",
+        )
+        assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 25
+        assert box.uninstall()["code"] == "ok" and module.value(1) == 3
+
+        fail_patch = patch(
+            box,
+            module.__name__,
+            f"import {fail_cls_mod}\n" + BASE.replace("return x + G", "return x + 1"),
+            name="descriptor-ext-fail",
+        )
+        assert box.install(fail_patch)["code"] == "in_doubt"
+        assert box.isolated
+        assert fail_cls_mod not in sys.modules
+    finally:
+        for name in (cls_mod, cls_sub_mod, static_mod, inst_mod, fail_cls_mod):
+            sys.modules.pop(name, None)

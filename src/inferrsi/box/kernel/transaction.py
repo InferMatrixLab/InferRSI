@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import cache, partial
+from functools import cache, partial, wraps
 from graphlib import CycleError, TopologicalSorter
 from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
@@ -22,6 +22,79 @@ from ..protocol import BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+
+
+def _spec_name(spec: object) -> str | None:
+    name = getattr(spec, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def _module_name(module: object) -> str | None:
+    spec = getattr(module, "__spec__", None)
+    name = getattr(spec, "name", None)
+    if isinstance(name, str):
+        return name
+    fallback = getattr(module, "__name__", None)
+    return fallback if isinstance(fallback, str) else None
+
+
+def _is_extension_loader(loader: object) -> bool:
+    return isinstance(loader, ExtensionFileLoader) or (
+        isinstance(loader, type) and issubclass(loader, ExtensionFileLoader)
+    )
+
+
+class _ObservedLoaderMethod:
+    """Descriptor wrapper preserving instance, classmethod, and staticmethod binding."""
+
+    def __init__(
+        self,
+        orig: object,
+        param_name: str,
+        extract_name: Callable[[object], str | None],
+        record: Callable[[str], None],
+    ):
+        self._orig = orig
+        self._param_name = param_name
+        self._extract_name = extract_name
+        self._record = record
+
+    def _record_from_call(
+        self, obj: object, objtype: type | None, args: tuple, kwargs: dict
+    ) -> None:
+        if self._param_name in kwargs:
+            target = kwargs[self._param_name]
+        elif args:
+            if (
+                obj is None
+                and objtype is not None
+                and not isinstance(self._orig, (classmethod, staticmethod))
+                and hasattr(self._orig, "__get__")
+                and len(args) >= 2
+                and isinstance(args[0], objtype)
+            ):
+                target = args[1]
+            else:
+                target = args[0]
+        else:
+            target = None
+        if target is not None:
+            name = self._extract_name(target)
+            if name is not None:
+                self._record(name)
+
+    def __get__(self, obj, objtype=None):
+        bound = self._orig.__get__(obj, objtype) if hasattr(self._orig, "__get__") else self._orig
+
+        def wrapper(*args, **kwargs):
+            self._record_from_call(obj, objtype, args, kwargs)
+            return bound(*args, **kwargs)
+
+        return wraps(bound)(wrapper) if callable(bound) else wrapper
+
+    def __call__(self, *args, **kwargs):
+        self._record_from_call(None, None, args, kwargs)
+        return self._orig(*args, **kwargs)
 
 
 def _extension_loader_classes() -> list[type]:
@@ -51,33 +124,23 @@ def _observe_native_imports(checkpoint: Checkpoint | None):
 
     saved: list[tuple[type, str, object]] = []
     wrapped_classes: set[type] = set()
+    hook_specs = (
+        ("create_module", "spec", _spec_name),
+        ("exec_module", "module", _module_name),
+    )
 
     def wrap_class(cls: type) -> None:
         if cls in wrapped_classes:
             return
         wrapped_classes.add(cls)
-        for attr in ("create_module", "exec_module"):
+        for attr, param_name, extract_name in hook_specs:
             if attr not in cls.__dict__:
                 continue
             orig = cls.__dict__[attr]
+            if orig is None:
+                continue
             saved.append((cls, attr, orig))
-            if attr == "create_module":
-
-                def wrapped_create(self, spec, *args, _orig=orig, **kwargs):
-                    record(spec.name)
-                    target = _orig.__get__(self, type(self)) if hasattr(_orig, "__get__") else _orig
-                    return target(spec, *args, **kwargs)
-
-                setattr(cls, attr, wrapped_create)
-            else:
-
-                def wrapped_exec(self, module, *args, _orig=orig, **kwargs):
-                    spec = getattr(module, "__spec__", None)
-                    record(spec.name if spec is not None else module.__name__)
-                    target = _orig.__get__(self, type(self)) if hasattr(_orig, "__get__") else _orig
-                    return target(module, *args, **kwargs)
-
-                setattr(cls, attr, wrapped_exec)
+            setattr(cls, attr, _ObservedLoaderMethod(orig, param_name, extract_name, record))
 
     orig_init_sub = ExtensionFileLoader.__dict__.get("__init_subclass__")
     init_sub_installed = False
@@ -717,7 +780,7 @@ class TransactionLog:
                     continue
                 if (
                     checkpoint is not None
-                    and isinstance(spec.loader, ExtensionFileLoader)
+                    and _is_extension_loader(spec.loader)
                     and name not in checkpoint.native_imports
                 ):
                     checkpoint.native_imports.append(name)
