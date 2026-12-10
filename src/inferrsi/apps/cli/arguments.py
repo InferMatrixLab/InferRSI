@@ -1015,6 +1015,97 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "--output", type=Path, required=True,
         help="New directory for frozen plan, agent sessions, deliveries and report",
     )
+    analyzer_evolve = actions.add_parser(
+        "analyzer-evolve",
+        help="Run a bounded P2 Analyzer evolution loop on CPU (deterministic control or provider)",
+        description=(
+            "Bounded paired Analyzer AnalysisPolicy evolution within a frozen AnalysisSpace, "
+            "with verified development-evidence delivery boundaries, agent-session call "
+            "accounting/recovery, equal-budget repeated H0 control, mandatory rerun, and "
+            "optional single-use held-out gate. Offline CPU paired-Profile feedback only; "
+            "never establishes task or service-level PASS."
+        ),
+    )
+    analyzer_evolve.add_argument(
+        "--dev-suite", type=Path, required=True,
+        help="Frozen development schema v1 paired-Profile suite JSON",
+    )
+    analyzer_evolve.add_argument(
+        "--heldout-suite", type=Path,
+        help="Optional frozen single-use held-out schema v1 paired-Profile suite JSON",
+    )
+    analyzer_evolve.add_argument(
+        "--space-file", type=Path, required=True,
+        help="Frozen AnalysisSpace JSON defining editable parameter bounds and steps",
+    )
+    ae_base = analyzer_evolve.add_mutually_exclusive_group()
+    ae_base.add_argument(
+        "--baseline", choices=("default",), default="default",
+        help="Registered H0 baseline AnalysisPolicy (default: default)",
+    )
+    ae_base.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline H0 AnalysisPolicy configuration JSON file",
+    )
+    analyzer_evolve.add_argument(
+        "--mode", choices=("deterministic", "provider"), default="deterministic",
+        help="Evolver mode: deterministic coordinate control or external LLM provider",
+    )
+    analyzer_evolve.add_argument(
+        "--max-rounds", type=int, default=4,
+        help="Frozen maximum evolution rounds (default: 4)",
+    )
+    analyzer_evolve.add_argument(
+        "--budget-units", type=float, default=10.0,
+        help="Frozen total Evolver budget units (default: 10.0)",
+    )
+    analyzer_evolve.add_argument(
+        "--call-reservation-units", type=float, default=1.0,
+        help="Hard upper bound reserved per Evolver call (default: 1.0)",
+    )
+    analyzer_evolve.add_argument(
+        "--evolver-context-bytes", type=int, default=65536,
+        help="Byte cap on the serialized verified context delivered to each Evolver call",
+    )
+    analyzer_evolve.add_argument("--dev-split", default="development")
+    analyzer_evolve.add_argument("--heldout-split", default="heldout")
+    analyzer_evolve.add_argument(
+        "--allow-case-regressions", action="store_true",
+        help="Allow case-level regressions when aggregate top_k_hit_rate improves",
+    )
+    analyzer_evolve.add_argument("--tolerance", type=float, default=0.0)
+    analyzer_evolve.add_argument(
+        "--h0-control-repeats", type=int, default=1,
+        help="Number of repeated H0-vs-H0 control comparisons on the dev suite (default: 1)",
+    )
+    analyzer_evolve.add_argument(
+        "--evaluate-holdout", action="store_true",
+        help="Consume the single-use held-out gate once if a development candidate is frozen",
+    )
+    analyzer_evolve.add_argument(
+        "--resume", action="store_true",
+        help="Resume an existing evolution directory after verifying frozen plan inputs",
+    )
+    analyzer_evolve.add_argument(
+        "--provider-base-url",
+        help=(
+            "OpenAI-compatible endpoint URL "
+            "(https:// required for remote hosts; plaintext http:// only for loopback endpoints)"
+        ),
+    )
+    analyzer_evolve.add_argument("--model", help="Explicit Evolver model ID")
+    analyzer_evolve.add_argument("--effort", help="Explicit Evolver effort label")
+    analyzer_evolve.add_argument(
+        "--api-key-env", default=None,
+        help=(
+            "Environment variable name holding the provider API key for https:// endpoints "
+            "(defaults to OPENAI_API_KEY on https://; disallowed on plaintext loopback http://)"
+        ),
+    )
+    analyzer_evolve.add_argument(
+        "--output", type=Path, required=True,
+        help="Directory for frozen plan, agent sessions, deliveries and evolution report",
+    )
     show = actions.add_parser("show")
     show.add_argument("task", help="Packaged engineering task name")
     run = actions.add_parser("run", help="Run the selected task's benchmark.py")

@@ -996,6 +996,11 @@ def main(
 
                 _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
                 return 0
+            if args.benchmark_action == "analyzer-evolve":
+                from ..workflows.analyzer_evolution import analyzer_evolve_command
+
+                _print(analyzer_evolve_command(args))
+                return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
             if args.benchmark_action == "external":
