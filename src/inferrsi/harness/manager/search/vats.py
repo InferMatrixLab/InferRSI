@@ -177,12 +177,20 @@ def menu(state, jobs, available, settings, snapshot):
             if tree.candidate_valid(state, node.candidate_id)
         ]
     else:
-        complete = set(tree.complete_candidates(state))
-        parents = [
-            node
-            for node in state.candidates
-            if tree.candidate_valid(state, node.candidate_id) and node in complete
-        ]
+        complete_nodes = tree.complete_candidates(state)
+        try:
+            complete = set(complete_nodes)
+            parents = [
+                node
+                for node in state.candidates
+                if tree.candidate_valid(state, node.candidate_id) and node in complete
+            ]
+        except TypeError:
+            parents = [
+                node
+                for node in state.candidates
+                if tree.candidate_valid(state, node.candidate_id) and node in complete_nodes
+            ]
     drafts = []
     slots = state.contract.max_candidates - len(state.candidates)
     max_depth = state.contract.max_depth
@@ -229,11 +237,18 @@ def menu(state, jobs, available, settings, snapshot):
     required = [Action("accept"), *seeds]
     if len(required) > settings.max_plans:
         raise ValueError("Menu cap cannot preserve all feasible completion seeds")
-    unique = {action: action for action in required}
-    for action in (*extra, *drafts, *unions):
-        if len(unique) >= settings.max_plans:
-            break
-        unique[action] = action
+    try:
+        unique = {action: action for action in required}
+        for action in (*extra, *drafts, *unions):
+            if len(unique) >= settings.max_plans:
+                break
+            unique[action] = action
+    except TypeError:
+        unique = {action.key: action for action in required}
+        for action in (*extra, *drafts, *unions):
+            if len(unique) >= settings.max_plans:
+                break
+            unique[action.key] = action
     return tuple(unique.values())
 
 

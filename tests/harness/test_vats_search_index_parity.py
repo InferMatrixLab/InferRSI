@@ -1062,6 +1062,342 @@ def _run_golden_search_configs(monkeypatch):
     return _canonical_sha256(out)
 
 
+class _UnhashableStr(str):
+    __hash__ = None
+
+
+def test_unhashable_str_subclass_attempt_id_matches_baseline_linear_behavior():
+    gc.collect()
+    before = len(tree._INDEX_CACHE)
+
+    def run_case():
+        dep = tree.Dependency("dep", 0)
+        state0, ctx, prod = _base_state(
+            search_id="unhash-att", dependencies=(dep,), root_dependencies=(dep,)
+        )
+        c1 = tree.Candidate("c1", _sha("c1"), "root", prod, (dep,))
+        ua = tree.Attempt(
+            _UnhashableStr("att-u"),
+            "eu",
+            "ru",
+            "lu",
+            "unhash-att",
+            "root",
+            _sha("root"),
+            "check",
+            ctx,
+            (dep,),
+        )
+        state = replace(
+            state0, candidates=(*state0.candidates, c1), attempts=(*state0.attempts, ua)
+        )
+
+        assert tree._index(state) is None
+        assert tree.candidate(state, "root") == state0.candidates[0]
+        assert tree.candidate(state, "c1") == c1
+        assert tree.candidate(state, _UnhashableStr("root")) == state0.candidates[0]
+        assert tree.candidate_valid(state, "root") is True
+        assert tree.latest_attempt(state, "root", "check") == ua
+        assert tree.latest_attempt(state, "root", "quality") == state0.attempts[0]
+        assert list(tree.evidence(state, "root").keys()) == ["quality", "objective"]
+        assert tree.missing_checks(state, "root") == ()
+        assert tree.missing_checks(state, "c1") == ("quality", "objective")
+        assert tree.complete_candidates(state) == (state0.candidates[0],)
+        assert tree.accept(state) == state0.candidates[0]
+        assert tree.verified_gain(state) == 0.0
+        assert vats.depth(state, c1) == 1
+
+        c2 = tree.Candidate("c2", _sha("c2"), "c1", prod, (dep,))
+        s_added = tree.add_candidate(state, c2, expected_revision=state.revision)
+        assert tree.candidate(s_added, "c2") == c2
+        assert vats.depth(s_added, c2) == 2
+
+        a_c1 = tree.Attempt(
+            "a-c1", "e-c1", "r", "l", "unhash-att", "c1", _sha("c1"), "quality", ctx, (dep,)
+        )
+        s_reg = tree.register_attempt(state, a_c1, expected_revision=state.revision)
+        assert tree.latest_attempt(s_reg, "c1", "quality") == a_c1
+
+        u_rec = tree.Receipt(ua, Verdict.FAIL, _sha("u-fail"))
+        s_rec = tree.record_receipt(state, u_rec, expected_revision=state.revision)
+        assert u_rec in s_rec.receipts
+        assert tree.record_receipt(s_rec, u_rec, expected_revision=s_rec.revision) is s_rec
+        with pytest.raises(ValueError, match="Conflicting"):
+            tree.record_receipt(
+                s_rec,
+                replace(u_rec, evidence_digest=_sha("u-conflict")),
+                expected_revision=s_rec.revision,
+            )
+
+        with pytest.raises(TypeError):
+            completion_menu(
+                state, (), available_budget=10, available_jobs=5, max_targets=1, max_jobs=5
+            )
+
+    run_case()
+    gc.collect()
+    assert len(tree._INDEX_CACHE) == before
+
+
+def test_unhashable_str_subclass_across_fields_queries_and_planning():
+    dep = tree.Dependency("dep", 0)
+    state0, ctx, prod = _base_state(
+        search_id="unhash-all", dependencies=(dep,), root_dependencies=(dep,)
+    )
+    snap = _SpySnapshot([0.1] * 8)
+    settings_da_f = vats.Settings(10, 2, 2, 2, 10, 32, 1, 2, 100, draft_ahead=False, bundled=True)
+    settings_da_t = vats.Settings(10, 2, 2, 2, 10, 32, 1, 2, 100, draft_ahead=True, bundled=True)
+
+    c1 = tree.Candidate("c1", _sha("c1"), "root", prod, (dep,))
+    a_ek = tree.Attempt(
+        "att-ek",
+        _UnhashableStr("ek-u"),
+        "r",
+        "l",
+        "unhash-all",
+        "c1",
+        _sha("c1"),
+        "quality",
+        ctx,
+        (dep,),
+    )
+    r_ek = tree.Receipt(a_ek, Verdict.PASS, _sha("r-ek"))
+    s_ek = replace(
+        state0,
+        candidates=(*state0.candidates, c1),
+        attempts=(*state0.attempts, a_ek),
+        receipts=(*state0.receipts, r_ek),
+    )
+    assert tree._index(s_ek) is None
+    assert tree.evidence(s_ek, "c1") == {"quality": r_ek}
+    assert tree.accept(s_ek) == state0.candidates[0]
+    ek_jobs = (Job("c1:objective", 3, "c1", "objective"),)
+    ek_plans = completion_menu(
+        s_ek, ek_jobs, available_budget=10, available_jobs=5, max_targets=2, max_jobs=5
+    )
+    assert [p.candidate_ids for p in ek_plans] == [("c1",)]
+    ek_menu = vats.menu(s_ek, ek_jobs, 10, settings_da_f, snap)
+    assert ek_menu[0] == vats.Action("accept")
+    assert any(a.kind == "verify" and a.jobs == ("c1:objective",) for a in ek_menu)
+
+    c_u_inv = tree.Candidate(
+        _UnhashableStr("c-inv"), _sha("ci"), "root", prod, (tree.Dependency("dep", 9),)
+    )
+    s_cid_inv = replace(state0, candidates=(*state0.candidates, c_u_inv))
+    assert tree.candidate(s_cid_inv, "c-inv") == c_u_inv
+    assert tree.candidate_valid(s_cid_inv, _UnhashableStr("c-inv")) is False
+    assert completion_menu(
+        s_cid_inv, (), available_budget=10, available_jobs=5, max_targets=1, max_jobs=5
+    ) == ()
+    assert vats.menu(s_cid_inv, (), 10, settings_da_t, snap)[0] == vats.Action("accept")
+
+    c_u_fail = tree.Candidate(_UnhashableStr("c-fail"), _sha("cf"), "root", prod, (dep,))
+    a_u_fail = tree.Attempt(
+        "a-cf",
+        "e-cf",
+        "r",
+        "l",
+        "unhash-all",
+        _UnhashableStr("c-fail"),
+        _sha("cf"),
+        "quality",
+        ctx,
+        (dep,),
+    )
+    r_u_fail = tree.Receipt(a_u_fail, Verdict.FAIL, _sha("rcf"))
+    s_cid_fail = replace(
+        state0,
+        candidates=(*state0.candidates, c_u_fail),
+        attempts=(*state0.attempts, a_u_fail),
+        receipts=(*state0.receipts, r_u_fail),
+    )
+    menu_cf = vats.menu(s_cid_fail, (), 10, settings_da_t, snap)
+    assert any(a.kind == "draft" and "c-fail" in a.parents for a in menu_cf)
+
+    c_u_val = tree.Candidate(_UnhashableStr("c-val"), _sha("cv"), "root", prod, (dep,))
+    s_cid_val = replace(state0, candidates=(*state0.candidates, c_u_val))
+    assert tree.candidate(s_cid_val, "c-val") == c_u_val
+    assert tree.accept(s_cid_val) == state0.candidates[0]
+    with pytest.raises(TypeError):
+        completion_menu(
+            s_cid_val, (), available_budget=10, available_jobs=5, max_targets=1, max_jobs=5
+        )
+
+    c_up = tree.Candidate("c-up", _sha("cup"), _UnhashableStr("root"), prod, (dep,))
+    c_up2 = tree.Candidate("c-up2", _sha("cup2"), "c-up", prod, (dep,))
+    s_parent = replace(state0, candidates=(*state0.candidates, c_up, c_up2))
+    assert vats.depth(s_parent, c_up) == 1
+    assert vats.depth(s_parent, c_up2) == 2
+    menu_pf = vats.menu(s_parent, (), 10, settings_da_f, snap)
+    assert [a.parents for a in menu_pf if a.kind == "draft"] == [("root",), ("root",)]
+    menu_pt = vats.menu(s_parent, (), 10, settings_da_t, snap)
+    assert any(a.kind == "draft" and "c-up" in a.parents for a in menu_pt)
+
+    s_root_u = replace(state0, root_id=_UnhashableStr("root"))
+    assert tree.candidate(s_root_u, _UnhashableStr("root")) == state0.candidates[0]
+    assert tree.complete_candidates(s_root_u) == (state0.candidates[0],)
+    with pytest.raises(TypeError):
+        tree.accept(s_root_u)
+
+    a_chk = tree.Attempt(
+        "att-chk",
+        "ek-chk",
+        "r",
+        "l",
+        "unhash-all",
+        "root",
+        _sha("root"),
+        _UnhashableStr("extra"),
+        ctx,
+        (dep,),
+    )
+    s_chk = replace(state0, attempts=(*state0.attempts, a_chk))
+    assert tree.latest_attempt(s_chk, "root", "extra") == a_chk
+    assert tree.latest_attempt(s_chk, "root", _UnhashableStr("extra")) == a_chk
+    assert tree.accept(s_chk) == state0.candidates[0]
+
+    a_rec_u = tree.Attempt(
+        _UnhashableStr("att-ru"),
+        "ek-ru",
+        "r",
+        "l",
+        "unhash-all",
+        "c1",
+        _sha("c1"),
+        "quality",
+        ctx,
+        (dep,),
+    )
+    r_rec_u = tree.Receipt(a_rec_u, Verdict.PASS, _sha("r-ru"))
+    s_rec_u = replace(
+        state0,
+        candidates=(*state0.candidates, c1),
+        attempts=(*state0.attempts, a_rec_u),
+        receipts=(*state0.receipts, r_rec_u),
+    )
+    assert tree.candidate(s_rec_u, "c1") == c1
+    assert tree.latest_attempt(s_rec_u, "c1", "quality") == a_rec_u
+    with pytest.raises(TypeError):
+        tree.evidence(s_rec_u, "c1")
+
+    s_dep_u = replace(
+        state0, dependencies=(*state0.dependencies, tree.Dependency(_UnhashableStr("udep"), 0))
+    )
+    assert tree.candidate(s_dep_u, "root") == state0.candidates[0]
+    assert tree.latest_attempt(s_dep_u, "root", "quality") == state0.attempts[0]
+    with pytest.raises(TypeError):
+        tree.candidate_valid(s_dep_u, "root")
+
+    uprod = tree.Producer("snap", _UnhashableStr("rev-u"), _sha("c"), _sha("h"))
+    c_uprod = tree.Candidate("c-up-prod", _sha("cuprod"), "root", uprod, (dep,))
+    s_uprod = tree.add_candidate(state0, c_uprod, expected_revision=state0.revision)
+    for idx_k, chk in enumerate(("quality", "objective")):
+        att = tree.Attempt(
+            f"up-{idx_k}",
+            f"up-e-{idx_k}",
+            "r",
+            "l",
+            "unhash-all",
+            "c-up-prod",
+            _sha("cuprod"),
+            chk,
+            ctx,
+            (dep,),
+        )
+        s_uprod = tree.register_attempt(s_uprod, att, expected_revision=s_uprod.revision)
+        obj = 9.0 if chk == "objective" else None
+        s_uprod = tree.record_receipt(
+            s_uprod,
+            tree.Receipt(att, Verdict.PASS, _sha(f"up-{idx_k}"), obj),
+            expected_revision=s_uprod.revision,
+        )
+    assert tree.accept(s_uprod) == c_uprod
+    assert any(
+        a.kind == "draft" and "c-up-prod" in a.parents
+        for a in vats.menu(s_uprod, (), 10, settings_da_f, snap)
+    )
+
+    s_norm = tree.add_candidate(state0, c1, expected_revision=state0.revision)
+    assert tree.candidate(s_norm, _UnhashableStr("root")) == state0.candidates[0]
+    assert tree.candidate_valid(s_norm, _UnhashableStr("c1")) is True
+    assert (
+        tree.latest_attempt(s_norm, _UnhashableStr("root"), _UnhashableStr("quality"))
+        == state0.attempts[0]
+    )
+    assert tree.missing_checks(s_norm, _UnhashableStr("c1")) == ("quality", "objective")
+
+    s_norm_add = tree.add_candidate(
+        s_norm,
+        tree.Candidate(_UnhashableStr("c-new"), _sha("cn"), _UnhashableStr("root"), prod, (dep,)),
+        expected_revision=s_norm.revision,
+    )
+    assert tree.candidate(s_norm_add, "c-new").candidate_id == "c-new"
+
+    a_new_u = tree.Attempt(
+        _UnhashableStr("a-new-u"),
+        _UnhashableStr("e-new-u"),
+        "r",
+        "l",
+        "unhash-all",
+        _UnhashableStr("c1"),
+        _sha("c1"),
+        _UnhashableStr("quality"),
+        ctx,
+        (dep,),
+    )
+    s_norm_reg = tree.register_attempt(s_norm, a_new_u, expected_revision=s_norm.revision)
+    assert tree.latest_attempt(s_norm_reg, "c1", "quality") == a_new_u
+    r_new_u = tree.Receipt(a_new_u, Verdict.FAIL, _sha("rn"))
+    s_norm_rec = tree.record_receipt(s_norm_reg, r_new_u, expected_revision=s_norm_reg.revision)
+    assert r_new_u in s_norm_rec.receipts
+
+    a_q = tree.Attempt(
+        "ac1-q", "ec1-q", "r", "l", "unhash-all", "c1", _sha("c1"), "quality", ctx, (dep,)
+    )
+    a_o = tree.Attempt(
+        "ac1-o", "ec1-o", "r", "l", "unhash-all", "c1", _sha("c1"), "objective", ctx, (dep,)
+    )
+    s_rr = tree.register_attempt(s_norm, a_q, expected_revision=s_norm.revision)
+    s_rr = tree.record_receipt(
+        s_rr,
+        tree.Receipt(replace(a_q, candidate_id=_UnhashableStr("c1")), Verdict.PASS, _sha("rq")),
+        expected_revision=s_rr.revision,
+    )
+    s_rr = tree.register_attempt(s_rr, a_o, expected_revision=s_rr.revision)
+    s_rr = tree.record_receipt(
+        s_rr,
+        tree.Receipt(
+            replace(a_o, check_id=_UnhashableStr("objective")), Verdict.PASS, _sha("ro"), 99.0
+        ),
+        expected_revision=s_rr.revision,
+    )
+    assert tree.accept(s_rr) == c1
+    assert tree.verified_gain(s_rr) == 94.0
+
+    bad_check_jobs = (Job("j-bad-chk", 2, "c1", _UnhashableStr("bad-check")),)
+    with pytest.raises(ValueError, match="Unknown required check"):
+        completion_menu(
+            s_norm,
+            bad_check_jobs,
+            available_budget=10,
+            available_jobs=5,
+            max_targets=2,
+            max_jobs=5,
+        )
+    for settings_chk in (
+        settings_da_f,
+        vats.Settings(10, 2, 2, 2, 10, 32, 1, 2, 100, draft_ahead=False, bundled=False),
+    ):
+        with pytest.raises(ValueError, match="Unknown required check"):
+            vats.menu(s_norm, bad_check_jobs, 10, settings_chk, snap)
+
+    cyc_u_a = tree.Candidate(_UnhashableStr("ua"), _sha("ua"), _UnhashableStr("ub"), prod, (dep,))
+    cyc_u_b = tree.Candidate(_UnhashableStr("ub"), _sha("ub"), _UnhashableStr("ua"), prod, (dep,))
+    s_cyc_u = replace(state0, candidates=(*state0.candidates, cyc_u_a, cyc_u_b))
+    with pytest.raises(ValueError, match="Cyclic candidate parent"):
+        vats.depth(s_cyc_u, cyc_u_a)
+
+
 def test_golden_parity_against_pinned_baseline_a1972578_digests(monkeypatch):
     assert _run_golden_n40_workload() == GOLDEN_N40_WORKLOAD_SHA256
     assert _run_golden_search_configs(monkeypatch) == GOLDEN_SEARCH_RUNS_SHA256

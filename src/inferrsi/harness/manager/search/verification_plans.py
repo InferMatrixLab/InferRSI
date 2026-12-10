@@ -79,7 +79,11 @@ def _completion_menu_with_singletons(
             raise ValueError("Unknown job relation")
         if job.candidate_id is not None:
             candidate_valid(state, job.candidate_id)  # Reject unknown candidate IDs.
-            if job.check_id not in checks_set:
+            try:
+                unknown_check = job.check_id not in checks_set
+            except TypeError:
+                unknown_check = job.check_id not in state.contract.checks
+            if unknown_check:
                 raise ValueError("Unknown required check")
             pair = (job.candidate_id, job.check_id)
             if pair in checks:
@@ -103,9 +107,6 @@ def _completion_menu_with_singletons(
 
     for job in jobs:
         compute_level(job.job_id)
-
-    if not jobs:
-        return (), ()
 
     ordered_jobs = sorted(jobs, key=lambda job: (levels[job.job_id], job.job_id))
     job_ids = tuple(job.job_id for job in ordered_jobs)
@@ -166,12 +167,12 @@ def _completion_menu_with_singletons(
     raw_seeds = {}
     for node in state.candidates:
         cid = node.candidate_id
-        if cid in raw_seeds:
-            continue
         if not candidate_valid(state, cid) or _has_failed_evidence(state, cid):
             continue
         missing = missing_checks(state, cid)
         if not missing or any((cid, check) not in checks for check in missing):
+            continue
+        if cid in raw_seeds:
             continue
         mask = 0
         for check in missing:

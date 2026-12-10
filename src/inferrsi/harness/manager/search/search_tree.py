@@ -367,9 +367,158 @@ def _index(state):
     entry = _INDEX_CACHE.get(id(state))
     if entry is not None and entry[0]() is state:
         return entry[1]
-    index = _build_index(state)
+    try:
+        index = _build_index(state)
+    except TypeError:
+        index = None
     _cache_put(state, index)
     return index
+
+
+def _candidate_linear(state, candidate_id):
+    for value in state.candidates:
+        if value.candidate_id == candidate_id:
+            return value
+    raise ValueError("Unknown candidate")
+
+
+def _current_linear(state, dependencies):
+    epochs = {item.key: item.epoch for item in state.dependencies}
+    return all(epochs.get(item.key) == item.epoch for item in dependencies)
+
+
+def _candidate_valid_linear(state, candidate_id):
+    return _current_linear(state, _candidate_linear(state, candidate_id).dependencies)
+
+
+def _latest_attempt_linear(state, candidate_id, check_id):
+    return next(
+        (
+            item
+            for item in reversed(state.attempts)
+            if (item.candidate_id, item.check_id) == (candidate_id, check_id)
+        ),
+        None,
+    )
+
+
+def _evidence_linear(state, candidate_id):
+    if not _candidate_valid_linear(state, candidate_id):
+        return {}
+    receipts = {item.attempt.attempt_id: item for item in state.receipts}
+    result = {}
+    for check in state.contract.checks:
+        attempt = _latest_attempt_linear(state, candidate_id, check)
+        if attempt is None or not _current_linear(state, attempt.dependencies):
+            continue
+        receipt = receipts.get(attempt.attempt_id)
+        if receipt is not None and receipt.verdict != Verdict.INCONCLUSIVE:
+            result[check] = receipt
+    return result
+
+
+def _missing_checks_linear(state, candidate_id):
+    observed = _evidence_linear(state, candidate_id)
+    return tuple(check for check in state.contract.checks if check not in observed)
+
+
+def _complete_candidates_linear(state):
+    result = []
+    for node in state.candidates:
+        records = _evidence_linear(state, node.candidate_id)
+        if len(records) == len(state.contract.checks) and all(
+            record.verdict == Verdict.PASS for record in records.values()
+        ):
+            result.append(node)
+    return tuple(result)
+
+
+def _accept_linear(state):
+    complete = _complete_candidates_linear(state)
+    if state.root_id not in {item.candidate_id for item in complete}:
+        raise ValueError("Search root no longer has complete admissible evidence")
+    sign = -1 if state.contract.direction == "maximize" else 1
+    return min(
+        complete,
+        key=lambda item: (
+            sign
+            * _evidence_linear(state, item.candidate_id)[state.contract.objective_check].objective,
+            item.candidate_id != state.root_id,
+            item.candidate_id,
+        ),
+    )
+
+
+def _candidate_depth_linear(state, candidate_id):
+    node = _candidate_linear(state, candidate_id)
+    depth = 0
+    limit = len(state.candidates)
+    while node.parent_id is not None:
+        depth += 1
+        if depth > limit:
+            raise ValueError("Cyclic candidate parent")
+        node = _candidate_linear(state, node.parent_id)
+    return depth
+
+
+def _add_candidate_linear(state, node):
+    if any(item.candidate_id == node.candidate_id for item in state.candidates):
+        raise ValueError("Candidate identity is immutable")
+    parent = _candidate_linear(state, node.parent_id)
+    if (
+        node.producer.snapshot != state.contract.improver_snapshot
+        or not _current_linear(state, node.dependencies)
+        or not set(parent.dependencies).issubset(node.dependencies)
+    ):
+        raise ValueError("Invalid generation dependencies or changed improver snapshot")
+    depth = 1
+    limit = len(state.candidates)
+    while parent.parent_id is not None:
+        if depth > limit:
+            raise ValueError("Cyclic candidate parent")
+        parent = _candidate_linear(state, parent.parent_id)
+        depth += 1
+    if depth > state.contract.max_depth:
+        raise ValueError("Draft depth limit exhausted")
+    return replace(state, candidates=(*state.candidates, node), revision=state.revision + 1)
+
+
+def _register_attempt_linear(state, attempt):
+    if not _current_linear(state, attempt.dependencies):
+        raise ValueError("Attempt depends on invalidated evidence or generation sources")
+    if len(state.attempts) >= state.contract.max_attempts:
+        raise ValueError("Check attempt limit exhausted")
+    if any(
+        item.attempt_id == attempt.attempt_id or item.execution_key == attempt.execution_key
+        for item in state.attempts
+    ):
+        raise ValueError("Attempt and execution identities cannot be reused")
+    previous = _latest_attempt_linear(state, attempt.candidate_id, attempt.check_id)
+    if previous is not None:
+        receipt = next((item for item in state.receipts if item.attempt == previous), None)
+        if receipt is None:
+            raise ValueError("Unsettled attempt cannot be replaced or implicitly replayed")
+        if (
+            _current_linear(state, previous.dependencies)
+            and receipt.verdict != Verdict.INCONCLUSIVE
+        ):
+            raise ValueError("A valid outcome cannot be retried until it passes")
+    return replace(state, attempts=(*state.attempts, attempt), revision=state.revision + 1)
+
+
+def _record_receipt_linear(state, receipt):
+    if receipt.attempt not in state.attempts:
+        raise ValueError("Receipt does not match a registered attempt")
+    _receipt_shape(state, receipt)
+    previous = next(
+        (item for item in state.receipts if item.attempt.attempt_id == receipt.attempt.attempt_id),
+        None,
+    )
+    if previous is not None:
+        if previous != receipt:
+            raise ValueError("Conflicting receipt for an immutable attempt")
+        return state
+    return replace(state, receipts=(*state.receipts, receipt), revision=state.revision + 1)
 
 
 def _depth_of(idx, node):
@@ -412,25 +561,40 @@ def _depth_of(idx, node):
 
 def _candidate_depth(state, candidate_id):
     idx = _index(state)
+    if idx is None:
+        return _candidate_depth_linear(state, candidate_id)
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return _candidate_depth_linear(state, candidate_id)
     if meta is None:
         raise ValueError("Unknown candidate")
-    return _depth_of(idx, meta[0])
+    try:
+        return _depth_of(idx, meta[0])
+    except TypeError:
+        return _candidate_depth_linear(state, candidate_id)
 
 
 def _has_unsettled_attempts(state):
-    return _index(state).unsettled_count > 0
+    idx = _index(state)
+    if idx is None:
+        receipts = {item.attempt.attempt_id for item in state.receipts}
+        return any(item.attempt_id not in receipts for item in state.attempts)
+    return idx.unsettled_count > 0
 
 
 def _has_failed_evidence(state, candidate_id):
     idx = _index(state)
+    if idx is None:
+        return any(
+            item.verdict == Verdict.FAIL for item in _evidence_linear(state, candidate_id).values()
+        )
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return any(
+            item.verdict == Verdict.FAIL for item in _evidence_linear(state, candidate_id).values()
+        )
     if meta is None:
         raise ValueError("Unknown candidate")
     info = idx.ev_info.get(candidate_id)
@@ -439,25 +603,32 @@ def _has_failed_evidence(state, candidate_id):
 
 def candidate(state, candidate_id):
     idx = _index(state)
+    if idx is None:
+        return _candidate_linear(state, candidate_id)
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return _candidate_linear(state, candidate_id)
     if meta is None:
         raise ValueError("Unknown candidate")
     return meta[0]
 
 
 def _current(state, dependencies):
-    return _deps_current(_index(state).epochs, dependencies)
+    idx = _index(state)
+    if idx is None:
+        return _current_linear(state, dependencies)
+    return _deps_current(idx.epochs, dependencies)
 
 
 def candidate_valid(state, candidate_id):
     idx = _index(state)
+    if idx is None:
+        return _candidate_valid_linear(state, candidate_id)
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return _candidate_valid_linear(state, candidate_id)
     if meta is None:
         raise ValueError("Unknown candidate")
     return meta[1]
@@ -465,36 +636,51 @@ def candidate_valid(state, candidate_id):
 
 def _binding(state, attempt):
     idx = _index(state)
-    try:
-        meta = idx.node_meta.get(attempt.candidate_id)
-    except TypeError:
-        meta = None
-    if meta is None:
-        raise ValueError("Unknown candidate")
-    node = meta[0]
-    if (attempt.search_id != state.contract.search_id
-            or attempt.artifact_digest != node.artifact_digest
-            or attempt.context != state.contract.context
-            or attempt.check_id not in idx.checks_set
-            or (node.dependencies and not set(node.dependencies).issubset(attempt.dependencies))):
+    if idx is None:
+        node = _candidate_linear(state, attempt.candidate_id)
+        check_missing = attempt.check_id not in state.contract.checks
+    else:
+        try:
+            meta = idx.node_meta.get(attempt.candidate_id)
+        except TypeError:
+            node = _candidate_linear(state, attempt.candidate_id)
+        else:
+            if meta is None:
+                raise ValueError("Unknown candidate")
+            node = meta[0]
+        try:
+            check_missing = attempt.check_id not in idx.checks_set
+        except TypeError:
+            check_missing = attempt.check_id not in state.contract.checks
+    if (
+        attempt.search_id != state.contract.search_id
+        or attempt.artifact_digest != node.artifact_digest
+        or attempt.context != state.contract.context
+        or check_missing
+        or (node.dependencies and not set(node.dependencies).issubset(attempt.dependencies))
+    ):
         raise ValueError("Attempt does not bind this candidate and verification contract")
 
 
 def latest_attempt(state, candidate_id, check_id):
     idx = _index(state)
+    if idx is None:
+        return _latest_attempt_linear(state, candidate_id, check_id)
     try:
         return idx.latest_attempts.get((candidate_id, check_id))
     except TypeError:
-        return None
+        return _latest_attempt_linear(state, candidate_id, check_id)
 
 
 def evidence(state, candidate_id):
     """Current, scoped outcomes, including FAIL; INCONCLUSIVE remains missing."""
     idx = _index(state)
+    if idx is None:
+        return _evidence_linear(state, candidate_id)
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return _evidence_linear(state, candidate_id)
     if meta is None:
         raise ValueError("Unknown candidate")
     info = idx.ev_info.get(candidate_id)
@@ -503,10 +689,12 @@ def evidence(state, candidate_id):
 
 def missing_checks(state, candidate_id):
     idx = _index(state)
+    if idx is None:
+        return _missing_checks_linear(state, candidate_id)
     try:
         meta = idx.node_meta.get(candidate_id)
     except TypeError:
-        meta = None
+        return _missing_checks_linear(state, candidate_id)
     if meta is None:
         raise ValueError("Unknown candidate")
     info = idx.ev_info.get(candidate_id)
@@ -515,6 +703,8 @@ def missing_checks(state, candidate_id):
 
 def complete_candidates(state):
     idx = _index(state)
+    if idx is None:
+        return _complete_candidates_linear(state)
     result = idx.complete_tuple
     if result is None:
         complete_ids = idx.complete_ids
@@ -526,6 +716,8 @@ def complete_candidates(state):
 def accept(state):
     """Select a development candidate only; the root wins ties, then stable ID order."""
     idx = _index(state)
+    if idx is None:
+        return _accept_linear(state)
     cached = idx.accepted
     if cached is not _UNSET:
         if cached is None:
@@ -555,8 +747,16 @@ def verified_gain(state):
     selected = accept(state)
     idx = _index(state)
     check = state.contract.objective_check
-    gain = (idx.ev_info[selected.candidate_id][0][check].objective
-            - idx.ev_info[state.root_id][0][check].objective)
+    if idx is None:
+        gain = (
+            _evidence_linear(state, selected.candidate_id)[check].objective
+            - _evidence_linear(state, state.root_id)[check].objective
+        )
+    else:
+        gain = (
+            idx.ev_info[selected.candidate_id][0][check].objective
+            - idx.ev_info[state.root_id][0][check].objective
+        )
     if not isfinite(gain):
         raise ValueError("Verified gain exceeds the finite objective domain")
     return gain if state.contract.direction == "maximize" else -gain
@@ -603,13 +803,16 @@ def add_candidate(state, node, *, expected_revision):
     if len(state.candidates) >= state.contract.max_candidates:
         raise ValueError("Candidate limit exhausted")
     idx = _index(state)
+    if idx is None:
+        return _add_candidate_linear(state, node)
     cid = node.candidate_id
-    if cid in idx.node_meta:
-        raise ValueError("Candidate identity is immutable")
     try:
+        duplicate = cid in idx.node_meta
         parent_meta = idx.node_meta.get(node.parent_id)
     except TypeError:
-        parent_meta = None
+        return _add_candidate_linear(state, node)
+    if duplicate:
+        raise ValueError("Candidate identity is immutable")
     if parent_meta is None:
         raise ValueError("Unknown candidate")
     parent = parent_meta[0]
@@ -617,7 +820,10 @@ def add_candidate(state, node, *, expected_revision):
             or not _deps_current(idx.epochs, node.dependencies)
             or (parent.dependencies and not set(parent.dependencies).issubset(node.dependencies))):
         raise ValueError("Invalid generation dependencies or changed improver snapshot")
-    node_depth = _depth_of(idx, parent) + 1
+    try:
+        node_depth = _depth_of(idx, parent) + 1
+    except TypeError:
+        return _add_candidate_linear(state, node)
     if node_depth > state.contract.max_depth:
         raise ValueError("Draft depth limit exhausted")
     new_state = replace(state, candidates=(*state.candidates, node), revision=state.revision + 1)
@@ -659,14 +865,23 @@ def register_attempt(state, attempt, *, expected_revision):
     _guard(state, expected_revision)
     _binding(state, attempt)
     idx = _index(state)
+    if idx is None:
+        return _register_attempt_linear(state, attempt)
     if not _deps_current(idx.epochs, attempt.dependencies):
         raise ValueError("Attempt depends on invalidated evidence or generation sources")
     if len(state.attempts) >= state.contract.max_attempts:
         raise ValueError("Check attempt limit exhausted")
-    if attempt.attempt_id in idx.attempts_by_id or attempt.execution_key in idx.execution_keys:
-        raise ValueError("Attempt and execution identities cannot be reused")
     pair = (attempt.candidate_id, attempt.check_id)
-    previous = idx.latest_attempts.get(pair)
+    try:
+        reused = (
+            attempt.attempt_id in idx.attempts_by_id
+            or attempt.execution_key in idx.execution_keys
+        )
+        previous = idx.latest_attempts.get(pair)
+    except TypeError:
+        return _register_attempt_linear(state, attempt)
+    if reused:
+        raise ValueError("Attempt and execution identities cannot be reused")
     if previous is not None:
         if not idx.has_dup_receipt_id:
             rec = idx.receipts_by_attempt_id.get(previous.attempt_id)
@@ -720,12 +935,18 @@ def record_receipt(state, receipt, *, expected_revision):
     """Retain late receipts as history; evidence() separately decides current admission."""
     _guard(state, expected_revision, require_root=False)
     idx = _index(state)
+    if idx is None:
+        return _record_receipt_linear(state, receipt)
     aid = receipt.attempt.attempt_id
-    if not idx.has_dup_attempt_id:
-        registered = idx.attempts_by_id.get(aid)
-        if registered is None or registered != receipt.attempt:
-            raise ValueError("Receipt does not match a registered attempt")
-    elif receipt.attempt not in state.attempts:
+    try:
+        if not idx.has_dup_attempt_id:
+            registered = idx.attempts_by_id.get(aid)
+            found = registered is not None and registered == receipt.attempt
+        else:
+            found = receipt.attempt in state.attempts
+    except TypeError:
+        return _record_receipt_linear(state, receipt)
+    if not found:
         raise ValueError("Receipt does not match a registered attempt")
     _receipt_shape(state, receipt)
     if not idx.has_dup_receipt_id:
@@ -745,8 +966,8 @@ def record_receipt(state, receipt, *, expected_revision):
         new_complete_tuple = idx.complete_tuple
         new_accepted = idx.accepted
 
-        cid = receipt.attempt.candidate_id
-        check = receipt.attempt.check_id
+        cid = registered.candidate_id
+        check = registered.check_id
         meta = idx.node_meta.get(cid)
         latest = idx.latest_attempts.get((cid, check))
         if (
@@ -822,7 +1043,9 @@ def record_receipt(state, receipt, *, expected_revision):
 def invalidate(state, dependency_key, *, expected_revision):
     """Invalidate a real source, not a parent quality outcome; no cancel/release is issued."""
     _guard(state, expected_revision, require_root=False)
-    if dependency_key not in _index(state).epochs:
+    idx = _index(state)
+    epochs = {item.key for item in state.dependencies} if idx is None else idx.epochs
+    if dependency_key not in epochs:
         raise ValueError("Unknown dependency")
     dependencies = tuple(replace(item, epoch=item.epoch + 1) if item.key == dependency_key
                          else item for item in state.dependencies)
