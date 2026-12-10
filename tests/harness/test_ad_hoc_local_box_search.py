@@ -1833,9 +1833,9 @@ def test_native_formal_cold_round_handoff(
             "--hypothesis", "Verify native managed cold-to-hot handoff",
         ])
         output = capsys.readouterr()
+        assert status == 0, f"session round {number} exited {status}\n{output.out}\n{output.err}"
         record_path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
         record = service_io.read(record_path / "observation.json")
-        assert status == 0, (record["assessment"], output.err)
         assert record["profiling"]["available"], next(
             (step for step in record["execution"]["steps"] if step["id"] == "profile"),
             record["execution"]["steps"],
