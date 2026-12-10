@@ -585,6 +585,7 @@
     ],
     "consumers": [
       "tests/apps/test_ascend_qualification.py",
+      "tests/apps/test_ascend_topology_groups.py",
       "tests/harness/test_parallel_round.py",
       "tools/parallel_round.py"
     ],
