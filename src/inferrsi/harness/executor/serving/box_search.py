@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -42,7 +43,11 @@ from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
-from ._plan import is_private_service_snapshot
+from ._plan import (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    is_private_service_snapshot,
+    parse_box_zygote_settings,
+)
 
 ENROLLMENT_REGISTERED = "registered_profile"
 ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
@@ -51,6 +56,10 @@ _LOCAL_ADAPTERS = frozenset({"attached_serving", "native_vllm_serve"})
 _NATIVE_BACKENDS = frozenset({"vllm", "vllm_ascend"})
 _CONTROL_PLANES = frozenset({"native_http"})
 _ALLOWED_REBUILD = frozenset({"recapture"})
+__all_zygote_reexports__ = (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    parse_box_zygote_settings,
+)
 
 
 class BoxSearchError(RuntimeError):
@@ -1295,13 +1304,456 @@ class ManagedBoxSearch:
         return self.cleanup_verified
 
 
+def _adapt_launch_prefix(
+    prefix: list[str] | tuple[str, ...] | None,
+) -> tuple[bool, dict[str, str], tuple[str, ...]]:
+    """Adapt safe env-only launch prefixes for Zygote child launch.
+
+    Returns ``(supported, env_overrides, unset_keys)``. Supports empty prefixes
+    and ``env [-u KEY] [KEY=VALUE]... [--]`` wrappers natively; returns
+    ``(False, {}, ())`` for external wrapper binaries (such as ``numactl`` or
+    profilers) so callers fail closed to cold ``supervised_service`` rather than
+    silently dropping the wrapper.
+    """
+    if not prefix:
+        return True, {}, ()
+    items = [str(part) for part in prefix]
+    if Path(items[0]).name != "env":
+        return False, {}, ()
+    overrides: dict[str, str] = {}
+    unsets: list[str] = []
+    idx = 1
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            return (idx == len(items) - 1), overrides, tuple(unsets)
+        if token in {"-u", "--unset"}:
+            if idx + 1 >= len(items) or not items[idx + 1] or "=" in items[idx + 1]:
+                return False, {}, ()
+            key = items[idx + 1]
+            overrides.pop(key, None)
+            if key not in unsets:
+                unsets.append(key)
+            idx += 2
+            continue
+        if token.startswith("-"):
+            return False, {}, ()
+        if "=" not in token:
+            return False, {}, ()
+        key, value = token.split("=", 1)
+        if not key:
+            return False, {}, ()
+        overrides[key] = value
+        if key in unsets:
+            unsets.remove(key)
+        idx += 1
+    return True, overrides, tuple(unsets)
+
+
 class NativeVllmBoxSearch(ManagedBoxSearch):
     """Manage one native vLLM process domain and its worker ranks."""
 
-    def __init__(self, directory, spec, settings, cancellation):
+    def __init__(
+        self, directory, spec, settings, cancellation, *, session_root=None, lease_dir=None,
+    ):
         super().__init__(directory, spec, settings, cancellation)
         self._lab = None
         self._stage_identity = None
+        self._session_root = Path(session_root).resolve() if session_root is not None else None
+        self._lease_dir = str(Path(lease_dir).resolve()) if lease_dir is not None else None
+        self._zygote_session_scoped = self._session_root is not None
+        self._zygote_settings = parse_box_zygote_settings(settings)
+        self._zygote_campaign = None
+        self._zygote_parent_root = None
+        self._zygote_hbm_probe = None
+        self._zygote_state = {
+            "enabled": self._zygote_settings["enabled"],
+            "explicit": self._zygote_settings["explicit"],
+            "session_scoped": self._zygote_session_scoped,
+            "active": False,
+            "reason": "not_started",
+        }
+        self.zygote_cleanup_receipt = None
+
+    def _resolve_zygote_plan(
+        self, zcfg, state, workspace, base_env, native_env, resolved_executable, launch,
+    ) -> dict | None:
+        from inferrsi.box.repos.vllm_ascend import (
+            parse_visible_device_env,
+            probe_ascend_hbm_mb,
+            query_ascend_hbm_snapshot,
+            resolve_ascend_physical_devices,
+            zygote_platform_capabilities,
+        )
+
+        def _deny(reason: str, *, error: str | None = None, **extra):
+            state.update(active=False, reason=reason, **extra)
+            if error is not None:
+                raise BoxSearchError(error)
+            return None
+
+        missing_caps = sorted(name for name, ok in zygote_platform_capabilities().items() if not ok)
+        if missing_caps:
+            return _deny(
+                "platform_fork_capability_unavailable",
+                missing_capabilities=missing_caps,
+                error=(
+                    "box_zygote is explicitly enabled but required host capabilities "
+                    f"are unavailable: {', '.join(missing_caps)}"
+                    if zcfg["explicit"] and zcfg["enabled"] else None
+                ),
+            )
+        native = self.profile.native_serve
+        if not isinstance(native, dict) or native.get("backend") != "vllm_ascend":
+            return _deny("non_ascend_backend")
+        engine_args = native.get("engine_args") or {}
+        tp = engine_args.get("tensor_parallel_size", 1)
+        pp = engine_args.get("pipeline_parallel_size", 1)
+        dp = engine_args.get("data_parallel_size", 1)
+        if any(type(size) is not int or size < 1 for size in (tp, pp, dp)):
+            return _deny("invalid_parallel_topology")
+        world_size = tp * pp * dp
+        if not zcfg["enabled"]:
+            return _deny("disabled_by_config")
+
+        prefix_ok, prefix_env, prefix_unsets = _adapt_launch_prefix(
+            launch.get("prefix") if launch else None
+        )
+        if not prefix_ok:
+            return _deny("launch_prefix_requires_cold_exec")
+
+        is_cold_launch = bool(launch and launch.get("cold"))
+        if is_cold_launch:
+            raw_changed = launch.get("changed_files")
+            if not isinstance(raw_changed, (list, tuple)):
+                return _deny("cold_launch_changed_files_unspecified")
+            changed_files: tuple[str, ...] = tuple(str(p) for p in raw_changed)
+            candidate_root: Path | None = Path(workspace).resolve()
+        else:
+            changed_files, candidate_root = (), None
+
+        exe_map = zcfg["executable_module_map"]
+        exe_name = Path(resolved_executable).name
+        if exe_name != "vllm" and not (
+            isinstance(exe_map, dict) and (resolved_executable in exe_map or exe_name in exe_map)
+        ):
+            return _deny("unsupported_zygote_entrypoint")
+
+        effective_base_env = {
+            **{k: v for k, v in base_env.items() if k not in prefix_unsets}, **prefix_env,
+        }
+        zygote_env = {**effective_base_env, **native_env}
+        env_devices, env_err = parse_visible_device_env(zygote_env)
+        if env_err is not None:
+            return _deny(
+                env_err,
+                error=(
+                    f"box_zygote cannot establish authoritative device mapping ({env_err})"
+                    if zcfg["explicit"] else None
+                ),
+            )
+        if (
+            zcfg["physical_devices"] is not None
+            and env_devices is not None
+            and zcfg["physical_devices"] != env_devices
+        ):
+            return _deny(
+                "physical_devices_env_conflict",
+                explicit_devices=list(zcfg["physical_devices"]),
+                env_devices=list(env_devices),
+                error=(
+                    f"box_zygote.physical_devices {list(zcfg['physical_devices'])} conflicts "
+                    f"with visible-device env {list(env_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        injected_probe = getattr(self, "_zygote_hbm_probe", None)
+        if injected_probe is None:
+            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
+
+            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
+                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
+        else:
+            observed, hbm_probe = None, injected_probe
+
+        physical_devices = resolve_ascend_physical_devices(
+            self.profile.device, zygote_env, explicit_devices=zcfg["physical_devices"],
+            observed_devices=observed, tensor_parallel_size=tp, required_devices=world_size,
+        )
+        if len(physical_devices) < world_size:
+            return _deny(
+                "insufficient_physical_devices_for_topology",
+                tensor_parallel_size=tp, pipeline_parallel_size=pp, data_parallel_size=dp,
+                world_size=world_size, physical_devices=list(physical_devices),
+                error=(
+                    "box_zygote requires at least world_size physical devices for HBM monitoring "
+                    f"(got {list(physical_devices)} for "
+                    f"TP={tp}, PP={pp}, DP={dp}, world_size={world_size})"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        # Single authoritative rank -> physical device mapping shared by child env & HBM checks.
+        authoritative_devices = physical_devices[:world_size]
+        container_single_remap = (
+            zcfg["physical_devices"] is None
+            and env_devices is None
+            and observed is not None
+            and len(observed) == 1
+            and len(authoritative_devices) == 1
+        )
+        child_device_env: dict[str, str] = {}
+        if not container_single_remap:
+            visible_csv = ",".join(str(d) for d in authoritative_devices)
+            child_device_env["ASCEND_RT_VISIBLE_DEVICES"] = visible_csv
+            for alt_var in ("NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"):
+                if alt_var in zygote_env:
+                    child_device_env[alt_var] = visible_csv
+            effective_base_env.update(child_device_env)
+            zygote_env.update(child_device_env)
+        physical_devices = authoritative_devices
+
+        raw_hbm = (
+            {str(d): observed[d] for d in physical_devices}
+            if injected_probe is None and observed and all(d in observed for d in physical_devices)
+            else None
+        )
+        if injected_probe is not None:
+            with suppress(Exception):
+                raw_hbm = injected_probe(physical_devices)
+        if not (
+            isinstance(raw_hbm, dict)
+            and all(
+                str(d) in raw_hbm and not isinstance(raw_hbm[str(d)], bool)
+                and isinstance(raw_hbm[str(d)], (int, float))
+                and math.isfinite(float(raw_hbm[str(d)])) and float(raw_hbm[str(d)]) >= 0.0
+                for d in physical_devices
+            )
+        ):
+            return _deny(
+                "ascend_hbm_probe_unavailable",
+                physical_devices=list(physical_devices),
+                error=(
+                    "box_zygote is explicitly enabled but Ascend HBM probe (npu-smi) "
+                    f"is unavailable for physical_devices={list(physical_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        return {
+            "tp": tp, "pp": pp, "dp": dp, "world_size": world_size,
+            "is_cold_launch": is_cold_launch, "changed_files": changed_files,
+            "candidate_root": candidate_root, "effective_base_env": effective_base_env,
+            "zygote_env": zygote_env, "prefix_env": prefix_env, "prefix_unsets": prefix_unsets,
+            "child_device_env": child_device_env,
+            "physical_devices": physical_devices, "hbm_probe": hbm_probe,
+        }
+
+    def _ensure_zygote_campaign(
+        self, zcfg, state, plan, workspace, include_workspace, session_scoped
+    ):
+        from inferrsi.box.repos.vllm_ascend import (
+            DEFAULT_FROZEN_BASE_MODULES,
+            DEFAULT_HOT_ZONE_PREFIXES,
+            ZygoteCampaign,
+            ZygoteCampaignConfig,
+            ZygotePreloadPolicy,
+        )
+
+        desired_parent_root = (
+            Path(workspace).resolve()
+            if (include_workspace and not plan["is_cold_launch"]) else None
+        )
+        profile_drain = getattr(self.profile, "drain_seconds", None)
+        drain_s = zcfg["drain_seconds"] if zcfg["drain_seconds"] is not None else (
+            10.0 if profile_drain is None else profile_drain
+        )
+        purpose = "round" if getattr(self, "formal", False) else "screening"
+        campaign, reused = getattr(self, "_zygote_campaign", None), False
+        if campaign is None:
+            campaign_dir = (
+                (self._session_root if session_scoped else self.directory) / "zygote"
+            ).resolve()
+            policy = ZygotePreloadPolicy(
+                base_modules=(
+                    zcfg["base_modules"]
+                    if zcfg["base_modules"] is not None else DEFAULT_FROZEN_BASE_MODULES
+                ),
+                excluded_prefixes=(
+                    zcfg["excluded_prefixes"]
+                    if zcfg["excluded_prefixes"] is not None else DEFAULT_HOT_ZONE_PREFIXES
+                ),
+                enable_forksafe_npu=zcfg["enable_forksafe_npu"],
+            )
+            cfg = ZygoteCampaignConfig(
+                campaign_dir=campaign_dir, device_id=self.profile.device,
+                physical_devices=plan["physical_devices"],
+                tensor_parallel_size=plan["tp"], pipeline_parallel_size=plan["pp"],
+                data_parallel_size=plan["dp"], purpose=purpose, policy=policy,
+                parent_root=desired_parent_root, python_executable=zcfg["python_executable"],
+                env=plan["zygote_env"], use_watchdog_pipe=not session_scoped,
+                idle_timeout_seconds=zcfg["idle_timeout_seconds"] if session_scoped else None,
+                lease_dir=getattr(self, "_lease_dir", None),
+                hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
+                hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
+                drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
+            )
+            pending_camp = None
+            try:
+                if session_scoped:
+                    campaign, reused = ZygoteCampaign.attach_or_start(
+                        cfg, hbm_probe=plan["hbm_probe"],
+                    )
+                else:
+                    pending_camp = ZygoteCampaign(cfg, hbm_probe=plan["hbm_probe"])
+                    pending_camp.start()
+                    campaign = pending_camp
+            except BaseException as exc:
+                receipt = pending_camp.cleanup_receipt if pending_camp is not None else None
+                if receipt is not None:
+                    self.zygote_cleanup_receipt = receipt.to_dict()
+                    if not receipt.cleanup_complete:
+                        self._launch_unconfirmed = True
+                        self.cleanup_error = service_io.error_excerpt(
+                            receipt.quarantine_reason or str(exc) or "Ascend Zygote startup failed"
+                        )
+                elif (campaign_dir / "campaign-owner.json").is_file():
+                    self._launch_unconfirmed = True
+                    self.cleanup_error = service_io.error_excerpt(
+                        str(exc) or "Ascend Zygote startup failed with uncleaned owner record"
+                    )
+                state.update(active=False, reason="zygote_startup_failed")
+                raise BoxSearchError(f"Ascend Zygote startup failed: {exc}") from exc
+            self._zygote_campaign = campaign
+            self._zygote_parent_root = campaign.parent_root
+        elif (
+            desired_parent_root is not None
+            and campaign.parent_root is not None
+            and campaign.parent_root != desired_parent_root
+            and campaign.has_preloaded_under(campaign.parent_root)
+        ):
+            try:
+                campaign.promote(desired_parent_root, env=plan["zygote_env"])
+            except BaseException as exc:
+                state.update(active=False, reason="zygote_promote_failed")
+                raise BoxSearchError(f"Ascend Zygote promote failed: {exc}") from exc
+            self._zygote_parent_root = campaign.parent_root
+
+        state.update(
+            active=True, reason="active", purpose=purpose,
+            tensor_parallel_size=plan["tp"], pipeline_parallel_size=plan["pp"],
+            data_parallel_size=plan["dp"], world_size=plan["world_size"],
+            session_scoped=session_scoped, reused=reused,
+            campaign_id=campaign.campaign_id, generation=campaign.generation,
+            physical_devices=list(plan["physical_devices"]),
+            rank_physical_devices={str(r): d for r, d in enumerate(plan["physical_devices"])},
+            campaign_dir=str(campaign.campaign_dir),
+            preloaded_files_count=len(campaign.preloaded_files),
+            preloaded_modules_count=len(campaign.preloaded_modules),
+            baseline_hbm_mb=campaign.baseline_hbm_mb,
+            resident_baseline_hbm_mb=campaign.resident_baseline_hbm_mb,
+        )
+        return campaign
+
+    def _prepare_zygote_launcher(
+        self,
+        workspace,
+        base_env,
+        native_env,
+        resolved_executable,
+        include_workspace,
+        expected,
+        cold_launch_domain,
+        *,
+        launch=None,
+    ):
+        # Preserve backwards compatibility for unit tests using object.__new__ without settings.
+        if not hasattr(self, "_zygote_settings") and not hasattr(self, "settings"):
+            return cold_launch_domain
+
+        zcfg = getattr(self, "_zygote_settings", None)
+        if zcfg is None:
+            zcfg = parse_box_zygote_settings(getattr(self, "settings", None))
+            self._zygote_settings = zcfg
+        session_scoped = bool(getattr(self, "_zygote_session_scoped", False))
+        state = getattr(self, "_zygote_state", None)
+        if not isinstance(state, dict):
+            state = {
+                "enabled": zcfg["enabled"],
+                "explicit": zcfg["explicit"],
+                "session_scoped": session_scoped,
+                "active": False,
+                "reason": "not_started",
+            }
+            self._zygote_state = state
+
+        plan = self._resolve_zygote_plan(
+            zcfg, state, workspace, base_env, native_env, resolved_executable, launch
+        )
+        if plan is None:
+            return cold_launch_domain
+        campaign = self._ensure_zygote_campaign(
+            zcfg, state, plan, workspace, include_workspace, session_scoped
+        )
+
+        resolved_ws = Path(workspace).resolve()
+        remove_sys_path = (
+            (campaign.parent_root,)
+            if campaign.parent_root is not None
+            and (not include_workspace or campaign.parent_root != resolved_ws)
+            else ()
+        )
+        extra_child_env: dict[str, str | None] = {
+            **plan["prefix_env"],
+            **{k: None for k in plan["prefix_unsets"]},
+            **plan["child_device_env"],
+        }
+        zygote_domain = campaign.launcher(
+            cold_launch=cold_launch_domain,
+            changed_files=plan["changed_files"],
+            candidate_root=plan["candidate_root"],
+            remove_sys_path=remove_sys_path,
+            cwd=resolved_ws,
+            base_env=plan["effective_base_env"],
+            extra_env=extra_child_env,
+            executable_module_map=zcfg["executable_module_map"],
+            spawn_timeout_seconds=zcfg["spawn_timeout_seconds"],
+        )
+
+        @contextmanager
+        def zygote_launch_domain(argv, launch_number):
+            self._launch_unconfirmed = True
+            service_dir = self.directory / "service"
+            owner_path = service_dir / "owner.json"
+            wrote_zygote_owner = False
+            receipt_ref = None
+            try:
+                with zygote_domain(argv, launch_number) as (process, receipt):
+                    receipt_ref = receipt
+                    route_info = receipt.get("zygote_route") if isinstance(receipt, dict) else None
+                    if isinstance(route_info, dict):
+                        state["last_route"] = dict(route_info)
+                        if route_info.get("mode") == "zygote":
+                            receipt.setdefault("argv", list(argv))
+                            receipt.setdefault("cwd", str(resolved_ws))
+                            for key, value in (expected or {}).items():
+                                receipt.setdefault(key, value)
+                            service_dir.mkdir(parents=True, exist_ok=True)
+                            atomic_write_json(owner_path, receipt)
+                            wrote_zygote_owner = True
+                    try:
+                        yield process, receipt
+                    finally:
+                        if wrote_zygote_owner and process.poll() is None:
+                            process.terminate()
+                            with suppress(TimeoutExpired, RuntimeError):
+                                process.wait(timeout=4)
+            finally:
+                if wrote_zygote_owner and isinstance(receipt_ref, dict):
+                    atomic_write_json(owner_path, receipt_ref)
+
+        return zygote_launch_domain
 
     def _build_lab(self, workspace, environment, expected, on_launch_rejected, *, launch=None):
         from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
@@ -1370,35 +1822,63 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             expected_versions=native.get("expected_versions"),
         )
 
+        resolved_executable = resolve(native["executable"])
+
         @contextmanager
-        def launch_domain(argv, _count):
+        def launch_domain(argv, launch_number):
             def launch_rejected():
                 self._launch_unconfirmed = False
                 on_launch_rejected()
 
             self._launch_unconfirmed = True
-            with supervised_service(
-                [*(launch["prefix"] if launch else ()), *argv],
-                workspace, base_env, self.directory / "service", expected,
-                on_launch_rejected=launch_rejected,
-                drain_seconds=getattr(self.profile, "drain_seconds", None),
-            ) as domain:
-                process, _ = domain
-                try:
-                    yield domain
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=4)
-                        except TimeoutExpired:
-                            pass
+            service_dir = self.directory / "service"
+            cold_dir = (
+                service_dir
+                if launch_number == 1 and not service_dir.exists()
+                else self.directory / f"service-{launch_number}"
+            )
+            owner_ref = None
+            try:
+                with supervised_service(
+                    [*(launch["prefix"] if launch else ()), *argv],
+                    workspace, base_env, cold_dir, expected,
+                    on_launch_rejected=launch_rejected,
+                    drain_seconds=getattr(self.profile, "drain_seconds", None),
+                ) as domain:
+                    process, owner_ref = domain
+                    if cold_dir != service_dir and isinstance(owner_ref, dict):
+                        service_dir.mkdir(parents=True, exist_ok=True)
+                        atomic_write_json(service_dir / "owner.json", owner_ref)
+                    try:
+                        yield domain
+                    finally:
+                        if process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=4)
+                            except TimeoutExpired:
+                                pass
+            finally:
+                if cold_dir != service_dir and isinstance(owner_ref, dict):
+                    service_dir.mkdir(parents=True, exist_ok=True)
+                    atomic_write_json(service_dir / "owner.json", owner_ref)
+
+        active_launch_domain = self._prepare_zygote_launcher(
+            workspace,
+            base_env,
+            native_env,
+            resolved_executable,
+            include_workspace,
+            expected,
+            launch_domain,
+            launch=launch,
+        )
 
         return NativeHttpVllmLab(
             config,
             self.start_identity.lease_id,
-            launch_domain,
-            executable=resolve(native["executable"]),
+            active_launch_domain,
+            executable=resolved_executable,
             serve_args=tuple(resolve(value) for value in native["serve_args"]),
         )
 
@@ -1425,6 +1905,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.process = self._lab._process
             self.owner = self._lab._owner
             self.start_identity = self.box.identity
+            zygote_state = getattr(self, "_zygote_state", None)
             atomic_write_json(
                 self.service_receipt,
                 {
@@ -1433,6 +1914,11 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "loaded_root": str(self.loaded_root),
                     "loaded_revision": self.loaded_revision,
                     **({"workers": self._workers()} if self.formal else {}),
+                    **(
+                        {"zygote": dict(zygote_state)}
+                        if isinstance(zygote_state, dict) and zygote_state.get("active")
+                        else {}
+                    ),
                 },
             )
         self.require_owner()
@@ -1655,6 +2141,28 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         super().restored(evidence)
         self._assert_admission_open()
 
+    def _close_zygote_campaign(self, campaign, zstate) -> bool:
+        try:
+            receipt = campaign.close()
+        except (Exception, KeyboardInterrupt) as error:
+            if self.cleanup_error is None:
+                self.cleanup_error = service_io.error_excerpt(
+                    str(error) or "Ascend Zygote cleanup failed"
+                )
+            return False
+        self.zygote_cleanup_receipt = receipt.to_dict()
+        ok = receipt.cleanup_complete is True
+        if isinstance(zstate, dict):
+            zstate["cleanup_complete"] = ok
+            zstate["hbm_verified"] = receipt.hbm_verified
+            if receipt.quarantine_reason:
+                zstate["quarantine_reason"] = receipt.quarantine_reason
+        if not ok and self.cleanup_error is None:
+            self.cleanup_error = service_io.error_excerpt(
+                receipt.quarantine_reason or "Ascend Zygote cleanup unverified"
+            )
+        return ok
+
     def close(self):
         if self._sealed:
             return self.cleanup_verified
@@ -1697,6 +2205,32 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 closed and proof.get("domain_empty") is True and self.client_cleanup_verified
             )
         self.cleanup_verified = self.cleanup_verified and external
+        campaign = getattr(self, "_zygote_campaign", None)
+        if campaign is not None:
+            zstate = getattr(self, "_zygote_state", None)
+            if getattr(self, "_zygote_session_scoped", False):
+                post_hbm, hbm_ok, hbm_reason = campaign.verify_post_consumer_hbm()
+                if isinstance(zstate, dict):
+                    zstate.update(
+                        post_consumer_hbm_verified=hbm_ok,
+                        post_consumer_hbm_mb=post_hbm,
+                        post_consumer_hbm_baseline_kind="resident_ready",
+                    )
+                if self.cleanup_verified is True and hbm_ok:
+                    if isinstance(zstate, dict):
+                        zstate["session_kept_warm"] = True
+                else:
+                    if not hbm_ok and self.cleanup_error is None:
+                        self.cleanup_error = service_io.error_excerpt(
+                            hbm_reason or "Ascend post-consumer HBM check failed"
+                        )
+                    if isinstance(zstate, dict):
+                        zstate["session_kept_warm"] = False
+                    self._close_zygote_campaign(campaign, zstate)
+                    self.cleanup_verified = False
+            else:
+                zygote_ok = self._close_zygote_campaign(campaign, zstate)
+                self.cleanup_verified = bool(self.cleanup_verified) and zygote_ok
         self._scratch.cleanup()
         return self.cleanup_verified
 
@@ -1747,6 +2281,7 @@ def execute_service_search(
         not service_io.positive_number(resident_idle_timeout)
     ):
         raise ValueError("box_resident.idle_timeout_seconds must be a positive number")
+    parse_box_zygote_settings(plan["evaluation_settings"])
 
     def before_runtime():
         nonlocal ownership_started
@@ -1840,12 +2375,21 @@ def execute_service_search(
             else:
                 candidates = tuple(admitted)
         if fallback_reason is not None:
-            from .box_resident import read_owner_record, retire_resident_box
+            from .box_resident import (
+                read_owner_record,
+                retire_resident_box,
+                retire_session_zygote,
+            )
 
             if read_owner_record(root) is not None and not retire_resident_box(root):
                 result["cleanup_verified"] = False
                 raise BoxSearchError(
                     "resident Box retirement is unverified; refusing independent cold start"
+                )
+            if not retire_session_zygote(root, lease=lease):
+                result["cleanup_verified"] = False
+                raise BoxSearchError(
+                    "session Zygote retirement is unverified; refusing independent cold start"
                 )
             result["fallback_reason"] = fallback_reason
             run()
@@ -1922,7 +2466,12 @@ def execute_service_search(
                 raise BoxSearchError("resident Box retirement is unverified")
             if selected_spec.native_serve is not None:
                 managed = NativeVllmBoxSearch(
-                    directory, selected_spec, settings, cancellation,
+                    directory,
+                    selected_spec,
+                    settings,
+                    cancellation,
+                    session_root=root,
+                    lease_dir=lease.directory,
                 )
             else:
                 managed = ManagedBoxSearch(
@@ -1956,6 +2505,12 @@ def execute_service_search(
                         result["lease_id"] = managed.start_identity.lease_id
                         result["cleanup_verified"] = False
                         result["cleanup_verified"] = managed.close()
+                        if isinstance(managed, NativeVllmBoxSearch):
+                            zstate = getattr(managed, "_zygote_state", None)
+                            if isinstance(zstate, dict) and zstate.get("active"):
+                                result["zygote"] = dict(zstate)
+                            if managed.zygote_cleanup_receipt is not None:
+                                result["zygote_cleanup_receipt"] = managed.zygote_cleanup_receipt
                         if managed.cleanup_error is not None:
                             result["cleanup_error"] = managed.cleanup_error
                         if result["cleanup_verified"] is True:

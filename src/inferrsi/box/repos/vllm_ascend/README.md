@@ -251,11 +251,25 @@ a failure, and measured outputs remain available for the functional comparison.
 Managed device qualification for the delivered revision is `INCONCLUSIVE`
 until the independent on-device run records the comparisons and cleanup.
 
-## Opt-in Ascend Zygote warm respawn (screening only)
+## Ascend Zygote warm respawn (`session round` and `screening`, `vllm_ascend`)
 
-For single-card (`TP=1`) screening workflows that incur `restart_required` or
-fault recovery, `ZygoteCampaign` and `ZygoteProcessDomain` provide an explicit
-opt-in Tier 2 warm respawn launcher for `NativeHttpVllmLab`:
+For `vllm_ascend` Box workflows (single-card and multi-rank `TP/PP/DP`
+topologies; vLLM-Omni is excluded from this path), `ZygoteCampaign` and
+`ZygoteProcessDomain` provide a Tier 2 warm launcher for `NativeHttpVllmLab`.
+Harness Box sessions (`NativeVllmBoxSearch`, `_ResidentSupervisor`, and
+`_service_box`) maintain a session-scoped Zygote under `<session>/zygote/` with
+`evaluation_settings["box_zygote"]["enabled"]` defaulting to `true` whenever
+runtime capability detection (`zygote_platform_capabilities()`) confirms
+fork/UDS/flock support and the built-in `npu-smi` HBM probe
+(`probe_ascend_hbm_mb` / `resolve_ascend_physical_devices`) covers every
+physical device in the topology (`len(physical_devices) >= TP * PP * DP`),
+falling back safely to cold launch on unsupported hosts or incompatible
+external launch prefixes when omitted, failing closed when explicitly enabled
+without full capability/HBM coverage, and supporting
+`"box_zygote": {"enabled": false}` opt-out. `session final` always retires and
+HBM-verifies every reserved NPU against the pre-campaign baseline
+(`hbm_baseline_kind == "pre_campaign"`) first and runs on an independent cold
+service:
 
 - **Forksafe layered pre-import (`forksafe_npu.py`, `zygote.py`):** Probes NPU
   properties once in a short helper subprocess and installs guards under
@@ -273,9 +287,15 @@ opt-in Tier 2 warm respawn launcher for `NativeHttpVllmLab`:
   (including worktree-mapped relative paths) routes to `cold`. Lost spawn ACKs
   are reconciled by `request_id` (`spawn_status`) so a forked child is drained
   or the generation is fenced before any fallback launch.
-- **Screening-only & TP=1 guard:** `ZygoteCampaignConfig` rejects
-  `purpose != "screening"` and `tensor_parallel_size != 1`. Formal `round` and
-  `final` evaluations continue to use independent cold spawns.
+- **Round/screening-only & all-rank HBM guard (`TP/PP/DP >= 1`):**
+  `ZygoteCampaignConfig` permits `purpose in {"screening", "round"}` across any
+  positive `tensor_parallel_size`, `pipeline_parallel_size`, and
+  `data_parallel_size` while requiring `len(physical_devices) >= TP * PP * DP`
+  with unique device IDs so every rank is HBM-monitored against both
+  pre-campaign (`baseline_hbm_mb`) and post-ready (`resident_baseline_hbm_mb`)
+  baselines, and continuing to reject `purpose="final"`. `session final` always
+  retires the session Zygote (`hbm_baseline_kind == "pre_campaign"`) and runs
+  on an independent cold spawn.
 - **Campaign cleanup receipt & crash reconciliation (`zygote_campaign.py`):**
   Requires an `hbm_probe` returning finite readings for every reserved physical
   device, persists `campaign-owner.json` (generation, device, socket namespace,

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -116,29 +116,279 @@ def _persist_live_owner_identity(
     return updated
 
 
+def _read_bounded_json_object(path: Path, label: str) -> dict | None:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError(f"{label} is unreadable") from error
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label} must be a regular JSON file")
+    if st.st_size > service_io.JSON_SIZE_LIMIT:
+        raise ValueError(f"{label} exceeds size limit")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ValueError(f"{label} is unreadable") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return data
+
+
 def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     try:
         resident_dir = service_io.safe_path(root, record.get("path"))
         owner_path = service_io.safe_path(resident_dir, "service/owner.json")
     except OSError as error:
         raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    return _read_bounded_json_object(owner_path, "Recorded resident service owner receipt")
+
+
+def _zygote_receipt_ok(
+    receipt: dict | None,
+    campaign_id: str | None,
+    owner_device: str | None = None,
+    *,
+    strict: bool = False,
+) -> bool:
+    if (
+        receipt is None
+        or not campaign_id
+        or receipt.get("campaign_id") != campaign_id
+        or receipt.get("cleanup_complete") is not True
+        or receipt.get("hbm_verified") is not True
+        or receipt.get("hbm_baseline_kind") != "pre_campaign"
+    ):
+        return False
+    if not strict:
+        return True
+    return (
+        owner_device is not None
+        and receipt.get("device_id") == owner_device
+        and all(
+            receipt.get(k) is True
+            for k in ("consumers_empty", "zygote_empty", "sockets_removed", "shm_removed")
+        )
+        and not any(
+            receipt.get(k)
+            for k in (
+                "remaining_consumer_pgids",
+                "remaining_zygote_pgids",
+                "remaining_sockets",
+                "remaining_shm_paths",
+            )
+        )
+    )
+
+
+def _verify_zygote_dir_cleanup(
+    zygote_dir: Path,
+    expected_device: str | None,
+    *,
+    process_group_empty,
+) -> dict | None:
+    """Verify any Ascend Zygote campaign under ``zygote_dir`` is cleaned with HBM proof."""
     try:
-        st = owner_path.lstat()
-    except FileNotFoundError:
-        return None
+        owner_path = service_io.safe_path(zygote_dir, "campaign-owner.json")
+        receipt_path = service_io.safe_path(zygote_dir, "cleanup-receipt.json")
     except OSError as error:
-        raise ValueError("Recorded resident service owner receipt is unreadable") from error
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError("Recorded resident service owner receipt must be a regular JSON file")
-    if st.st_size > service_io.JSON_SIZE_LIMIT:
-        raise ValueError("Recorded resident service owner receipt exceeds size limit")
+        raise ValueError("Recorded Zygote state path is invalid") from error
+
+    owner = _read_bounded_json_object(owner_path, "Recorded Zygote owner record")
+    if owner is None:
+        return None
+
+    entries: list[tuple[dict, str]] = [(owner, "current")]
+    pending = owner.get("pending_generation")
+    if pending is not None:
+        if not isinstance(pending, dict):
+            raise ValueError("Recorded Zygote pending_generation is invalid")
+        entries.append((pending, "pending"))
+    retired = owner.get("retired_generations")
+    if retired is not None:
+        if not isinstance(retired, list) or any(not isinstance(item, dict) for item in retired):
+            raise ValueError("Recorded Zygote retired_generations is invalid")
+        entries.extend((item, f"retired[{idx}]") for idx, item in enumerate(retired))
+
+    pids: set[int] = set()
+    pgids: set[int] = set()
+    for entry, label in entries:
+        for field, target in (("zygote_pid", pids), ("zygote_pgid", pgids)):
+            raw = entry.get(field)
+            if raw is not None:
+                val = _positive_int(raw)
+                if val is None:
+                    raise ValueError(f"Recorded Zygote {field} is invalid ({label})")
+                target.add(val)
+
+    raw_consumers = owner.get("consumer_pgids")
+    if raw_consumers is not None:
+        if not isinstance(raw_consumers, list):
+            raise ValueError("Recorded Zygote consumer_pgids must be a list")
+        for raw_pgid in raw_consumers:
+            pgid = _positive_int(raw_pgid)
+            if pgid is None:
+                raise ValueError("Recorded Zygote consumer PGID is invalid")
+            pgids.add(pgid)
+
+    if any(_pid_is_alive(pid) for pid in pids):
+        raise ValueError("Recorded Zygote process is still live")
+    if any(process_group_empty(pgid) is not True for pgid in pgids):
+        raise ValueError("Recorded Zygote process domain is still live or unobservable")
+    if (
+        owner.get("state") != "cleaned"
+        or owner.get("zygote_pgid") is not None
+        or owner.get("consumer_pgids")
+        or owner.get("pending_generation") is not None
+        or owner.get("retired_generations")
+    ):
+        raise ValueError(
+            "Recorded Zygote campaign is not cleaned; reconcile Zygote before recovery"
+        )
+    for sock_or_shm in (owner.get("socket_path"), *(owner.get("shm_paths") or ())):
+        if isinstance(sock_or_shm, str) and sock_or_shm:
+            target = Path(sock_or_shm)
+            if target.exists() or target.is_symlink():
+                raise ValueError("Recorded Zygote socket or SHM path still exists after cleanup")
+
+    receipt = _read_bounded_json_object(receipt_path, "Recorded Zygote cleanup receipt")
+    campaign_id = _nonempty_str(owner.get("campaign_id"))
+    owner_device = _nonempty_str(owner.get("device_id"))
+    if (
+        owner_device is None
+        or (expected_device is not None and owner_device != expected_device)
+        or not _zygote_receipt_ok(receipt, campaign_id, owner_device, strict=True)
+    ):
+        raise ValueError(
+            "Recorded Zygote cleanup receipt does not confirm verified HBM and cleanup"
+        )
+    return {
+        "campaign_id": campaign_id,
+        "device_id": owner_device,
+        "lease_dir": _nonempty_str(owner.get("lease_dir")),
+        "cleanup_complete": True,
+        "hbm_verified": True,
+    }
+
+
+def _verify_resident_zygote_cleanup(
+    root: Path,
+    record: dict,
+    *,
+    process_group_empty,
+) -> dict | None:
+    """Verify both per-resident and session-scoped Ascend Zygote cleanup."""
+    expected_device = _nonempty_str(record.get("device"))
+    resident_proof = None
+    if record.get("path"):
+        try:
+            resident_zygote = service_io.safe_path(
+                service_io.safe_path(root, record.get("path")), "zygote",
+            )
+        except OSError as error:
+            raise ValueError("Recorded resident Zygote state path is invalid") from error
+        resident_proof = _verify_zygote_dir_cleanup(
+            resident_zygote, expected_device, process_group_empty=process_group_empty,
+        )
+    session_proof = _verify_zygote_dir_cleanup(
+        root / "zygote", expected_device, process_group_empty=process_group_empty,
+    )
+    return session_proof or resident_proof
+
+
+def session_zygote_cleanup_pending(root: Path, *, allow_active: bool = False) -> bool:
+    """Return True when ``<session>/zygote`` has uncleaned or unverified state."""
+    zygote_dir = root / "zygote"
+    owner_path = zygote_dir / "campaign-owner.json"
+    if not owner_path.exists() and not owner_path.is_symlink():
+        return False
     try:
-        data = json.loads(owner_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
-        raise ValueError("Recorded resident service owner receipt is unreadable") from error
-    if not isinstance(data, dict):
-        raise ValueError("Recorded resident service owner receipt must be a JSON object")
-    return data
+        owner = _read_bounded_json_object(owner_path, "Session Zygote owner record")
+    except ValueError:
+        return True
+    if owner is None:
+        return False
+    state = owner.get("state")
+    if state == "cleaned":
+        try:
+            receipt = _read_bounded_json_object(
+                zygote_dir / "cleanup-receipt.json", "Session Zygote cleanup receipt",
+            )
+        except ValueError:
+            return True
+        return not _zygote_receipt_ok(receipt, _nonempty_str(owner.get("campaign_id")))
+    return (not allow_active) if state == "active" else True
+
+
+def retire_session_zygote(
+    root: Path,
+    *,
+    lease: DeviceLease | None = None,
+    hbm_probe=None,
+) -> bool:
+    """Synchronously retire an active session-scoped Ascend Zygote under DeviceLease.
+
+    Returns True when no session Zygote exists or retirement verified ``cleanup_complete``
+    and ``hbm_verified``. Returns False (and quarantines the device lease when held) if
+    the Zygote is already non-active/unverified, the lease is unavailable or quarantined,
+    or cleanup cannot be proven.
+    """
+    zygote_dir = root / "zygote"
+    owner_path = zygote_dir / "campaign-owner.json"
+    if not owner_path.exists() and not owner_path.is_symlink():
+        return True
+    try:
+        owner = _read_bounded_json_object(owner_path, "Session Zygote owner record")
+    except ValueError:
+        return False
+    if owner is None:
+        return True
+    state = owner.get("state")
+    if state == "cleaned":
+        return not session_zygote_cleanup_pending(root, allow_active=False)
+    device_id = _nonempty_str(owner.get("device_id"))
+    if state != "active" or device_id is None:
+        return False
+
+    effective_lease = lease
+    if effective_lease is None:
+        lease_dir_raw = _nonempty_str(owner.get("lease_dir"))
+        if lease_dir_raw is not None:
+            lease_path = Path(lease_dir_raw)
+            try:
+                if not lease_path.is_symlink() and lease_path.is_dir():
+                    effective_lease = DeviceLease(lease_path)
+            except OSError:
+                return False
+
+    from inferrsi.box.repos.vllm_ascend import probe_ascend_hbm_mb, reconcile_campaign
+
+    probe = probe_ascend_hbm_mb if hbm_probe is None else hbm_probe
+    try:
+        with (
+            effective_lease.acquire(device_id)
+            if effective_lease is not None
+            else nullcontext()
+        ):
+            try:
+                receipt = reconcile_campaign(zygote_dir, hbm_probe=probe)
+            except Exception as exc:
+                if effective_lease is not None:
+                    effective_lease.quarantine(
+                        device_id, f"session Zygote retirement failed: {exc}",
+                    )
+                return False
+            if receipt.cleanup_complete is True:
+                return True
+            if effective_lease is not None:
+                effective_lease.quarantine(
+                    device_id,
+                    receipt.quarantine_reason or "session Zygote cleanup unverified",
+                )
+            return False
+    except LeaseError:
+        return False
 
 
 def _mark_unverified_terminal(root: Path, record: dict, reason: str) -> None:
@@ -243,7 +493,14 @@ class _ResidentSupervisor:
         self.idle_timeout = float(bootstrap["idle_timeout_seconds"])
         self.binding = dict(bootstrap["binding"])
         self.managed = (
-            NativeVllmBoxSearch(self.resident_dir, self.spec, self.settings, None)
+            NativeVllmBoxSearch(
+                self.resident_dir,
+                self.spec,
+                self.settings,
+                None,
+                session_root=self.root,
+                lease_dir=self.lease.directory,
+            )
             if self.spec.native_serve is not None
             else ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
         )
@@ -839,6 +1096,7 @@ class _ResidentSupervisor:
                         self.managed.process is not None
                         or getattr(getattr(self.managed, "_lab", None), "_process", None)
                         is not None
+                        or getattr(self.managed, "_zygote_campaign", None) is not None
                     )
                     if has_spawned and self._teardown_result is None:
                         _, _, error = self._teardown()
@@ -865,6 +1123,7 @@ class _ResidentSupervisor:
             if (
                 self.managed.process is None
                 and getattr(getattr(self.managed, "_lab", None), "_process", None) is None
+                and getattr(self.managed, "_zygote_campaign", None) is None
             ):
                 atomic_write_json(
                     startup_error_path,
@@ -1366,7 +1625,44 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
 
     record = read_owner_record(root)
     if record is None or not is_resident_record(record):
-        return None
+        session_zygote_owner = root / "zygote" / "campaign-owner.json"
+        if not session_zygote_owner.exists() and not session_zygote_owner.is_symlink():
+            return None
+        receipt_path = Path(cleanup_receipt)
+        proof = _read_bounded_json_object(receipt_path, "Resident cleanup receipt")
+        if proof is None:
+            raise ValueError("Resident cleanup receipt must be a regular JSON file")
+        if (
+            proof.get("schema_version") != 1
+            or proof.get("status") != "completed"
+            or proof.get("domain_empty") is not True
+        ):
+            raise ValueError("Resident cleanup receipt does not confirm domain_empty cleanup")
+        expected_device = _nonempty_str(proof.get("device"))
+        if expected_device is None:
+            raise ValueError("Resident cleanup receipt mismatch for device")
+        zproof = _verify_zygote_dir_cleanup(
+            root / "zygote", expected_device, process_group_empty=process_group_empty,
+        )
+        if zproof is None:
+            return None
+        lease_dir_raw = zproof.get("lease_dir") or _nonempty_str(proof.get("lease_dir"))
+        if lease_dir_raw is None or proof.get("lease_dir") != lease_dir_raw:
+            raise ValueError("Resident cleanup receipt mismatch for lease_dir")
+        lease_dir = Path(lease_dir_raw)
+        lease = DeviceLease(lease_dir)
+        try:
+            with file_lock(lease_dir / expected_device):
+                lease._marker(expected_device).unlink(missing_ok=True)
+        except BlockingIOError as error:
+            raise ValueError("Recorded resident device lease is still held") from error
+        return {
+            "device": expected_device,
+            "domain_empty": True,
+            "quarantine_cleared": True,
+            "zygote_cleanup_verified": True,
+            "zygote_campaign_id": zproof["campaign_id"],
+        }
     if record.get("state") == "idle_ready":
         return None
     receipt_path = Path(cleanup_receipt)
@@ -1443,6 +1739,10 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         if process_group_empty(pgid) is not True:
             raise ValueError("Recorded resident process domain is still live or unobservable")
 
+    zygote_proof = _verify_resident_zygote_cleanup(
+        root, record, process_group_empty=process_group_empty,
+    )
+
     lease_dir = Path(record["lease_dir"])
     device = record["device"]
     lease = DeviceLease(lease_dir)
@@ -1460,6 +1760,14 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         "device": device,
         "domain_empty": True,
         "quarantine_cleared": True,
+        **(
+            {
+                "zygote_cleanup_verified": True,
+                "zygote_campaign_id": zygote_proof["campaign_id"],
+            }
+            if zygote_proof is not None
+            else {}
+        ),
     }
 
 

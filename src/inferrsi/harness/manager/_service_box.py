@@ -16,6 +16,7 @@ from ..executor.serving.box_resident import (
     read_owner_record,
     read_round_profile,
     retire_resident_box,
+    retire_session_zygote,
     verify_and_acquire_resident,
 )
 from ..executor.serving.box_search import BoxSearchError, _classify_candidate_delta
@@ -117,6 +118,14 @@ def execute(root, directory, plan, state, pending, deadline):
                 ):
                     return {**result, "box_fallback": fallback}
                 fallback["enrollment_receipt"] = archive(result, "box-cold-enrollment")
+        if not retire_session_zygote(root, lease=lease):
+            return {
+                "assessment": evaluator.service_assessment(
+                    "INCONCLUSIVE", "session_zygote_retirement_unverified",
+                ),
+                "cleanup_verified": False,
+                "box_fallback": fallback,
+            }
         result = execute_service_attempt(root, directory, plan, pending, deadline)
         return {**result, "box_fallback": fallback}
 
