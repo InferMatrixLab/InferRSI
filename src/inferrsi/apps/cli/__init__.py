@@ -20,7 +20,15 @@ from ..legacy.reporting import write_report
 from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
-from .arguments import SUPPLIED, _read_parser, command_parser, device_ids, make_spec, parser
+from .arguments import (
+    SUPPLIED,
+    _read_parser,
+    _session_parser,
+    command_parser,
+    device_ids,
+    make_spec,
+    parser,
+)
 
 
 def _print(value: object, *, compact: bool = False) -> None:
@@ -788,7 +796,11 @@ def main(
     bundled_seal: str | None = None, bundle_identity: dict | None = None,
 ) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    build_parser = _read_parser if argv and argv[0] == "read" else parser
+    build_parser = parser
+    if argv and argv[0] == "read":
+        build_parser = _read_parser
+    elif argv and argv[0] == "session":
+        build_parser = _session_parser
     argument_parser = build_parser(entry_protocol=entry_protocol)
     replacements = {
         ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",

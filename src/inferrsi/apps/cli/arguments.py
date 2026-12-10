@@ -597,8 +597,8 @@ class _LiveParser(argparse.ArgumentParser):
         return super().parse_known_args(words, namespace)
 
 
-class _ReadParser(_LiveParser):
-    """Build the complete root usage only when Read needs to report an error."""
+class _SelectiveParser(_LiveParser):
+    """Build complete root usage only when a selective entry reports an error."""
 
     def error(self, message):
         complete = parser(entry_protocol=self.entry_protocol)
@@ -607,11 +607,11 @@ class _ReadParser(_LiveParser):
 
 
 def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
-                 entry_protocol: str | None = None, read_only=False):
+                 entry_protocol: str | None = None, selective=False):
     default_live = not historical and parser_class is argparse.ArgumentParser
     description = "CLI-first reproducible experiments and tuning knowledge"
     if default_live:
-        live_parser = _ReadParser if read_only else _LiveParser
+        live_parser = _SelectiveParser if selective else _LiveParser
         root = live_parser(
             entry_protocol=entry_protocol,
             description=description,
@@ -630,8 +630,15 @@ def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
 
 def _read_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build fresh Read arguments while retaining the live entry protocol checks."""
-    root, commands = _parser_root(entry_protocol=entry_protocol, read_only=True)
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
     _read_arguments(commands)
+    return root
+
+
+def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build fresh Session arguments while retaining the live entry protocol checks."""
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
+    _session_arguments(commands)
     return root
 
 
@@ -1246,13 +1253,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     dashboard.add_argument("--port", type=int, help="Live loopback port (default: 8765)")
 
-    session = commands.add_parser("session", help="Run a managed project or benchmark session")
-    stages = session.add_subparsers(dest="session_action", required=True)
-    _optimization_actions(stages, project=True, typed_start=True)
-    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
-    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
-    ticket.add_argument("--session", type=Path, required=True)
-    ticket.add_argument("--ticket", required=True)
+    _session_arguments(commands)
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)
@@ -1471,6 +1472,16 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
     context.add_argument("--output", help="Write a Markdown context file instead of stdout")
     return root
+
+
+def _session_arguments(commands) -> None:
+    session = commands.add_parser("session", help="Run a managed project or benchmark session")
+    stages = session.add_subparsers(dest="session_action", required=True)
+    _optimization_actions(stages, project=True, typed_start=True)
+    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
+    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
+    ticket.add_argument("--session", type=Path, required=True)
+    ticket.add_argument("--ticket", required=True)
 
 
 def _read_arguments(commands) -> None:
