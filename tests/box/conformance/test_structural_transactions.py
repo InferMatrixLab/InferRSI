@@ -2626,13 +2626,15 @@ def test_default_external_runtime_imports_match_rsipod(setup, tmp_path, monkeypa
         assert f"{once_pkg}:_ext_kernel" in registry
         assert "run_op" not in vars(module) and "local_kernel" not in vars(module)
 
-        # 3) Missing external import rolls back cleanly without isolating the Box.
-        missing_patch = patch(
-            box, module.__name__, f"import nonexistent_pkg_{suffix}\n" + BASE, name="missing-ext"
+        # 3) Failed install touching only already-loaded imports still rolls back cleanly.
+        loaded_fail = patch(
+            box,
+            module.__name__,
+            f"from {once_pkg} import run_op\n" + BASE + "\nBROKEN = 1 / 0\n",
+            name="loaded-import-fail",
         )
-        endpoint.preflight_mutation(command(box, "install", missing_patch.payload()))
-        assert box.install(missing_patch)["code"] == "rolled_back"
-        assert not box.isolated
+        assert box.install(loaded_fail)["code"] == "rolled_back"
+        assert not box.isolated and "run_op" not in vars(module)
         followup = patch(box, module.__name__, BASE.replace("G = 2", "G = 6"))
         assert box.install(followup)["code"] == "ok"
         assert module.value(1) == 7
@@ -2644,6 +2646,14 @@ def test_default_external_runtime_imports_match_rsipod(setup, tmp_path, monkeypa
         )
         assert box.install(bad_rel)["code"] == "restart_required"
         assert not box.isolated
+
+        # 5) Failed install attempting an unrestricted cold import fails closed to in_doubt.
+        missing_patch = patch(
+            box, module.__name__, f"import nonexistent_pkg_{suffix}\n" + BASE, name="missing-ext"
+        )
+        endpoint.preflight_mutation(command(box, "install", missing_patch.payload()))
+        assert box.install(missing_patch)["code"] == "in_doubt"
+        assert box.isolated
     finally:
         for key in list(sys.modules):
             if (
@@ -2656,7 +2666,7 @@ def test_default_external_runtime_imports_match_rsipod(setup, tmp_path, monkeypa
 
 
 def test_pep420_namespace_and_forged_spec_rollback_behavior(setup, tmp_path, monkeypatch):
-    """PEP 420 namespace packages settle as rolled_back on failed install; forged specs isolate."""
+    """PEP 420 namespaces commit cleanly and roll back under explicit policy; forged specs fail."""
     from importlib.abc import MetaPathFinder
     from importlib.machinery import ModuleSpec
 
@@ -2671,6 +2681,7 @@ def test_pep420_namespace_and_forged_spec_rollback_behavior(setup, tmp_path, mon
     custom_ns = f"loaderless_ns_{suffix}"
     custom_ns_dir = tmp_path / custom_ns
     custom_ns_dir.mkdir()
+    (custom_ns_dir / "item.py").write_text("VAL = 5\n", encoding="utf-8")
 
     class _LoaderlessNamespaceFinder(MetaPathFinder):
         def find_spec(self, fullname, path, target=None):
@@ -2684,45 +2695,42 @@ def test_pep420_namespace_and_forged_spec_rollback_behavior(setup, tmp_path, mon
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
     try:
-        # Failed install on filesystem PEP 420 namespace package rolls back cleanly.
+        # Explicit opt-in allowed_import policy still rolls back failed PEP 420 imports cleanly.
+        endpoint.log.allowed_import = lambda name: name == fs_ns or name.startswith(f"{fs_ns}.")
         fs_fail = patch(box, module.__name__, f"from {fs_ns}.absent import X\n" + BASE, name="ns1")
         assert box.install(fs_fail)["code"] == "rolled_back"
         assert not box.isolated and fs_ns not in sys.modules
+        endpoint.log.allowed_import = None
 
-        # Failed install on loader=None / origin=None namespace spec also rolls back cleanly.
-        custom_fail = patch(
-            box, module.__name__, f"from {custom_ns}.absent import X\n" + BASE, name="ns2"
-        )
-        assert box.install(custom_fail)["code"] == "rolled_back"
-        assert not box.isolated and custom_ns not in sys.modules
-
-        # Successful namespace install + uninstall keeps namespace package loaded in sys.modules.
+        # Successful PEP 420 & loaderless namespace installs commit and remain loaded on uninstall.
         fs_ok = patch(
             box,
             module.__name__,
-            f"from {fs_ns} import present\n"
-            + BASE.replace("return x + G", "return x + present.VAL"),
-            name="ns3",
+            f"from {fs_ns} import present\nfrom {custom_ns} import item\n"
+            + BASE.replace("return x + G", "return x + present.VAL + item.VAL"),
+            name="ns2",
         )
-        assert box.install(fs_ok)["code"] == "ok" and module.value(1) == 12
+        assert box.install(fs_ok)["code"] == "ok" and module.value(1) == 17
         assert box.uninstall()["code"] == "ok"
-        assert "present" not in vars(module) and module.value(1) == 3
+        assert "present" not in vars(module) and "item" not in vars(module)
+        assert module.value(1) == 3
         assert fs_ns in sys.modules and f"{fs_ns}.present" in sys.modules
+        assert custom_ns in sys.modules and f"{custom_ns}.item" in sys.modules
 
-        # Forged sys.modules entry with loader=None and non-None origin still isolates (in_doubt).
+        # Forged sys.modules entry with loader=None and non-None origin isolates even on success.
         forged_name = f"forged_mod_{suffix}"
 
         def inject_forged():
             mod = ModuleType(forged_name)
             mod.__spec__ = ModuleSpec(forged_name, None, origin="forged.py", is_package=True)
             sys.modules[forged_name] = mod
-            raise RuntimeError("boom")
+            return 1
 
         module.inject_forged = inject_forged
         forged_patch = patch(
             box,
             module.__name__,
-            f"from {fs_ns} import present\n" + BASE + "\nBAD = inject_forged()\n",
+            f"from {fs_ns} import present\n" + BASE + "\nOK = inject_forged()\n",
             name="forged",
         )
         assert box.install(forged_patch)["code"] == "in_doubt" and box.isolated
@@ -2800,365 +2808,165 @@ def test_native_extension_import_commits_cleanly_and_isolates_on_failed_install(
         sys.modules.pop(fail_ext, None)
 
 
-@pytest.mark.parametrize("fail_phase", ["create_module", "exec_module"])
-def test_native_extension_init_failure_isolates_despite_sys_modules_eviction(
-    setup, tmp_path, monkeypatch, fail_phase
+@pytest.mark.parametrize("fail_kind", ["create_module", "exec_module", "pure_python_c_side_effect"])
+def test_failed_unrestricted_cold_import_isolates_without_import_hooks(
+    setup, tmp_path, monkeypatch, fail_kind
 ):
-    """Failing inside ExtensionFileLoader create_module/exec_module still isolates to in_doubt."""
+    """Any failed unrestricted cold import fails closed (evicted .so or C-registry side effect)."""
     from importlib.abc import MetaPathFinder
     from importlib.machinery import ExtensionFileLoader, ModuleSpec
 
     suffix = uuid4().hex[:8]
-    failing_ext = f"fake_ext_init_fail_{fail_phase}_{suffix}"
-    inspect_only_ext = f"fake_ext_spec_only_{fail_phase}_{suffix}"
-    native_side_effects = []
+    failing_mod = f"cold_fail_{fail_kind}_{suffix}"
+    external_c_registry = []
 
     class _FailingExtLoader(ExtensionFileLoader):
         def create_module(self, spec):
-            if spec.name == failing_ext and fail_phase == "create_module":
-                native_side_effects.append("partial_c_init")
+            if spec.name == failing_mod and fail_kind == "create_module":
+                external_c_registry.append("partial_c_init")
                 raise RuntimeError("native create_module failed after partial registration")
             return None
 
         def exec_module(self, mod):
-            if mod.__name__ == failing_ext and fail_phase == "exec_module":
-                native_side_effects.append("partial_op_register")
+            if mod.__name__ == failing_mod and fail_kind == "exec_module":
+                external_c_registry.append("partial_op_register")
                 raise RuntimeError("native exec_module failed after partial op registration")
-            mod.OFFSET = 1
 
     class _FailingExtFinder(MetaPathFinder):
         def find_spec(self, fullname, path, target=None):
-            if fullname in (failing_ext, inspect_only_ext):
+            if fullname == failing_mod and fail_kind != "pure_python_c_side_effect":
                 return ModuleSpec(fullname, _FailingExtLoader(fullname, f"{fullname}.so"))
             return None
 
-    # A pure-Python wrapper that only inspects find_spec (never loads) then hits a missing module
-    # must still roll back cleanly rather than falsely isolating.
-    py_probe = f"py_probe_{fail_phase}_{suffix}"
-    (tmp_path / f"{py_probe}.py").write_text(
-        "import importlib.util\n"
-        f"assert importlib.util.find_spec({inspect_only_ext!r}) is not None\n"
-        f"import missing_py_dep_{suffix}\n",
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
+    helper_mod = f"c_reg_helper_{suffix}"
+    if fail_kind == "pure_python_c_side_effect":
+        helper = ModuleType(helper_mod)
+        helper.registry = external_c_registry
+        monkeypatch.setitem(sys.modules, helper_mod, helper)
+        (tmp_path / f"{failing_mod}.py").write_text(
+            f"import {helper_mod}\n"
+            f"{helper_mod}.registry.append('torch_library_op')\n"
+            "raise RuntimeError('failed after mutating external C registry')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+
     monkeypatch.setattr(sys, "meta_path", [_FailingExtFinder(), *sys.meta_path])
     meta_path_before = list(sys.meta_path)
     module, _, _, box = setup
     try:
-        probe_patch = patch(box, module.__name__, f"import {py_probe}\n" + BASE, name="py-probe")
-        assert box.install(probe_patch)["code"] == "rolled_back"
-        assert not box.isolated
-        assert py_probe not in sys.modules and inspect_only_ext not in sys.modules
-        assert sys.meta_path == meta_path_before
-
-        # Direct native init failure: CPython evicts failing_ext from sys.modules before unwinding,
-        # yet Box observed ExtensionFileLoader entry and fails closed to in_doubt.
-        init_fail_patch = patch(
-            box, module.__name__, f"import {failing_ext}\n" + BASE, name="native-init-fail"
-        )
-        assert box.install(init_fail_patch)["code"] == "in_doubt"
+        fail_patch = patch(box, module.__name__, f"import {failing_mod}\n" + BASE, name="cold-fail")
+        assert box.install(fail_patch)["code"] == "in_doubt"
         assert box.isolated
-        assert failing_ext not in sys.modules
-        assert len(native_side_effects) == 1
-        assert sys.meta_path == meta_path_before
-    finally:
-        sys.modules.pop(failing_ext, None)
-        sys.modules.pop(inspect_only_ext, None)
-        sys.modules.pop(py_probe, None)
-
-
-def test_native_import_observer_preserves_meta_path_order_and_single_miss_lookup(
-    setup, tmp_path, monkeypatch
-):
-    """Every sys.meta_path finder is called once in normal order, including on missing imports."""
-    from importlib.abc import MetaPathFinder
-
-    suffix = uuid4().hex[:8]
-    missing_plain = f"missing_plain_{suffix}"
-    missing_box = f"missing_box_{suffix}"
-    hit_mod = f"hit_py_{suffix}"
-    (tmp_path / f"{hit_mod}.py").write_text("VAL = 5\n", encoding="utf-8")
-
-    events: list[tuple[str, str]] = []
-
-    class _CountingMissFinder(MetaPathFinder):
-        def __init__(self, label: str):
-            self.label = label
-
-        def find_spec(self, fullname, path, target=None):
-            if fullname in (missing_plain, missing_box, hit_mod):
-                events.append((self.label, fullname))
-            return None
-
-    first = _CountingMissFinder("first")
-    last = _CountingMissFinder("last")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(sys, "meta_path", [first, *sys.meta_path, last])
-    meta_path_before = list(sys.meta_path)
-    module, _, _, box = setup
-    try:
-        # Control: standard Python import calls each finder once in order on a miss.
-        with pytest.raises(ModuleNotFoundError):
-            importlib.import_module(missing_plain)
-        plain_order = [label for label, name in events if name == missing_plain]
-        assert plain_order == ["first", "last"]
-
-        # Under Box install: missing import calls each finder exactly once in the same order.
-        events.clear()
-        miss_patch = patch(box, module.__name__, f"import {missing_box}\n" + BASE, name="miss-cnt")
-        assert box.install(miss_patch)["code"] == "rolled_back"
-        assert not box.isolated
-        box_order = [label for label, name in events if name == missing_box]
-        assert box_order == plain_order == ["first", "last"]
+        assert failing_mod not in sys.modules
+        assert len(external_c_registry) == 1
         assert all(a is b for a, b in zip(sys.meta_path, meta_path_before, strict=True))
-
-        # On a hit resolved by PathFinder between `first` and `last`, `last` is never called.
-        events.clear()
-        hit_patch = patch(
-            box,
-            module.__name__,
-            f"import {hit_mod}\n" + BASE.replace("return x + G", f"return x + {hit_mod}.VAL"),
-            name="hit-cnt",
-        )
-        assert box.install(hit_patch)["code"] == "ok" and module.value(1) == 6
-        assert [label for label, name in events if name == hit_mod] == ["first"]
-        assert all(a is b for a, b in zip(sys.meta_path, meta_path_before, strict=True))
-        assert box.uninstall()["code"] == "ok"
     finally:
-        sys.modules.pop(hit_mod, None)
+        sys.modules.pop(failing_mod, None)
 
 
-def test_native_import_observer_preserves_meta_path_identity_and_idempotent_registration(
-    setup, tmp_path, monkeypatch
-):
-    """sys.meta_path keeps exact finder identities for membership, removal, and re-registration."""
+def test_unrestricted_imports_leave_import_machinery_untouched(setup, tmp_path, monkeypatch):
+    """Box never mutates sys.meta_path or ExtensionFileLoader during imports."""
     from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
 
     suffix = uuid4().hex[:8]
     shim_pkg = f"shim_rereg_{suffix}"
-    removable_pkg = f"shim_remove_{suffix}"
-
-    class _IdempotentFinder(MetaPathFinder):
-        def find_spec(self, fullname, path, target=None):
-            return None
-
-    shim_finder = _IdempotentFinder()
-    removable_finder = _IdempotentFinder()
-
-    # Mirror setuptools._distutils_hack.add_shim(): check membership and insert if absent.
-    def add_shim():
-        if shim_finder not in sys.meta_path:
-            sys.meta_path.insert(0, shim_finder)
-
-    def remove_finder():
-        sys.meta_path.remove(removable_finder)
-
-    add_shim()
-    sys.meta_path.append(removable_finder)
-    shim_index_before = sys.meta_path.index(shim_finder)
-
-    helper_mod = f"shim_helper_{suffix}"
-    (tmp_path / f"{shim_pkg}.py").write_text(
-        f"import {helper_mod}\n"
-        f"{helper_mod}.add_shim()\n"
-        f"IN_META = {helper_mod}.shim_finder in __import__('sys').meta_path\n"
-        f"SAME_ID = any(f is {helper_mod}.shim_finder for f in __import__('sys').meta_path)\n"
-        "VAL = 7\n",
-        encoding="utf-8",
-    )
-    (tmp_path / f"{removable_pkg}.py").write_text(
-        f"import {helper_mod}\n{helper_mod}.remove_finder()\nVAL = 3\n",
-        encoding="utf-8",
-    )
-    helper = ModuleType(helper_mod)
-    helper.add_shim = add_shim
-    helper.remove_finder = remove_finder
-    helper.shim_finder = shim_finder
-    monkeypatch.setitem(sys.modules, helper_mod, helper)
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    module, _, _, box = setup
-    from importlib.machinery import ExtensionFileLoader
-
-    orig_create = ExtensionFileLoader.__dict__["create_module"]
-    orig_exec = ExtensionFileLoader.__dict__["exec_module"]
-    orig_init_sub = ExtensionFileLoader.__dict__.get("__init_subclass__")
-    try:
-        # 1) Re-registering an already-present finder during Box install leaves exactly one copy
-        # at its original index and preserves object identity during observation.
-        rereg_patch = patch(
-            box,
-            module.__name__,
-            f"import {shim_pkg}\n" + BASE.replace("return x + G", f"return x + {shim_pkg}.VAL"),
-            name="rereg-shim",
-        )
-        assert box.install(rereg_patch)["code"] == "ok" and module.value(1) == 8
-        assert sys.modules[shim_pkg].IN_META is True
-        assert sys.modules[shim_pkg].SAME_ID is True
-        assert sum(1 for f in sys.meta_path if f is shim_finder) == 1
-        assert sys.meta_path.index(shim_finder) == shim_index_before
-        assert ExtensionFileLoader.__dict__["create_module"] is orig_create
-        assert ExtensionFileLoader.__dict__["exec_module"] is orig_exec
-        assert ExtensionFileLoader.__dict__.get("__init_subclass__") is orig_init_sub
-        assert box.uninstall()["code"] == "ok"
-
-        # 2) Removing an already-registered finder during Box install succeeds natively.
-        rem_patch = patch(
-            box,
-            module.__name__,
-            f"import {removable_pkg}\n"
-            + BASE.replace("return x + G", f"return x + {removable_pkg}.VAL"),
-            name="remove-finder",
-        )
-        assert box.install(rem_patch)["code"] == "ok" and module.value(1) == 4
-        assert removable_finder not in sys.meta_path
-        assert box.uninstall()["code"] == "ok"
-    finally:
-        for f in (shim_finder, removable_finder):
-            while f in sys.meta_path:
-                sys.meta_path.remove(f)
-        sys.modules.pop(shim_pkg, None)
-        sys.modules.pop(removable_pkg, None)
-
-
-def test_native_import_observer_preserves_loader_method_descriptors(setup, monkeypatch):
-    """Observer preserves classmethod, staticmethod, and instance-method loader conventions."""
-    from importlib.abc import MetaPathFinder
-    from importlib.machinery import ExtensionFileLoader, ModuleSpec
-    from importlib.util import module_from_spec
-
-    from inferrsi.box.kernel.transaction import Checkpoint, _observe_native_imports
-
-    suffix = uuid4().hex[:8]
     cls_mod = f"cls_ext_{suffix}"
-    cls_sub_mod = f"cls_sub_ext_{suffix}"
     static_mod = f"static_ext_{suffix}"
-    inst_mod = f"inst_ext_{suffix}"
-    fail_cls_mod = f"fail_cls_ext_{suffix}"
-    calls: list[tuple[str, object]] = []
+    events: list[tuple[str, object]] = []
 
     class _ClassMethodExtLoader(ExtensionFileLoader):
         @classmethod
         def create_module(cls, spec):
-            calls.append(("cls_create", cls))
+            events.append(("cls_create", cls))
             return ModuleType(spec.name)
 
         @classmethod
         def exec_module(cls, module):
-            calls.append(("cls_exec", cls))
-            if module.__name__ == fail_cls_mod:
-                raise RuntimeError("class-valued native init boom")
+            events.append(("cls_exec", cls))
             module.VAL = 11
-
-    class _SubClassMethodExtLoader(_ClassMethodExtLoader):
-        pass
 
     class _StaticMethodExtLoader(ExtensionFileLoader):
         @staticmethod
         def create_module(spec):
-            calls.append(("static_create", spec.name))
             return ModuleType(spec.name)
 
         @staticmethod
         def exec_module(module):
-            calls.append(("static_exec", module.__name__))
             module.VAL = 13
 
-    class _InstanceExtLoader(ExtensionFileLoader):
-        def create_module(self, spec):
-            calls.append(("inst_create", self))
-            return ModuleType(spec.name)
-
-        def exec_module(self, module):
-            calls.append(("inst_exec", self))
-            module.VAL = 17
-
-    orig_cls_create = _ClassMethodExtLoader.__dict__["create_module"]
-    orig_cls_exec = _ClassMethodExtLoader.__dict__["exec_module"]
-    orig_static_create = _StaticMethodExtLoader.__dict__["create_module"]
-    orig_static_exec = _StaticMethodExtLoader.__dict__["exec_module"]
-    orig_inst_create = _InstanceExtLoader.__dict__["create_module"]
-    orig_inst_exec = _InstanceExtLoader.__dict__["exec_module"]
-
-    # 1) Direct public importlib calls (module_from_spec + exec_module) during observation.
-    cp = Checkpoint([], [], None, (), None, (), ())
-    with _observe_native_imports(cp):
-        cls_spec = ModuleSpec(cls_mod, _ClassMethodExtLoader)
-        m_cls = module_from_spec(cls_spec)
-        cls_spec.loader.exec_module(m_cls)
-        assert m_cls.VAL == 11
-
-        sub_spec = ModuleSpec(cls_sub_mod, _SubClassMethodExtLoader)
-        m_sub = module_from_spec(sub_spec)
-        sub_spec.loader.exec_module(m_sub)
-        assert m_sub.VAL == 11
-
-        static_spec = ModuleSpec(static_mod, _StaticMethodExtLoader)
-        m_static = module_from_spec(static_spec)
-        static_spec.loader.exec_module(m_static)
-        assert m_static.VAL == 13
-
-        inst_loader = _InstanceExtLoader(inst_mod, f"<{inst_mod}.so>")
-        inst_spec = ModuleSpec(inst_mod, inst_loader)
-        m_inst = module_from_spec(inst_spec)
-        inst_spec.loader.exec_module(m_inst)
-        assert m_inst.VAL == 17
-
-        # Unbound instance-method call on the class also works and records spec/module name.
-        unbound_spec = ModuleSpec(f"unbound_{suffix}", inst_loader)
-        m_unbound = _InstanceExtLoader.create_module(inst_loader, unbound_spec)
-        m_unbound.__spec__ = unbound_spec
-        _InstanceExtLoader.exec_module(inst_loader, m_unbound)
-        assert m_unbound.VAL == 17
-
-    assert cp.native_imports == [cls_mod, cls_sub_mod, static_mod, inst_mod, f"unbound_{suffix}"]
-    assert ("cls_create", _ClassMethodExtLoader) in calls
-    assert ("cls_exec", _ClassMethodExtLoader) in calls
-    assert ("cls_create", _SubClassMethodExtLoader) in calls
-    assert ("cls_exec", _SubClassMethodExtLoader) in calls
-    assert ("static_create", static_mod) in calls
-    assert ("static_exec", static_mod) in calls
-    assert _ClassMethodExtLoader.__dict__["create_module"] is orig_cls_create
-    assert _ClassMethodExtLoader.__dict__["exec_module"] is orig_cls_exec
-    assert _StaticMethodExtLoader.__dict__["create_module"] is orig_static_create
-    assert _StaticMethodExtLoader.__dict__["exec_module"] is orig_static_exec
-    assert _InstanceExtLoader.__dict__["create_module"] is orig_inst_create
-    assert _InstanceExtLoader.__dict__["exec_module"] is orig_inst_exec
-
-    # 2) End-to-end Box install with class-valued classmethod/staticmethod loaders and fail-closed
-    #    isolation when class-valued native init raises.
-    class _DescriptorFinder(MetaPathFinder):
+    class _CompatFinder(MetaPathFinder):
         def find_spec(self, fullname, path, target=None):
-            if fullname in (cls_mod, fail_cls_mod):
+            if fullname == shim_pkg:
+                events.append(("find_spec", fullname))
+                return None
+            if fullname == cls_mod:
                 return ModuleSpec(fullname, _ClassMethodExtLoader)
             if fullname == static_mod:
                 return ModuleSpec(fullname, _StaticMethodExtLoader)
             return None
 
-    finder = _DescriptorFinder()
-    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    finder = _CompatFinder()
+
+    def add_shim():
+        if finder not in sys.meta_path:
+            sys.meta_path.insert(0, finder)
+
+    add_shim()
+    finder_idx = sys.meta_path.index(finder)
+    orig_create = ExtensionFileLoader.__dict__["create_module"]
+    orig_exec = ExtensionFileLoader.__dict__["exec_module"]
+    orig_cls_create = _ClassMethodExtLoader.__dict__["create_module"]
+
+    helper_mod = f"shim_helper_{suffix}"
+    helper = ModuleType(helper_mod)
+    helper.add_shim = add_shim
+    helper.finder = finder
+    helper.orig_create = orig_create
+    helper.orig_exec = orig_exec
+    helper.orig_cls_create = orig_cls_create
+    helper.cls_loader = _ClassMethodExtLoader
+    monkeypatch.setitem(sys.modules, helper_mod, helper)
+    (tmp_path / f"{shim_pkg}.py").write_text(
+        "import sys\n"
+        "from importlib.machinery import ExtensionFileLoader\n"
+        f"import {helper_mod}\n"
+        f"{helper_mod}.add_shim()\n"
+        f"IN_META = any(f is {helper_mod}.finder for f in sys.meta_path)\n"
+        f"SAME_DESCRIPTORS = (\n"
+        f"    ExtensionFileLoader.__dict__['create_module'] is {helper_mod}.orig_create\n"
+        f"    and ExtensionFileLoader.__dict__['exec_module'] is {helper_mod}.orig_exec\n"
+        f"    and {helper_mod}.cls_loader.__dict__['create_module']"
+        f" is {helper_mod}.orig_cls_create\n"
+        ")\n"
+        "VAL = 7\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
     module, _, _, box = setup
     try:
         ok_patch = patch(
             box,
             module.__name__,
-            f"import {cls_mod}\nimport {static_mod}\n"
-            + BASE.replace("return x + G", f"return x + {cls_mod}.VAL + {static_mod}.VAL"),
-            name="descriptor-ext-ok",
+            f"import {shim_pkg}\nimport {cls_mod}\nimport {static_mod}\n"
+            + BASE.replace(
+                "return x + G", f"return x + {shim_pkg}.VAL + {cls_mod}.VAL + {static_mod}.VAL"
+            ),
+            name="compat-untouched",
         )
-        assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 25
+        assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 32
+        assert sys.modules[shim_pkg].IN_META is True
+        assert sys.modules[shim_pkg].SAME_DESCRIPTORS is True
+        assert sum(1 for f in sys.meta_path if f is finder) == 1
+        assert sys.meta_path.index(finder) == finder_idx
+        assert events.count(("find_spec", shim_pkg)) == 1
+        assert ("cls_create", _ClassMethodExtLoader) in events
+        assert ("cls_exec", _ClassMethodExtLoader) in events
         assert box.uninstall()["code"] == "ok" and module.value(1) == 3
-
-        fail_patch = patch(
-            box,
-            module.__name__,
-            f"import {fail_cls_mod}\n" + BASE.replace("return x + G", "return x + 1"),
-            name="descriptor-ext-fail",
-        )
-        assert box.install(fail_patch)["code"] == "in_doubt"
-        assert box.isolated
-        assert fail_cls_mod not in sys.modules
     finally:
-        for name in (cls_mod, cls_sub_mod, static_mod, inst_mod, fail_cls_mod):
+        while finder in sys.meta_path:
+            sys.meta_path.remove(finder)
+        for name in (shim_pkg, cls_mod, static_mod):
             sys.modules.pop(name, None)

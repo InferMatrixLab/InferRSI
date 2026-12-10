@@ -58,15 +58,14 @@ An unverifiable reversal isolates the participant until verified respawn.
   function-local imports execute lazily on call, and top-level imports bind into
   the managed module dictionary through the journal so `uninstall` removes those
   module bindings while retaining committed external modules in `sys.modules`
-  (avoiding unsafe unloading of C extensions or custom-op registries). Failed
-  installs still unwind newly loaded pure-Python and PEP 420 namespace modules
-  during rollback (`rolled_back`), while a failed install that entered native
-  `ExtensionFileLoader` initialization (whether initialization itself raised or
-  a later statement failed) fails closed to `in_doubt` because native extensions
-  and partial native registrations cannot be safely unloaded; pure-Python wrappers
-  that mutate external C-side registries (such as `TORCH_LIBRARY`) before raising
-  are outside Python's `sys.modules` visibility and share that process-level
-  boundary. Same-patch
+  (avoiding unsafe unloading of C extensions or custom-op registries). Under
+  the default unrestricted import mode (`allowed_import=None`), if an `install`
+  or multi-rank group reversal fails after attempting a cold external import,
+  Box fails closed to `in_doubt` rather than hooking Python's import machinery
+  or assuming partial C-extension / `TORCH_LIBRARY` side effects are reversible;
+  failed installs that only reference already-loaded modules (or trusted
+  pure-Python imports under an explicit `allowed_import` callback) still roll
+  back cleanly (`rolled_back`). Same-patch
   `action="create"` modules are still removed from `sys.modules` on `uninstall`.
   Callers that need a restricted import set may still pass an explicit
   `allowed_import` callback to `Endpoint` / `TransactionLog`, which enforces

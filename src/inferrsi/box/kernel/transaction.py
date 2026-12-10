@@ -5,9 +5,8 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import cache, partial, wraps
+from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
 from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
@@ -22,151 +21,6 @@ from ..protocol import BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
-
-
-def _spec_name(spec: object) -> str | None:
-    name = getattr(spec, "name", None)
-    return name if isinstance(name, str) else None
-
-
-def _module_name(module: object) -> str | None:
-    spec = getattr(module, "__spec__", None)
-    name = getattr(spec, "name", None)
-    if isinstance(name, str):
-        return name
-    fallback = getattr(module, "__name__", None)
-    return fallback if isinstance(fallback, str) else None
-
-
-def _is_extension_loader(loader: object) -> bool:
-    return isinstance(loader, ExtensionFileLoader) or (
-        isinstance(loader, type) and issubclass(loader, ExtensionFileLoader)
-    )
-
-
-class _ObservedLoaderMethod:
-    """Descriptor wrapper preserving instance, classmethod, and staticmethod binding."""
-
-    def __init__(
-        self,
-        orig: object,
-        param_name: str,
-        extract_name: Callable[[object], str | None],
-        record: Callable[[str], None],
-    ):
-        self._orig = orig
-        self._param_name = param_name
-        self._extract_name = extract_name
-        self._record = record
-
-    def _record_from_call(
-        self, obj: object, objtype: type | None, args: tuple, kwargs: dict
-    ) -> None:
-        if self._param_name in kwargs:
-            target = kwargs[self._param_name]
-        elif args:
-            if (
-                obj is None
-                and objtype is not None
-                and not isinstance(self._orig, (classmethod, staticmethod))
-                and hasattr(self._orig, "__get__")
-                and len(args) >= 2
-                and isinstance(args[0], objtype)
-            ):
-                target = args[1]
-            else:
-                target = args[0]
-        else:
-            target = None
-        if target is not None:
-            name = self._extract_name(target)
-            if name is not None:
-                self._record(name)
-
-    def __get__(self, obj, objtype=None):
-        bound = self._orig.__get__(obj, objtype) if hasattr(self._orig, "__get__") else self._orig
-
-        def wrapper(*args, **kwargs):
-            self._record_from_call(obj, objtype, args, kwargs)
-            return bound(*args, **kwargs)
-
-        return wraps(bound)(wrapper) if callable(bound) else wrapper
-
-    def __call__(self, *args, **kwargs):
-        self._record_from_call(None, None, args, kwargs)
-        return self._orig(*args, **kwargs)
-
-
-def _extension_loader_classes() -> list[type]:
-    classes: list[type] = []
-    seen: set[type] = set()
-    stack: list[type] = [ExtensionFileLoader]
-    while stack:
-        cls = stack.pop()
-        if cls in seen:
-            continue
-        seen.add(cls)
-        classes.append(cls)
-        stack.extend(cls.__subclasses__())
-    return classes
-
-
-@contextmanager
-def _observe_native_imports(checkpoint: Checkpoint | None):
-    """Observe ExtensionFileLoader loads without mutating sys.meta_path."""
-    if checkpoint is None:
-        yield
-        return
-
-    def record(name: str) -> None:
-        if name not in checkpoint.native_imports:
-            checkpoint.native_imports.append(name)
-
-    saved: list[tuple[type, str, object]] = []
-    wrapped_classes: set[type] = set()
-    hook_specs = (
-        ("create_module", "spec", _spec_name),
-        ("exec_module", "module", _module_name),
-    )
-
-    def wrap_class(cls: type) -> None:
-        if cls in wrapped_classes:
-            return
-        wrapped_classes.add(cls)
-        for attr, param_name, extract_name in hook_specs:
-            if attr not in cls.__dict__:
-                continue
-            orig = cls.__dict__[attr]
-            if orig is None:
-                continue
-            saved.append((cls, attr, orig))
-            setattr(cls, attr, _ObservedLoaderMethod(orig, param_name, extract_name, record))
-
-    orig_init_sub = ExtensionFileLoader.__dict__.get("__init_subclass__")
-    init_sub_installed = False
-
-    @classmethod
-    def observed_init_subclass(cls, **kwargs):
-        if orig_init_sub is not None:
-            orig_init_sub.__get__(None, cls)(**kwargs)
-        else:
-            super(ExtensionFileLoader, cls).__init_subclass__(**kwargs)
-        wrap_class(cls)
-
-    try:
-        for cls in _extension_loader_classes():
-            wrap_class(cls)
-        ExtensionFileLoader.__init_subclass__ = observed_init_subclass
-        init_sub_installed = True
-        yield
-    finally:
-        if init_sub_installed:
-            if orig_init_sub is None:
-                delattr(ExtensionFileLoader, "__init_subclass__")
-            else:
-                ExtensionFileLoader.__init_subclass__ = orig_init_sub
-        for cls, attr, orig in reversed(saved):
-            setattr(cls, attr, orig)
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -308,7 +162,7 @@ class Checkpoint:
     installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
-    native_imports: list[str] = field(default_factory=list)
+    unverified_cold_imports: bool = False
 
 
 class TransactionLog:
@@ -698,10 +552,10 @@ class TransactionLog:
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
-        if checkpoint.native_imports:
+        if checkpoint.unverified_cold_imports:
             raise BoxError(
                 "in_doubt",
-                "failed install loaded native extension modules that cannot be safely unloaded",
+                "failed install attempted cold imports whose side effects cannot be verified",
             )
         if mutated:
             self._verify_branches(checkpoint.changes)
@@ -746,6 +600,7 @@ class TransactionLog:
 
     def _run_source(self, code, namespace, scratch, *, change, journal, checkpoint=None):
         track_imports = bool(change.imports)
+        cold = change.imports - sys.modules.keys() if track_imports else frozenset()
         modules = sys.modules.copy() if track_imports else {}
         packages = {
             name: space.copy()
@@ -756,9 +611,10 @@ class TransactionLog:
         fresh = namespace.copy() if namespace is scratch else None
         registered = jit.registry() if (change.plan.additions or track_imports) else None
         before = registered.copy() if registered is not None else None
+        if checkpoint is not None and self.allowed_import is None and cold:
+            checkpoint.unverified_cold_imports = True
         try:
-            with _observe_native_imports(checkpoint):
-                exec(code, namespace, scratch)
+            exec(code, namespace, scratch)
         finally:
             if fresh is not None:
                 journal.track_mapping(namespace, fresh)
@@ -778,12 +634,15 @@ class TransactionLog:
                 )
                 if spec is None or spec.name != name or (spec.loader is None and not is_namespace):
                     continue
-                if (
-                    checkpoint is not None
-                    and _is_extension_loader(spec.loader)
-                    and name not in checkpoint.native_imports
+                if checkpoint is not None and (
+                    self.allowed_import is None
+                    or isinstance(spec.loader, ExtensionFileLoader)
+                    or (
+                        isinstance(spec.loader, type)
+                        and issubclass(spec.loader, ExtensionFileLoader)
+                    )
                 ):
-                    checkpoint.native_imports.append(name)
+                    checkpoint.unverified_cold_imports = True
                 imported_spaces.append(space)
                 journal.record_mapping(sys.modules, name, MISSING)
                 parent, _, leaf = name.rpartition(".")
