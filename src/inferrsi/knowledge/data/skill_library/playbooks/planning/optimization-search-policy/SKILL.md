@@ -289,9 +289,13 @@ Stop local tuning and switch strategy when any of the following is true:
 
 ### Post-stagnation retrieval
 
-When any stopping criterion above triggers and the session allows retrieval
-(skip all lookups under frozen `knowledge-off` isolation), adapt knowledge
-search instead of repeating the same local queries:
+Under frozen `knowledge-off` or `knowledge_allowed: false`, skip the retrieval
+steps below. Use the current run's failed candidates and measurements to
+revisit the diagnosis or propose the next local experiment. Keep external
+lookup out of the handoff.
+
+When a stopping criterion above triggers and retrieval is enabled, adapt
+the search:
 
 1. **Skip exhausted conventional playbooks and inspect negative cases:** query
    `inferrsi find "<stage> <bottleneck_symptom>" --session <dir> --kinds case --no-external`

@@ -1,5 +1,9 @@
 # Knowledge search and read details
 
+These procedures apply only when retrieval is enabled. Under frozen
+`knowledge-off` or `knowledge_allowed: false`, use the target checkout and
+current run evidence and leave external lookup out of the handoff.
+
 Use `find "<question>" --json` to rank skills, imported records and casebook
 entries. Add `--kinds case` when you specifically need a past observation.
 Run a promising hit's `read_args` exactly as returned through the same
