@@ -25,10 +25,12 @@ from inferrsi.harness.records.optimization_log import _unique
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
 from inferrsi.knowledge.atomic.knowledge_operations import identifiable_source
 
+from ..cli.retrieval_hints import HINT_CODES
 from .codex_knowledge import _REVISION, _ref, external_hit_refs
 from .codex_tool_returns import _output_lines, _response_chunks, _response_text
 
 _EXTERNAL_SUFFIX = ',\n  "external": '
+_HINTS_SUFFIX = ',\n  "retrieval_hints": '
 
 
 def capture_return_texts(trace, lines, references, context_ids, *, exec_returns=None):
@@ -141,20 +143,65 @@ def managed_envelopes(captures):
     }) for key, (doc, source, digest) in captures.items()}
 
 
+def _valid_retrieval_hints(hints):
+    if not isinstance(hints, list) or not hints:
+        return False
+    for item in hints:
+        if not isinstance(item, dict) or not ({"code", "message"} <= set(item)):
+            return False
+        if set(item) - {"code", "message", "channels"}:
+            return False
+        if (
+            item["code"] not in HINT_CODES
+            or not isinstance(item["message"], str)
+            or not item["message"]
+        ):
+            return False
+        if "channels" in item and (
+            not isinstance(item["channels"], list)
+            or not item["channels"]
+            or any(not isinstance(name, str) or not name for name in item["channels"])
+        ):
+            return False
+    return True
+
+
+def _hints_output(chunk, start):
+    try:
+        hints, end = json.JSONDecoder(object_pairs_hook=_unique).raw_decode(chunk, start)
+    except (ValueError, RecursionError):
+        return None
+    if _valid_retrieval_hints(hints) and chunk.startswith("\n}", end):
+        return end + 2
+    return None
+
+
 def _joint_output(chunk, start):
     try:
         external, end = json.JSONDecoder(object_pairs_hook=_unique).raw_decode(chunk, start)
     except (ValueError, RecursionError):
         return None, None
-    if (isinstance(external, dict)
-            and external.get("channel") in ("cannbot-knowledge", "mindie-agent")
-            and chunk.startswith("\n}", end)):
-        return end + 2, external
+    if isinstance(external, dict) and external.get("channel") in (
+        "cannbot-knowledge", "mindie-agent",
+    ):
+        if chunk.startswith("\n}", end):
+            return end + 2, external
+        if chunk.startswith(_HINTS_SUFFIX, end):
+            hints_end = _hints_output(chunk, end + len(_HINTS_SUFFIX))
+            if hints_end is not None:
+                return hints_end, external
     return None, None
 
 
 def managed_local_output(output):
     """Return the exact local envelope from a complete joint CLI response."""
+    prefix, separator, _ = output.rpartition(_HINTS_SUFFIX)
+    if (
+        separator
+        and '"kind": "knowledge_search"' in prefix
+        and _hints_output(output, len(prefix) + len(separator)) == len(output)
+    ):
+        output = prefix + "\n}"
     prefix, separator, _ = output.rpartition(_EXTERNAL_SUFFIX)
     if separator and _joint_output(output, len(prefix) + len(separator))[0] == len(output):
         return prefix + "\n}"
@@ -163,10 +210,18 @@ def managed_local_output(output):
 
 def _matched_envelope(chunk, body):
     chunk = "\n" + chunk.replace("\r\n", "\n") + "\n"
-    if '"kind": "knowledge_search"' in body or '"next_read_args"' in body:
+    is_search = '"kind": "knowledge_search"' in body
+    if is_search or '"next_read_args"' in body:
         chunk = portable_find_return(chunk)
     if f"\n{body}\n" in chunk:
         return True, None
+    if is_search:
+        hints_prefix = f"\n{body[:-2]}{_HINTS_SUFFIX}"
+        hints_start = chunk.find(hints_prefix)
+        if hints_start >= 0:
+            hints_end = _hints_output(chunk, hints_start + len(hints_prefix))
+            if hints_end is not None and chunk[hints_end:hints_end + 1] == "\n":
+                return True, None
     prefix = f"\n{body[:-2]}{_EXTERNAL_SUFFIX}"
     start = chunk.find(prefix)
     if start < 0:

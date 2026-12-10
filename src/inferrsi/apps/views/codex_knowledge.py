@@ -13,6 +13,7 @@ from pathlib import Path
 from inferrsi.harness.records.evidence import relative_location, sanitized_text
 from inferrsi.harness.records.knowledge_capture import ranking_identity, valid_content_range
 
+from ..cli.retrieval_hints import HINT_CODES
 from .codex_tool_returns import _output_lines
 
 _SEARCHES = ("find", "knowledge search", "knowledge research", "context", "cannbot search")
@@ -23,6 +24,7 @@ _CAPTURE_SEARCHES = (
 _QUALIFIED = re.compile(r"(?:package|checkout|store):[A-Za-z0-9][A-Za-z0-9_.-]*")
 _REVISION = re.compile(r"sha256:[a-f0-9]{64}")
 _FIND_ROW = re.compile(r"([^\t]+)\t\[(case|skill|record) · [^\t]+\]\tscore [\d.]+")
+_FIND_HINT = re.compile(r"  hint \[(?:" + "|".join(HINT_CODES) + r")\]: .+")
 _EXTERNAL_HEADING = "external (not locally verified; scores are not comparable across channels)"
 _MAX_RESULT = 1_000_000
 
@@ -266,6 +268,8 @@ def _find_text(text):
     channel, remaining = None, 0
     for line in _output_lines(text):
         if not line:
+            continue
+        if (no_match or local) and not remaining and _FIND_HINT.fullmatch(line):
             continue
         if line == _EXTERNAL_HEADING:
             channel = ""

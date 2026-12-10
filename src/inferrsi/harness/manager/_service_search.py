@@ -65,7 +65,8 @@ def cleanup_status(root, status):
     except BlockingIOError:
         running = True
     return {
-        **status, "state": "blocked", "can_finalize": False, "can_continue": False,
+        **{key: value for key, value in status.items() if key != "retrieval_guidance"},
+        "state": "blocked", "can_finalize": False, "can_continue": False,
         "box_search_cleanup_pending": True,
         "box_search_cleanup_state": "running" if running else "unverified_terminal",
         "next_action": "wait_for_service_search" if running else "retire_unverified_service_search",

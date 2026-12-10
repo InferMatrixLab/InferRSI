@@ -35,6 +35,7 @@ from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
 from . import _static_round as static_round
+from ._retrieval_guidance import SettledRound, build_retrieval_guidance
 
 _PRECHECK_INTEGRITY_ERRORS = {
     "input_changed": "Retained pre-check inputs changed",
@@ -305,7 +306,40 @@ def inspect_session_status(root: Path) -> dict:
         if plan["runtime_identity"] == session_runtime_identity():
             return result
     result.pop("recovery_command", None)
+    result.pop("retrieval_guidance", None)
     return {**result, "read_only": True, "can_finalize": False, "next_action": recovery}
+
+
+def _ordinary_settled_rounds(state):
+    settled = []
+    for index, record in enumerate(state["rounds"], 1):
+        execution = record.get("execution")
+        assessment = record.get("assessment") or {}
+        selection = record.get("selection") or {}
+        search_only = (
+            (isinstance(execution, dict) and execution.get("qualification") == "search_only")
+            or record.get("kind") == "search"
+        )
+        promoted = selection.get("outcome") == "adopted" or bool(record.get("selected"))
+        comparable = (
+            not search_only
+            and isinstance(execution, dict)
+            and execution.get("status") == "completed"
+            and assessment.get("status") == "completed"
+            and assessment.get("quality_passed") is not False
+            and service_io.positive_number(assessment.get("score"))
+        )
+        settled.append(
+            SettledRound(
+                round_number=record.get("round_number") or index,
+                diagnosis_id=record.get("diagnosis_id"),
+                reference_epoch=record.get("reference_epoch"),
+                comparable=comparable,
+                promoted=promoted,
+                search_only=search_only,
+            )
+        )
+    return settled
 
 
 def _integrity_status(root, control):
@@ -358,6 +392,18 @@ def _ordinary_status(root, plan, state):
     history = _ordinary_final_history(state) if plan.get("allow_final_continuation") else (
         {"final_attempts": state["final_attempts"]} if state.get("final_attempts") else {}
     )
+    diagnosis = _diagnosis(state)
+    guidance = build_retrieval_guidance(
+        _ordinary_settled_rounds(state),
+        knowledge_allowed=plan.get("knowledge_allowed") is not False,
+        state=state["state"],
+        pending=state["pending"],
+        blocked=gate is not None or remaining <= 0,
+        diagnosis_required=bool(plan.get("diagnosis_required")),
+        active_diagnosis_id=diagnosis["id"] if diagnosis else None,
+        reference_epoch=state.get("reference_epoch"),
+        has_external_knowledge="external_knowledge" in plan,
+    )
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
         **service_io.execution_plan_view(plan),
@@ -376,7 +422,8 @@ def _ordinary_status(root, plan, state):
         **({"external_knowledge": plan["external_knowledge"]} if "external_knowledge" in plan
            else {}),
         "latest_observation": static_round.latest(state, "rounds"),
-        "diagnosis": _diagnosis(state),
+        "diagnosis": diagnosis,
+        **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "summary": str(root / "summary.json") if state["final"] is not None else None,
     }
 
@@ -2514,6 +2561,71 @@ def _blocked_service_action(state: dict) -> str:
     return "investigate_then_explicit_retry_or_resume"
 
 
+def _service_attempt_comparable(attempt: dict) -> bool:
+    execution = attempt.get("execution")
+    assessment = attempt.get("assessment") or {}
+    if (
+        not isinstance(execution, dict)
+        or execution.get("qualification") == "search_only"
+        or attempt.get("kind") == "search"
+        or execution.get("status") not in ("completed", "interrupted")
+    ):
+        return False
+    measurements = execution.get("measurements")
+    return (
+        assessment.get("status") == "completed"
+        and assessment.get("verdict") in ("PASS", "FAIL")
+        and assessment.get("quality_passed") is not False
+        and isinstance(measurements, dict)
+        and bool(measurements.get("values"))
+        and isinstance(assessment.get("performance"), dict)
+    )
+
+
+def _service_settled_rounds(state: dict) -> list[SettledRound]:
+    attempts_by_id = {
+        item["attempt_id"]: item
+        for item in state.get("attempts", ())
+        if item.get("kind") == "round"
+    }
+    settled = []
+    for slot in state.get("rounds", ()):
+        if not slot.get("terminal"):
+            continue
+        number = slot["number"]
+        round_attempts = [
+            attempts_by_id[aid] for aid in slot.get("attempt_ids", ()) if aid in attempts_by_id
+        ]
+        if not round_attempts:
+            round_attempts = [
+                item
+                for item in state.get("attempts", ())
+                if item.get("kind") == "round" and item.get("round_number") == number
+            ]
+        if not round_attempts:
+            continue
+        last = round_attempts[-1]
+        search_only = all(
+            (
+                isinstance(item.get("execution"), dict)
+                and item["execution"].get("qualification") == "search_only"
+            )
+            or item.get("kind") == "search"
+            for item in round_attempts
+        )
+        settled.append(
+            SettledRound(
+                round_number=number,
+                diagnosis_id=last.get("diagnosis_id"),
+                reference_epoch=slot.get("reference_epoch", last.get("reference_epoch")),
+                comparable=any(_service_attempt_comparable(item) for item in round_attempts),
+                promoted=any(bool(item.get("selected")) for item in round_attempts),
+                search_only=search_only,
+            )
+        )
+    return settled
+
+
 def _service_status(root, plan, state):
     from ..records import service_observations
 
@@ -2555,6 +2667,28 @@ def _service_status(root, plan, state):
         next_action = "independently_retest_selected_candidate_with_final"
     else:
         next_action = "edit_candidate_and_submit_round"
+    diagnosis = _diagnosis(state)
+    read_only_service = (
+        reference_reason == _LEGACY_PARENT_ONLY
+        or reason in _SERVICE_RUNTIME_ERRORS
+        or _service_read_only_reason(plan) is not None
+    )
+    guidance = build_retrieval_guidance(
+        _service_settled_rounds(state),
+        knowledge_allowed=plan.get("knowledge_allowed") is not False,
+        state=state["state"],
+        pending=state["pending"],
+        blocked=(
+            blocked_action is not None
+            or read_only_service
+            or remaining <= 0
+            or stages.due(state) is not None
+        ),
+        diagnosis_required=bool(plan.get("diagnosis_required")),
+        active_diagnosis_id=diagnosis["id"] if diagnosis else None,
+        reference_epoch=state.get("reference_epoch"),
+        has_external_knowledge="external_knowledge" in plan,
+    )
     finals = _service_final_attempts(state)
     latest = [_service_round_view(root, attempt) for attempt in state["attempts"][-1:]]
     state = service_observations.selection_view(state, latest)
@@ -2596,7 +2730,8 @@ def _service_status(root, plan, state):
         "final": state["final"],
         "final_attempts": finals,
         "latest_observation": static_round.latest(state, "attempts"),
-        "diagnosis": _diagnosis(state),
+        "diagnosis": diagnosis,
+        **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "summary": str(root / "summary.json"),
     }
 
