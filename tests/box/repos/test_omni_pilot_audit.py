@@ -1427,6 +1427,71 @@ def test_a_cold_parent_generated_from_another_seed_is_refused(tmp_path: Path):
         assert report["arm_failures"][arm] == [report["failures"][0]], arm
 
 
+@pytest.mark.parametrize("recorded", [None, {}], ids=["missing", "empty"])
+def test_four_cold_parents_without_a_recorded_request_are_refused(
+    tmp_path: Path, recorded: dict | None
+):
+    """A raised floor must not accept cold parents that record no request at all.
+
+    With no arm recording ``request_fields`` the present set is empty and the
+    legacy compatibility lets the bundle through, so the six cold-to-cold pairs
+    prove nothing about one frozen input; an empty mapping states no more than a
+    missing one. That compatibility belongs to the legacy two-arm replay, so a
+    CUDA calibration refuses the bundle and names every arm.
+    """
+    media_map = _write_bundle(tmp_path, cold_parents=4)
+    for index in (1, 2, 3, 4):
+        path = tmp_path / f"cold-parent-{index}" / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if recorded is not None:
+            doc["request_fields"] = dict(recorded)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=4
+    )
+    assert report["verified"] is False
+    assert report["checks"]["cold_parent_request_fields"] is False
+    assert report["parity_rule"] == {}
+    for index in (1, 2, 3, 4):
+        arm = f"cold-parent-{index}"
+        assert report["arm_checks"][arm]["cold_parent_request_fields"] is False
+        assert any(
+            arm in failure and "frozen generation request" in failure
+            for failure in report["arm_failures"][arm]
+        ), arm
+
+
+def test_four_cold_parents_recording_one_request_still_calibrate(tmp_path: Path):
+    """A raised floor still calibrates when every parent records the same request."""
+    media_map = _write_bundle(tmp_path, cold_parents=4)
+    request = {
+        "width": 672,
+        "height": 384,
+        "aspect_ratio": "16:9",
+        "fps": 24,
+        "num_inference_steps": 4,
+        "flow_shift": 12.0,
+        "audio_flow_shift": 3.0,
+        "seed": 1101,
+        "extra_params": {"task": "t2va", "duration": 4.0},
+        "prompt": "In a snowy blue-purple forest, Ori walks past a sleeping giant.",
+    }
+    for index in (1, 2, 3, 4):
+        path = tmp_path / f"cold-parent-{index}" / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["request_fields"] = dict(request)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=4
+    )
+    assert report["verified"] is True, report["failures"]
+    assert report["parity_rule"]["cold_pair_count"] == 6
+    assert report["parity_rule"]["mode"] == "exact"
+    assert report["arm_failures"] == {arm: [] for arm in report["arm_failures"]}
+
+
 def test_bundle_below_the_required_cold_parent_minimum_is_refused(tmp_path: Path):
     """A raised minimum names how many cold parents the bundle has and how many it needs."""
     media_map = _write_bundle(tmp_path)

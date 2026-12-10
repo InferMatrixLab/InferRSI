@@ -120,9 +120,13 @@ Two further cold-parent qualifications run before any rule is derived, so a
 bundle that fails one of them never freezes a tolerance. Every cold parent must
 record its own Box `instance_id` and no two may share one, and every cold parent
 that records a generation request must record the same one as `cold-parent-1`;
-each refusal names the arm and the differing input. A parent whose recorded
-`code_hash` is not the hot arm's `parent_code_hash` is refused on its own row in
-`trials.jsonl`, not only in the bundle verdict.
+each refusal names the arm and the differing input. A bundle in which no cold
+parent records a request replays unchanged only at the legacy floor of `2`;
+`--min-cold-parents` above `2` is a new CUDA calibration and requires every cold
+parent to record a non-empty request, so its pairs can be shown to come from one
+frozen input. A parent whose recorded `code_hash` is not the hot arm's
+`parent_code_hash` is refused on its own row in `trials.jsonl`, not only in the
+bundle verdict.
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each
 arm's target, code hash, media digest, and environment, using paths relative to

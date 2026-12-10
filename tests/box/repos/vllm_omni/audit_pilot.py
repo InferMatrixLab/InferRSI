@@ -9,7 +9,10 @@ acceptance contract:
   acceptance contract of #1138 requires four cold parents, so the rule is
   derived from six cold-to-cold pairs; the auditor's own minimum defaults to two
   so the Ascend #937 archive and every two-parent bundle replay unchanged, and
-  ``--min-cold-parents`` raises that floor.
+  ``--min-cold-parents`` raises that floor. A floor above the legacy two is a new
+  CUDA calibration, so it also refuses a bundle whose cold parents record no
+  generation request at all: the compatibility that lets a bundle with no
+  recorded fields replay unchanged belongs to the legacy two-arm replay only.
 - Independence is proven from the launch identity the cold receipts retain, not
   counted from directory names: an arm that ran in the same Box instance as an
   earlier cold parent is a second request on one boot, and is refused before any
@@ -92,6 +95,9 @@ REQUIRED_ARMS = (
 
 _COLD_PARENT_PREFIX = "cold-parent-"
 _COLD_PARENT_ARM = re.compile(r"cold-parent-([1-9][0-9]*)")
+# The legacy two-arm replay: the #937 Ascend archive and every two-parent bundle
+# audit at this floor and replay unchanged even without recorded request fields.
+_LEGACY_COLD_PARENT_MINIMUM = 2
 
 
 def _cold_parent_arms(root: Path) -> tuple[str, ...]:
@@ -763,7 +769,10 @@ def _cold_parent_launch_issues(
 
 
 def _cold_parent_request_issues(
-    arms: dict[str, dict[str, Any]], cold_parents: tuple[str, ...]
+    arms: dict[str, dict[str, Any]],
+    cold_parents: tuple[str, ...],
+    *,
+    require_recorded: bool = False,
 ) -> list[tuple[str, str]]:
     """Refuse a cold parent that was generated from a different recorded request.
 
@@ -775,24 +784,40 @@ def _cold_parent_request_issues(
     nothing to compare and replays unchanged; an arm that records one while a
     sibling does not is a gap rather than a match.
 
+    ``require_recorded`` is the new CUDA calibration, declared by the caller and
+    never inferred from the bundle: it demands more cold parents than the legacy
+    two-arm replay, so its pairs must be shown to come from one frozen input and
+    an arm that records no request, or records an empty one, is refused instead
+    of replaying. An archive cannot satisfy it by omitting the fields, because
+    the requirement comes from the declared floor and not from what the bundle
+    happens to carry.
+
     Every issue is returned with the arm it refuses, so a per-arm trial row can
     carry the failure of the arm it names instead of keying on the message.
     """
     recorded = {arm: arms[arm].get("request_fields") for arm in cold_parents}
     present = [arm for arm in cold_parents if isinstance(recorded[arm], dict)]
-    if not present:
+    if not present and not require_recorded:
         return []
     issues: list[tuple[str, str]] = []
     reference_arm = cold_parents[0]
     reference = recorded[reference_arm]
     for arm in cold_parents:
         fields = recorded[arm]
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or (require_recorded and not fields):
             issues.append(
                 (
                     arm,
-                    f"request: arm {arm} records no generation request while {present} do; its "
-                    "input cannot be compared with the other cold parents",
+                    (
+                        f"request: arm {arm} records no frozen generation request although this "
+                        "calibration requires every cold parent to record one; the cold-to-cold "
+                        "pairs cannot be shown to come from one frozen input"
+                    )
+                    if require_recorded
+                    else (
+                        f"request: arm {arm} records no generation request while {present} do; "
+                        "its input cannot be compared with the other cold parents"
+                    ),
                 )
             )
             continue
@@ -914,14 +939,17 @@ def audit_pilot_bundle(
     *,
     decoder: Callable[[str | Path], DecodedMedia] = decode_mp4_with_pyav,
     expected_calls: int | None = None,
-    min_cold_parents: int = 2,
+    min_cold_parents: int = _LEGACY_COLD_PARENT_MINIMUM,
 ) -> dict[str, Any]:
     """Audit the frozen pilot arms plus every extra cold parent, and return a verdict.
 
     ``min_cold_parents`` is the floor on how many independent ``cold-parent-N``
     arms the bundle must carry. It defaults to two so the Ascend #937 archive and
     every two-parent bundle replay unchanged; the CUDA contract of #1138 raises
-    it to four. The six frozen arm names stay required either way.
+    it to four. The six frozen arm names stay required either way. A floor above
+    the legacy two is a new CUDA calibration, so every cold parent must then
+    record its frozen generation request: the pairs such a bundle derives cannot
+    be shown to come from one frozen input when no arm records one.
     """
     root = Path(root_dir)
     arm_names = _bundle_arms(root)
@@ -990,10 +1018,16 @@ def audit_pilot_bundle(
             expected_calls_source=expected_calls_source,
         )
 
-    request_issues = _cold_parent_request_issues(arms, cold_parents)
+    request_issues = _cold_parent_request_issues(
+        arms,
+        cold_parents,
+        require_recorded=min_cold_parents > _LEGACY_COLD_PARENT_MINIMUM,
+    )
     if request_issues:
         # A parent generated from another request is refused before calibration, so
-        # its variation is never frozen as a cold-start tolerance.
+        # its variation is never frozen as a cold-start tolerance. A raised floor
+        # also refuses a parent that records no request at all, because that
+        # calibration has no other proof of one frozen input.
         return _refuse_cold_parents(
             arm_names,
             check="cold_parent_request_fields",
@@ -1771,11 +1805,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-cold-parents",
         type=int,
-        default=2,
+        default=_LEGACY_COLD_PARENT_MINIMUM,
         help=(
             "Minimum number of independent cold-parent-N arms the bundle must carry "
             "(default: 2, so the #937 Ascend archive replays unchanged); the CUDA "
-            "acceptance contract of #1138 requires 4"
+            "acceptance contract of #1138 requires 4, and any floor above 2 also "
+            "requires every cold parent to record its frozen generation request"
         ),
     )
     args = parser.parse_args(argv)
