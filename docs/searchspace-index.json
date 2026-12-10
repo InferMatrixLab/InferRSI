@@ -6,7 +6,7 @@
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
     "matrix_sha256": "7b078a8645de1488a5a28fb5876dc7d6caa24643236505b408ff1850bfc1648e",
     "catalog_sha256": "5dac9a7d28ea74ba1d214d8f14718a18c96bc4edef411f2033a1d7256cb33aae",
-    "metadata_sha256": "5a01baf2544f5399b01e04f38bae0268e80a526ee11c1e49e94573c469badc97"
+    "metadata_sha256": "d9a0668688aa895446ffc1bffb28182fdc2161d19cd2843bf0b95786b135cf88"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
