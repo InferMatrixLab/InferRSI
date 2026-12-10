@@ -138,6 +138,18 @@ reports the matched instances and field writes under `instance_repairs`;
 multi-rank receipts carry the counts for each participant. Zero matches allow
 the constructor edit to serve future instances.
 
+An existing standard-library dataclass with default generation settings can
+append optional fields initialized to `None` or `field(default_factory=dict)`.
+This is a structural edit and needs no explicit `repairs` rule. Box keeps the
+class identity, updates its generated constructor, comparison, representation
+and field metadata, and backfills each enrolled instance with its own defaults.
+It checks that the participant can account for every live instance before any
+write. Uninstall restores the original class bindings and removes the fields
+on tracked live objects, including objects created while the edit was active.
+Unverified object coverage, class layouts or generated bindings require restart.
+Candidate fields changed by application code or an unverified reversal isolate
+the Box with `in_doubt`. This contract is covered by CPU conformance tests.
+
 The journal restores reference identity and removes newly introduced fields,
 including fields written on objects constructed during the patch. Instances hold
 their own private rollback metadata while enrolled, so cyclic references to a

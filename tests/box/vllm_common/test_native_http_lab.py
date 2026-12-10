@@ -631,6 +631,8 @@ def _launch_http(
                 f"{MODULE}:structural_helper",
                 f"{MODULE}:TokenLayer.__init__",
                 f"{MODULE}:TokenLayer.adjust",
+                f"{MODULE}:TokenMetadata.__init__",
+                f"{MODULE}:TokenMetadata.adjust",
             )
             if structural
             else ()

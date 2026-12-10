@@ -19,6 +19,7 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
+from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
 
@@ -386,7 +387,7 @@ class TransactionLog:
                 globals_changed.update(n for n in (*plan.additions, *plan.removals) if "." not in n)
                 if any(r.uses_class_bindings(change.module, globals_changed) for r in repairs):
                     syntax.reject("constructor proof requires stable module bindings")
-                for target in (*plan.codes, *plan.additions, *plan.removals):
+                for target in (*plan.repairs, *plan.codes, *plan.additions, *plan.removals):
                     top, dot, member = target.partition(".")
                     if dot and top not in plan.classes:
                         cls = _resolve(change.module.module, top)
@@ -510,6 +511,9 @@ class TransactionLog:
 
     def _verify_constructor_ownership(self, change, checkpoint):
         for target, (repair, _) in change.plan.repairs.items():
+            if isinstance(repair, DataclassRepair):
+                repair.verify_ownership(self._owned_references(checkpoint))
+                continue
             if not repair.adding_init:
                 continue
             function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
