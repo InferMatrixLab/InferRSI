@@ -144,7 +144,10 @@ def _serve_public_http(argv: list[str]):
     }
 
     def record_state():
-        (state_dir / "fixture_state.json").write_text(
+        snapshot_path = state_dir / "fixture_state.json"
+        pending_snapshot = snapshot_path.with_suffix(".json.tmp")
+        # Readers in the test process must see a complete snapshot.
+        pending_snapshot.write_text(
             json.dumps(
                 {
                     "reset_cache_calls": state["reset_cache_calls"],
@@ -158,6 +161,7 @@ def _serve_public_http(argv: list[str]):
             ),
             encoding="utf-8",
         )
+        pending_snapshot.replace(snapshot_path)
 
     record_state()
 
