@@ -1,10 +1,12 @@
 # Evaluation with a per-attempt service instance
 
 Start this evaluation with `--evaluation-config`. It uses the default
-reference-then-candidate comparison. One instance handles the warmup, measurement,
-quality checks, and optional profiling within a single attempt. A retry in the
-same logical search round starts a new attempt and a new instance. One-shot
-command evaluation can use the same comparison order or select `--comparison abba`.
+reference-then-candidate comparison. By default, one instance handles the warmup,
+measurement, quality checks, and optional profiling within a single attempt.
+A retry on this path starts a new attempt and a new instance in the same logical
+search round. Approved [native Box rounds](#native-managed-rounds) can reuse a
+resident process across rounds.
+One-shot command evaluation can use the same comparison order or select `--comparison abba`.
 Packaged `benchmarks session` tasks keep their existing protocol. Before search,
 supply the model, workload, quality task and numerical acceptance thresholds.
 Include a profiler in the protocol if you need supplementary profiling evidence.
