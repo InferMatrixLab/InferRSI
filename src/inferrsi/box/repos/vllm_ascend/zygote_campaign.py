@@ -175,22 +175,12 @@ def resolve_ascend_physical_devices(
     tensor_parallel_size: int = 1,
     required_devices: int | None = None,
 ) -> tuple[int, ...]:
-    """Resolve physical NPU device IDs for HBM monitoring across multi-rank topologies.
+    """Resolve physical NPU IDs (explicit > visible-device env > observed/fallback).
 
-    Resolution order:
-    1. ``explicit_devices`` when supplied.
-    2. Visible-device environment variables (``ASCEND_RT_VISIBLE_DEVICES``,
-       ``NPU_VISIBLE_DEVICES``, ``ASCEND_VISIBLE_DEVICES``) from ``env`` (or
-       ``os.environ`` when ``env`` is ``None``).
-    3. For single-device topologies (``target_count == 1``): trailing non-negative
-       integer in ``device_id`` (e.g. ``npu:2`` -> ``(2,)``), or ``(0,)``; inside a
-       single-mapped container exposing only one card in ``observed_devices``,
-       remaps a single unresolved index to that sole observed device.
-    4. For multi-device topologies (``target_count > 1``) when neither
-       ``explicit_devices`` nor a visible-device env var is set: selects the first
-       ``target_count`` sorted IDs from ``observed_devices`` (matching PyTorch/vLLM
-       default logical-to-physical mapping when ``ASCEND_RT_VISIBLE_DEVICES`` is
-       unset), or ``tuple(range(target_count))`` so missing cards fail closed.
+    For multi-device topologies without explicit/env IDs, uses the first
+    ``target_count`` sorted ``observed_devices`` IDs, or ``tuple(range(target_count))``
+    (which downstream HBM probing and device-count checks reject fail-closed if
+    those cards are absent).
     """
     if type(tensor_parallel_size) is not int or tensor_parallel_size < 1:
         raise ValueError(
@@ -200,17 +190,14 @@ def resolve_ascend_physical_devices(
     if type(target_count) is not int or target_count < 1:
         raise ValueError(f"required_devices must be a positive int, got {required_devices!r}")
     if explicit_devices is not None:
-        devs: list[int] = []
-        for item in explicit_devices:
-            if type(item) is not int or item < 0:
-                raise ValueError(
-                    f"explicit_devices must contain non-negative ints, got {explicit_devices!r}"
-                )
-            if item not in devs:
-                devs.append(item)
+        if any(type(item) is not int or item < 0 for item in explicit_devices):
+            raise ValueError(
+                f"explicit_devices must contain non-negative ints, got {explicit_devices!r}"
+            )
+        devs = tuple(dict.fromkeys(explicit_devices))
         if not devs:
             raise ValueError("explicit_devices must not be empty")
-        return tuple(devs)
+        return devs
 
     source_env: Mapping[str, str] = os.environ if env is None else env
     candidate: tuple[int, ...] | None = None
@@ -218,18 +205,9 @@ def resolve_ascend_physical_devices(
         raw = source_env.get(var)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        parsed_env: list[int] = []
-        valid = True
-        for token in raw.split(","):
-            tok = token.strip()
-            if not tok or not tok.isdigit():
-                valid = False
-                break
-            val = int(tok)
-            if val not in parsed_env:
-                parsed_env.append(val)
-        if valid and parsed_env:
-            candidate = tuple(parsed_env)
+        tokens = [tok.strip() for tok in raw.split(",")]
+        if tokens and all(tok.isdigit() for tok in tokens):
+            candidate = tuple(dict.fromkeys(int(tok) for tok in tokens))
             break
 
     if candidate is None:
@@ -240,13 +218,13 @@ def resolve_ascend_physical_devices(
         match = _TRAILING_DEVICE_INDEX_RE.search(device_id) if isinstance(device_id, str) else None
         candidate = (int(match.group(1)),) if match else (0,)
 
-    if observed_devices is not None:
-        if (
-            len(candidate) == 1
-            and candidate[0] not in observed_devices
-            and len(observed_devices) == 1
-        ):
-            return (next(iter(observed_devices)),)
+    if (
+        observed_devices is not None
+        and len(candidate) == 1
+        and len(observed_devices) == 1
+        and candidate[0] not in observed_devices
+    ):
+        return (next(iter(observed_devices)),)
     return candidate
 
 
@@ -1681,19 +1659,12 @@ class ZygoteCampaign:
         *,
         hbm_probe: HbmProbe,
     ) -> tuple[ZygoteCampaign, bool]:
-        """Attach to an existing live session Zygote or start a fresh one.
-
-        Returns ``(campaign, reused)``. If an existing ``active`` record is dead,
-        fenced, or incompatible with ``config`` (policy/devices), reconciles it
-        cleanly first and fails closed if ``cleanup_complete`` is not ``True``.
-        Refuses to overwrite ``starting``, ``fenced``, or ``quarantined`` records.
-        """
+        """Attach to an existing live session Zygote or reconcile and start a fresh one."""
         if fcntl is None or not hasattr(os, "fork"):
             raise OSError("ZygoteCampaign requires a POSIX host with fork and fcntl")
         config.validate()
         campaign_dir = Path(config.campaign_dir).resolve()
         owner_path = campaign_dir / OWNER_RECORD_FILE
-        lock_path = campaign_dir / RECOVERY_LOCK_FILE
         campaign_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(campaign_dir, 0o700)
 
@@ -1703,7 +1674,7 @@ class ZygoteCampaign:
             Path(config.parent_root).resolve() if config.parent_root is not None else None
         )
 
-        with _exclusive_file_lock(lock_path):
+        with _exclusive_file_lock(campaign_dir / RECOVERY_LOCK_FILE):
             if owner_path.is_file():
                 try:
                     rec = json.loads(owner_path.read_text(encoding="utf-8"))
@@ -1720,8 +1691,7 @@ class ZygoteCampaign:
                 state = rec.get("state")
                 if state == "active":
                     sock_raw = rec.get("socket_path")
-                    zpid = rec.get("zygote_pid")
-                    gen = rec.get("generation")
+                    zpid, gen = rec.get("zygote_pid"), rec.get("generation")
                     compatible = (
                         rec.get("device_id") == config.device_id
                         and rec.get("tensor_parallel_size") == config.tensor_parallel_size
@@ -1729,20 +1699,16 @@ class ZygoteCampaign:
                         and rec.get("data_parallel_size", 1) == config.data_parallel_size
                         and tuple(rec.get("physical_devices") or ()) == config.physical_devices
                         and rec.get("policy") == config.policy.to_dict()
-                        and isinstance(sock_raw, str)
-                        and bool(sock_raw)
-                        and isinstance(zpid, int)
-                        and zpid > 0
-                        and isinstance(gen, str)
-                        and bool(gen)
+                        and isinstance(sock_raw, str) and bool(sock_raw)
+                        and isinstance(zpid, int) and zpid > 0
+                        and isinstance(gen, str) and bool(gen)
                     )
                     ping: dict[str, Any] | None = None
                     if compatible and Path(sock_raw).exists():
                         with contextlib.suppress(Exception):
                             cand = zygote_rpc(sock_raw, {"cmd": "ping"}, timeout_s=2.0)
                             if (
-                                cand.get("ok")
-                                and not cand.get("fenced")
+                                cand.get("ok") and not cand.get("fenced")
                                 and cand.get("generation") == gen
                                 and cand.get("pid") == zpid
                                 and cand.get("npu_initialized") is False
@@ -1752,7 +1718,7 @@ class ZygoteCampaign:
                         camp = cls(config, hbm_probe=hbm_probe)
                         camp.campaign_id = str(rec["campaign_id"])
                         camp._owner_token = str(rec["owner_token"])
-                        camp._generation = gen
+                        camp._generation, camp._zygote_pid = gen, zpid
                         camp._socket_path = Path(sock_raw).resolve()
                         sock_dir_raw = rec.get("socket_dir")
                         camp._socket_dir = (
@@ -1760,28 +1726,24 @@ class ZygoteCampaign:
                             if isinstance(sock_dir_raw, str) and sock_dir_raw
                             else camp._socket_path.parent
                         )
-                        camp._zygote_pid = zpid
                         raw_ticks = rec.get("zygote_start_ticks")
                         camp._proc_start_ticks = (
                             int(raw_ticks) if isinstance(raw_ticks, int) else None
                         )
-                        if isinstance(rec.get("baseline_hbm_mb"), dict):
-                            camp._baseline_hbm_mb = {
-                                str(k): float(v) for k, v in rec["baseline_hbm_mb"].items()
-                            }
-                        if isinstance(rec.get("resident_baseline_hbm_mb"), dict):
-                            camp._resident_baseline_hbm_mb = {
-                                str(k): float(v)
-                                for k, v in rec["resident_baseline_hbm_mb"].items()
-                            }
-                        recorded_root_raw = rec.get("parent_root")
+                        for attr, key in (
+                            ("_baseline_hbm_mb", "baseline_hbm_mb"),
+                            ("_resident_baseline_hbm_mb", "resident_baseline_hbm_mb"),
+                        ):
+                            if isinstance(rec.get(key), dict):
+                                setattr(camp, attr, {str(k): float(v) for k, v in rec[key].items()})
+                        recorded_root = rec.get("parent_root")
                         camp._parent_root = (
-                            Path(recorded_root_raw).resolve()
-                            if isinstance(recorded_root_raw, str) and recorded_root_raw
+                            Path(recorded_root).resolve()
+                            if isinstance(recorded_root, str) and recorded_root
                             else None
                         )
                         camp._prior_parent_roots = (
-                            {camp._parent_root} if camp._parent_root is not None else set()
+                            {camp._parent_root} if camp._parent_root else set()
                         )
                         camp._preloaded_files = tuple(ping.get("preloaded_files") or ())
                         camp._preloaded_modules = tuple(ping.get("preloaded_modules") or ())
