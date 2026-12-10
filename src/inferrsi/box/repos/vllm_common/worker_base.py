@@ -114,7 +114,6 @@ class WorkerService:
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
             allowed_target=self._target_allowed,
-            allowed_import=lambda name: config.is_module_allowed(self._policy_key(name)),
             repair_root={
                 "model_runner": self.runner,
                 "vllm_config": getattr(worker, "vllm_config", None),

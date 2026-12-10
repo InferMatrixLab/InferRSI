@@ -34,7 +34,7 @@ verified reversal advances the generation and creates a fresh activation.
 `accept_evidence(receipt)` admits only a settled check from the current
 activation. Call `close()` when finished and inspect its cleanup result.
 
-Box checks import policy and compiles candidate code during `prepare`.
+Box orders patch imports (enforcing any opt-in `allowed_import` policy) and compiles candidate code during `prepare`.
 At the commit safe point, CPython evaluates imports, constants, annotations,
 and decorators. New functions use the live module dictionary as their global
 namespace. The journal restores prior bindings on uninstall or rollback and
@@ -54,13 +54,26 @@ An unverifiable reversal isolates the participant until verified respawn.
   predicate, inactive branch and active branch's declarations stay fixed.
 - Structural edits support compatible function signatures and defaults,
   declared constants, added functions and methods, and new auxiliary classes.
-  New imports may use loaded modules, the standard library, same-patch created
-  modules, or sources admitted by the adapter's import policy. A surviving
+  New imports may load any importable module by default (matching `rsipod`):
+  function-local imports execute lazily on call, and top-level imports bind into
+  the managed module dictionary through the journal so `uninstall` removes those
+  module bindings while retaining committed external modules in `sys.modules`
+  (avoiding unsafe unloading of C extensions or custom-op registries). Failed
+  installs still unwind newly loaded pure-Python and PEP 420 namespace modules
+  during rollback (`rolled_back`), while a failed install that already loaded a
+  native `ExtensionFileLoader` module fails closed to `in_doubt` because native
+  extensions cannot be safely unloaded; pure-Python wrappers that mutate external
+  C-side registries (such as `TORCH_LIBRARY`) before raising are outside Python's
+  `sys.modules` visibility and share that process-level boundary. Same-patch
+  `action="create"` modules are still removed from `sys.modules` on `uninstall`.
+  Callers that need a restricted import set may still pass an explicit
+  `allowed_import` callback to `Endpoint` / `TransactionLog`, which enforces
+  static preflight checks including unloaded-package `from`-imports. A surviving
   reference to a removed method
   must resolve to a callable fallback. Box also checks ordinary Python fallback
   signatures for unambiguous direct calls with fixed argument counts and names.
-  General constructor changes, in-place JIT signature changes, and unauthorized cold
-  imports require a restart. JIT deletion requires the
+  General constructor changes, in-place JIT signature changes, star imports, and
+  imports denied by an explicit `allowed_import` policy require a restart. JIT deletion requires the
   same caller and alias checks as Python definitions and clears launch hooks
   and caches.
   To switch a JIT signature in a live process, add a renamed kernel and update

@@ -118,11 +118,11 @@ def test_diffusion_worker_uses_default_module_prefixes():
         VllmOmniConfig(model="demo"),
         Identity("inst", "lease-1", "stage0-rank0", 0, "act-0"),
     )
-    allows_import = service.endpoint.log.allowed_import
-    assert allows_import("vllm_omni.diffusion")
-    assert allows_import("vllm_ascend.worker")
-    assert allows_import("vllm.worker")
-    assert not allows_import("vllm_other.worker")
+    assert service.endpoint.log.allowed_import is None
+    assert service.config.is_module_allowed("vllm_omni.diffusion")
+    assert service.config.is_module_allowed("vllm_ascend.worker")
+    assert service.config.is_module_allowed("vllm.worker")
+    assert not service.config.is_module_allowed("vllm_other.worker")
 
 
 def test_eager_diffusion_guard_accepts_single_npu_eager_and_refuses_graphs_or_parallel():

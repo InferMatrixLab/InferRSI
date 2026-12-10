@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.machinery import PathFinder, all_suffixes
+from importlib.machinery import ExtensionFileLoader, PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
 from time import monotonic
@@ -162,6 +162,7 @@ class Checkpoint:
     installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
+    native_imports: list[str] = field(default_factory=list)
 
 
 class TransactionLog:
@@ -185,7 +186,7 @@ class TransactionLog:
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
         self.allowed_created_target = allowed_target
-        self.allowed_import = allowed_import or (lambda _: False)
+        self.allowed_import = allowed_import
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
 
@@ -275,7 +276,8 @@ class TransactionLog:
 
         def allowed(name):
             return (
-                sys.modules.get(name) is not None
+                self.allowed_import is None
+                or sys.modules.get(name) is not None
                 or name in created
                 or name.partition(".")[0] in sys.stdlib_module_names
                 or self.allowed_import(name)
@@ -289,7 +291,13 @@ class TransactionLog:
                 namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
                 exports = changes[source].plan.exports if source in changes else ()
                 locations = None
-                if loaded is None and source not in created and members and allowed(source):
+                if (
+                    self.allowed_import is not None
+                    and loaded is None
+                    and source not in created
+                    and members
+                    and allowed(source)
+                ):
                     locations = _package_search_locations(source, finder_cache)
                 for member in members:
                     child = f"{source}.{member}"
@@ -306,7 +314,7 @@ class TransactionLog:
                         )
                     ):
                         names.add(child)
-            if any(not allowed(item) for item in names):
+            if self.allowed_import is not None and any(not allowed(item) for item in names):
                 syntax.reject(
                     "import needs an already loaded or staged module or an allowed source"
                 )
@@ -544,6 +552,11 @@ class TransactionLog:
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
+        if checkpoint.native_imports:
+            raise BoxError(
+                "in_doubt",
+                "failed install loaded native extension modules that cannot be safely unloaded",
+            )
         if mutated:
             self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
@@ -585,9 +598,9 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
 
-    def _run_source(self, code, namespace, scratch, *, change, journal):
-        cold = change.imports - sys.modules.keys()
-        modules = sys.modules.copy() if cold else {}
+    def _run_source(self, code, namespace, scratch, *, change, journal, checkpoint=None):
+        track_imports = bool(change.imports)
+        modules = sys.modules.copy() if track_imports else {}
         packages = {
             name: space.copy()
             for name, module in modules.items()
@@ -595,26 +608,48 @@ class TransactionLog:
             and "__path__" in (space := syntax.raw_namespace(module))
         }
         fresh = namespace.copy() if namespace is scratch else None
-        registered = jit.registry() if change.plan.additions else None
+        registered = jit.registry() if (change.plan.additions or track_imports) else None
         before = registered.copy() if registered is not None else None
         try:
             exec(code, namespace, scratch)
         finally:
             if fresh is not None:
                 journal.track_mapping(namespace, fresh)
-            for name in sys.modules.keys() - modules.keys() if cold else ():
+            imported_spaces = []
+            import_mark = journal.mark()
+            for name in sorted(sys.modules.keys() - modules.keys()) if track_imports else ():
                 module = sys.modules[name]
-                space = syntax.raw_namespace(module) if isinstance(module, ModuleType) else {}
-                spec = space.get("__spec__")
-                if spec is None or spec.name != name or spec.loader is None:
+                if not isinstance(module, ModuleType):
                     continue
+                space = syntax.raw_namespace(module)
+                spec = space.get("__spec__")
+                is_namespace = (
+                    spec is not None
+                    and spec.loader is None
+                    and spec.origin is None
+                    and spec.submodule_search_locations is not None
+                )
+                if spec is None or spec.name != name or (spec.loader is None and not is_namespace):
+                    continue
+                if checkpoint is not None and isinstance(spec.loader, ExtensionFileLoader):
+                    checkpoint.native_imports.append(name)
+                imported_spaces.append(space)
                 journal.record_mapping(sys.modules, name, MISSING)
                 parent, _, leaf = name.rpartition(".")
                 if parent in packages:
-                    space = syntax.raw_namespace(modules[parent])
-                    if space.get(leaf) is module:
-                        journal.record_mapping(space, leaf, packages[parent].get(leaf, MISSING))
-            jit.record_registrations(journal, registered, before, namespace, change.plan.additions)
+                    parent_space = syntax.raw_namespace(modules[parent])
+                    if parent_space.get(leaf) is module:
+                        journal.record_mapping(
+                            parent_space, leaf, packages[parent].get(leaf, MISSING)
+                        )
+            if imported_spaces and registered is not None and before is not None:
+                jit.record_imported_registrations(journal, registered, before, imported_spaces)
+            if journal.mark() > import_mark:
+                journal.checkpoint_only(import_mark)
+            if change.plan.additions:
+                jit.record_registrations(
+                    journal, registered, before, namespace, change.plan.additions
+                )
 
     @staticmethod
     def _activate(journal, module):
@@ -674,7 +709,12 @@ class TransactionLog:
                         change.plan,
                         change.source,
                         journal,
-                        partial(self._run_source, change=change, journal=journal),
+                        partial(
+                            self._run_source,
+                            change=change,
+                            journal=journal,
+                            checkpoint=checkpoint,
+                        ),
                     )
                     journal.attr(module, "source", change.source)
                 counts = {
