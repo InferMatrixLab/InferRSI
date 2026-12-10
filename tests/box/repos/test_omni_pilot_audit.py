@@ -1141,3 +1141,54 @@ def test_pilot_runner_builds_cuda_and_hsdp_config():
         "CudaDiffusionWorkerExtension"
     )
 
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing_capture",
+        "missing_recorded_sha256",
+        "non_hex_recorded_sha256",
+        "sha_mismatch",
+    ],
+)
+def test_replay_trials_refuse_every_arm_when_a_capture_cannot_be_bound(tmp_path: Path, case: str):
+    """A bundle refused by the media-digest binding must still record why it failed.
+
+    The media-digest early return refuses the bundle before any decode, so it is
+    the path that most needs a trial index: an unbound capture invalidates the
+    whole bundle rather than one arm, so every row is written and every row is
+    fail. Every arm reaches ``_arm_result`` through ``write_replay_results``.
+    """
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    if case == "missing_capture":
+        (tmp_path / "hot" / "hot_visible.mp4").unlink()
+    elif case == "missing_recorded_sha256":
+        doc = json.loads(hot_path.read_text(encoding="utf-8"))
+        doc["visible"].pop("mp4_sha256")
+        hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    elif case == "non_hex_recorded_sha256":
+        doc = json.loads(hot_path.read_text(encoding="utf-8"))
+        doc["visible"]["mp4_sha256"] = "not-a-sha256"
+        hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    else:
+        (tmp_path / "hot" / "hot_visible.mp4").write_bytes(b"tampered")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["media_digest_binding"] is False
+    assert any("hot.visible" in failure for failure in report["failures"])
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    assert (out / "trials.jsonl").is_file()
+    assert (out / "summary.json").is_file()
+    rows = [json.loads(line) for line in (out / "trials.jsonl").read_text().splitlines()]
+    assert len(rows) == 6
+    for row in rows:
+        assert row["status"] == "fail", row
+        assert "hot.visible" in row["conclusion"], row
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["verified"] is False
+    assert summary["rollback_verdict"] == "unattributable"
+

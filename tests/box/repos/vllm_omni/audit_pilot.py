@@ -773,6 +773,10 @@ def audit_pilot_bundle(
                     f"{label}: sha256 {actual_sha} does not match recorded {expected_sha}"
                 )
     if media_issues:
+        # An unbound capture invalidates the whole bundle, not one arm: no parity
+        # rule can be derived from media whose bytes are absent or unverified, so
+        # every arm's trial row must carry the refusal instead of replaying as
+        # pass. The per-arm check map mirrors the bundle-level check above.
         return {
             "verified": False,
             "expected_on_path_calls": expected_calls,
@@ -780,6 +784,8 @@ def audit_pilot_bundle(
             "parity_rule": {},
             "rollback_verdict": "unattributable",
             "checks": {"media_digest_binding": False},
+            "arm_checks": {arm: {"media_digest_binding": False} for arm in REQUIRED_ARMS},
+            "arm_failures": {arm: list(media_issues) for arm in REQUIRED_ARMS},
             "comparisons": {},
             "failures": media_issues,
         }
@@ -1245,13 +1251,18 @@ def _arm_result(
     """Derive one arm's own verdict plus every bundle-level refusal that reaches it.
 
     ``arm_failures`` carries the bundle-level refusals this arm is answerable
-    for: the ones naming it, and the cross-arm ones that invalidate the whole
-    bundle. ``arm_checks`` mirrors the bundle-level checks per arm, so a failing
+    for: the ones naming it, and the ones that invalidate the whole bundle.
+    ``arm_checks`` mirrors the bundle-level checks per arm, so a failing
     bundle-level check reaches the row it names without a message filter.
+
+    ``failures`` is required. ``arm_failures`` and ``arm_checks`` are optional:
+    a report that omits either map, or omits this arm from it, attributes
+    nothing to that arm, so a hand-built report that predates the structural
+    attribution still derives a verdict instead of raising ``KeyError``.
     """
     failures = report["failures"]
-    attributed = report["arm_failures"][arm]
-    arm_checks = report["arm_checks"][arm]
+    attributed = report.get("arm_failures", {}).get(arm, [])
+    arm_checks = report.get("arm_checks", {}).get(arm, {})
     cleanup = (doc.get("cleanup_proof") or {}).get("domain_empty") is True
     if arm == "graph-refusal":
         ok = doc.get("refused_code") == "restart_required" and cleanup and not attributed
