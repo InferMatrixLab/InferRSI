@@ -22,6 +22,14 @@ with. Each ``video_sync`` qualification check asks for
 ``witness_policy="all_ranks"`` and then requires the merged on-path coverage to
 span every expected rank; the zero-hit ``models`` control stays on the default
 policy.
+
+An ``--use-hsdp`` arm must declare its mesh explicitly: it refuses to start
+without ``--hsdp-shard-size``, and it refuses a ``hsdp_shard_size x
+hsdp_replicate_size`` product that does not fill ``num_gpus``. The offline
+auditor derives every rank's expected ``(shard, replicate)`` group from the
+recorded shard size, so a factor the runner leaves to the pinned upstream
+config would make a correct bundle fail its own audit. The recorded topology is
+read back from the ``engine_args`` the launcher actually received.
 """
 
 from __future__ import annotations
@@ -497,6 +505,72 @@ def _frozen_topology(
     }
 
 
+def _recorded_topology(
+    cfg: VllmOmniConfig,
+    *,
+    device_prefix: str,
+    num_gpus: int,
+    ulysses_degree: int,
+    ring_degree: int,
+    offload_mode: str | None,
+) -> dict[str, Any]:
+    """Record the mesh this arm really launched with, read back from ``engine_args``.
+
+    The offline auditor derives every rank's expected ``(shard, replicate)``
+    group from the recorded ``hsdp_shard_size``, so the record has to be the
+    factor the launcher received. A factor the runner never passed into
+    ``engine_args`` is resolved inside the worker from the pinned upstream
+    config, which this process cannot observe; recording the raw flag instead
+    would let the auditor expect a mesh the ranks were never booted with.
+    """
+    engine_args = cfg.engine_args
+    return _frozen_topology(
+        device_prefix=device_prefix,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        use_hsdp=bool(engine_args.get("use_hsdp", False)),
+        hsdp_shard_size=engine_args.get("hsdp_shard_size"),
+        hsdp_replicate_size=engine_args.get("hsdp_replicate_size"),
+        offload_mode=offload_mode,
+    )
+
+
+def _validate_hsdp_request(
+    *,
+    num_gpus: int,
+    use_hsdp: bool,
+    hsdp_shard_size: int | None,
+    hsdp_replicate_size: int | None,
+) -> None:
+    """Refuse an HSDP arm whose frozen mesh is not fully declared.
+
+    ``_parallel_dimension`` in ``graphs.py`` maps an absent shard size to 1, so a
+    bundle that records ``hsdp_shard_size: null`` makes the auditor expect
+    ``(rank, 0)`` for every rank while the worker groups against the value the
+    pinned upstream config resolved. An undeclared factor therefore rejects a
+    correct multi-card bundle, and a declared product that does not fill
+    ``num_gpus`` only fails after launch as ``restart_required``.
+    """
+    if not use_hsdp:
+        return
+    if hsdp_shard_size is None:
+        raise ValueError(
+            "--use-hsdp requires an explicit --hsdp-shard-size: the offline auditor derives "
+            "every rank's expected (shard, replicate) group from the recorded shard size, "
+            "and an undeclared factor is resolved inside the worker instead"
+        )
+    if (
+        hsdp_replicate_size is not None
+        and hsdp_shard_size * hsdp_replicate_size != num_gpus
+    ):
+        raise ValueError(
+            f"hsdp_shard_size {hsdp_shard_size} x hsdp_replicate_size {hsdp_replicate_size} "
+            f"= {hsdp_shard_size * hsdp_replicate_size} does not fill num_gpus {num_gpus}; "
+            "the HSDP world size must equal num_gpus"
+        )
+
+
 def _require_on_path_rank_coverage(
     receipt: dict[str, Any], *, label: str, num_gpus: int
 ) -> None:
@@ -549,6 +623,12 @@ def _build_config(
     stage_init_timeout: int | None = None,
     offload_mode: str | None = "layer",
 ) -> VllmOmniConfig:
+    _validate_hsdp_request(
+        num_gpus=num_gpus,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
+    )
     env = {
         "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
         "VLLM_OMNI_VIDEO_SYNC_TIMEOUT": "14400",
@@ -723,14 +803,12 @@ def run_cold_arm(
             doc: dict[str, Any] = {
                 "arm": arm_name,
                 "device_prefix": device_prefix,
-                "topology": _frozen_topology(
+                "topology": _recorded_topology(
+                    cfg,
                     device_prefix=device_prefix,
                     num_gpus=num_gpus,
                     ulysses_degree=ulysses_degree,
                     ring_degree=ring_degree,
-                    use_hsdp=use_hsdp,
-                    hsdp_shard_size=hsdp_shard_size,
-                    hsdp_replicate_size=hsdp_replicate_size,
                     offload_mode=offload_mode,
                 ),
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -981,14 +1059,12 @@ def run_hot_arm(
         doc = {
             "arm": "hot",
             "device_prefix": device_prefix,
-            "topology": _frozen_topology(
+            "topology": _recorded_topology(
+                cfg,
                 device_prefix=device_prefix,
                 num_gpus=num_gpus,
                 ulysses_degree=ulysses_degree,
                 ring_degree=ring_degree,
-                use_hsdp=use_hsdp,
-                hsdp_shard_size=hsdp_shard_size,
-                hsdp_replicate_size=hsdp_replicate_size,
                 offload_mode=offload_mode,
             ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -1081,14 +1157,12 @@ def run_graph_refusal_arm(
     doc = {
         "arm": "graph-refusal",
         "device_prefix": device_prefix,
-        "topology": _frozen_topology(
+        "topology": _recorded_topology(
+            cfg,
             device_prefix=device_prefix,
             num_gpus=num_gpus,
             ulysses_degree=ulysses_degree,
             ring_degree=ring_degree,
-            use_hsdp=use_hsdp,
-            hsdp_shard_size=hsdp_shard_size,
-            hsdp_replicate_size=hsdp_replicate_size,
             offload_mode=offload_mode,
         ),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -1182,14 +1256,12 @@ def run_fault_isolation_arm(
         doc = {
             "arm": "fault-isolation",
             "device_prefix": device_prefix,
-            "topology": _frozen_topology(
+            "topology": _recorded_topology(
+                cfg,
                 device_prefix=device_prefix,
                 num_gpus=num_gpus,
                 ulysses_degree=ulysses_degree,
                 ring_degree=ring_degree,
-                use_hsdp=use_hsdp,
-                hsdp_shard_size=hsdp_shard_size,
-                hsdp_replicate_size=hsdp_replicate_size,
                 offload_mode=offload_mode,
             ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -1249,8 +1321,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ulysses-degree", type=int, default=1)
     parser.add_argument("--ring-degree", type=int, default=1)
     parser.add_argument("--use-hsdp", action="store_true")
-    parser.add_argument("--hsdp-shard-size", type=int, default=None)
-    parser.add_argument("--hsdp-replicate-size", type=int, default=None)
+    parser.add_argument(
+        "--hsdp-shard-size",
+        type=int,
+        default=None,
+        help="Ranks per fully sharded group; required with --use-hsdp",
+    )
+    parser.add_argument(
+        "--hsdp-replicate-size",
+        type=int,
+        default=None,
+        help=(
+            "Replica groups; when given with --use-hsdp, "
+            "hsdp_shard_size x hsdp_replicate_size must equal --num-gpus"
+        ),
+    )
     parser.add_argument("--offload-mode", default="layer")
     parser.add_argument("--init-timeout", type=int, default=None)
     parser.add_argument("--stage-init-timeout", type=int, default=None)
@@ -1265,6 +1350,16 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    try:
+        _validate_hsdp_request(
+            num_gpus=args.num_gpus,
+            use_hsdp=args.use_hsdp,
+            hsdp_shard_size=args.hsdp_shard_size,
+            hsdp_replicate_size=args.hsdp_replicate_size,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     req = {
         **DEFAULT_REQUEST,

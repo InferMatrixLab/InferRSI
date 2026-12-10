@@ -53,6 +53,28 @@ qualification pilot for `inferrsi.box.repos.vllm_omni`.
    (HTTP `503` for new public requests) until verified `reset("respawn")` and
    `domain_empty` cleanup.
 
+## Multi-rank HSDP arms
+
+The single-card topology above is the default. An HSDP arm must declare its mesh
+explicitly, because the offline auditor derives every rank's expected
+`(shard, replicate)` group from the `hsdp_shard_size` the arm records:
+
+- `--use-hsdp` without `--hsdp-shard-size` is refused at argument parsing. The
+  runner would otherwise record `hsdp_shard_size: null`, the auditor would read
+  that as 1, and every rank of a correct multi-card bundle would mismatch its own
+  reported groups.
+- `--hsdp-shard-size` and `--hsdp-replicate-size` together must multiply to
+  `--num-gpus`; a product that does not fill the world size is refused at
+  argument parsing instead of failing after launch with `restart_required`.
+- Each arm records the `topology` block from the `engine_args` the launcher
+  actually received, not from the raw flags.
+- The auditor rejects an HSDP topology whose recorded `hsdp_replicate_size`
+  disagrees with `num_gpus / hsdp_shard_size`; the per-rank group check reads
+  only the shard factor. An archive that records no replicate factor is not
+  flagged.
+
+Non-HSDP arms and the Ascend defaults are unchanged.
+
 ## Usage
 
 Set the image identity before the arms so every receipt records it:

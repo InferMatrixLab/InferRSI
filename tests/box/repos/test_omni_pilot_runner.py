@@ -266,3 +266,185 @@ def test_probe_drain_window_keeps_probing_while_the_install_is_pending():
     assert len(calls) == 3
     assert len(records) == 3
     assert first_503 is None
+
+
+# --- Defect 3: an HSDP arm must declare the mesh it is audited against ----------
+
+
+def _arm_argv(tmp_path: Path, *extra: str) -> list[str]:
+    return ["--arm", "hot", "--model", "/models/H3", "--output", str(tmp_path), *extra]
+
+
+def _refuse_to_start(*args, **kwargs):
+    raise AssertionError("the arm must not start")
+
+
+def test_build_config_refuses_hsdp_without_an_explicit_shard_size():
+    with pytest.raises(ValueError, match="--hsdp-shard-size"):
+        pilot._build_config("/models/MiniMax-H3", num_gpus=4, use_hsdp=True)
+
+
+def test_build_config_refuses_an_hsdp_mesh_that_does_not_fill_num_gpus():
+    with pytest.raises(ValueError, match="does not fill num_gpus"):
+        pilot._build_config(
+            "/models/MiniMax-H3",
+            num_gpus=4,
+            use_hsdp=True,
+            hsdp_shard_size=2,
+            hsdp_replicate_size=4,
+        )
+
+
+def test_build_config_keeps_every_non_hsdp_path_unchanged():
+    default_cfg = pilot._build_config("/models/MiniMax-H3")
+    assert "use_hsdp" not in default_cfg.engine_args
+    assert "hsdp_shard_size" not in default_cfg.engine_args
+
+    # Sizes without --use-hsdp stay a plain pass-through into engine_args.
+    passthrough = pilot._build_config(
+        "/models/MiniMax-H3", num_gpus=4, hsdp_shard_size=2, hsdp_replicate_size=4
+    )
+    assert passthrough.engine_args["hsdp_shard_size"] == 2
+    assert passthrough.engine_args["hsdp_replicate_size"] == 4
+
+
+def test_build_config_accepts_a_declared_hsdp_mesh():
+    cfg = pilot._build_config(
+        "/models/MiniMax-H3",
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        use_hsdp=True,
+        hsdp_shard_size=2,
+        hsdp_replicate_size=2,
+        offload_mode="none",
+    )
+    assert cfg.engine_args["use_hsdp"] is True
+    assert cfg.engine_args["hsdp_shard_size"] == 2
+    assert cfg.engine_args["hsdp_replicate_size"] == 2
+
+
+def test_cli_refuses_an_hsdp_arm_without_a_shard_size(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(pilot, "run_hot_arm", _refuse_to_start)
+
+    with pytest.raises(SystemExit) as excinfo:
+        pilot.main(_arm_argv(tmp_path, "--num-gpus", "4", "--use-hsdp"))
+    assert excinfo.value.code == 2
+
+
+def test_cli_refuses_an_hsdp_mesh_that_does_not_fill_num_gpus(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(pilot, "run_hot_arm", _refuse_to_start)
+
+    with pytest.raises(SystemExit) as excinfo:
+        pilot.main(
+            _arm_argv(
+                tmp_path,
+                "--num-gpus",
+                "4",
+                "--use-hsdp",
+                "--hsdp-shard-size",
+                "2",
+                "--hsdp-replicate-size",
+                "4",
+            )
+        )
+    assert excinfo.value.code == 2
+
+
+def test_cli_forwards_a_declared_hsdp_mesh(monkeypatch, tmp_path: Path):
+    captured: dict = {}
+
+    def fake_hot_arm(model, out, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(pilot, "run_hot_arm", fake_hot_arm)
+
+    assert (
+        pilot.main(
+            _arm_argv(
+                tmp_path,
+                "--num-gpus",
+                "4",
+                "--use-hsdp",
+                "--hsdp-shard-size",
+                "4",
+                "--hsdp-replicate-size",
+                "1",
+            )
+        )
+        == 0
+    )
+    assert captured["use_hsdp"] is True
+    assert captured["hsdp_shard_size"] == 4
+    assert captured["hsdp_replicate_size"] == 1
+
+
+def test_recorded_topology_reports_the_engine_args_the_arm_launched_with():
+    cfg = pilot._build_config(
+        "/models/MiniMax-H3",
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        use_hsdp=True,
+        hsdp_shard_size=4,
+        hsdp_replicate_size=1,
+        offload_mode="none",
+    )
+    assert pilot._recorded_topology(
+        cfg,
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        ring_degree=1,
+        offload_mode="none",
+    ) == {
+        "device_prefix": "cuda",
+        "num_gpus": 4,
+        "ulysses_degree": 4,
+        "ring_degree": 1,
+        "use_hsdp": True,
+        "hsdp_shard_size": 4,
+        "hsdp_replicate_size": 1,
+        "offload_mode": "none",
+    }
+
+
+def test_recorded_topology_never_claims_a_factor_the_launcher_did_not_receive():
+    cfg = pilot._build_config(
+        "/models/MiniMax-H3",
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        use_hsdp=True,
+        hsdp_shard_size=4,
+        hsdp_replicate_size=1,
+        offload_mode="none",
+    )
+    del cfg.engine_args["hsdp_shard_size"]
+
+    record = pilot._recorded_topology(
+        cfg,
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        ring_degree=1,
+        offload_mode="none",
+    )
+    assert record["hsdp_shard_size"] is None
+    assert record["use_hsdp"] is True
+
+
+def test_recorded_topology_of_a_non_hsdp_arm_declares_no_hsdp():
+    cfg = pilot._build_config("/models/MiniMax-H3")
+    record = pilot._recorded_topology(
+        cfg,
+        device_prefix="npu",
+        num_gpus=1,
+        ulysses_degree=1,
+        ring_degree=1,
+        offload_mode="layer",
+    )
+    assert record["use_hsdp"] is False
+    assert record["hsdp_shard_size"] is None
+    assert record["hsdp_replicate_size"] is None
