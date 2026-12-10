@@ -21,15 +21,39 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
 
 
-@contextmanager
-def _stream_upstream_logs(campaign, *attempt_patterns):
-    from inferrsi.harness.records.evidence import sanitized_text
-
-    private_values = sorted({
+def _private_log_values():
+    return sorted({
         part for key, value in os.environ.items()
-        if any(word in key.upper() for word in ("TOKEN", "KEY", "PASSWORD", "SECRET"))
+        if any(word in key.upper() for word in (
+            "TOKEN", "KEY", "PASSWORD", "SECRET", "CREDENTIAL", "CI_POLICY",
+        ))
         for part in value.splitlines() if part
     }, key=len, reverse=True)
+
+
+def _redact_log_line(text, private_values):
+    from inferrsi.harness.records.evidence import sanitized_text
+
+    for value in private_values:
+        text = text.replace(value, "[redacted]")
+    return sanitized_text(text, default="", limit=None)
+
+
+def _save_agent_log(log, artifact_directory):
+    if log.is_symlink() or not log.is_file():
+        return
+    artifact_directory.mkdir(parents=True, exist_ok=True)
+    private_values = _private_log_values()
+    with log.open(encoding="utf-8", errors="replace") as source, (
+        artifact_directory / "agent.log"
+    ).open("w", encoding="utf-8") as destination:
+        for line in source:
+            destination.write(_redact_log_line(line, private_values))
+
+
+@contextmanager
+def _stream_upstream_logs(campaign, *attempt_patterns):
+    private_values = _private_log_values()
     offsets = {}
     stop = Event()
 
@@ -50,9 +74,7 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
                             if log not in offsets:
                                 print(f"\nMeasurement log · {log.relative_to(campaign)}")
                             text = line.decode("utf-8", errors="replace")
-                            for value in private_values:
-                                text = text.replace(value, "[redacted]")
-                            print(sanitized_text(text, limit=None), end="", flush=True)
+                            print(_redact_log_line(text, private_values), end="", flush=True)
                             offsets[log] = stream.tell()
                 except OSError:
                     continue
@@ -474,13 +496,19 @@ def test_agent_optimization(tmp_path):
         "These commands run the approved measurements on the NPU outside your shell sandbox.\n"
     )
     (tmp_path / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
-    with _stream_upstream_logs(
-        campaign, "rounds/round-*/attempt-*", "final/attempt-*",
-    ):
-        run_agent(
-            agent_command, tmp_path / "agent-prompt.txt", tmp_path / "agent.log", project,
-            environment, agent_environment, timeout, cli, campaign,
-        )
+    agent_log = tmp_path / "agent.log"
+    artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
+    try:
+        with _stream_upstream_logs(
+            campaign, "rounds/round-*/attempt-*", "final/attempt-*",
+        ):
+            run_agent(
+                agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
+                environment, agent_environment, timeout, cli, campaign,
+            )
+    finally:
+        if artifacts:
+            _save_agent_log(agent_log, Path(artifacts))
 
     subprocess.run(
         [*cli, "export", "--input", str(campaign), "--output", str(export)],
@@ -535,7 +563,6 @@ def test_agent_optimization(tmp_path):
     )
     patch_file = export / "vllm-omni-optimization.patch"
     patch_file.write_bytes(patch.stdout)
-    artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
     if artifacts:
         artifact_directory = Path(artifacts)
         artifact_directory.mkdir(parents=True, exist_ok=True)
