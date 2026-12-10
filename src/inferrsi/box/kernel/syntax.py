@@ -126,6 +126,53 @@ def check_existing_method(name):
         reject("constructors of existing classes require restart")
 
 
+def dataclass_decorator(node):
+    if len(node.decorator_list) != 1:
+        return None
+    decorator = node.decorator_list[0]
+    if isinstance(decorator, ast.Call):
+        if decorator.args or decorator.keywords:
+            return None
+        decorator = decorator.func
+    if isinstance(decorator, ast.Name) and decorator.id == "dataclass" or (
+        isinstance(decorator, ast.Attribute) and decorator.attr == "dataclass"
+    ):
+        return decorator
+    return None
+
+
+def class_changes(before, after, *, old_body=None):
+    """Separate appended dataclass fields from the existing class body policy."""
+    old_body = before.body if old_body is None else old_body
+    old = [node for node in before.body if isinstance(node, ast.AnnAssign)]
+    new = [node for node in after.body if isinstance(node, ast.AnnAssign)]
+    added = new[len(old) :] if dataclass_decorator(after) is not None else []
+    if not added:
+        return (), differences(old_body, after.body, methods=True)
+    if (
+        before.bases or before.keywords
+        or list(map(shape, old)) != list(map(shape, new[: len(old)]))
+    ):
+        reject("dataclass repair requires tail fields on a plain class")
+    for node in added:
+        if not node.simple or node.target.id.startswith("__"):
+            reject("dataclass repair requires an ordinary field name")
+        value = node.value
+        if not (isinstance(value, ast.Constant) and value.value is None) and not (
+            isinstance(value, ast.Call)
+            and not value.args
+            and len(value.keywords) == 1
+            and value.keywords[0].arg == "default_factory"
+            and isinstance(value.keywords[0].value, ast.Name)
+            and value.keywords[0].value.id == "dict"
+        ):
+            reject("dataclass repair requires None or a dict default factory")
+    new_body = [node for node in after.body if node not in added]
+    if not new_body and len(old_body) == 1 and isinstance(old_body[0], ast.Pass):
+        old_body = []
+    return tuple(added), differences(old_body, new_body, methods=True)
+
+
 def check_unstarted_edit(before, after):
     """Reject source changes provable without a live module or instance repair."""
     try:
@@ -142,7 +189,8 @@ def check_unstarted_edit(before, after):
     for key, previous, current in differences(old.body, new.body):
         if key[0] == "class" and previous is not None:
             check_existing_class(previous, current)
-            for member, _, _ in differences(previous.body, current.body, methods=True):
+            _, changes = class_changes(previous, current)
+            for member, _, _ in changes:
                 if member[0] == "function":
                     check_existing_method(member[1])
 

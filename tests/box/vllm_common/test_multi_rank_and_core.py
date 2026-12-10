@@ -237,3 +237,48 @@ def test_partial_rank_instance_repairs_reverse_in_the_worker(tmp_path, non_tail)
         assert _ok(box.source(MODULE))["structure_hash"] == before
     finally:
         assert box.close()
+
+
+def test_dataclass_tail_fields_settle_on_two_workers(tmp_path):
+    lab, box = _launch_http(
+        tmp_path, "Cuda", ranks=2, enable_prefix_caching=False, structural=True
+    )
+    try:
+        baseline = _ok(box.source(MODULE))
+        source = baseline["source"].replace(
+            "    offset: int = field(default=0)\n",
+            "    offset: int = field(default=0)\n"
+            "    limit: int | None = None\n"
+            "    cache: dict = field(default_factory=dict)\n",
+        ).replace(
+            "return token + self.offset",
+            "return token + self.offset + (5 if self.limit is None else self.limit)"
+            " + len(self.cache)",
+        )
+
+        def edit(name):
+            return replace(_patch(box, name), source=source, targets=())
+
+        denied = box.install(edit("denied"), operation_id="preflight-no")
+        assert denied["code"] == "restart_required" and not box.isolated, denied
+        failed = box.install(edit("commit-fault"))
+        assert failed["code"] == "rolled_back" and not box.isolated, failed
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+        _visible(lab, [1, 2])
+
+        result = _ok(box.install(edit("dataclass")))
+        assert set(result["participants"]) == {"workers/rank0", "workers/rank1"}
+        for rank in result["participants"].values():
+            assert rank["instance_repairs"] == {
+                f"{MODULE}:TokenMetadata.__init__": {"instances": 1, "field_writes": 2},
+            }
+        _visible(lab, [6, 7])
+        _ok(box.uninstall())
+        _visible(lab, [1, 2])
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+
+        lost = box.install(edit("undo-loss"))
+        assert lost["code"] == "in_doubt" and box.isolated, lost
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+    finally:
+        assert box.close()
