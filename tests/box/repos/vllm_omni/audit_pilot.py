@@ -46,10 +46,12 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   closed with ``restart_required``; recoverable target refusal keeps the service
   alive; unrecoverable drain timeout enters isolation (HTTP ``503``) until
   verified ``reset("respawn")`` and ``domain_empty`` cleanup.
-- The paired cold-restart vs hot-switch timing is derived from the receipts, not
-  from prose: the ``cold-candidate`` arm's own ``startup_s`` against the hot arm's
+- The cold-start and hot-switch timings are derived from the receipts, not from
+  prose: the ``cold-candidate`` arm's own ``startup_s`` and the hot arm's
   in-flight drain window. Either side missing, non-finite, or not a forward
-  interval refuses the bundle.
+  interval refuses the bundle. The two sides do not share a trigger and neither
+  ends at a request succeeding, so the artefact reports them side by side and
+  derives no ratio from them.
 """
 
 from __future__ import annotations
@@ -705,11 +707,23 @@ def _attribute_bundle_issues(
     return failures, checks
 
 
+def _is_timing_number(value: Any) -> bool:
+    """True when a receipt field is a real number a timing can be read from.
+
+    ``bool`` subclasses ``int``, so ``isinstance(True, (int, float))`` is True and a
+    receipt recording ``startup_s: true`` would read as one second while
+    ``startup_s: false`` reads as zero. A boolean is a flag, never a measurement,
+    so every timing guard refuses one here instead of reading it as a number.
+    """
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _paired_switch_timing(
     arms: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
-    """Derive the paired cold-restart vs hot-switch timing from the arm receipts.
+    """Derive the cold-start and hot-switch timings from the arm receipts.
 
+    The two sides are separate measurements and are never divided by each other.
     Cold restart is the ``cold-candidate`` arm's own ``startup_s``: the wall time
     the runner measured from constructing ``Box(lab)`` to a ready service, so a
     fresh process paying worker start and model load. Hot switch is the hot arm's
@@ -718,6 +732,14 @@ def _paired_switch_timing(
     admission gate closing and the new activation settling. That window includes
     waiting for the in-flight lease to drain, so it bounds the switch from above
     instead of isolating the switch itself.
+
+    The pair is not like-for-like and is not a recovery comparison: the two sides
+    start from different events and neither ends at a request succeeding, and no
+    receipt records a first successful probe after a shared trigger on both arms.
+    ``recovery_comparison`` records that in the artefact, and no ratio of the two
+    is emitted. The useful numbers are the drain/settle split of the hot window
+    and the spread of ``startup_s`` across the arms that boot a service, because a
+    single sample of either side is not a measurement of the campaign.
 
     Returns the artefact plus the ``(arm, refusal)`` pairs that keep it from being
     a complete, self-consistent measurement. A side the bundle does not record is
@@ -730,14 +752,26 @@ def _paired_switch_timing(
             "hot/evidence.json:inflight_drain.drain_window"
             "[settled_monotonic-started_monotonic]"
         ),
+        "cold_restart_measures": (
+            "a fresh process from Box(lab) construction to a ready service, "
+            "including worker start and model load"
+        ),
+        "hot_switch_measures": (
+            "a resident instance from the admission gate closing to the new "
+            "activation settling, including the wait for the in-flight lease to drain"
+        ),
+        "recovery_comparison": False,
         "cold_restart_s": None,
         "hot_switch_s": None,
-        "cold_over_hot_ratio": None,
+        "hot_drain_wait_s": None,
+        "hot_settle_s": None,
+        "cold_startup_s_by_arm": {},
+        "cold_startup_spread_s": {"min": None, "max": None},
     }
 
     cold_restart_s = (arms.get("cold-candidate") or {}).get("startup_s")
     if (
-        not isinstance(cold_restart_s, (int, float))
+        not _is_timing_number(cold_restart_s)
         or not math.isfinite(cold_restart_s)
         or cold_restart_s <= 0
     ):
@@ -750,12 +784,28 @@ def _paired_switch_timing(
     else:
         artefact["cold_restart_s"] = cold_restart_s
 
+    # Every arm that boots a service records its own cold ``startup_s``. The spread
+    # over those cold starts is the useful cold figure; an arm that records no
+    # usable startup is simply absent from it, and nothing here ever feeds
+    # ``cold_restart_s``, which stays the cold-candidate arm's own value.
+    startup_by_arm: dict[str, Any] = {}
+    for arm in REQUIRED_ARMS:
+        startup_s = (arms.get(arm) or {}).get("startup_s")
+        if _is_timing_number(startup_s) and math.isfinite(startup_s) and startup_s > 0:
+            startup_by_arm[arm] = startup_s
+    artefact["cold_startup_s_by_arm"] = startup_by_arm
+    if startup_by_arm:
+        artefact["cold_startup_spread_s"] = {
+            "min": min(startup_by_arm.values()),
+            "max": max(startup_by_arm.values()),
+        }
+
     window = ((arms.get("hot") or {}).get("inflight_drain") or {}).get("drain_window") or {}
     started = window.get("started_monotonic")
     drained = window.get("leases_drained_monotonic")
     settled = window.get("settled_monotonic")
     if not all(
-        isinstance(mark, (int, float)) and math.isfinite(mark)
+        _is_timing_number(mark) and math.isfinite(mark)
         for mark in (started, drained, settled)
     ):
         issues.append(
@@ -779,9 +829,9 @@ def _paired_switch_timing(
         )
     else:
         artefact["hot_switch_s"] = settled - started
+        artefact["hot_drain_wait_s"] = drained - started
+        artefact["hot_settle_s"] = settled - drained
 
-    if artefact["cold_restart_s"] is not None and artefact["hot_switch_s"] is not None:
-        artefact["cold_over_hot_ratio"] = artefact["cold_restart_s"] / artefact["hot_switch_s"]
     return artefact, issues
 
 
@@ -1246,15 +1296,15 @@ def audit_pilot_bundle(
     inflight_answered = dr.get("inflight_answered_monotonic")
     drain_order_ok = (
         same_host_clock
-        and isinstance(srv_in, (int, float))
-        and isinstance(srv_post, (int, float))
-        and isinstance(inflight_answered, (int, float))
-        and isinstance(dw.get("started_monotonic"), (int, float))
-        and isinstance(dw.get("leases_drained_monotonic"), (int, float))
-        and isinstance(dw.get("settled_monotonic"), (int, float))
+        and _is_timing_number(srv_in)
+        and _is_timing_number(srv_post)
+        and _is_timing_number(inflight_answered)
+        and _is_timing_number(dw.get("started_monotonic"))
+        and _is_timing_number(dw.get("leases_drained_monotonic"))
+        and _is_timing_number(dw.get("settled_monotonic"))
         and probe.get("status") == 503
-        and isinstance(probe.get("sent_monotonic"), (int, float))
-        and isinstance(probe.get("answered_monotonic"), (int, float))
+        and _is_timing_number(probe.get("sent_monotonic"))
+        and _is_timing_number(probe.get("answered_monotonic"))
         and srv_in < dw["started_monotonic"]
         and dw["started_monotonic"] <= dw["leases_drained_monotonic"]
         and dw["started_monotonic"] <= inflight_answered <= dw["leases_drained_monotonic"]

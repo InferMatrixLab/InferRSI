@@ -91,16 +91,19 @@ unchanged; only the frozen topology differs.
   `--expected-calls 8`: 8 on-path calls on each of the four ranks, 32 merged. A
   merged total of 8 would be a single-rank bundle, not a four-card one.
 
-### Paired switch timing
+### Cold-start and hot-switch timing
 
-`audit_pilot_bundle` derives one paired measurement from receipt fields and
+`audit_pilot_bundle` derives two separate measurements from receipt fields and
 refuses the bundle when either side is absent or is not a forward interval:
 
 | Artefact field | Receipt field it is derived from |
 | --- | --- |
 | `cold_restart_s` | `cold-candidate/evidence.json` -> `startup_s` |
 | `hot_switch_s` | `hot/evidence.json` -> `inflight_drain.drain_window`, `settled_monotonic - started_monotonic` |
-| `cold_over_hot_ratio` | `cold_restart_s / hot_switch_s` |
+| `hot_drain_wait_s` | the same window, `leases_drained_monotonic - started_monotonic` |
+| `hot_settle_s` | the same window, `settled_monotonic - leases_drained_monotonic` |
+| `cold_startup_s_by_arm` | every arm that records a positive finite `evidence.json` -> `startup_s` |
+| `cold_startup_spread_s` | `min` / `max` of `cold_startup_s_by_arm` |
 
 The report carries the artefact under `paired_switch_timing`, next to the
 `cold_restart_source` and `hot_switch_source` strings naming the fields above,
@@ -113,12 +116,22 @@ window records finite `started_monotonic`, `leases_drained_monotonic` and
 that the resulting interval is positive. A side that fails is emitted as `null`
 and refused; no value is substituted from another arm or another measurement.
 
-Read the two numbers as what the receipts measured. `startup_s` is a fresh
-process from `Box(lab)` construction to a ready service, so it includes worker
-start and model load. The drain window runs from the admission gate closing to
-the new activation settling, and it includes waiting for the in-flight lease to
-drain, so it bounds the switch from above instead of isolating the switch
-itself. No arm stops and restarts a running service, so no cold restart of a live
+**The artefact derives no ratio of the two sides.** They do not share a trigger
+and neither ends at a request succeeding. `startup_s` is a fresh process from
+`Box(lab)` construction to a ready service, so it includes worker start and model
+load. The drain window runs from the admission gate closing to the new activation
+settling, and it includes waiting for the in-flight lease to drain, so it bounds
+the switch from above instead of isolating the switch itself. The artefact says
+so in `cold_restart_measures` and `hot_switch_measures` and sets
+`recovery_comparison` to `false`. A `cold_restart_s / hot_switch_s` ratio may be
+cited for PR-3 only when both arms record the same trigger and the same endpoint,
+the first successful probe after that trigger; no receipt records that pair, so
+the ratio is not emitted at all.
+
+Read the split and the spread instead of a single sample. `hot_drain_wait_s` and
+`hot_settle_s` separate the wait for the in-flight lease from the settle itself,
+and `cold_startup_spread_s` shows how far the cold startups of one campaign
+spread. No arm stops and restarts a running service, so no cold restart of a live
 instance is recorded or claimed.
 
 ### What PR-1b gates
