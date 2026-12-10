@@ -992,6 +992,81 @@ def test_audit_accepts_explicit_no_hsdp_groups_without_an_hsdp_arm(tmp_path: Pat
     assert report["checks"]["check_receipt_binding"] is True
 
 
+def test_audit_accepts_a_two_by_two_hsdp_mesh(tmp_path: Path):
+    topology = {**FOUR_RANK_TOPOLOGY, "hsdp_shard_size": 2, "hsdp_replicate_size": 2}
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=topology
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["checks"]["hsdp_topology_consistent"] is True
+    assert report["checks"]["check_receipt_binding"] is True
+
+
+def test_audit_rejects_a_replicate_factor_that_disagrees_with_the_shard_factor(tmp_path: Path):
+    """The recorded replicate factor must be num_gpus / hsdp_shard_size."""
+    topology = {**FOUR_RANK_TOPOLOGY, "hsdp_shard_size": 2, "hsdp_replicate_size": 4}
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=topology
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["hsdp_topology_consistent"] is False
+    assert any("hsdp_replicate_size" in failure for failure in report["failures"])
+    # The per-rank group check reads only the shard factor and stays untouched.
+    assert report["checks"]["check_receipt_binding"] is True
+
+
+def test_audit_rejects_a_replicate_factor_without_a_checkable_mesh(tmp_path: Path):
+    topology = {**FOUR_RANK_TOPOLOGY, "hsdp_shard_size": None, "hsdp_replicate_size": 1}
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=topology
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["hsdp_topology_consistent"] is False
+    assert any(
+        "without a mesh it can be checked against" in failure
+        for failure in report["failures"]
+    )
+
+
+def test_audit_keeps_an_hsdp_record_without_a_replicate_factor(tmp_path: Path):
+    topology = {
+        key: value for key, value in FOUR_RANK_TOPOLOGY.items() if key != "hsdp_replicate_size"
+    }
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=topology
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["checks"]["hsdp_topology_consistent"] is True
+
+
+def test_replay_trials_refuse_every_arm_on_a_rejected_hsdp_mesh(tmp_path: Path):
+    """A mesh the auditor rejected for all six arms must fail all six trial rows.
+
+    The refusal reached the bundle verdict only after the per-arm maps had been
+    built, so the rows whose message filter never sees ``topology:`` replayed as
+    ``pass`` / ``verified`` although the bundle was refused.
+    """
+    topology = {**FOUR_RANK_TOPOLOGY, "hsdp_shard_size": 2, "hsdp_replicate_size": 4}
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=topology
+    )
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["hsdp_topology_consistent"] is False
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert len(rows) == 6
+    for arm, row in rows.items():
+        assert row["status"] == "fail", arm
+        assert "hsdp_replicate_size" in row["conclusion"], arm
+
+
 def test_audit_rejects_rank_zero_only_observations_merged_by_any_rank(tmp_path: Path):
     media_map = _write_bundle(
         tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY

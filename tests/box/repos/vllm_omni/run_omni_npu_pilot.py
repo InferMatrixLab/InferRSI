@@ -8,8 +8,10 @@ the frozen MiniMax-H3 FL2VA checkpoint and records machine-verifiable receipts:
   perturbation ``install`` -> ``check`` -> ``reset("state")`` -> ``uninstall``
   -> ``check``, in-flight ``/v1/videos/sync`` drain with active concurrent 503
   probe inside ``drain_window``, and recoverable target refusal
-- ``cold-candidate``: independent cold start with ``visible_source.py`` mounted
-  read-only over the registered DiT target module
+- ``cold-candidate``: independent cold start with the visible perturbation source
+  written over the registered DiT target module on disk (``--mount-visible-source``)
+  and restored afterwards; the arm refuses to run if the registered source is not
+  the visible variant
 - ``graph-refusal``: ``enforce_eager=False`` startup fails closed with
   ``restart_required`` and clean teardown
 - ``fault-isolation``: drain timeout isolates public traffic (HTTP ``503``)
@@ -20,6 +22,14 @@ with. Each ``video_sync`` qualification check asks for
 ``witness_policy="all_ranks"`` and then requires the merged on-path coverage to
 span every expected rank; the zero-hit ``models`` control stays on the default
 policy.
+
+An ``--use-hsdp`` arm must declare its mesh explicitly: it refuses to start
+without ``--hsdp-shard-size``, and it refuses a ``hsdp_shard_size x
+hsdp_replicate_size`` product that does not fill ``num_gpus``. The offline
+auditor derives every rank's expected ``(shard, replicate)`` group from the
+recorded shard size, so a factor the runner leaves to the pinned upstream
+config would make a correct bundle fail its own audit. The recorded topology is
+read back from the ``engine_args`` the launcher actually received.
 """
 
 from __future__ import annotations
@@ -32,6 +42,7 @@ import os
 import platform
 import subprocess
 import sys
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -59,6 +70,9 @@ QUALIFIED_TARGET = f"{TARGET_MODULE}:{TARGET_FUNC}"
 ZERO_TARGET = (
     f"{TARGET_MODULE}:MiniMaxH3EulerAncestralEta0SchedulerAdapter.step_denoising"
 )
+# The one-line perturbation ``_make_visible_source`` writes into the parent source;
+# ``cold-candidate`` refuses to run unless the registered source carries it.
+VISIBLE_PERTURBATION = "x0 = xt + sigma_t * v * 1.15"
 
 DEFAULT_REQUEST: dict[str, Any] = {
     "prompt": (
@@ -107,10 +121,266 @@ def _make_noop_source(parent_source: str) -> str:
 
 def _make_visible_source(parent_source: str) -> str:
     needle = "x0 = xt + sigma_t * v"
-    replacement = "x0 = xt + sigma_t * v * 1.15"
     if needle not in parent_source:
         raise RuntimeError(f"Expected anchor {needle!r} not found")
-    return parent_source.replace(needle, replacement, 1)
+    return parent_source.replace(needle, VISIBLE_PERTURBATION, 1)
+
+
+def _resolve_module_file(module: str) -> Path:
+    """Resolve the on-disk source file of ``module`` in this runner process."""
+    from importlib.util import find_spec
+
+    try:
+        spec = find_spec(module)
+    except ImportError as exc:
+        raise RuntimeError(
+            f"cannot resolve module {module!r} for the visible-source mount: {exc}"
+        ) from exc
+    origin = getattr(spec, "origin", None)
+    if not origin or origin in {"built-in", "frozen"}:
+        raise RuntimeError(f"module {module!r} has no on-disk source file (origin={origin!r})")
+    path = Path(origin)
+    if not path.is_file():
+        raise RuntimeError(f"module {module!r} resolved to {path}, which is not a file")
+    return path
+
+
+def _leftover_backup_error(path: Path, backup: Path, *, refused: str) -> RuntimeError:
+    """Name the leftover parent backup and the repair an operator has to do.
+
+    The backup is the only copy of the parent, but a run that died while writing
+    it leaves a partial file behind, so the operator cannot be told to trust it.
+    """
+    return RuntimeError(
+        f"{refused}: a leftover parent backup {backup} already exists, so an earlier "
+        f"visible-source mount did not finish and the installed module {path} is not known to "
+        f"be the original. That backup is not proven complete either, because the earlier run "
+        f"may have been interrupted while writing it. Restore {path} from a trusted copy of "
+        f"the package, then delete {backup} before running again."
+    )
+
+
+def _require_no_leftover_parent_backup(arm_name: str, module: str = TARGET_MODULE) -> None:
+    """Refuse to start an arm while an earlier mount left its parent backup behind.
+
+    A backup that outlives its mount means the installed module was never proven
+    restored, so it may still carry the candidate source. A ``cold-parent-*`` arm
+    would then record the candidate as the parent and every parity rule derived
+    from it would be wrong, and the offline auditor only compares the digests the
+    arms recorded, so nothing downstream would notice.
+    """
+    path = _resolve_module_file(module)
+    backup = path.with_name(path.name + ".inferrsi-parent-backup")
+    if backup.exists():
+        raise _leftover_backup_error(path, backup, refused=f"{arm_name} refused to start")
+
+
+def _mount_visible_source(path: Path, record: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Overwrite the on-disk target module with the visible perturbation variant.
+
+    The parent is read and written as bytes, so the round trip cannot normalize a
+    line ending the file already carried. Those exact bytes are kept in a sibling
+    backup file, so an interrupted arm can still be repaired by hand.
+
+    The backup is created exclusively. A backup that already exists means an
+    earlier mount never restored, so the installed module is no longer the
+    original; this mount must refuse rather than read that module as the parent
+    and overwrite the only copy of the original.
+
+    A module that already carries the visible perturbation is not the parent, and
+    the anchor is a prefix of the perturbation, so this mount refuses before it
+    creates a backup or writes the target.
+
+    ``record`` lets a caller hand in the dictionary its cleanup scope already
+    holds. The backup path and the pre-mount digest are written into it in one
+    step as soon as the backup is complete, which is before the first target
+    write, so that scope can put the parent back even when a cancellation lands
+    while this function hands control back to it.
+
+    Once the backup exists this mount owns the installed module. Every step after
+    it can leave the target truncated or carrying the candidate, so any failure
+    from here on puts the parent bytes back and proves the digest before it
+    propagates.
+    """
+    if record is None:
+        record = {}
+    parent_bytes = path.read_bytes()
+    # The candidate is derived from the exact bytes, so the mounted module differs
+    # from the parent by the perturbation line alone. The record keeps the
+    # text-mode form ``box.source()`` reports, which is what the parent-identity
+    # guard compares the registered source against.
+    parent_source = path.read_text(encoding="utf-8")
+    backup = path.with_name(path.name + ".inferrsi-parent-backup")
+    # The anchor ``_make_visible_source`` replaces is a prefix of the perturbation
+    # itself, so mounting a module that already carries it would write the
+    # perturbation a second time and the cold arm would measure a different
+    # candidate than the hot arm. Refuse while nothing has been created or
+    # written. A leftover backup is the more severe state and keeps its own
+    # refusal below, because that module is not known to be the original either.
+    if VISIBLE_PERTURBATION in parent_source and not backup.exists():
+        raise RuntimeError(
+            f"visible-source mount refused: the on-disk module {path} already contains the "
+            f"visible perturbation {VISIBLE_PERTURBATION!r}, so it is not the parent source and "
+            "mounting it again would apply the perturbation a second time; the module was left "
+            f"untouched and no backup was created at {backup}. Run the arm against this "
+            "pre-mounted module without --mount-visible-source, or restore the parent source "
+            f"in {path} before running it again."
+        )
+    visible_source = _make_visible_source(parent_bytes.decode("utf-8"))
+    visible_bytes = visible_source.encode("utf-8")
+    try:
+        with backup.open("xb") as fh:
+            fh.write(parent_bytes)
+    except FileExistsError as exc:
+        raise _leftover_backup_error(path, backup, refused="visible-source mount refused") from exc
+    # The backup now holds the parent bytes, so the mount is restorable from here
+    # on. Publish the backup path and the pre-mount digest in a single update
+    # before the target is touched: a cleanup scope opened around this call can
+    # then put the parent back even if the target write, or the handoff back to
+    # that scope, is cancelled.
+    record.update(
+        {
+            "visible_source_mounted": True,
+            "module_path": str(path),
+            "backup_path": str(backup),
+            "parent_source": parent_source,
+            "parent_sha256": _sha256_file(path),
+            "mounted_sha256": None,
+            "restored_sha256": None,
+            "restore_verified": False,
+        }
+    )
+    # A cancellation and an interpreter exit are ``BaseException`` without being
+    # ``Exception``, so this clause has to be the wider one or a Ctrl-C here
+    # leaves the candidate installed with no ``finally`` to undo it.
+    try:
+        path.write_bytes(visible_bytes)
+        record["mounted_sha256"] = _sha256_file(path)
+        if record["mounted_sha256"] != hashlib.sha256(visible_bytes).hexdigest():
+            raise RuntimeError(
+                f"visible-source mount wrote {path} but its digest "
+                f"{record['mounted_sha256']} is not the digest of the visible source"
+            )
+    except BaseException as exc:
+        _restore_after_failed_mount(record, exc)
+    return record
+
+
+def _restore_visible_source(record: dict[str, Any]) -> dict[str, Any]:
+    """Put the parent bytes back and prove the on-disk digest matches the pre-mount one."""
+    path = Path(record["module_path"])
+    backup = Path(record["backup_path"])
+    path.write_bytes(backup.read_bytes())
+    restored = _sha256_file(path)
+    if restored != record["parent_sha256"]:
+        raise RuntimeError(
+            f"visible-source restore failed: {path} digest {restored} != pre-mount "
+            f"{record['parent_sha256']}; the parent bytes are still in {backup}"
+        )
+    backup.unlink()
+    return {"restored_sha256": restored, "restore_verified": True}
+
+
+def _restore_after_failed_mount(record: dict[str, Any], cause: BaseException) -> None:
+    """Put the parent bytes back after a mount that could not finish, then raise.
+
+    A mount that fails while it writes the target, or while it checks what it
+    wrote, leaves the installed module truncated or carrying the candidate. The
+    restore is proven against the pre-mount digest; when it cannot be proven the
+    backup is kept and the error names the state the module is in.
+
+    A cancellation or an interpreter exit is a ``BaseException`` that is not an
+    ``Exception``, so it must not be turned into the wrapping ``RuntimeError``:
+    once the parent is back and proven, the original interruption propagates
+    unchanged.
+    """
+    path = Path(record["module_path"])
+    backup = Path(record["backup_path"])
+    try:
+        record.update(_restore_visible_source(record))
+    except Exception as restore_exc:
+        raise RuntimeError(
+            f"visible-source mount failed ({cause}) and the restore could not be proven "
+            f"({restore_exc}); {path} is in an unknown state and the parent backup {backup} "
+            "was kept"
+        ) from restore_exc
+    if not isinstance(cause, Exception):
+        raise cause
+    raise RuntimeError(
+        f"visible-source mount failed ({cause}); {path} was restored to the pre-mount parent "
+        f"and verified against digest {record['parent_sha256']}"
+    ) from cause
+
+
+@contextmanager
+def _visible_source_mount(enabled: bool, *, module: str = TARGET_MODULE):
+    """Mount the visible source over the registered target module for one cold start.
+
+    The restore runs in ``finally``, so a failed launch, check or teardown still
+    leaves the installed package byte-identical to the parent.
+
+    The scope is opened before the mount touches the target and stays open
+    through ``yield``. The mount publishes the backup path and the pre-mount
+    digest into this record before the first target write, so the ``finally``
+    can put the parent back even when a cancellation lands after the candidate
+    digest was proven and before the ``with`` body runs - the window that used
+    to sit between ``_mount_visible_source`` returning and this ``try`` being
+    entered.
+
+    A mount that failed inside its own handler already restored and proved the
+    parent, so ``restore_verified`` is set and there is nothing left for this
+    scope to do. Any other mount that published ``backup_path`` left the target
+    carrying the candidate, so this scope restores it - whether or not the
+    backup is still on disk. A backup that vanished after a successful mount
+    holds the only copy of the parent, so the restore cannot be attempted and
+    the cleanup fails naming the module it could not put back.
+    """
+    record: dict[str, Any] = {"visible_source_mounted": False, "module": module}
+    if not enabled:
+        yield record
+        return
+    try:
+        _mount_visible_source(_resolve_module_file(module), record)
+        yield record
+    finally:
+        # ``backup_path`` is published only once the backup holds the parent
+        # bytes, so its absence means the mount refused and this scope never
+        # owned the installation; it must not touch it. ``restore_verified`` is
+        # the only proof that the parent is already back, so a mount that undid
+        # itself is not restored twice.
+        if record.get("backup_path") and not record.get("restore_verified"):
+            path = Path(record["module_path"])
+            backup = Path(record["backup_path"])
+            if not backup.exists():
+                raise RuntimeError(
+                    f"visible-source cleanup failed: the parent backup {backup} is gone, so "
+                    f"the parent bytes of {module} at {path} cannot be put back; {path} is not "
+                    "proven to be the parent and may still carry the visible perturbation. "
+                    f"Restore {path} from a trusted copy of the package before running again."
+                )
+            record.update(_restore_visible_source(record))
+
+
+def _require_visible_source(
+    source: str, *, arm_name: str, parent_source: str | None = None
+) -> None:
+    """Fail unless the registered source really is the visible perturbation variant.
+
+    Without this guard a ``cold-candidate`` arm that never mounted the visible
+    source silently records a parent-identical source and a parent-identical
+    ``code_hash``, which the offline auditor then rejects as a bundle defect.
+    """
+    if VISIBLE_PERTURBATION not in source:
+        raise RuntimeError(
+            f"{arm_name}: registered source of {TARGET_MODULE} does not contain the visible "
+            f"perturbation {VISIBLE_PERTURBATION!r}; the visible source was not mounted over "
+            "the on-disk module before this cold start"
+        )
+    if parent_source is not None and source == parent_source:
+        raise RuntimeError(
+            f"{arm_name}: registered source of {TARGET_MODULE} is byte-identical to the "
+            "on-disk parent source"
+        )
 
 
 def _device_snapshot(device_prefix: str = "npu") -> dict[str, Any]:
@@ -262,6 +532,108 @@ def _post_public_async_videos(
         return resp.status, resp.read()
 
 
+def _inflight_lease_held(lock_path: Path) -> bool:
+    """Report whether a public request currently holds an admission lease.
+
+    ``Admission.admit`` in ``src/inferrsi/box/repos/vllm_omni/admission.py`` keeps a
+    shared non-blocking ``flock`` on ``<gate directory>/gate.lock`` for the whole
+    ASGI call of an admitted request, so a non-blocking exclusive attempt from this
+    process fails exactly while such a lease is held. The attempt holds the lock
+    only for the duration of this call, because closing the descriptor releases it.
+
+    A probe that wins the race against a request that is still entering the
+    middleware can make that request's own ``admit`` fail, which answers it with
+    ``503``; the caller therefore stops probing at the first observed lease and
+    fails the arm loudly when no lease is ever seen.
+    """
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    with lock_path.open("rb") as handle:
+        try:
+            flock(handle, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def _wait_for_inflight_lease(
+    lock_path: Path,
+    *,
+    timeout_s: float,
+    poll_s: float = 0.02,
+    probe: Callable[[Path], bool] = _inflight_lease_held,
+    request_done: Callable[[], bool] | None = None,
+) -> float:
+    """Block until the in-flight public request holds an admission lease.
+
+    Returns the monotonic timestamp at which the lease was observed. It raises
+    instead of returning when the request answered before any lease was seen or
+    when the deadline expires, so an arm can never record a drain window that had
+    no in-flight lease to drain.
+    """
+    started = monotonic()
+    deadline = started + timeout_s
+    while True:
+        if probe(lock_path):
+            return monotonic()
+        if request_done is not None and request_done():
+            raise RuntimeError(
+                "in-flight /v1/videos/sync answered before it was observed holding an "
+                f"admission lease on {lock_path} (waited {monotonic() - started:.3f}s); "
+                "there is no lease left to drain"
+            )
+        if monotonic() >= deadline:
+            raise RuntimeError(
+                f"no in-flight admission lease observed on {lock_path} within {timeout_s}s; "
+                "refusing to record a vacuous drain window"
+            )
+        sleep(poll_s)
+
+
+def _wait_for_gate_closed(gate_mode: Path, *, timeout_s: float, poll_s: float = 0.05) -> float:
+    """Wait until the Box drain closed the admission gate; return the monotonic timestamp."""
+    deadline = monotonic() + timeout_s
+    while monotonic() < deadline:
+        if gate_mode.is_file() and gate_mode.read_bytes() == b"closed":
+            return monotonic()
+        sleep(poll_s)
+    raise RuntimeError(
+        f"admission gate {gate_mode} was not closed by the drain install within {timeout_s}s; "
+        "no 503 probe can be recorded inside a drain window"
+    )
+
+
+def _probe_drain_window(
+    post: Callable[..., tuple[int, bytes, dict[str, str], float, float]],
+    base_url: str,
+    fields: dict[str, Any],
+    *,
+    install_pending: Callable[[], bool],
+    timeout_s: float = 30.0,
+    window_s: float = 180.0,
+    pause_s: float = 0.25,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Probe the public route until one ``503`` arrives, and always probe at least once.
+
+    The first probe is attempted even when the drain install has already settled,
+    so a drain window can never be recorded with an empty probe list.
+    """
+    records: list[dict[str, Any]] = []
+    first_503: dict[str, Any] | None = None
+    deadline = monotonic() + window_s
+    while True:
+        status, _, _, sent_m, answered_m = post(base_url, fields, timeout_s=timeout_s)
+        entry = {"status": status, "sent_monotonic": sent_m, "answered_monotonic": answered_m}
+        records.append(entry)
+        if status == 503:
+            first_503 = entry
+            break
+        if not install_pending() or monotonic() >= deadline:
+            break
+        sleep(pause_s)
+    return records, first_503
+
+
 def _frozen_topology(
     *,
     device_prefix: str,
@@ -290,6 +662,72 @@ def _frozen_topology(
         "hsdp_replicate_size": hsdp_replicate_size,
         "offload_mode": offload_mode,
     }
+
+
+def _recorded_topology(
+    cfg: VllmOmniConfig,
+    *,
+    device_prefix: str,
+    num_gpus: int,
+    ulysses_degree: int,
+    ring_degree: int,
+    offload_mode: str | None,
+) -> dict[str, Any]:
+    """Record the mesh this arm really launched with, read back from ``engine_args``.
+
+    The offline auditor derives every rank's expected ``(shard, replicate)``
+    group from the recorded ``hsdp_shard_size``, so the record has to be the
+    factor the launcher received. A factor the runner never passed into
+    ``engine_args`` is resolved inside the worker from the pinned upstream
+    config, which this process cannot observe; recording the raw flag instead
+    would let the auditor expect a mesh the ranks were never booted with.
+    """
+    engine_args = cfg.engine_args
+    return _frozen_topology(
+        device_prefix=device_prefix,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        use_hsdp=bool(engine_args.get("use_hsdp", False)),
+        hsdp_shard_size=engine_args.get("hsdp_shard_size"),
+        hsdp_replicate_size=engine_args.get("hsdp_replicate_size"),
+        offload_mode=offload_mode,
+    )
+
+
+def _validate_hsdp_request(
+    *,
+    num_gpus: int,
+    use_hsdp: bool,
+    hsdp_shard_size: int | None,
+    hsdp_replicate_size: int | None,
+) -> None:
+    """Refuse an HSDP arm whose frozen mesh is not fully declared.
+
+    ``_parallel_dimension`` in ``graphs.py`` maps an absent shard size to 1, so a
+    bundle that records ``hsdp_shard_size: null`` makes the auditor expect
+    ``(rank, 0)`` for every rank while the worker groups against the value the
+    pinned upstream config resolved. An undeclared factor therefore rejects a
+    correct multi-card bundle, and a declared product that does not fill
+    ``num_gpus`` only fails after launch as ``restart_required``.
+    """
+    if not use_hsdp:
+        return
+    if hsdp_shard_size is None:
+        raise ValueError(
+            "--use-hsdp requires an explicit --hsdp-shard-size: the offline auditor derives "
+            "every rank's expected (shard, replicate) group from the recorded shard size, "
+            "and an undeclared factor is resolved inside the worker instead"
+        )
+    if (
+        hsdp_replicate_size is not None
+        and hsdp_shard_size * hsdp_replicate_size != num_gpus
+    ):
+        raise ValueError(
+            f"hsdp_shard_size {hsdp_shard_size} x hsdp_replicate_size {hsdp_replicate_size} "
+            f"= {hsdp_shard_size * hsdp_replicate_size} does not fill num_gpus {num_gpus}; "
+            "the HSDP world size must equal num_gpus"
+        )
 
 
 def _require_on_path_rank_coverage(
@@ -344,6 +782,12 @@ def _build_config(
     stage_init_timeout: int | None = None,
     offload_mode: str | None = "layer",
 ) -> VllmOmniConfig:
+    _validate_hsdp_request(
+        num_gpus=num_gpus,
+        use_hsdp=use_hsdp,
+        hsdp_shard_size=hsdp_shard_size,
+        hsdp_replicate_size=hsdp_replicate_size,
+    )
     env = {
         "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
         "VLLM_OMNI_VIDEO_SYNC_TIMEOUT": "14400",
@@ -464,7 +908,9 @@ def run_cold_arm(
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
+    mount_visible_source: bool = False,
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup(arm_name)
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -486,57 +932,65 @@ def run_cold_arm(
         _make_launcher(out_dir, drain_seconds=drain_seconds),
         device_prefix=device_prefix,
     )
-    t0 = monotonic()
-    box = Box(lab, timeout=timeout_s)
-    startup_s = monotonic() - t0
-    try:
-        src = box.source(TARGET_MODULE)
-        mp4 = out_dir / f"{arm_name}.mp4"
-        chk = box.check(
-            "video_sync",
-            {
-                "prompt": request_fields["prompt"],
-                "fields": request_fields,
-                "artifact_path": str(mp4),
-                "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
-                "witness_policy": "all_ranks",
-            },
-        )
-        if chk.get("code") != "ok" or not mp4.is_file():
-            raise RuntimeError(f"Cold arm {arm_name} check failed: {chk}")
-        _require_on_path_rank_coverage(chk, label=arm_name, num_gpus=num_gpus)
-        decoded = decode_mp4_with_pyav(mp4).summary()
-        doc: dict[str, Any] = {
-            "arm": arm_name,
-            "device_prefix": device_prefix,
-            "topology": _frozen_topology(
-                device_prefix=device_prefix,
-                num_gpus=num_gpus,
-                ulysses_degree=ulysses_degree,
-                ring_degree=ring_degree,
-                use_hsdp=use_hsdp,
-                hsdp_shard_size=hsdp_shard_size,
-                hsdp_replicate_size=hsdp_replicate_size,
-                offload_mode=offload_mode,
-            ),
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "host_clock": _host_clock_attestation(),
-            "model_path": model_path,
-            "target": QUALIFIED_TARGET,
-            "zero_target": ZERO_TARGET,
-            "request_fields": request_fields,
-            "startup_s": round(startup_s, 3),
-            "startup": lab.startup,
-            "environment": _environment_snapshot(model_path),
-            "source_hash": src["details"]["source_hash"],
-            "code_hash": src["details"]["bindings"][TARGET_FUNC]["code_hash"],
-            "check_receipt": chk,
-            "mp4_path": str(mp4),
-            "mp4_sha256": _sha256_file(mp4),
-            "decoded_summary": decoded,
-        }
-    finally:
-        closed = box.close()
+    mount_enabled = mount_visible_source and arm_name == "cold-candidate"
+    with _visible_source_mount(mount_enabled) as mount_record:
+        t0 = monotonic()
+        box = Box(lab, timeout=timeout_s)
+        startup_s = monotonic() - t0
+        try:
+            src = box.source(TARGET_MODULE)
+            if arm_name == "cold-candidate":
+                _require_visible_source(
+                    src["details"]["source"],
+                    arm_name=arm_name,
+                    parent_source=mount_record.get("parent_source"),
+                )
+            mp4 = out_dir / f"{arm_name}.mp4"
+            chk = box.check(
+                "video_sync",
+                {
+                    "prompt": request_fields["prompt"],
+                    "fields": request_fields,
+                    "artifact_path": str(mp4),
+                    "observe_targets": [QUALIFIED_TARGET, ZERO_TARGET],
+                    "witness_policy": "all_ranks",
+                },
+            )
+            if chk.get("code") != "ok" or not mp4.is_file():
+                raise RuntimeError(f"Cold arm {arm_name} check failed: {chk}")
+            _require_on_path_rank_coverage(chk, label=arm_name, num_gpus=num_gpus)
+            decoded = decode_mp4_with_pyav(mp4).summary()
+            doc: dict[str, Any] = {
+                "arm": arm_name,
+                "device_prefix": device_prefix,
+                "topology": _recorded_topology(
+                    cfg,
+                    device_prefix=device_prefix,
+                    num_gpus=num_gpus,
+                    ulysses_degree=ulysses_degree,
+                    ring_degree=ring_degree,
+                    offload_mode=offload_mode,
+                ),
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "host_clock": _host_clock_attestation(),
+                "model_path": model_path,
+                "target": QUALIFIED_TARGET,
+                "zero_target": ZERO_TARGET,
+                "request_fields": request_fields,
+                "startup_s": round(startup_s, 3),
+                "startup": lab.startup,
+                "environment": _environment_snapshot(model_path),
+                "source_hash": src["details"]["source_hash"],
+                "code_hash": src["details"]["bindings"][TARGET_FUNC]["code_hash"],
+                "check_receipt": chk,
+                "mp4_path": str(mp4),
+                "mp4_sha256": _sha256_file(mp4),
+                "decoded_summary": decoded,
+            }
+        finally:
+            closed = box.close()
+    mount_record.pop("parent_source", None)
+    doc["visible_source_mount"] = mount_record
     doc["cleanup_ok"] = closed
     doc["cleanup_proof"] = lab.cleanup_proof
     doc["device_after"] = _device_snapshot(device_prefix)
@@ -564,7 +1018,10 @@ def run_hot_arm(
     stage_init_timeout: int | None = None,
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
+    lease_timeout_s: float = 30.0,
+    probe_window_s: float = 180.0,
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("hot")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -645,38 +1102,33 @@ def run_hot_arm(
         restored_out = run_video("hot_restored")
 
         assert lab._socket is not None
-        gate_mode = lab._socket.parent / "gate.mode"
+        gate_dir = lab._socket.parent
+        gate_mode = gate_dir / "gate.mode"
+        gate_lock = gate_dir / "gate.lock"
         with ThreadPoolExecutor(max_workers=3) as pool:
             inflight_admitted_utc = datetime.now(timezone.utc).isoformat()
             inflight_fut = pool.submit(
                 _post_public_video_sync, lab.base_url, request_fields, timeout_s=timeout_s
             )
-            sleep(5.0)
+            lease_observed_monotonic = _wait_for_inflight_lease(
+                gate_lock,
+                timeout_s=lease_timeout_s,
+                request_done=inflight_fut.done,
+            )
             drain_called_monotonic = monotonic()
             install_fut = pool.submit(
                 box.install, _patch(box, "p-drain-vis", base_hash, visible_source)
             )
-            gate_deadline = monotonic() + 30.0
-            while monotonic() < gate_deadline:
-                if gate_mode.is_file() and gate_mode.read_bytes() == b"closed":
-                    break
-                sleep(0.05)
+            gate_closed_monotonic = _wait_for_gate_closed(gate_mode, timeout_s=30.0)
 
-            probe_records: list[dict[str, Any]] = []
-            probe_503: dict[str, Any] | None = None
-            probe_deadline = monotonic() + 180.0
-            while monotonic() < probe_deadline and not install_fut.done():
-                st, _, _, sent_m, ans_m = _post_public_video_sync(
-                    lab.base_url,
-                    {**request_fields, "num_inference_steps": 1},
-                    timeout_s=30.0,
-                )
-                entry = {"status": st, "sent_monotonic": sent_m, "answered_monotonic": ans_m}
-                probe_records.append(entry)
-                if st == 503:
-                    probe_503 = entry
-                    break
-                sleep(0.25)
+            probe_records, probe_503 = _probe_drain_window(
+                _post_public_video_sync,
+                lab.base_url,
+                {**request_fields, "num_inference_steps": 1},
+                install_pending=lambda: not install_fut.done(),
+                timeout_s=30.0,
+                window_s=probe_window_s,
+            )
 
             in_st, in_bytes, in_hdrs, in_sent, in_ans = inflight_fut.result(timeout=timeout_s)
             drain_install_rec = install_fut.result(timeout=timeout_s)
@@ -709,7 +1161,9 @@ def run_hot_arm(
             "inflight_server_admitted_monotonic": server_admitted_in,
             "inflight_sent_monotonic": in_sent,
             "inflight_answered_monotonic": in_ans,
+            "inflight_lease_observed_monotonic": lease_observed_monotonic,
             "drain_called_monotonic": drain_called_monotonic,
+            "gate_closed_monotonic": gate_closed_monotonic,
             "server_admitted_before_drain": (
                 server_admitted_in is not None
                 and bool(drain_window)
@@ -766,14 +1220,12 @@ def run_hot_arm(
         doc = {
             "arm": "hot",
             "device_prefix": device_prefix,
-            "topology": _frozen_topology(
+            "topology": _recorded_topology(
+                cfg,
                 device_prefix=device_prefix,
                 num_gpus=num_gpus,
                 ulysses_degree=ulysses_degree,
                 ring_degree=ring_degree,
-                use_hsdp=use_hsdp,
-                hsdp_shard_size=hsdp_shard_size,
-                hsdp_replicate_size=hsdp_replicate_size,
                 offload_mode=offload_mode,
             ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -833,6 +1285,7 @@ def run_graph_refusal_arm(
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("graph-refusal")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -866,14 +1319,12 @@ def run_graph_refusal_arm(
     doc = {
         "arm": "graph-refusal",
         "device_prefix": device_prefix,
-        "topology": _frozen_topology(
+        "topology": _recorded_topology(
+            cfg,
             device_prefix=device_prefix,
             num_gpus=num_gpus,
             ulysses_degree=ulysses_degree,
             ring_degree=ring_degree,
-            use_hsdp=use_hsdp,
-            hsdp_shard_size=hsdp_shard_size,
-            hsdp_replicate_size=hsdp_replicate_size,
             offload_mode=offload_mode,
         ),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -910,6 +1361,7 @@ def run_fault_isolation_arm(
     drain_seconds: float | None = None,
     offload_mode: str | None = "layer",
 ) -> dict[str, Any]:
+    _require_no_leftover_parent_backup("fault-isolation")
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _build_config(
         model_path,
@@ -967,14 +1419,12 @@ def run_fault_isolation_arm(
         doc = {
             "arm": "fault-isolation",
             "device_prefix": device_prefix,
-            "topology": _frozen_topology(
+            "topology": _recorded_topology(
+                cfg,
                 device_prefix=device_prefix,
                 num_gpus=num_gpus,
                 ulysses_degree=ulysses_degree,
                 ring_degree=ring_degree,
-                use_hsdp=use_hsdp,
-                hsdp_shard_size=hsdp_shard_size,
-                hsdp_replicate_size=hsdp_replicate_size,
                 offload_mode=offload_mode,
             ),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -1034,13 +1484,45 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ulysses-degree", type=int, default=1)
     parser.add_argument("--ring-degree", type=int, default=1)
     parser.add_argument("--use-hsdp", action="store_true")
-    parser.add_argument("--hsdp-shard-size", type=int, default=None)
-    parser.add_argument("--hsdp-replicate-size", type=int, default=None)
+    parser.add_argument(
+        "--hsdp-shard-size",
+        type=int,
+        default=None,
+        help="Ranks per fully sharded group; required with --use-hsdp",
+    )
+    parser.add_argument(
+        "--hsdp-replicate-size",
+        type=int,
+        default=None,
+        help=(
+            "Replica groups; when given with --use-hsdp, "
+            "hsdp_shard_size x hsdp_replicate_size must equal --num-gpus"
+        ),
+    )
     parser.add_argument("--offload-mode", default="layer")
     parser.add_argument("--init-timeout", type=int, default=None)
     parser.add_argument("--stage-init-timeout", type=int, default=None)
     parser.add_argument("--drain-seconds", type=float, default=None)
+    parser.add_argument(
+        "--mount-visible-source",
+        action="store_true",
+        help=(
+            "For --arm cold-candidate only: overwrite the on-disk target module with the "
+            "visible perturbation source before the server starts, and restore the parent "
+            "bytes after the arm finishes (default: off)"
+        ),
+    )
     args = parser.parse_args(argv)
+
+    try:
+        _validate_hsdp_request(
+            num_gpus=args.num_gpus,
+            use_hsdp=args.use_hsdp,
+            hsdp_shard_size=args.hsdp_shard_size,
+            hsdp_replicate_size=args.hsdp_replicate_size,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     req = {
         **DEFAULT_REQUEST,
@@ -1066,7 +1548,13 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.output)
     if args.arm in ("cold-parent-1", "cold-parent-2", "cold-candidate"):
         run_cold_arm(
-            args.model, out, args.arm, request_fields=req, timeout_s=args.timeout, **topo_kwargs
+            args.model,
+            out,
+            args.arm,
+            request_fields=req,
+            timeout_s=args.timeout,
+            mount_visible_source=args.mount_visible_source,
+            **topo_kwargs,
         )
     elif args.arm == "hot":
         run_hot_arm(args.model, out, request_fields=req, timeout_s=args.timeout, **topo_kwargs)
