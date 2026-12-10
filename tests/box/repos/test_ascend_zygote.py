@@ -869,7 +869,9 @@ def test_hbm_probe_required_and_incomplete_hbm_keeps_quarantine(tmp_path: Path):
     camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
     camp.start()
     try:
-        r_no_probe = reconcile_campaign(cfg.campaign_dir, hbm_probe=None)
+        r_no_probe = reconcile_campaign(
+            cfg.campaign_dir, hbm_probe=None, reap_hook=camp._reap_owned_procs
+        )
         assert r_no_probe.hbm_verified is False
         assert r_no_probe.cleanup_complete is False
         assert r_no_probe.quarantine_reason is not None
@@ -881,6 +883,7 @@ def test_hbm_probe_required_and_incomplete_hbm_keeps_quarantine(tmp_path: Path):
             cfg.campaign_dir,
             hbm_probe=lambda _devs: {"0": float("inf")},
             hbm_timeout_seconds=0.2,
+            reap_hook=camp._reap_owned_procs,
         )
         assert r_inf.hbm_verified is False
         assert r_inf.cleanup_complete is False
@@ -889,7 +892,9 @@ def test_hbm_probe_required_and_incomplete_hbm_keeps_quarantine(tmp_path: Path):
         saved_baseline = owner_doc["baseline_hbm_mb"]
         owner_doc["baseline_hbm_mb"] = {}
         camp.owner_path.write_text(json.dumps(owner_doc), encoding="utf-8")
-        r_empty_base = reconcile_campaign(cfg.campaign_dir, hbm_probe=_fake_hbm_probe)
+        r_empty_base = reconcile_campaign(
+            cfg.campaign_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp._reap_owned_procs
+        )
         assert r_empty_base.hbm_verified is False
         assert r_empty_base.cleanup_complete is False
 
@@ -897,7 +902,9 @@ def test_hbm_probe_required_and_incomplete_hbm_keeps_quarantine(tmp_path: Path):
         owner_doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
         owner_doc["baseline_hbm_mb"] = saved_baseline
         camp.owner_path.write_text(json.dumps(owner_doc), encoding="utf-8")
-        r_ok = reconcile_campaign(cfg.campaign_dir, hbm_probe=_fake_hbm_probe)
+        r_ok = reconcile_campaign(
+            cfg.campaign_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp._reap_owned_procs
+        )
         assert r_ok.hbm_verified is True
         assert r_ok.cleanup_complete is True
     finally:
@@ -1024,7 +1031,9 @@ def test_start_refuses_to_clobber_uncleaned_campaign_record(tmp_path: Path):
         assert json.loads(camp1.owner_path.read_text(encoding="utf-8")) == orig_record
 
         # Incomplete reconciliation leaves quarantined state; start() must still refuse!
-        r_bad = reconcile_campaign(camp_dir, hbm_probe=None)
+        r_bad = reconcile_campaign(
+            camp_dir, hbm_probe=None, reap_hook=camp1._reap_owned_procs
+        )
         assert r_bad.cleanup_complete is False
         quarantined_record = json.loads(camp1.owner_path.read_text(encoding="utf-8"))
         assert quarantined_record["state"] == "quarantined"
@@ -1033,7 +1042,9 @@ def test_start_refuses_to_clobber_uncleaned_campaign_record(tmp_path: Path):
             camp3.start()
         assert json.loads(camp1.owner_path.read_text(encoding="utf-8")) == quarantined_record
     finally:
-        r_good = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        r_good = reconcile_campaign(
+            camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp1._reap_owned_procs
+        )
         assert r_good.cleanup_complete is True
 
     # After verified cleanup_complete=True, starting a new campaign succeeds cleanly.
@@ -1553,7 +1564,9 @@ def test_startup_rechecks_state_and_never_reactivates_reconciled_generation(
         assert doc["zygote_pgid"] == proc.pid
         ping = orig_wait(proc, socket_path, ready_file, generation)
         # Interleave recovery right before start() publishes state="active".
-        rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        rec = reconcile_campaign(
+            camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp._reap_owned_procs
+        )
         assert rec.cleanup_complete is True
         return ping
 
@@ -1608,7 +1621,9 @@ def test_failed_promote_with_undrained_pending_keeps_record_and_fences(
         assert doc["pending_generation"]["zygote_pgid"] == pending_procs[0].pid
     finally:
         monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", real_drain)
-        receipt = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        receipt = reconcile_campaign(
+            camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp._reap_owned_procs
+        )
         assert receipt.cleanup_complete is True
         assert receipt.zygote_empty is True
         assert receipt.sockets_removed is True
@@ -1738,7 +1753,9 @@ def test_stale_campaign_close_does_not_affect_replacement_in_reused_dir(tmp_path
     # then stale C.close() is invoked -> must refuse to touch D!
     camp_c = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
     camp_c.start()
-    ext_rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+    ext_rec = reconcile_campaign(
+        camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp_c._reap_owned_procs
+    )
     assert ext_rec.cleanup_complete is True
     assert camp_c.cleanup_receipt is None
 
@@ -1781,7 +1798,9 @@ def test_overlapping_promote_rejected_and_preserves_first_pending_generation(
         assert doc_after["pending_generation"] == seen["first_pending"]
 
         # Simulate crash/recovery while first promotion is paused: reconciler still sees it!
-        rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        rec = reconcile_campaign(
+            camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp._reap_owned_procs
+        )
         seen["reconcile_receipt"] = rec
         raise RuntimeError("paused promotion reconciled")
 
@@ -1822,3 +1841,211 @@ def test_close_reaps_owned_zygote_during_killpg_drain_without_linux_proc(
     assert receipt.zygote_empty is True
     assert receipt.remaining_zygote_pgids == ()
     assert camp._proc.returncode is not None
+
+
+@POSIX_ONLY
+def test_zygote_server_unlinks_socket_when_child_drain_hits_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Watchdog/shutdown must still close and unlink the socket if child draining errors."""
+    import inferrsi.box.repos.vllm_ascend.zygote as zygote_mod
+
+    # 1. _terminate_pgid_best_effort retries transient PermissionError without raising.
+    calls = {"killpg": 0}
+
+    def _eperm_killpg(_pgid: int, _sig: int) -> None:
+        calls["killpg"] += 1
+        raise PermissionError("transient macOS EPERM")
+
+    monkeypatch.setattr(os, "killpg", _eperm_killpg)
+    monkeypatch.setattr(os, "kill", lambda *_a: (_ for _ in ()).throw(PermissionError("EPERM")))
+    assert zygote_mod._terminate_pgid_best_effort(999998, grace_s=0.1) is False
+    assert calls["killpg"] >= 2
+
+    # 2. serve_forever() finally block unlinks socket even if _terminate_all_children raises.
+    tmp_base = "/tmp" if Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="irz-", dir=tmp_base) as short_dir:
+        sock_path = Path(short_dir) / "srv.sock"
+        ready_path = Path(short_dir) / "ready.json"
+        r_fd, w_fd = os.pipe()
+        script = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(SRC)!r})
+import inferrsi.box.repos.vllm_ascend.zygote as zmod
+from inferrsi.box.repos.vllm_ascend import ZygotePreloadPolicy
+
+server = zmod.AscendZygoteServer(
+    Path({str(sock_path)!r}),
+    generation='gen-wd',
+    policy=ZygotePreloadPolicy(base_modules=('json',), enable_forksafe_npu=False),
+    parent_fd={r_fd},
+    ready_file=Path({str(ready_path)!r}),
+)
+def _boom(grace_s: float = 2.0) -> None:
+    raise PermissionError('simulated drain PermissionError')
+server._terminate_all_children = _boom
+server.serve_forever()
+"""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            pass_fds=(r_fd,),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        os.close(r_fd)
+        try:
+            _wait_json_file(ready_path, timeout_s=15.0)
+            assert sock_path.exists()
+            # Trigger parent watchdog EOF; even though _terminate_all_children raises,
+            # the server must close and unlink sock_path cleanly.
+            os.close(w_fd)
+            w_fd = -1
+            proc.wait(timeout=15.0)
+            assert not sock_path.exists()
+        finally:
+            if w_fd >= 0:
+                os.close(w_fd)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+@POSIX_ONLY
+def test_zygote_child_poll_preserves_pending_status_until_exit_receipt_arrives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """poll() must not cache -1 while server can still publish; reports unavailable separately."""
+    exit_json = tmp_path / "exit.json"
+    sock = tmp_path / "fake.sock"
+    handle = zygote_campaign_mod._ZygoteChildProcess(999999, 999999, sock, exit_json)
+
+    monkeypatch.setattr(zygote_campaign_mod, "_pid_is_alive", lambda *_a: False)
+    monkeypatch.setattr(
+        zygote_campaign_mod,
+        "zygote_rpc",
+        lambda *_a, **_k: {"ok": True, "pid": 999999, "exited": False, "returncode": None},
+    )
+
+    # Poll 1: child exited, server alive but has not written receipt yet -> pending (None).
+    assert handle.poll() is None
+    assert handle.returncode is None
+    assert handle.status_unavailable is False
+    with pytest.raises(subprocess.TimeoutExpired):
+        handle.wait(timeout=0.1)
+
+    # Deliver receipt between two polls -> Poll 2 returns real exit code 0!
+    exit_json.write_text(json.dumps({"pid": 999999, "returncode": 0}), encoding="utf-8")
+    assert handle.poll() == 0
+    assert handle.returncode == 0
+    assert handle.wait(timeout=1.0) == 0
+
+    # Server unreachable with no receipt -> status_unavailable=True, returncode stays None.
+    exit_json2 = tmp_path / "exit2.json"
+    handle2 = zygote_campaign_mod._ZygoteChildProcess(999998, 999998, sock, exit_json2)
+
+    def _dead_rpc(*_a, **_k):
+        raise ConnectionRefusedError("zygote gone")
+
+    monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", _dead_rpc)
+    assert handle2.poll() is None
+    assert handle2.returncode is None
+    assert handle2.status_unavailable is True
+    with pytest.raises(RuntimeError, match="Exit status unavailable"):
+        handle2.wait(timeout=0.2)
+
+    # Late durable receipt can still be picked up by a later poll().
+    exit_json2.write_text(json.dumps({"pid": 999998, "returncode": 7}), encoding="utf-8")
+    assert handle2.poll() == 7
+    assert handle2.status_unavailable is False
+
+
+@POSIX_ONLY
+def test_owner_mismatch_close_never_signals_historical_pgid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """After ownership changes, stale close() must not signal historical numeric PGIDs."""
+    camp_dir = tmp_path / "mismatch_no_signal"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp_old = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp_old.start()
+    ext = reconcile_campaign(
+        camp_dir, hbm_probe=_fake_hbm_probe, reap_hook=camp_old._reap_owned_procs
+    )
+    assert ext.cleanup_complete is True
+
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp_new:
+        assert camp_new.is_healthy()
+        new_owner_before = json.loads(camp_new.owner_path.read_text(encoding="utf-8"))
+
+        def _forbid(*_a, **_k):
+            raise AssertionError("stale close() must not signal historical PGIDs")
+
+        monkeypatch.setattr(zygote_campaign_mod, "_terminate_and_drain_pgid", _forbid)
+        monkeypatch.setattr(os, "killpg", _forbid)
+        with pytest.raises(RuntimeError, match="different campaign instance"):
+            camp_old.close()
+        monkeypatch.undo()
+
+        assert camp_new.is_healthy()
+        assert json.loads(camp_new.owner_path.read_text(encoding="utf-8")) == new_owner_before
+
+
+@POSIX_ONLY
+def test_reconcile_without_owner_handle_does_not_steal_unrelated_child_wait_status(
+    tmp_path: Path,
+):
+    """Reconciling an unknown PID without an owning handle must leave other children's status."""
+    other = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.exit(42)"],
+        start_new_session=True,
+    )
+    # Wait briefly for the unrelated child to exit as a zombie WITHOUT reaping it via Popen.
+    if sys.platform == "linux":
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            stat = zygote_campaign_mod._read_proc_stat_linux(other.pid)
+            if stat is not None and stat[0] == "Z":
+                break
+            time.sleep(0.02)
+    else:
+        time.sleep(0.4)
+
+    real_ticks = zygote_campaign_mod._read_start_ticks(other.pid)
+    stale_ticks = max(1, real_ticks - 100) if real_ticks is not None else None
+
+    camp_dir = tmp_path / "no_steal_waitpid"
+    camp_dir.mkdir()
+    owner_doc = {
+        "schema_version": 2,
+        "campaign_id": "zc-nosteal",
+        "owner_token": "tok-nosteal",
+        "device_id": "npu-0",
+        "physical_devices": [0],
+        "generation": "gen-nosteal",
+        "socket_path": None,
+        "zygote_pid": other.pid,
+        "zygote_pgid": other.pid,
+        "zygote_start_ticks": stale_ticks,
+        "consumer_pgids": [],
+        "consumer_identities": {},
+        "shm_paths": [],
+        "pending_generation": None,
+        "retired_generations": [],
+        "baseline_hbm_mb": {"0": 4750.0},
+        "hbm_tolerance_mb": 128.0,
+        "hbm_timeout_seconds": 1.0,
+        "state": "quarantined",
+    }
+    (camp_dir / zygote_campaign_mod.OWNER_RECORD_FILE).write_text(
+        json.dumps(owner_doc), encoding="utf-8"
+    )
+    reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe, drain_seconds=0.2)
+    # The unrelated child's real exit status (42) must still be intact for its own supervisor!
+    assert other.wait(timeout=5) == 42

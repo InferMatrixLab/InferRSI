@@ -38,7 +38,7 @@ import sys
 import time
 import traceback
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -152,20 +152,58 @@ def _write_atomic_json(path: Path, payload: Mapping[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _terminate_pgid_best_effort(pgid: int, grace_s: float = 2.0) -> None:
+def _signal_pgid_best_effort(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pgid, sig)
+
+
+def _terminate_pgid_best_effort(
+    pgid: int,
+    grace_s: float = 2.0,
+    *,
+    reap_hook: Callable[[], None] | None = None,
+) -> bool:
     if pgid <= 0 or pgid == os.getpgrp():
-        return
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pgid, signal.SIGTERM)
+        return True
+    _signal_pgid_best_effort(pgid, signal.SIGTERM)
     deadline = time.monotonic() + max(0.1, grace_s)
     while time.monotonic() < deadline:
+        if reap_hook is not None:
+            with contextlib.suppress(Exception):
+                reap_hook()
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
-            return
+            return True
+        except PermissionError:
+            pass
         time.sleep(0.05)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pgid, signal.SIGKILL)
+
+    _signal_pgid_best_effort(pgid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + max(0.1, min(1.0, grace_s))
+    while time.monotonic() < kill_deadline:
+        if reap_hook is not None:
+            with contextlib.suppress(Exception):
+                reap_hook()
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
 
 
 class AscendZygoteServer:
@@ -287,8 +325,10 @@ class AscendZygoteServer:
 
     def _terminate_all_children(self, grace_s: float = 2.0) -> None:
         for pid in list(self._live_children):
-            _terminate_pgid_best_effort(pid, grace_s=grace_s)
-        self._reap_children()
+            with contextlib.suppress(Exception):
+                _terminate_pgid_best_effort(pid, grace_s=grace_s, reap_hook=self._reap_children)
+        with contextlib.suppress(Exception):
+            self._reap_children()
 
     def _run_child(
         self,
@@ -514,7 +554,8 @@ class AscendZygoteServer:
                 self._reap_children()
         finally:
             self._fenced = True
-            self._terminate_all_children(grace_s=2.0)
+            with contextlib.suppress(Exception):
+                self._terminate_all_children(grace_s=2.0)
             with contextlib.suppress(OSError):
                 srv.close()
             for fd in (sig_r, sig_w):

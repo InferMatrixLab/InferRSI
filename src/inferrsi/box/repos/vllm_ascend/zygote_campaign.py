@@ -201,13 +201,10 @@ def _signal_pgid(pgid: int, sig: int) -> None:
             os.kill(pgid, sig)
 
 
-def _reap_pgid_leader(pgid: int, reap_hook: Callable[[], None] | None) -> None:
+def _run_reap_hook(reap_hook: Callable[[], None] | None) -> None:
     if reap_hook is not None:
         with contextlib.suppress(Exception):
             reap_hook()
-    if pgid > 0:
-        with contextlib.suppress(ChildProcessError, OSError):
-            os.waitpid(pgid, os.WNOHANG)
 
 
 def _terminate_and_drain_pgid(
@@ -218,12 +215,18 @@ def _terminate_and_drain_pgid(
     drain_seconds: float = 10.0,
     reap_hook: Callable[[], None] | None = None,
 ) -> bool:
-    """Send SIGTERM then SIGKILL to ``pgid`` (after identity check) and verify empty."""
+    """Send SIGTERM then SIGKILL to ``pgid`` (after identity check) and verify empty.
+
+    Identity is verified before reaping or signaling; reaping happens strictly through
+    the caller's verified ``reap_hook`` (never raw ``waitpid`` on an unverified PID).
+    """
     if pgid <= 0:
         return True
     if pgid == os.getpgrp():
         raise RuntimeError(f"Refusing to terminate caller's own process group {pgid}")
-    _reap_pgid_leader(pgid, reap_hook)
+    if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
+        return True
+    _run_reap_hook(reap_hook)
     if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
         return True
 
@@ -231,24 +234,32 @@ def _terminate_and_drain_pgid(
 
     grace_deadline = time.monotonic() + max(0.05, min(grace_seconds, drain_seconds))
     while time.monotonic() < grace_deadline:
-        _reap_pgid_leader(pgid, reap_hook)
+        if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
+            return True
+        _run_reap_hook(reap_hook)
         if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
             return True
         time.sleep(_POLL_INTERVAL_S)
 
-    _reap_pgid_leader(pgid, reap_hook)
+    if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
+        return True
+    _run_reap_hook(reap_hook)
     if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
         return True
     _signal_pgid(pgid, signal.SIGKILL)
 
     kill_deadline = time.monotonic() + max(0.2, drain_seconds)
     while time.monotonic() < kill_deadline:
-        _reap_pgid_leader(pgid, reap_hook)
+        if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
+            return True
+        _run_reap_hook(reap_hook)
         if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
             return True
         time.sleep(_POLL_INTERVAL_S)
 
-    _reap_pgid_leader(pgid, reap_hook)
+    if _pgid_reused_by_other_linux(pgid, expected_start_ticks):
+        return True
+    _run_reap_hook(reap_hook)
     return _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True
 
 
@@ -519,6 +530,7 @@ class _ZygoteChildProcess:
         self._exit_status_path = exit_status_path
         self._start_ticks = start_ticks
         self.returncode: int | None = None
+        self.status_unavailable: bool = False
 
     def _read_exit_file(self) -> int | None:
         if not self._exit_status_path.is_file():
@@ -536,22 +548,51 @@ class _ZygoteChildProcess:
             return self.returncode
         file_rc = self._read_exit_file()
         if file_rc is not None:
+            self.status_unavailable = False
             self.returncode = file_rc
             return self.returncode
         if _pid_is_alive(self.pid, self.pgid, self._start_ticks):
+            self.status_unavailable = False
             return None
-        with contextlib.suppress(Exception):
+        try:
             resp = zygote_rpc(
                 self._socket_path,
                 {"cmd": "child_status", "pid": self.pid},
                 timeout_s=1.0,
             )
-            if resp.get("ok") and resp.get("exited") and isinstance(resp.get("returncode"), int):
+        except Exception:
+            file_rc = self._read_exit_file()
+            if file_rc is not None:
+                self.status_unavailable = False
+                self.returncode = file_rc
+                return self.returncode
+            # Server unreachable before durable exit receipt arrived: keep status
+            # separate from real exit codes so a later receipt can still be read.
+            self.status_unavailable = True
+            return None
+
+        if resp.get("ok"):
+            if resp.get("exited") and isinstance(resp.get("returncode"), int):
+                self.status_unavailable = False
                 self.returncode = resp["returncode"]
                 return self.returncode
+            file_rc = self._read_exit_file()
+            if file_rc is not None:
+                self.status_unavailable = False
+                self.returncode = file_rc
+                return self.returncode
+            # Server is still alive and has not yet published the exit status;
+            # keep pending rather than caching a synthetic fallback code.
+            self.status_unavailable = False
+            return None
+
         file_rc = self._read_exit_file()
-        self.returncode = file_rc if file_rc is not None else -1
-        return self.returncode
+        if file_rc is not None:
+            self.status_unavailable = False
+            self.returncode = file_rc
+            return self.returncode
+        self.status_unavailable = True
+        return None
 
     def terminate(self) -> None:
         if self.pgid > 0 and self.pgid != os.getpgrp():
@@ -569,9 +610,22 @@ class _ZygoteChildProcess:
             rc = self.poll()
             if rc is not None:
                 return rc
+            if self.status_unavailable:
+                raise RuntimeError(
+                    f"Exit status unavailable for zygote child {self.pid}: "
+                    "server unreachable and exit receipt absent"
+                )
             if deadline is not None and time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(cmd=f"zygote-child:{self.pid}", timeout=timeout)
-            time.sleep(_POLL_INTERVAL_S)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(
+                        cmd=f"zygote-child:{self.pid}", timeout=timeout
+                    )
+                time.sleep(min(_POLL_INTERVAL_S, remaining))
+            else:
+                time.sleep(_POLL_INTERVAL_S)
 
 
 def _unwrap_launch_argv(
@@ -1701,15 +1755,20 @@ class ZygoteCampaign:
                 reap_hook=self._reap_owned_procs,
             )
         except _OwnerMismatchError:
-            # Directory now belongs to a different campaign handle; drain only this
-            # handle's own process (never touching the replacement's record/sockets).
-            if self._proc is not None:
-                _terminate_and_drain_pgid(
-                    self._proc.pid,
-                    expected_start_ticks=self._proc_start_ticks,
-                    drain_seconds=self.config.drain_seconds,
-                    reap_hook=self._reap_owned_procs,
-                )
+            # Directory now belongs to a different campaign handle. Never mutate its
+            # owner record or signal historical numeric PGIDs that the OS may have
+            # reused; only clean up a direct child handle whose ownership is still
+            # provable (an unreaped Popen with poll() is None).
+            for proc in list(self._owned_procs):
+                with contextlib.suppress(OSError):
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=min(1.0, self.config.drain_seconds))
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                proc.wait(timeout=1.0)
             self._reap_owned_procs()
             raise
 
@@ -1982,6 +2041,7 @@ class ZygoteProcessDomain:
             )
             receipt["ended_at"] = _utc_now()
             receipt["returncode"] = handle.poll()
+            receipt["exit_status_unavailable"] = handle.status_unavailable
             receipt["domain_empty"] = empty
             if empty:
                 self.campaign.clear_consumer_pgid(pgid)
