@@ -3026,3 +3026,35 @@ def test_uncalled_lazy_import_rolls_back_while_called_lazy_import_isolates(setup
     )
     assert box.install(called_fail)["code"] == "in_doubt"
     assert box.isolated and "lazy_boom" not in vars(module) and called_cold not in sys.modules
+
+
+def test_unrestricted_install_refuses_when_audit_hook_cannot_activate(setup, monkeypatch):
+    """If sys.addaudithook declines registration, refuse unrestricted install before execution."""
+    import inferrsi.box.kernel.transaction as tx_mod
+
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    executed: list[str] = []
+    module.record_exec = lambda: executed.append("ran") or 1
+
+    monkeypatch.setattr(tx_mod, "_IMPORT_AUDIT_INSTALLED", False)
+    monkeypatch.setattr(sys, "addaudithook", lambda _hook: None)
+
+    candidate = patch(
+        box,
+        module.__name__,
+        f"import nonexistent_guard_{suffix}\n" + BASE + "\nPROBE = record_exec()\n",
+        name="audit-declined",
+    )
+    result = box.install(candidate)
+    assert result["code"] == "restart_required"
+    assert not box.isolated
+    assert tx_mod._IMPORT_AUDIT_INSTALLED is False
+    assert executed == []
+    assert "PROBE" not in vars(module)
+
+    # An explicit allowed_import policy does not rely on the unrestricted audit hook.
+    endpoint.log.allowed_import = lambda _name: False
+    ok_patch = patch(box, module.__name__, BASE.replace("G = 2", "G = 8"), name="explicit-ok")
+    assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 9
+    assert box.uninstall()["code"] == "ok"

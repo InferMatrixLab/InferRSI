@@ -26,13 +26,7 @@ from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_meth
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
 _IMPORT_AUDIT_INSTALLED = False
-
-
-def _import_audit_hook(event: str, _args: tuple) -> None:
-    if event == "import":
-        checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
-        if checkpoint is not None:
-            checkpoint.unverified_cold_imports = True
+_AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
 
 
 def _ensure_import_audit_hook() -> None:
@@ -40,9 +34,28 @@ def _ensure_import_audit_hook() -> None:
     if _IMPORT_AUDIT_INSTALLED:
         return
     with _IMPORT_AUDIT_LOCK:
-        if not _IMPORT_AUDIT_INSTALLED:
-            sys.addaudithook(_import_audit_hook)
-            _IMPORT_AUDIT_INSTALLED = True
+        if _IMPORT_AUDIT_INSTALLED:
+            return
+        token = object()
+        confirmed = False
+
+        def hook(event: str, args: tuple) -> None:
+            nonlocal confirmed
+            if event == "import":
+                checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
+                if checkpoint is not None:
+                    checkpoint.unverified_cold_imports = True
+            elif not confirmed and event == _AUDIT_HANDSHAKE_EVENT and args and args[0] is token:
+                confirmed = True
+
+        try:
+            sys.addaudithook(hook)
+            sys.audit(_AUDIT_HANDSHAKE_EVENT, token)
+        except Exception as exc:
+            raise BoxError("restart_required", "import audit hook could not be activated") from exc
+        if not confirmed:
+            raise BoxError("restart_required", "import audit hook could not be activated")
+        _IMPORT_AUDIT_INSTALLED = True
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -710,6 +723,8 @@ class TransactionLog:
         self.verify_plan(changes, stack)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
+        if len(stack) > len(self.stack) and self.allowed_import is None:
+            _ensure_import_audit_hook()
         try:
             if len(stack) > len(self.stack):
                 checkpoint.installed_repairs = tuple(
