@@ -25,7 +25,6 @@ import argparse
 import contextlib
 import ctypes
 import errno
-import fcntl
 import gc
 import importlib
 import json
@@ -42,6 +41,11 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX hosts
+    fcntl = None  # type: ignore[assignment]
 
 from .forksafe_npu import (
     ForksafeGuardHandle,
@@ -94,6 +98,17 @@ def _thread_count() -> int:
     except OSError:
         pass
     return -1
+
+
+def _read_start_ticks(pid: int) -> int | None:
+    if sys.platform != "linux" or pid <= 0:
+        return None
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        fields = stat_text.rsplit(")", 1)[1].split()
+        return int(fields[19])
+    except (FileNotFoundError, ProcessLookupError, IndexError, ValueError, OSError):
+        return None
 
 
 def _release_omp_threads() -> None:
@@ -166,6 +181,7 @@ class AscendZygoteServer:
         parent_fd: int | None = None,
         bind_pdeathsig: bool = False,
         ready_file: Path | None = None,
+        probed_npu: Mapping[str, Any] | None = None,
     ) -> None:
         self.socket_path = Path(socket_path)
         self.generation = generation
@@ -177,6 +193,7 @@ class AscendZygoteServer:
         self.parent_fd = parent_fd
         self.bind_pdeathsig = bind_pdeathsig
         self.ready_file = Path(ready_file) if ready_file is not None else None
+        self.probed_npu = dict(probed_npu) if probed_npu is not None else None
 
         self._start_env: dict[str, str] = dict(os.environ)
         self._import_mutated_keys: set[str] = set()
@@ -187,6 +204,7 @@ class AscendZygoteServer:
         self._fenced = False
         self._live_children: dict[int, Path | None] = {}
         self._exit_codes: OrderedDict[int, int] = OrderedDict()
+        self._spawn_outcomes: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     def preload(self) -> dict[str, Any]:
         """Execute layered pre-import while asserting NPU stays uninitialized."""
@@ -200,7 +218,7 @@ class AscendZygoteServer:
         if self.policy.enable_forksafe_npu:
             os.environ["PYTORCH_HAL_BASED_NPU_CHECK"] = "1"
             t_probe = time.perf_counter()
-            self._guard_handle = install_forksafe_npu_guards()
+            self._guard_handle = install_forksafe_npu_guards(probed=self.probed_npu)
             probe_s = time.perf_counter() - t_probe
             guard_summary = self._guard_handle.summary()
 
@@ -329,6 +347,13 @@ class AscendZygoteServer:
             os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "fork")
             if self.policy.enable_forksafe_npu:
                 os.environ["PYTORCH_HAL_BASED_NPU_CHECK"] = "1"
+                if (
+                    self._guard_handle is not None
+                    and not bool(req.get("keep_forksafe_guards_in_child", False))
+                ):
+                    # Restore native torch.npu callables in the forked child's CoW copy
+                    # while keeping the parent Zygote's forksafe guards intact.
+                    self._guard_handle.uninstall()
 
             prepend_paths = [str(p) for p in (req.get("prepend_sys_path") or ()) if p]
             if prepend_paths:
@@ -388,6 +413,8 @@ class AscendZygoteServer:
 
     def serve_forever(self) -> None:
         """Preload modules, bind owner-only AF_UNIX socket, and serve spawn RPCs."""
+        if fcntl is None or not hasattr(os, "fork") or not hasattr(os, "setsid"):
+            raise OSError("AscendZygoteServer requires a POSIX host with fork/setsid/fcntl")
         if self.bind_pdeathsig:
             _set_pdeathsig_linux(signal.SIGTERM)
 
@@ -544,6 +571,32 @@ class AscendZygoteServer:
                 )
                 return False
 
+            if cmd == "spawn_status":
+                self._reap_children()
+                request_id = req.get("request_id")
+                if not isinstance(request_id, str) or not request_id:
+                    send_frame(conn, {"ok": False, "error": "invalid_request_id"})
+                    return False
+                outcome = self._spawn_outcomes.get(request_id)
+                if outcome is None:
+                    send_frame(
+                        conn,
+                        {"ok": True, "found": False, "request_id": request_id},
+                    )
+                else:
+                    child_pid = int(outcome["pid"])
+                    send_frame(
+                        conn,
+                        {
+                            "ok": True,
+                            "found": True,
+                            "request_id": request_id,
+                            "exited": child_pid in self._exit_codes,
+                            **outcome,
+                        },
+                    )
+                return False
+
             if cmd == "child_status":
                 self._reap_children()
                 pid = req.get("pid")
@@ -639,16 +692,19 @@ class AscendZygoteServer:
                 exit_path_raw = req.get("exit_status_path")
                 exit_path = Path(exit_path_raw) if exit_path_raw else None
                 self._live_children[pid] = exit_path
-                send_frame(
-                    conn,
-                    {
-                        "ok": True,
-                        "pid": pid,
-                        "pgid": pid,
-                        "generation": self.generation,
-                        "fork_ms": round(fork_ms, 2),
-                    },
-                )
+                outcome = {
+                    "pid": pid,
+                    "pgid": pid,
+                    "start_ticks": _read_start_ticks(pid),
+                    "generation": self.generation,
+                    "fork_ms": round(fork_ms, 2),
+                }
+                request_id = req.get("request_id")
+                if isinstance(request_id, str) and request_id:
+                    self._spawn_outcomes[request_id] = outcome
+                    while len(self._spawn_outcomes) > _MAX_EXIT_HISTORY:
+                        self._spawn_outcomes.popitem(last=False)
+                send_frame(conn, {"ok": True, **outcome})
                 return False
 
             send_frame(conn, {"ok": False, "error": f"unknown_cmd:{cmd!r}"})
@@ -690,6 +746,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             parent_fd=cfg.get("parent_fd"),
             bind_pdeathsig=bool(cfg.get("bind_pdeathsig", False)),
             ready_file=Path(ready_file_raw) if ready_file_raw else None,
+            probed_npu=cfg.get("probed_npu"),
         )
         server.serve_forever()
         return 0

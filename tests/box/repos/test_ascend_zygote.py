@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import inferrsi.box.repos.vllm_ascend.zygote_campaign as zygote_campaign_mod
 from inferrsi.box.control import Box
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.repos.vllm_ascend import (
@@ -21,6 +22,7 @@ from inferrsi.box.repos.vllm_ascend import (
     ZygoteCampaign,
     ZygoteCampaignConfig,
     ZygotePreloadPolicy,
+    ZygoteProcessDomain,
     assert_npu_uninitialized,
     decide_launch_route,
     install_forksafe_npu_guards,
@@ -31,10 +33,14 @@ from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.local_process import supervised_service
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="Zygote fork/PGID tests require POSIX")
+POSIX_ONLY = pytest.mark.skipif(os.name != "posix", reason="Zygote fork/PGID tests require POSIX")
 
 SRC = Path(__file__).resolve().parents[3] / "src"
 VLLM_COMMON_TESTS = Path(__file__).resolve().parents[1] / "vllm_common"
+
+
+def _fake_hbm_probe(devs: tuple[int, ...]) -> dict[str, float]:
+    return {str(d): 4750.0 for d in devs}
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +328,7 @@ def _make_cold_launch(work_dir: Path, env: dict[str, str]):
     return _cold
 
 
+@POSIX_ONLY
 def test_zygote_fork_preserves_env_loads_candidate_hot_code_and_fails_closed(tmp_path: Path):
     parent_root = tmp_path / "parent_src"
     cand_root = tmp_path / "cand_src"
@@ -346,7 +353,7 @@ def test_zygote_fork_preserves_env_loads_candidate_hot_code_and_fails_closed(tmp
         startup_timeout_seconds=30.0,
     )
 
-    with ZygoteCampaign(cfg) as campaign:
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
         owner_doc = json.loads(campaign.owner_path.read_text(encoding="utf-8"))
         assert owner_doc["state"] == "active"
         assert owner_doc["zygote_pid"] == owner_doc["zygote_pgid"]
@@ -429,6 +436,7 @@ def test_zygote_fork_preserves_env_loads_candidate_hot_code_and_fails_closed(tmp
             pass
 
 
+@POSIX_ONLY
 def test_zygote_process_domain_drives_native_http_vllm_lab_and_box_2pc(tmp_path: Path):
     """Real fork() via ZygoteProcessDomain -> NativeHttpVllmLab -> Box install/check/close."""
     # Helper module that runs the existing test_native_http_lab stand-in when launched via -m.
@@ -473,7 +481,7 @@ def test_zygote_process_domain_drives_native_http_vllm_lab_and_box_2pc(tmp_path:
         },
     )
 
-    with ZygoteCampaign(cfg) as campaign:
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
         # Run TWO consecutive NativeHttpVllmLab lifecycles against the same Zygote!
         for run_idx in range(2):
             launcher = campaign.launcher(
@@ -569,6 +577,7 @@ def _wait_json_file(path: Path, timeout_s: float = 20.0) -> dict:
     raise TimeoutError(f"Timed out waiting for {path}")
 
 
+@POSIX_ONLY
 def test_sigkill_crash_recovery_double_reconcile_quarantine_and_isolation(tmp_path: Path):
     lease_dir = tmp_path / "leases"
     lease = DeviceLease(lease_dir)
@@ -581,7 +590,9 @@ def test_sigkill_crash_recovery_double_reconcile_quarantine_and_isolation(tmp_pa
         policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
         startup_timeout_seconds=30.0,
     )
-    with lease.guard("npu-1") as proof_b, ZygoteCampaign(camp_b_cfg) as camp_b:
+    with lease.guard("npu-1") as proof_b, ZygoteCampaign(
+        camp_b_cfg, hbm_probe=_fake_hbm_probe
+    ) as camp_b:
         camp_b_pid = camp_b._proc.pid
         assert camp_b.is_healthy()
 
@@ -687,6 +698,7 @@ with lease.guard('npu-0'):
         proof_b.confirm_cleanup()
 
 
+@POSIX_ONLY
 def test_sigkill_during_generation_handoff_reaps_both_generations(tmp_path: Path):
     """SIGKILL owner mid-promote() while BOTH G1 and G2 are live -> reconcile cleans both."""
     camp_dir = tmp_path / "handoff_camp"
@@ -705,7 +717,7 @@ cfg = ZygoteCampaignConfig(
     use_watchdog_pipe=False,
     startup_timeout_seconds=30.0,
 )
-camp = ZygoteCampaign(cfg)
+camp = ZygoteCampaign(cfg, hbm_probe=lambda devs: {{str(d): 4750.0 for d in devs}})
 camp.start()
 
 def pause_mid_handoff(info):
@@ -722,15 +734,17 @@ camp.promote(before_switch_hook=pause_mid_handoff)
     os.kill(proc.pid, signal.SIGKILL)
     proc.wait(timeout=10)
 
-    receipt = reconcile_campaign(camp_dir)
+    receipt = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
     assert receipt.cleanup_complete is True
     assert receipt.zygote_empty is True
     assert receipt.sockets_removed is True
+    assert receipt.hbm_verified is True
     for pgid in (info["old_zygote_pgid"], info["new_zygote_pgid"]):
         with pytest.raises(ProcessLookupError):
             os.killpg(pgid, 0)
 
 
+@POSIX_ONLY
 def test_watchdog_pipe_auto_reaps_zygote_and_consumer_on_owner_sigkill(tmp_path: Path):
     """Default use_watchdog_pipe=True auto-fences and reaps Zygote+consumer on owner SIGKILL."""
     camp_dir = tmp_path / "watchdog_camp"
@@ -756,7 +770,7 @@ cfg = ZygoteCampaignConfig(
     use_watchdog_pipe=True,
     startup_timeout_seconds=30.0,
 )
-camp = ZygoteCampaign(cfg)
+camp = ZygoteCampaign(cfg, hbm_probe=lambda devs: {{str(d): 4750.0 for d in devs}})
 camp.start()
 launcher = camp.launcher(cold_launch=lambda *a, **k: None, changed_files=())
 with launcher([sys.executable, '-m', 'wd_consumer'], 1) as (proc, _owner):
@@ -790,3 +804,511 @@ with launcher([sys.executable, '-m', 'wd_consumer'], 1) as (proc, _owner):
         time.sleep(0.05)
     else:
         pytest.fail("Watchdog pipe did not auto-reap Zygote and consumer on owner SIGKILL")
+
+
+# ---------------------------------------------------------------------------
+# 5. Targeted regression tests for strict HBM evidence, fail-closed defaults,
+#    promote() import rebinding, ownership preservation, PGID-reuse safety,
+#    lost spawn ACK reconciliation, child guard uninstall, and Windows import
+# ---------------------------------------------------------------------------
+
+
+def test_vllm_ascend_package_imports_without_fcntl():
+    """Importing vllm_ascend must succeed on non-POSIX hosts lacking stdlib fcntl."""
+    script = f"""
+import sys
+sys.path.insert(0, {str(SRC)!r})
+
+class _BlockFcntl:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'fcntl':
+            raise ModuleNotFoundError("No module named 'fcntl'")
+        return None
+
+sys.modules.pop('fcntl', None)
+sys.meta_path.insert(0, _BlockFcntl())
+
+import inferrsi.box.repos.vllm_ascend as mod
+import inferrsi.box.repos.vllm_ascend.zygote as zmod
+import inferrsi.box.repos.vllm_ascend.zygote_campaign as cmod
+assert mod.VllmAscendConfig is not None
+assert mod.ZygoteCampaign is cmod.ZygoteCampaign
+assert zmod.AscendZygoteServer is not None
+assert cmod.fcntl is None
+assert zmod.fcntl is None
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+
+@POSIX_ONLY
+def test_hbm_probe_required_and_incomplete_hbm_keeps_quarantine(tmp_path: Path):
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "hbm_camp",
+        device_id="npu-0",
+        physical_devices=(0,),
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    # 1. Missing, empty, or non-finite baseline HBM fails closed before launching.
+    with pytest.raises(ValueError, match="requires hbm_probe"):
+        ZygoteCampaign(cfg, hbm_probe=None).start()
+    with pytest.raises(RuntimeError, match="Pre-campaign HBM baseline check failed"):
+        ZygoteCampaign(cfg, hbm_probe=lambda _devs: {}).start()
+    with pytest.raises(RuntimeError, match="Pre-campaign HBM baseline check failed"):
+        ZygoteCampaign(cfg, hbm_probe=lambda _devs: {"0": float("nan")}).start()
+
+    # 2. Start validly, then omit hbm_probe during reconcile -> stays quarantined!
+    camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp.start()
+    try:
+        r_no_probe = reconcile_campaign(cfg.campaign_dir, hbm_probe=None)
+        assert r_no_probe.hbm_verified is False
+        assert r_no_probe.cleanup_complete is False
+        assert r_no_probe.quarantine_reason is not None
+        owner_doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        assert owner_doc["state"] == "quarantined"
+
+        # 3. Non-finite post-cleanup reading keeps quarantine.
+        r_inf = reconcile_campaign(
+            cfg.campaign_dir,
+            hbm_probe=lambda _devs: {"0": float("inf")},
+            hbm_timeout_seconds=0.2,
+        )
+        assert r_inf.hbm_verified is False
+        assert r_inf.cleanup_complete is False
+
+        # 4. Empty baseline in persisted record fails closed even with a healthy probe.
+        saved_baseline = owner_doc["baseline_hbm_mb"]
+        owner_doc["baseline_hbm_mb"] = {}
+        camp.owner_path.write_text(json.dumps(owner_doc), encoding="utf-8")
+        r_empty_base = reconcile_campaign(cfg.campaign_dir, hbm_probe=_fake_hbm_probe)
+        assert r_empty_base.hbm_verified is False
+        assert r_empty_base.cleanup_complete is False
+
+        # 5. Restoring valid baseline + finite probe completes cleanup cleanly.
+        owner_doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        owner_doc["baseline_hbm_mb"] = saved_baseline
+        camp.owner_path.write_text(json.dumps(owner_doc), encoding="utf-8")
+        r_ok = reconcile_campaign(cfg.campaign_dir, hbm_probe=_fake_hbm_probe)
+        assert r_ok.hbm_verified is True
+        assert r_ok.cleanup_complete is True
+    finally:
+        camp.close()
+
+
+@POSIX_ONLY
+def test_launcher_defaults_changed_files_none_to_cold_spawn(tmp_path: Path):
+    parent_root = tmp_path / "p_src"
+    cand_root = tmp_path / "c_src"
+    _write_synthetic_package(parent_root, "base-p", "hot-p")
+    _write_synthetic_package(cand_root, "base-c", "hot-c")
+
+    env = {**os.environ, "PYTHONPATH": f"{parent_root}{os.pathsep}{SRC}"}
+    cand_env = {**os.environ, "PYTHONPATH": f"{cand_root}{os.pathsep}{SRC}"}
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "default_cold",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("zyfixture.base_mod",),
+            excluded_prefixes=("zyfixture.hot_mod",),
+            enable_forksafe_npu=False,
+        ),
+        parent_root=parent_root,
+        env=env,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
+        domain = campaign.launcher(
+            cold_launch=_make_cold_launch(tmp_path, cand_env),
+            candidate_root=cand_root,
+        )
+        assert isinstance(domain, ZygoteProcessDomain)
+        assert domain.changed_files is None
+        out = tmp_path / "out_default_cold.json"
+        with domain([sys.executable, "-m", "zyfixture.runner_cli", str(out)], 1) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "cold"
+            assert owner["zygote_route"]["reason"] == "changed_files_unspecified"
+        res = json.loads(out.read_text(encoding="utf-8"))
+        assert res["base_tag"] == "base-c"
+
+
+@POSIX_ONLY
+def test_promote_rebinds_pythonpath_to_new_parent_checkout(tmp_path: Path):
+    parent_a = tmp_path / "parent_a"
+    parent_b = tmp_path / "parent_b"
+    parent_c = tmp_path / "parent_c"
+    pa_base, _, _ = _write_synthetic_package(parent_a, "base-A", "hot-A")
+    pb_base, _, _ = _write_synthetic_package(parent_b, "base-B", "hot-B")
+    pc_base, _, _ = _write_synthetic_package(parent_c, "base-C", "hot-C")
+
+    env = {**os.environ, "PYTHONPATH": f"{parent_a}{os.pathsep}{SRC}"}
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "promote_camp",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("zyfixture.base_mod",),
+            excluded_prefixes=("zyfixture.hot_mod",),
+            enable_forksafe_npu=False,
+        ),
+        parent_root=parent_a,
+        env=env,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
+        assert str(pa_base.resolve()) in campaign.preloaded_files
+
+        out_a = tmp_path / "out_a.json"
+        la = campaign.launcher(cold_launch=_make_cold_launch(tmp_path, env), changed_files=())
+        with la([sys.executable, "-m", "zyfixture.runner_cli", str(out_a)], 1) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "zygote"
+        assert json.loads(out_a.read_text(encoding="utf-8"))["base_tag"] == "base-A"
+
+        # Promote A -> B: new Zygote must preload parent_b, not parent_a!
+        campaign.promote(parent_b)
+        assert str(pb_base.resolve()) in campaign.preloaded_files
+        assert str(pa_base.resolve()) not in campaign.preloaded_files
+
+        out_b = tmp_path / "out_b.json"
+        lb = campaign.launcher(cold_launch=_make_cold_launch(tmp_path, env), changed_files=())
+        with lb([sys.executable, "-m", "zyfixture.runner_cli", str(out_b)], 2) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "zygote"
+        res_b = json.loads(out_b.read_text(encoding="utf-8"))
+        assert res_b["base_tag"] == "base-B"
+        assert res_b["base_file"] == str(pb_base.resolve())
+        assert res_b["hot_tag"] == "hot-B"
+
+        # Promote B -> C: parent_a from initial config.env must stay stripped!
+        campaign.promote(parent_c)
+        assert str(pc_base.resolve()) in campaign.preloaded_files
+        assert str(pb_base.resolve()) not in campaign.preloaded_files
+        assert str(pa_base.resolve()) not in campaign.preloaded_files
+
+        out_c = tmp_path / "out_c.json"
+        lc = campaign.launcher(cold_launch=_make_cold_launch(tmp_path, env), changed_files=())
+        with lc([sys.executable, "-m", "zyfixture.runner_cli", str(out_c)], 3) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "zygote"
+        res_c = json.loads(out_c.read_text(encoding="utf-8"))
+        assert res_c["base_tag"] == "base-C"
+        assert res_c["base_file"] == str(pc_base.resolve())
+
+
+@POSIX_ONLY
+def test_start_refuses_to_clobber_uncleaned_campaign_record(tmp_path: Path):
+    camp_dir = tmp_path / "reused_dir"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp1 = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp1.start()
+    try:
+        orig_record = json.loads(camp1.owner_path.read_text(encoding="utf-8"))
+        # Starting a fresh campaign on an active directory must refuse without clobbering!
+        camp2 = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+        with pytest.raises(RuntimeError, match="not cleanly reconciled"):
+            camp2.start()
+        assert json.loads(camp1.owner_path.read_text(encoding="utf-8")) == orig_record
+
+        # Incomplete reconciliation leaves quarantined state; start() must still refuse!
+        r_bad = reconcile_campaign(camp_dir, hbm_probe=None)
+        assert r_bad.cleanup_complete is False
+        quarantined_record = json.loads(camp1.owner_path.read_text(encoding="utf-8"))
+        assert quarantined_record["state"] == "quarantined"
+        camp3 = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+        with pytest.raises(RuntimeError, match="not cleanly reconciled"):
+            camp3.start()
+        assert json.loads(camp1.owner_path.read_text(encoding="utf-8")) == quarantined_record
+    finally:
+        r_good = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        assert r_good.cleanup_complete is True
+
+    # After verified cleanup_complete=True, starting a new campaign succeeds cleanly.
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp4:
+        assert camp4.is_healthy()
+    assert camp4.cleanup_receipt is not None and camp4.cleanup_receipt.cleanup_complete is True
+
+
+@POSIX_ONLY
+def test_reconcile_is_safe_across_pgid_reuse_and_completed_replay(tmp_path: Path):
+    camp_dir = tmp_path / "reuse_camp"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
+        assert camp.is_healthy()
+    assert camp.cleanup_receipt is not None and camp.cleanup_receipt.cleanup_complete is True
+
+    # Completed record cleared all live PGIDs; replay short-circuits cleanly.
+    cleaned_doc = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+    assert cleaned_doc["state"] == "cleaned"
+    assert cleaned_doc["zygote_pgid"] is None
+    assert cleaned_doc["consumer_pgids"] == []
+    replay = reconcile_campaign(camp_dir, hbm_probe=None)
+    assert replay.cleanup_complete is True
+
+    if sys.platform != "linux":
+        return
+
+    # On Linux, simulate an unrelated process reusing an old campaign's recorded PGID
+    # with different durable /proc/<pid>/stat start_ticks during incomplete recovery.
+    unrelated = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        start_new_session=True,
+    )
+    try:
+        real_ticks = zygote_campaign_mod._read_start_ticks(unrelated.pid)
+        assert real_ticks is not None
+        stale_ticks = max(1, real_ticks - 100)
+        quarantined = dict(cleaned_doc)
+        quarantined["state"] = "quarantined"
+        quarantined["zygote_pid"] = unrelated.pid
+        quarantined["zygote_pgid"] = unrelated.pid
+        quarantined["zygote_start_ticks"] = stale_ticks
+        quarantined["consumer_pgids"] = [unrelated.pid]
+        quarantined["consumer_identities"] = {str(unrelated.pid): stale_ticks}
+        quarantined["last_cleanup_receipt"] = None
+        camp.owner_path.write_text(json.dumps(quarantined), encoding="utf-8")
+
+        receipt = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        assert receipt.cleanup_complete is True
+        assert receipt.zygote_empty is True
+        assert receipt.consumers_empty is True
+        # The unrelated process with mismatched start_ticks MUST remain alive!
+        assert unrelated.poll() is None
+        os.kill(unrelated.pid, 0)
+    finally:
+        unrelated.terminate()
+        unrelated.wait(timeout=10)
+
+
+@POSIX_ONLY
+def test_lost_spawn_ack_reconciles_forked_child_or_fences_without_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sleeper_dir = tmp_path / "lost_ack_mod"
+    sleeper_dir.mkdir()
+    pid_file = tmp_path / "forked_child.json"
+    (sleeper_dir / "hold_lost.py").write_text(
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        "Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'pgid': os.getpgrp()}), "
+        "encoding='utf-8')\n"
+        "time.sleep(120)\n",
+        encoding="utf-8",
+    )
+    (sleeper_dir / "fast_cold.py").write_text("import sys\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": f"{sleeper_dir}{os.pathsep}{SRC}"}
+
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "lost_ack_camp",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        startup_timeout_seconds=30.0,
+    )
+    real_rpc = zygote_campaign_mod.zygote_rpc
+
+    # Case A: Server DID fork, ACK lost -> reconcile queries spawn_status & drains before cold!
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
+        forked_info: dict[str, int] = {}
+
+        def _drop_spawn_ack(sock, payload, timeout_s=30.0):
+            resp = real_rpc(sock, payload, timeout_s=timeout_s)
+            if payload.get("cmd") == "spawn":
+                forked_info["pid"] = int(resp["pid"])
+                forked_info["pgid"] = int(resp["pgid"])
+                raise TimeoutError("simulated lost spawn ACK after server forked")
+            return resp
+
+        monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", _drop_spawn_ack)
+
+        overlap_observed = {"forked_alive_at_cold_start": None}
+        base_cold = _make_cold_launch(tmp_path, env)
+
+        @contextmanager
+        def _checking_cold(_argv: list[str], launch_number: int):
+            pgid = forked_info["pgid"]
+            try:
+                os.killpg(pgid, 0)
+                overlap_observed["forked_alive_at_cold_start"] = True
+            except ProcessLookupError:
+                overlap_observed["forked_alive_at_cold_start"] = False
+            with base_cold([sys.executable, "-m", "fast_cold"], launch_number) as dom:
+                yield dom
+
+        launcher = campaign.launcher(cold_launch=_checking_cold, changed_files=())
+        with launcher([sys.executable, "-m", "hold_lost", str(pid_file)], 1) as (proc, owner):
+            assert proc.wait(timeout=15) == 0
+            assert owner["zygote_route"]["mode"] == "cold"
+            assert owner["zygote_route"]["reason"] == "zygote_lost_ack_drained"
+
+        assert "pgid" in forked_info
+        assert overlap_observed["forked_alive_at_cold_start"] is False
+        monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", real_rpc)
+        assert campaign.is_healthy()
+
+    # Case B: Lost ACK AND spawn_status unreachable -> fence & raise, NEVER launch cold!
+    cfg_b = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "lost_ack_unreachable",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        startup_timeout_seconds=30.0,
+    )
+    camp_b = ZygoteCampaign(cfg_b, hbm_probe=_fake_hbm_probe)
+    camp_b.start()
+    cold_calls = {"count": 0}
+
+    @contextmanager
+    def _forbidden_cold(argv: list[str], launch_number: int):
+        cold_calls["count"] += 1
+        with _make_cold_launch(tmp_path, env)(argv, launch_number) as dom:
+            yield dom
+
+    def _fail_spawn_and_status(sock, payload, timeout_s=30.0):
+        cmd = payload.get("cmd")
+        if cmd == "spawn":
+            # Let server fork so we also verify fencing reaps the orphaned child!
+            real_rpc(sock, payload, timeout_s=timeout_s)
+            raise TimeoutError("simulated lost spawn ACK")
+        if cmd == "spawn_status":
+            raise ConnectionRefusedError("simulated unreachable server on spawn_status")
+        return real_rpc(sock, payload, timeout_s=timeout_s)
+
+    monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", _fail_spawn_and_status)
+    try:
+        launcher_b = camp_b.launcher(cold_launch=_forbidden_cold, changed_files=())
+        with pytest.raises(RuntimeError, match="server unreachable"):
+            with launcher_b([sys.executable, "-m", "hold_lost", str(pid_file)], 1):
+                pass
+        assert cold_calls["count"] == 0
+        assert camp_b.is_fenced() is True
+        assert camp_b.cleanup_receipt is not None
+        assert camp_b.cleanup_receipt.cleanup_complete is True
+    finally:
+        monkeypatch.setattr(zygote_campaign_mod, "zygote_rpc", real_rpc)
+
+
+@POSIX_ONLY
+def test_forked_child_uninstalls_forksafe_guards_while_parent_stays_guarded(tmp_path: Path):
+    """Parent keeps forksafe guards during preload; child restores native torch.npu on fork."""
+    fake_pkg = tmp_path / "fake_npu_env"
+    (fake_pkg / "torch").mkdir(parents=True)
+    (fake_pkg / "torch" / "__init__.py").write_text(
+        "from types import SimpleNamespace\n"
+        "NATIVE_CALLS = {'count': 0, 'cur': 0, 'props': 0, 'name': 0}\n"
+        "class _Utils:\n"
+        "    @staticmethod\n"
+        "    def current_device():\n"
+        "        NATIVE_CALLS['cur'] += 1\n"
+        "        return 0\n"
+        "class _Npu:\n"
+        "    utils = _Utils()\n"
+        "    @staticmethod\n"
+        "    def is_initialized():\n"
+        "        return False\n"
+        "    @staticmethod\n"
+        "    def device_count():\n"
+        "        NATIVE_CALLS['count'] += 1\n"
+        "        return 1\n"
+        "    @staticmethod\n"
+        "    def current_device():\n"
+        "        NATIVE_CALLS['cur'] += 1\n"
+        "        return 0\n"
+        "    @staticmethod\n"
+        "    def get_device_properties(device=None):\n"
+        "        NATIVE_CALLS['props'] += 1\n"
+        "        return SimpleNamespace(name='RealNativeNPU', cube_core_num=99)\n"
+        "    @staticmethod\n"
+        "    def get_device_name(device=None):\n"
+        "        NATIVE_CALLS['name'] += 1\n"
+        "        return 'RealNativeNPU'\n"
+        "npu = _Npu()\n",
+        encoding="utf-8",
+    )
+    (fake_pkg / "fake_preload_base.py").write_text(
+        "import torch\n"
+        "PRELOAD_NAME = torch.npu.get_device_name(0)\n"
+        "PRELOAD_CUR = torch.npu.current_device()\n"
+        "PRELOAD_COUNT = torch.npu.device_count()\n",
+        encoding="utf-8",
+    )
+    (fake_pkg / "child_npu_probe.py").write_text(
+        "import json, sys, torch\n"
+        "from pathlib import Path\n"
+        "import fake_preload_base\n"
+        "child_name = torch.npu.get_device_name(0)\n"
+        "child_cur = torch.npu.current_device()\n"
+        "child_prop = torch.npu.get_device_properties(0).name\n"
+        "Path(sys.argv[1]).write_text(json.dumps({\n"
+        "    'preload_name': fake_preload_base.PRELOAD_NAME,\n"
+        "    'child_name': child_name,\n"
+        "    'child_cur': child_cur,\n"
+        "    'child_prop': child_prop,\n"
+        "    'native_calls': dict(torch.NATIVE_CALLS),\n"
+        "}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
+    env = {**os.environ, "PYTHONPATH": f"{fake_pkg}{os.pathsep}{SRC}"}
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "guard_uninstall_camp",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("fake_preload_base",),
+            excluded_prefixes=("child_npu_probe",),
+            enable_forksafe_npu=True,
+        ),
+        env=env,
+        probed_npu={
+            "count": 1,
+            "props": [{"device_name": "ProbedNPU", "cube_core_num": 32}],
+        },
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as campaign:
+        ping1 = zygote_rpc(campaign.socket_path, {"cmd": "ping"}, timeout_s=5.0)
+        assert ping1["npu_initialized"] is False
+        assert ping1["guard_counts"]["get_device_name"] >= 1
+        assert ping1["guard_counts"]["current_device"] >= 1
+
+        # Fork two consecutive children: both must call NATIVE torch.npu before NPU init,
+        # while the parent keeps its forksafe guards intact across forks!
+        for idx in (1, 2):
+            out = tmp_path / f"child_guard_{idx}.json"
+            launcher = campaign.launcher(
+                cold_launch=_make_cold_launch(tmp_path, env),
+                changed_files=(),
+            )
+            with launcher(
+                [sys.executable, "-m", "child_npu_probe", str(out)], idx
+            ) as (proc, owner):
+                assert proc.wait(timeout=15) == 0
+                assert owner["zygote_route"]["mode"] == "zygote"
+            res = json.loads(out.read_text(encoding="utf-8"))
+            assert res["preload_name"] == "ProbedNPU"
+            assert res["child_name"] == "RealNativeNPU"
+            assert res["child_prop"] == "RealNativeNPU"
+            assert res["native_calls"]["name"] == 1
+            assert res["native_calls"]["cur"] == 1
+            assert res["native_calls"]["props"] == 1
+
+        ping2 = zygote_rpc(campaign.socket_path, {"cmd": "ping"}, timeout_s=5.0)
+        assert ping2["npu_initialized"] is False
+        assert ping2["guard_counts"] == ping1["guard_counts"]
