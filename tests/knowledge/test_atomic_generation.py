@@ -847,6 +847,10 @@ def test_concurrent_identical_builders_share_one_complete_destination(author_roo
             "skills/task-day-0", "junction",
             marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junction"),
         ),
+        pytest.param(
+            "knowledge/atoms", "junction",
+            marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junction"),
+        ),
     ],
 )
 def test_installed_inventory_does_not_follow_linked_resources(

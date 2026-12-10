@@ -78,31 +78,41 @@ def inventory(root: Path) -> dict[str, bytes]:
         elif name != SEAL and entry.is_file(follow_symlinks=False):
             files[name] = path.read_bytes()
 
-    def top_level_entries() -> Iterator[tuple[os.DirEntry[str], str]]:
+    def subtrees(*, split_atoms: bool = False) -> Iterator[tuple[os.DirEntry[str], str]]:
         for family in ("knowledge", "skills"):
             directory = owned_path(root, family)
             if not directory.is_dir():
                 raise ValueError(f"Missing generation directory: {family}")
             with os.scandir(directory) as entries:
                 for entry in entries:
+                    # Most resources live under knowledge/atoms.
+                    if split_atoms and family == "knowledge" and entry.name == "atoms":
+                        name = safe_path(f"{family}/{entry.name}")
+                        path = Path(entry.path)
+                        _check_owned_resource(path, name)
+                        if entry.is_dir(follow_symlinks=False):
+                            with os.scandir(path) as children:
+                                for child in children:
+                                    yield child, name
+                            continue
                     yield entry, family
 
     result = {}
     if os.name != "nt":
-        for entry, family in top_level_entries():
-            visit(entry, family, result)
+        for entry, relative in subtrees():
+            visit(entry, relative, result)
         return result
 
     def read_subtree(job: tuple[os.DirEntry[str], str]) -> dict[str, bytes]:
-        entry, family = job
+        entry, relative = job
         files = {}
-        visit(entry, family, files)
+        visit(entry, relative, files)
         return files
 
     # Resolve and read independent subtrees concurrently on Windows, with the
     # same checks before descending into directories or opening files.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for files in pool.map(read_subtree, top_level_entries()):
+        for files in pool.map(read_subtree, subtrees(split_atoms=True)):
             result.update(files)
     return result
 
