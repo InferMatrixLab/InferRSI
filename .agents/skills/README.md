@@ -13,6 +13,7 @@ Use one skill for the step you are carrying out.
 - [merge-pr](merge-pr/SKILL.md) — check merge readiness and integrate when authorized.
 - [red-main](red-main/SKILL.md) — recover when a merge breaks `main`.
 - [submit-optimization-record](submit-optimization-record/SKILL.md) — submit a redacted run trace, a reusable prompt case, or both.
+- [deploy-github-bot](deploy-github-bot/SKILL.md) — set up and verify client-based GitHub review and explicitly delegated development.
 
 To accept a delivered Issue or close it, see the
 [closure rules](../../docs/agent-collaboration.md#closure-authorization).
