@@ -34,7 +34,7 @@ verified reversal advances the generation and creates a fresh activation.
 `accept_evidence(receipt)` admits only a settled check from the current
 activation. Call `close()` when finished and inspect its cleanup result.
 
-Box checks import policy and compiles candidate code during `prepare`.
+Box orders patch imports (enforcing any opt-in `allowed_import` policy) and compiles candidate code during `prepare`.
 At the commit safe point, CPython evaluates imports, constants, annotations,
 and decorators. New functions use the live module dictionary as their global
 namespace. The journal restores prior bindings on uninstall or rollback and
@@ -54,13 +54,35 @@ An unverifiable reversal isolates the participant until verified respawn.
   predicate, inactive branch and active branch's declarations stay fixed.
 - Structural edits support compatible function signatures and defaults,
   declared constants, added functions and methods, and new auxiliary classes.
-  New imports may use loaded modules, the standard library, same-patch created
-  modules, or sources admitted by the adapter's import policy. A surviving
+  New imports may load any importable module by default (matching `rsipod`):
+  function-local imports execute lazily on call, and top-level imports bind into
+  the managed module dictionary through the journal so `uninstall` removes those
+  module bindings while retaining committed external modules in `sys.modules`
+  (avoiding unsafe unloading of C extensions or custom-op registries). Under
+  the default unrestricted import mode (`allowed_import=None`), Box uses a
+  thread-local PEP 578 `sys.addaudithook` (`import` event, installed lazily
+  once per process after a handshake check—cannot be removed once installed,
+  and refuses the transaction with `restart_required` before execution if
+  activation cannot be confirmed) plus the post-`exec` `sys.modules` diff
+  (when the unit declares at least one import)—without mutating `sys.meta_path`
+  or loader classes—so if an `install` or multi-rank group reversal fails after
+  actually attempting a cold import (including mistyped top-level imports,
+  called lazy imports, evicted native `_imp.create_dynamic` loads, or
+  pure-Python `TORCH_LIBRARY` wrappers), Box fails closed to `in_doubt`.
+  Uncalled function-local lazy imports and already-loaded imports do not fire
+  the audit hook and still roll back cleanly (`rolled_back`), as do trusted
+  pure-Python imports under an explicit `allowed_import` callback; pure-Python
+  modules invoked solely via `importlib.import_module()` that raise before any
+  nested `import` or native load are outside CPython's `import` audit event. Same-patch
+  `action="create"` modules are still removed from `sys.modules` on `uninstall`.
+  Callers that need a restricted import set may still pass an explicit
+  `allowed_import` callback to `Endpoint` / `TransactionLog`, which enforces
+  static preflight checks including unloaded-package `from`-imports. A surviving
   reference to a removed method
   must resolve to a callable fallback. Box also checks ordinary Python fallback
   signatures for unambiguous direct calls with fixed argument counts and names.
-  General constructor changes, in-place JIT signature changes, and unauthorized cold
-  imports require a restart. JIT deletion requires the
+  General constructor changes, in-place JIT signature changes, star imports, and
+  imports denied by an explicit `allowed_import` policy require a restart. JIT deletion requires the
   same caller and alias checks as Python definitions and clears launch hooks
   and caches.
   To switch a JIT signature in a live process, add a renamed kernel and update
