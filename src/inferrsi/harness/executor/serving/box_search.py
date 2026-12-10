@@ -1198,6 +1198,8 @@ class ManagedBoxSearch:
             required = self.settings["quality"]["samples"]
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
+        if phase == "warmup" and required == 0:
+            return None
         if phase == "profile":
             self.end = deadline
         stage_id = uuid4().hex
@@ -1519,6 +1521,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             required = self.settings["quality"]["samples"]
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
+        if phase == "warmup" and required == 0:
+            return None
         stage_id = uuid4().hex
         check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
         try:

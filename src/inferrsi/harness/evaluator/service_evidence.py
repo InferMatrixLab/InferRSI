@@ -1,5 +1,6 @@
 """Validate the retained receipts that underlie service-reuse campaign decisions."""
 
+import json
 from pathlib import Path
 
 from ..records import service_io
@@ -290,10 +291,42 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             ):
                 return False
             observed.add(request_id)
+    required_phases = (
+        ("measure", "quality")
+        if _box_warmup_skipped(root, plan)
+        else ("warmup", "measure", "quality")
+    )
     required = {step["id"] for step in execution["steps"]
-                if step["id"].split("-", 1)[0] in ("warmup", "measure", "quality")
+                if step["id"].split("-", 1)[0] in required_phases
                 and step["status"] == "completed"}
     return required <= {stage["stage"] for stage in stages}
+
+
+def _box_warmup_skipped(root, plan) -> bool:
+    box_round = plan.get("box_round")
+    if not isinstance(box_round, dict):
+        return False
+    configured = box_round.get("warmup_requests")
+    if configured is not None and type(configured) is not int:
+        return False
+    try:
+        path = service_io.safe_path(root, "frozen/box-round-profile.json")
+    except ValueError:
+        return False
+    if path.is_file():
+        try:
+            if path.stat().st_size > 65536:
+                return False
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return False
+        if not isinstance(data, dict) or type(data.get("warmup_requests")) is not int:
+            return False
+        frozen_warmup = data["warmup_requests"]
+        if configured is not None and configured != frozen_warmup:
+            return False
+        return frozen_warmup == 0
+    return configured == 0
 
 
 def evaluation_reason(root, plan, record):

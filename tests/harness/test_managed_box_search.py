@@ -1419,3 +1419,205 @@ def test_box_lease_dir_rejects_relative_env_and_shares_lock_across_cwds(
     assert ok["status"] == "completed", ok
     assert ok["source"] == "box_hot_search"
     assert ok["cleanup_verified"] is True
+
+
+def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_path):
+    from dataclasses import replace
+
+    from inferrsi.box.protocol import BoxError, Identity
+    from inferrsi.box.serving import ServingAdmission
+    from inferrsi.harness.evaluator.service_evidence import _box_ready
+    from inferrsi.harness.executor.serving.box_search import (
+        BoxSearchProfile,
+        ManagedBoxSearch,
+        NativeVllmBoxSearch,
+    )
+
+    # 1. ServingAdmission._begin still rejects limit=0 fail-closed (no wire protocol relaxation).
+    adm = ServingAdmission(
+        endpoint=None,
+        profile="sha256:" + "a" * 64,
+        loaded_root=str(tmp_path),
+        loaded_revision="rev0",
+        parent_hash="sha256:" + "0" * 64,
+    )
+    adm._provenance = {
+        "profile": "sha256:" + "a" * 64,
+        "loaded_root": str(tmp_path),
+        "loaded_revision": "rev0",
+        "revision": "rev1",
+        "artifact_id": "sha256:" + "b" * 64,
+        "identity": asdict(Identity("i1", "l1", "w0", 1, "act1")),
+    }
+    with pytest.raises(BoxError) as exc:
+        adm._begin({
+            "stage": {
+                "stage_id": "s-zero",
+                "provenance": adm._provenance,
+                "limit": 0,
+                "deadline": time.monotonic() + 30.0,
+            }
+        })
+    assert exc.value.code == "invalid_request"
+
+    # 2. Both ManagedBoxSearch and NativeVllmBoxSearch skip warmup admission when warmup_requests=0.
+    prof_zero = BoxSearchProfile(
+        id="p-zero",
+        qualification="q1",
+        device="cuda:0",
+        conditions_digest="sha256:" + "1" * 64,
+        protocol_digest="sha256:" + "2" * 64,
+        module="m",
+        module_path="m.py",
+        targets=("fn",),
+        workload="w",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="p1",
+        round_qualification="rq1",
+    )
+    settings = {
+        "sampling": {"stage_timeout_seconds": 10},
+        "scenarios": [{"requests": 2}],
+        "quality": {"samples": 1},
+    }
+    attached = ManagedBoxSearch(tmp_path, prof_zero, settings, None)
+    attached.control = lambda *a, **kw: pytest.fail("warmup_requests=0 must skip admission")
+    assert attached.begin_stage("warmup-001", time.monotonic() + 10.0) is None
+
+    native = NativeVllmBoxSearch(tmp_path, prof_zero, settings, None)
+    native.require_owner = lambda: None
+    native._assert_admission_open = lambda: None
+    ident = Identity("i1", "l1", "w0", 1, "act1")
+    native.box = type("FakeBox", (), {"identity": ident, "isolated": False})()
+    native._stage_identity = ident
+    native._lab = type("FakeLab", (), {
+        "is_paused": lambda *a, **kw: pytest.fail("warmup_requests=0 must skip native warmup"),
+    })()
+    assert native.begin_stage("warmup-001", time.monotonic() + 10.0) is None
+
+    # 3. _box_ready settles ready with completed warmup-001 (skipped) + verified measure-001,
+    #    while rejecting warmup_requests=1 missing warmup audit and measure/quality <= 0.
+    root = tmp_path / "campaign"
+    (root / "search" / "res1" / "service").mkdir(parents=True)
+    (root / "frozen").mkdir(parents=True)
+    owner = {
+        "pid": 4321,
+        "cwd": str(tmp_path / "loaded"),
+        "revision": "rev0",
+        "service_id": "svc1",
+        "conditions": {"model": "m"},
+    }
+    (root / "search" / "res1" / "service" / "owner.json").write_text(json.dumps(owner))
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_zero)))
+
+    reg = prof_zero.registration
+    plan = {"box_round": {"registration": reg, "native_tensor_parallel_size": 1}}
+    ident_dict = asdict(ident)
+    activation = {
+        "revision": "rev1",
+        "profile": reg,
+        "loaded_revision": "rev0",
+        "loaded_root": owner["cwd"],
+        "identity": ident_dict,
+    }
+    ready = {
+        "ready": True,
+        "ownership": "local_process_domain",
+        "owner_pid": 4321,
+        "loaded_root": owner["cwd"],
+        "loaded_revision": "rev0",
+    }
+    record = {"revision": "rev1", "role": "candidate", "kind": "round"}
+    good_measure = {
+        "stage": "measure-001",
+        "stage_id": "s-m1",
+        "activation_id": "act1",
+        "mode": "native_vllm_pause",
+        "control_plane": "native_http",
+        "counter_source": "proxy_stage",
+        "requests_required": 4,
+        "completed_requests_delta": 4,
+        "metrics_delta": None,
+        "verified": True,
+    }
+
+    def make_exec(stages, extra_steps):
+        return {
+            "binding": {"service_id": "svc1", "conditions": {"model": "m"}},
+            "steps": [
+                {
+                    "id": "service",
+                    "pid": 4321,
+                    "owner_path": "search/res1/service/owner.json",
+                    "status": "completed",
+                },
+                *extra_steps,
+            ],
+            "box": {
+                "activation": activation,
+                "workers": [{"rank": 0, "pid": 9999, "device": "cuda:0"}],
+                "check": {
+                    "code": "ok",
+                    "identity": ident_dict,
+                    "transaction_id": "tx1",
+                    "details": {"participants": {"workers/rank0": {"pid": 9999}}},
+                },
+                "evaluation_reset": {"code": "ok", "identity": ident_dict},
+                "install": {"code": "ok"},
+                "drain_window_verification": {
+                    "mode": "native_vllm_pause",
+                    "control_plane": "native_http",
+                    "check_transaction_id": "tx1",
+                    "activation_id": "act1",
+                    "verified": True,
+                    "stages": stages,
+                },
+            },
+        }
+
+    ex_zero_warmup = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    assert _box_ready(root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"})
+
+    # Negative: when frozen profile has warmup_requests=1, missing warmup audit STILL fails closed.
+    prof_one = replace(prof_zero, warmup_requests=1)
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_one)))
+    assert not _box_ready(
+        root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"}
+    )
+
+    # Negative: measure-001 or quality with requests_required=0 STILL fails closed.
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_zero)))
+    zero_measure = {**good_measure, "requests_required": 0, "completed_requests_delta": 0}
+    ex_zero_measure = make_exec(
+        [zero_measure],
+        [{"id": "measure-001", "status": "completed", "box_request_audit": zero_measure}],
+    )
+    assert not _box_ready(
+        root, plan, record, ex_zero_measure, ready, lambda s: {"status": "completed"}
+    )
+    zero_quality = {
+        **good_measure,
+        "stage": "quality",
+        "stage_id": "s-q1",
+        "requests_required": 0,
+        "completed_requests_delta": 0,
+    }
+    ex_zero_quality = make_exec(
+        [good_measure, zero_quality],
+        [
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+            {"id": "quality", "status": "completed", "box_request_audit": zero_quality},
+        ],
+    )
+    assert not _box_ready(
+        root, plan, record, ex_zero_quality, ready, lambda s: {"status": "completed"}
+    )
+
