@@ -15,13 +15,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from ...records.artifact_primitives import digest, file_lock
-from ...records.atomic_json import atomic_write_json, durable_write_json
+from ...records.atomic_json import (
+    REPLACE_ATTEMPTS,
+    REPLACE_DELAY_SECONDS,
+    atomic_write_json,
+    durable_write_json,
+)
 from ...records.optimization_log import read_regular
 from .._agent_sessions import (
     agent_session_status,
@@ -58,6 +64,27 @@ def _finite_nonneg(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path = Path(path)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                temporary.replace(path)
+                return
+            except PermissionError:
+                if attempt + 1 == REPLACE_ATTEMPTS:
+                    raise
+                time.sleep(REPLACE_DELAY_SECONDS)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def pack_analyzer_evolver_context(
     evidence_items: Sequence[Mapping],
     *,
@@ -89,6 +116,9 @@ def pack_analyzer_evolver_context(
                 "weight_overrides": r.get("weight_overrides"),
                 "outcome": r.get("outcome"),
                 "reason": r.get("reason"),
+                "dev_conclusion": r.get("dev_conclusion"),
+                "dev_top_k_hit_rate": r.get("dev_top_k_hit_rate"),
+                "dev_delta_top_k_hit_rate": r.get("dev_delta_top_k_hit_rate"),
             }
             for r in prior_rounds
         ],
@@ -345,18 +375,27 @@ class AnalyzerEvolutionController:
         if not self._holdout_result_path.is_file():
             return None
         result_doc = json.loads(self._holdout_result_path.read_text(encoding="utf-8"))
+        if not isinstance(result_doc, Mapping):
+            raise ValueError("Durable holdout_result.json must be a JSON object")
         gate = result_doc.get("gate")
-        expected_selected = (
-            state["frozen_candidate"]["candidate_receipt"]
-            if isinstance(gate, Mapping) and gate.get("decision") == "accept_h1"
-            else plan["h0_receipt"]
-        )
-        expected_status = (
-            "accepted_h1"
-            if isinstance(gate, Mapping) and gate.get("decision") == "accept_h1"
-            else "completed_h0_retained"
-        )
-        expected_stop = None if expected_status == "accepted_h1" else gate.get("reason")
+        if not isinstance(gate, Mapping):
+            raise ValueError("Durable holdout_result.json is missing a valid gate object")
+        decision = gate.get("decision")
+        if decision == "accept_h1":
+            frozen = state.get("frozen_candidate")
+            if not isinstance(frozen, Mapping) or not isinstance(
+                frozen.get("candidate_receipt"), Mapping
+            ):
+                raise ValueError(
+                    "Durable holdout_result.json accepts H1 without a frozen candidate receipt"
+                )
+            expected_selected = frozen["candidate_receipt"]
+            expected_status = "accepted_h1"
+            expected_stop = None
+        else:
+            expected_selected = plan["h0_receipt"]
+            expected_status = "completed_h0_retained"
+            expected_stop = gate.get("reason")
         if not self._selected_policy_path.is_file():
             durable_write_json(self._selected_policy_path, expected_selected, exclusive=True)
         changed = (
@@ -434,7 +473,21 @@ class AnalyzerEvolutionController:
                 charged = settlement.get("charged_units")
                 if not _finite_nonneg(charged):
                     raise ValueError("Settlement charged_units must be finite and nonnegative")
-                budget["spent_units"] += float(charged)
+                charged_f = float(charged)
+                reservation = budget["active_reservations"].get(job_id)
+                if reservation is not None:
+                    reserved_f = float(reservation["units"])
+                    if charged_f > reserved_f + 1e-12:
+                        raise ValueError(
+                            f"Settlement charged_units ({charged_f}) exceeds reserved "
+                            f"call_reservation_units upper bound ({reserved_f}) for {job_id}"
+                        )
+                if float(budget["spent_units"]) + charged_f > float(budget["total_units"]) + 1e-12:
+                    raise ValueError(
+                        f"Settlement charged_units ({charged_f}) would exceed frozen "
+                        f"total_budget_units ({budget['total_units']})"
+                    )
+                budget["spent_units"] += charged_f
                 budget["evolver_calls_reconciled"] += 1
                 if settlement.get("usage_units_unknown"):
                     budget["usage_tokens_known"] = False
@@ -568,6 +621,7 @@ class AnalyzerEvolutionController:
             "dev_top_k_hit_rate": dev_report.get("summary", {}).get("candidate", {}).get(
                 "top_k_hit_rate"
             ),
+            "dev_delta_top_k_hit_rate": (dev_report.get("delta") or {}).get("top_k_hit_rate"),
             "dev_selection": dev_sel,
         })
 
@@ -669,7 +723,7 @@ class AnalyzerEvolutionController:
                 development_split=config["development_split"],
                 prior_rounds=state["rounds"],
             )
-            (round_dir / "context.txt").write_text(context_text, encoding="utf-8")
+            _atomic_write_text(round_dir / "context.txt", context_text)
             atomic_write_json(round_dir / "delivery_receipt.json", delivery_receipt)
 
             budget = state["budget"]
@@ -857,9 +911,24 @@ class AnalyzerEvolutionController:
             record_agent_session(job_dir, observation=obs_path)
             _ = agent_session_status(job_dir, read_only=True)
 
-            charged = response.get("charged_units", reserve_units)
-            if not _finite_nonneg(charged):
+            raw_charged = response.get("charged_units", reserve_units)
+            if raw_charged is None:
                 charged = reserve_units
+            elif not _finite_nonneg(raw_charged) or float(raw_charged) > reserve_units + 1e-12:
+                err_msg = (
+                    f"Provider charged_units ({raw_charged!r}) violates reserved "
+                    f"call_reservation_units upper bound ({reserve_units})"
+                )
+                budget["uncertain_calls"].append({
+                    "job_id": job_id,
+                    "round": round_index,
+                    "reserved_units": reserve_units,
+                    "error": err_msg,
+                })
+                self._save_state(state)
+                raise ValueError(err_msg)
+            else:
+                charged = float(raw_charged)
             settlement = {
                 "schema_version": SCHEMA_VERSION,
                 "job_id": job_id,
@@ -920,13 +989,19 @@ class AnalyzerEvolutionController:
                 if outcome == "not_created":
                     actual_charged = 0.0
                 else:
+                    reserved_bound = float(pending["reserved_units"])
                     actual_charged = (
-                        float(pending["reserved_units"])
+                        reserved_bound
                         if charged_units is None
                         else float(charged_units)
                     )
                     if not _finite_nonneg(actual_charged):
                         raise ValueError("charged_units must be finite and nonnegative")
+                    if actual_charged > reserved_bound + 1e-12:
+                        raise ValueError(
+                            f"charged_units ({actual_charged}) exceeds reserved "
+                            f"call_reservation_units upper bound ({reserved_bound})"
+                        )
                 settlement = {
                     "schema_version": SCHEMA_VERSION,
                     "job_id": job_id,

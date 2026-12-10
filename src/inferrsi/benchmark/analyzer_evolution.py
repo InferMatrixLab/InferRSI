@@ -34,6 +34,30 @@ _UNIT_INTERVAL_FIELDS = frozenset({"min_share"})
 DEFAULT_REGISTERED_IDS = ("default",)
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_VALID_CONCLUSIONS = frozenset({
+    "improved",
+    "no_change",
+    "regressed",
+    "tradeoff",
+    "insufficient_evidence",
+})
+_REQUIRED_SUMMARY_KEYS = (
+    "top_k_hit_rate",
+    "top_k_hits",
+    "empty_available_count",
+    "unexpected_unavailable_count",
+    "unavailable_preserved_count",
+    "unavailable_preservation_rate",
+    "exact_replay_consistent",
+    "safety_gates_passed",
+)
+_REQUIRED_DELTA_KEYS = (
+    "top_k_hit_rate",
+    "top_k_hits",
+    "empty_available_count",
+    "unexpected_unavailable_count",
+    "unavailable_preservation_rate",
+)
 _PROPOSAL_KEYS = frozenset({
     "parent_rule_id",
     "parent_config_sha256",
@@ -329,6 +353,58 @@ def validate_proposal_envelope(
     }
 
 
+def _validate_analyzer_comparison_report(
+    report: object,
+    *,
+    label: str,
+) -> tuple[str, Mapping, Mapping, Mapping, Mapping]:
+    """Strictly validate an analyzer_comparison envelope (rejecting P1-S2 mirrors)."""
+    if not isinstance(report, Mapping) or report.get("kind") != "analyzer_comparison":
+        raise ValueError(f"Expected an analyzer_comparison {label} report")
+
+    conclusion = report.get("conclusion")
+    if not isinstance(conclusion, Mapping):
+        raise ValueError(f"{label} report requires a conclusion mapping")
+    status = conclusion.get("status")
+    if not isinstance(status, str) or status not in _VALID_CONCLUSIONS:
+        raise ValueError(
+            f"{label} report requires a valid analyzer conclusion.status "
+            f"(got {status!r}; indexer conclusion.kind envelopes are rejected)"
+        )
+
+    summary = report.get("summary")
+    if not isinstance(summary, Mapping):
+        raise ValueError(f"{label} report requires a summary mapping")
+    baseline = summary.get("baseline")
+    candidate = summary.get("candidate")
+    for arm_name, arm in (("baseline", baseline), ("candidate", candidate)):
+        if not isinstance(arm, Mapping):
+            raise ValueError(f"{label} report requires summary.{arm_name} mapping")
+        missing_keys = [key for key in _REQUIRED_SUMMARY_KEYS if key not in arm]
+        if missing_keys:
+            raise ValueError(
+                f"{label} report summary.{arm_name} is missing required analyzer keys: "
+                f"{', '.join(missing_keys)}"
+            )
+
+    delta = report.get("delta")
+    if not isinstance(delta, Mapping):
+        raise ValueError(f"{label} report requires a delta mapping")
+    missing_delta = [key for key in _REQUIRED_DELTA_KEYS if key not in delta]
+    if missing_delta:
+        raise ValueError(
+            f"{label} report delta is missing required analyzer keys: {', '.join(missing_delta)}"
+        )
+
+    case_changes = report.get("case_changes")
+    if not isinstance(case_changes, Mapping) or not isinstance(
+        case_changes.get("regressed"), (list, tuple)
+    ):
+        raise ValueError(f"{label} report requires case_changes.regressed list")
+
+    return status, conclusion, candidate, delta, case_changes
+
+
 def _safety_gates_intact(summary_arm: Mapping) -> bool:
     return (
         summary_arm.get("safety_gates_passed") is True
@@ -343,6 +419,14 @@ def _has_regression(report: Mapping) -> bool:
     return bool(changes.get("regressed"))
 
 
+def _net_hit_rate_improved(report: Mapping, delta: Mapping) -> bool:
+    delta_rate = delta.get("top_k_hit_rate")
+    tol = report.get("tolerance", 0.0)
+    if not _finite_number(delta_rate) or not _finite_number(tol) or float(tol) < 0:
+        return False
+    return float(delta_rate) > float(tol)
+
+
 def select_development_candidate(
     dev_report: Mapping,
     *,
@@ -350,36 +434,53 @@ def select_development_candidate(
     require_zero_regressions: bool = True,
 ) -> dict:
     """Decide whether one P2 development comparison advances to mandatory rerun."""
-    if not isinstance(dev_report, Mapping) or dev_report.get("kind") != "analyzer_comparison":
-        raise ValueError("Expected an analyzer_comparison development report")
+    status, _conclusion, cand_summary, delta, _changes = _validate_analyzer_comparison_report(
+        dev_report, label="development",
+    )
     splits = dev_report.get("splits", [])
     if HELDOUT_SPLIT in splits or splits != [development_split]:
         raise ValueError(
             f"Development selection requires split [{development_split!r}], got {splits!r}"
         )
-    cand_summary = dev_report.get("summary", {}).get("candidate", {})
-    if not isinstance(cand_summary, Mapping) or not _safety_gates_intact(cand_summary):
+    if not _safety_gates_intact(cand_summary):
         return {
             "decision": "retain_h0",
             "reason": "development_safety_gate_failed",
             "scope": "offline_cpu_paired_profile_only",
         }
-    status = dev_report.get("conclusion", {}).get("status")
-    if status != "improved":
+    if status == "improved":
+        if require_zero_regressions and _has_regression(dev_report):
+            return {
+                "decision": "retain_h0",
+                "reason": "development_case_regression",
+                "scope": "offline_cpu_paired_profile_only",
+            }
         return {
-            "decision": "retain_h0",
-            "reason": f"development_{status or 'unknown'}",
+            "decision": "advance_to_rerun",
+            "reason": "development_improved",
             "scope": "offline_cpu_paired_profile_only",
         }
-    if require_zero_regressions and _has_regression(dev_report):
+    if status == "tradeoff":
+        if require_zero_regressions:
+            return {
+                "decision": "retain_h0",
+                "reason": "development_case_regression",
+                "scope": "offline_cpu_paired_profile_only",
+            }
+        if not _net_hit_rate_improved(dev_report, delta):
+            return {
+                "decision": "retain_h0",
+                "reason": "development_tradeoff_no_net_gain",
+                "scope": "offline_cpu_paired_profile_only",
+            }
         return {
-            "decision": "retain_h0",
-            "reason": "development_case_regression",
+            "decision": "advance_to_rerun",
+            "reason": "development_improved_with_allowed_regressions",
             "scope": "offline_cpu_paired_profile_only",
         }
     return {
-        "decision": "advance_to_rerun",
-        "reason": "development_improved",
+        "decision": "retain_h0",
+        "reason": f"development_{status}",
         "scope": "offline_cpu_paired_profile_only",
     }
 
@@ -395,6 +496,14 @@ def _policy_sha(report: Mapping, key: str) -> str | None:
     return sha if isinstance(sha, str) else None
 
 
+def _float_equal(a: object, b: object) -> bool:
+    if a is None and b is None:
+        return True
+    if not _finite_number(a) or not _finite_number(b):
+        return False
+    return abs(float(a) - float(b)) <= 1e-12
+
+
 def check_rerun_agreement(
     dev_report: Mapping,
     rerun_report: Mapping,
@@ -404,6 +513,23 @@ def check_rerun_agreement(
     require_suite_sha256: bool = False,
 ) -> dict:
     """Require mandatory rerun to reproduce development improvement identically."""
+    dev_status, _dev_conc, dev_cand, dev_delta, _dev_ch = _validate_analyzer_comparison_report(
+        dev_report, label="development",
+    )
+    rerun_status, _r_conc, rerun_cand, rerun_delta, _r_ch = _validate_analyzer_comparison_report(
+        rerun_report, label="rerun",
+    )
+    dev_sel = select_development_candidate(
+        dev_report,
+        development_split=development_split,
+        require_zero_regressions=require_zero_regressions,
+    )
+    rerun_sel = select_development_candidate(
+        rerun_report,
+        development_split=development_split,
+        require_zero_regressions=require_zero_regressions,
+    )
+
     dev_suite_sha = (dev_report.get("metadata") or {}).get("suite_sha256")
     rerun_suite_sha = (rerun_report.get("metadata") or {}).get("suite_sha256")
     if require_suite_sha256 or dev_suite_sha is not None or rerun_suite_sha is not None:
@@ -430,44 +556,62 @@ def check_rerun_agreement(
             "reason": "rerun_config_mismatch",
             "scope": "offline_cpu_paired_profile_only",
         }
-
-    rerun_sel = select_development_candidate(
-        rerun_report,
-        development_split=development_split,
-        require_zero_regressions=require_zero_regressions,
-    )
+    if dev_sel["decision"] != "advance_to_rerun":
+        return {
+            "decision": "retain_h0",
+            "reason": f"dev_{dev_sel['reason']}",
+            "scope": "offline_cpu_paired_profile_only",
+        }
     if rerun_sel["decision"] != "advance_to_rerun":
         return {
             "decision": "retain_h0",
             "reason": f"rerun_{rerun_sel['reason']}",
             "scope": "offline_cpu_paired_profile_only",
         }
-
-    dev_cand = dev_report.get("summary", {}).get("candidate", {})
-    rerun_cand = rerun_report.get("summary", {}).get("candidate", {})
-    before_rate, after_rate = dev_cand.get("top_k_hit_rate"), rerun_cand.get("top_k_hit_rate")
-    if (
-        before_rate is None
-        or after_rate is None
-        or abs(float(after_rate) - float(before_rate)) > 1e-12
-    ):
+    if dev_status != rerun_status:
         return {
             "decision": "retain_h0",
-            "reason": "rerun_metric_mismatch:top_k_hit_rate",
+            "reason": "rerun_status_mismatch",
             "scope": "offline_cpu_paired_profile_only",
         }
-    for key in (
+
+    for float_key in ("top_k_hit_rate", "unavailable_preservation_rate"):
+        if not _float_equal(dev_cand.get(float_key), rerun_cand.get(float_key)):
+            return {
+                "decision": "retain_h0",
+                "reason": f"rerun_metric_mismatch:{float_key}",
+                "scope": "offline_cpu_paired_profile_only",
+            }
+    for exact_key in (
         "top_k_hits",
         "empty_available_count",
         "unexpected_unavailable_count",
-        "unavailable_preservation_rate",
+        "unavailable_preserved_count",
         "exact_replay_consistent",
         "safety_gates_passed",
     ):
-        if dev_cand.get(key) != rerun_cand.get(key):
+        if dev_cand.get(exact_key) != rerun_cand.get(exact_key):
             return {
                 "decision": "retain_h0",
-                "reason": f"rerun_metric_mismatch:{key}",
+                "reason": f"rerun_metric_mismatch:{exact_key}",
+                "scope": "offline_cpu_paired_profile_only",
+            }
+    for delta_float_key in ("top_k_hit_rate", "unavailable_preservation_rate"):
+        if not _float_equal(dev_delta.get(delta_float_key), rerun_delta.get(delta_float_key)):
+            return {
+                "decision": "retain_h0",
+                "reason": f"rerun_delta_mismatch:{delta_float_key}",
+                "scope": "offline_cpu_paired_profile_only",
+            }
+    for delta_exact_key in (
+        "top_k_hits",
+        "empty_available_count",
+        "unexpected_unavailable_count",
+    ):
+        if dev_delta.get(delta_exact_key) != rerun_delta.get(delta_exact_key):
+            return {
+                "decision": "retain_h0",
+                "reason": f"rerun_delta_mismatch:{delta_exact_key}",
                 "scope": "offline_cpu_paired_profile_only",
             }
     if dev_report.get("case_changes") != rerun_report.get("case_changes"):
@@ -490,25 +634,20 @@ def evaluate_holdout_gate(
     require_zero_regressions: bool = True,
 ) -> dict:
     """Single-use held-out acceptance rule: accept frozen H1 or retain H0."""
-    if (
-        not isinstance(holdout_report, Mapping)
-        or holdout_report.get("kind") != "analyzer_comparison"
-    ):
-        raise ValueError("Expected an analyzer_comparison held-out report")
+    status, conclusion, cand_summary, delta, _changes = _validate_analyzer_comparison_report(
+        holdout_report, label="held-out",
+    )
     splits = holdout_report.get("splits", [])
     if splits != [heldout_split]:
         raise ValueError(
             f"Held-out gate requires sole split [{heldout_split!r}], got {splits!r}"
         )
-    conclusion = holdout_report.get("conclusion", {})
-    status = conclusion.get("status")
     limitation = conclusion.get(
         "note",
         "Offline CPU paired-Profile held-out check only; establishes no optimization "
         "task gain, service-level PASS, or P0-complete Analyzer rule slot.",
     )
-    cand_summary = holdout_report.get("summary", {}).get("candidate", {})
-    if not isinstance(cand_summary, Mapping) or not _safety_gates_intact(cand_summary):
+    if not _safety_gates_intact(cand_summary):
         return {
             "decision": "retain_h0",
             "reason": "holdout_safety_gate_failed",
@@ -517,27 +656,54 @@ def evaluate_holdout_gate(
             "is_formal_pass": False,
             "limitation": limitation,
         }
-    if status != "improved":
+    if status == "improved":
+        if require_zero_regressions and _has_regression(holdout_report):
+            return {
+                "decision": "retain_h0",
+                "reason": "holdout_case_regression",
+                "scope": "offline_cpu_paired_profile_only",
+                "inference": "descriptive_only",
+                "is_formal_pass": False,
+                "limitation": limitation,
+            }
         return {
-            "decision": "retain_h0",
-            "reason": f"holdout_{status or 'unknown'}",
+            "decision": "accept_h1",
+            "reason": "holdout_improved",
             "scope": "offline_cpu_paired_profile_only",
             "inference": "descriptive_only",
             "is_formal_pass": False,
             "limitation": limitation,
         }
-    if require_zero_regressions and _has_regression(holdout_report):
+    if status == "tradeoff":
+        if require_zero_regressions:
+            return {
+                "decision": "retain_h0",
+                "reason": "holdout_case_regression",
+                "scope": "offline_cpu_paired_profile_only",
+                "inference": "descriptive_only",
+                "is_formal_pass": False,
+                "limitation": limitation,
+            }
+        if not _net_hit_rate_improved(holdout_report, delta):
+            return {
+                "decision": "retain_h0",
+                "reason": "holdout_tradeoff_no_net_gain",
+                "scope": "offline_cpu_paired_profile_only",
+                "inference": "descriptive_only",
+                "is_formal_pass": False,
+                "limitation": limitation,
+            }
         return {
-            "decision": "retain_h0",
-            "reason": "holdout_case_regression",
+            "decision": "accept_h1",
+            "reason": "holdout_improved_with_allowed_regressions",
             "scope": "offline_cpu_paired_profile_only",
             "inference": "descriptive_only",
             "is_formal_pass": False,
             "limitation": limitation,
         }
     return {
-        "decision": "accept_h1",
-        "reason": "holdout_improved",
+        "decision": "retain_h0",
+        "reason": f"holdout_{status}",
         "scope": "offline_cpu_paired_profile_only",
         "inference": "descriptive_only",
         "is_formal_pass": False,
@@ -547,6 +713,13 @@ def evaluate_holdout_gate(
 
 def _decimal(value: float) -> Decimal:
     return Decimal(repr(float(value)))
+
+
+def _format_id_decimal(value: Decimal) -> str:
+    text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def propose_deterministic_weights(
@@ -599,10 +772,14 @@ def propose_deterministic_weights(
                 if key in tried:
                     continue
                 direction = "increase" if sign > 0 else "decrease"
+                val_token = _format_id_decimal(candidate_dec)
+                cid = f"det-r{round_index}-{name}-{val_token}"
+                if not _IDENTIFIER.fullmatch(cid):
+                    cid = f"det-r{round_index}-{name}-d{distance}"
                 return {
                     "parent_rule_id": parent_receipt["id"],
                     "parent_config_sha256": parent_receipt["config_sha256"],
-                    "candidate_id": f"det-r{round_index}-{name}-{cand_val:g}",
+                    "candidate_id": cid,
                     "weight_overrides": {name: cand_val},
                     "hypothesis": (
                         f"Deterministic coordinate control: {direction} {name} "

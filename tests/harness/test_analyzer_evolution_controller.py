@@ -76,6 +76,7 @@ def _fake_report(
                 "top_k_hit_rate": 0.5,
                 "empty_available_count": 0,
                 "unexpected_unavailable_count": 0,
+                "unavailable_preserved_count": 3,
                 "unavailable_preservation_rate": 1.0,
                 "exact_replay_consistent": True,
                 "safety_gates_passed": True,
@@ -89,12 +90,19 @@ def _fake_report(
                 "top_k_hit_rate": hit_rate,
                 "empty_available_count": 0,
                 "unexpected_unavailable_count": 0,
+                "unavailable_preserved_count": 3,
                 "unavailable_preservation_rate": 1.0,
                 "exact_replay_consistent": True,
                 "safety_gates_passed": True,
             },
         },
-        "delta": {"top_k_hit_rate": hit_rate - 0.5},
+        "delta": {
+            "top_k_hit_rate": hit_rate - 0.5,
+            "top_k_hits": hits - 2,
+            "empty_available_count": 0,
+            "unexpected_unavailable_count": 0,
+            "unavailable_preservation_rate": 0.0,
+        },
         "case_changes": {
             "improved": ["dev02-confirmed-regression"] if status == "improved" else [],
             "regressed": [],
@@ -562,3 +570,136 @@ def test_end_to_end_cpu_deterministic_provider_and_cli_on_shipped_fixtures(tmp_p
     # Strictly read-only over all fixture files.
     after = {p: p.read_bytes() for p in FIXTURES_DIR.rglob("*") if p.is_file()}
     assert before == after
+
+
+def test_settlement_enforces_reservation_upper_bound_and_prior_round_feedback(tmp_path):
+    p1 = {"case": "dev02"}
+    ev1 = {
+        "evidence_id": "ev1",
+        "split": "development",
+        "payload": p1,
+        "expected_sha256": _sha256_payload(p1),
+    }
+    cfg = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 2.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 16384,
+    })
+
+    # 1. Provider reporting charged_units > call_reservation_units is rejected; reservation stays
+    #    held and spent_units cannot exceed total_budget_units.
+    ctrl = AnalyzerEvolutionController(tmp_path / "evo-overcharge")
+    ctrl.initialize(
+        evolver_mode="provider",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    with pytest.raises(ValueError, match="call_reservation_units upper bound"):
+        ctrl.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: _fake_report("development", "no_change", hit_rate=0.5),
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            provider=lambda *_a: {
+                "session_id": "sid-over",
+                "charged_units": 2.5,
+                "proposal": _proposal_for("cand-over", 0.5, "ev1", ev1["expected_sha256"]),
+            },
+        )
+    st = ctrl.status()
+    assert st["budget"]["spent_units"] == 0.0
+    assert st["budget"]["reserved_units"] == 1.0
+    assert st["pending_provider_job"] is not None
+
+    # 2. Manual reconcile_provider_call above call_reservation_units is also rejected.
+    with pytest.raises(ValueError, match="call_reservation_units upper bound"):
+        ctrl.reconcile_provider_call(outcome="reconciled", charged_units=1.5)
+    assert ctrl.status()["budget"]["spent_units"] == 0.0
+
+    # Reconciling within the reservation succeeds and records dev metrics for the next round.
+    rec1 = ctrl.reconcile_provider_call(
+        outcome="reconciled",
+        charged_units=0.8,
+        proposal=_proposal_for("cand-r1", 0.5, "ev1", ev1["expected_sha256"]),
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2
+        ),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+    )
+    assert rec1["dev_top_k_hit_rate"] == 0.5
+    assert rec1["dev_delta_top_k_hit_rate"] == 0.0
+    assert ctrl.status()["budget"]["spent_units"] == pytest.approx(0.8)
+
+    # 3. Round 2 Evolver context includes prior_rounds metric feedback (dev_top_k_hit_rate & delta).
+    seen_prompts: list[str] = []
+
+    def _capture_provider(_jid, prompt_text, _dr, _ridx):
+        seen_prompts.append(prompt_text)
+        return {
+            "session_id": "sid-r2",
+            "charged_units": 0.5,
+            "proposal": _proposal_for("cand-r2", 1.0, "ev1", ev1["expected_sha256"]),
+        }
+
+    ctrl.run_round(
+        evidence_items=[ev1],
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report("development", "improved"),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+        provider=_capture_provider,
+    )
+    assert seen_prompts
+    header_line = seen_prompts[0].splitlines()[1]
+    header_doc = json.loads(header_line)
+    assert header_doc["prior_rounds"][0]["dev_conclusion"] == "no_change"
+    assert header_doc["prior_rounds"][0]["dev_top_k_hit_rate"] == 0.5
+    assert header_doc["prior_rounds"][0]["dev_delta_top_k_hit_rate"] == 0.0
+
+
+def test_malformed_holdout_result_raises_value_error(tmp_path):
+    ctrl = AnalyzerEvolutionController(tmp_path / "evo-bad-holdout")
+    cfg = validate_evolution_config({
+        "max_rounds": 1,
+        "total_budget_units": 1.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 16384,
+    })
+    ctrl.initialize(
+        evolver_mode="deterministic",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    state = json.loads((tmp_path / "evo-bad-holdout" / "state.json").read_text(encoding="utf-8"))
+    (tmp_path / "evo-bad-holdout" / "holdout_claim.json").write_text(
+        json.dumps({"plan_digest": state["plan_digest"]}), encoding="utf-8"
+    )
+    (tmp_path / "evo-bad-holdout" / "holdout_result.json").write_text(
+        json.dumps({"gate": None}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="missing a valid gate object"):
+        ctrl.status()
