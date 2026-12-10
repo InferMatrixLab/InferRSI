@@ -24,55 +24,23 @@ from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
 
 
-class _ObservedExtensionLoader:
-    """Wrap an ExtensionFileLoader to record native initialization even if it raises."""
-
-    def __init__(self, loader: ExtensionFileLoader, on_load: Callable[[str], None]):
-        self._loader = loader
-        self._on_load = on_load
-
-    def create_module(self, spec):
-        self._on_load(spec.name)
-        return self._loader.create_module(spec)
-
-    def exec_module(self, module):
-        spec = getattr(module, "__spec__", None)
-        self._on_load(spec.name if spec is not None else module.__name__)
-        try:
-            return self._loader.exec_module(module)
-        finally:
-            if spec is not None and spec.loader is self:
-                spec.loader = self._loader
-            if getattr(module, "__loader__", None) is self:
-                module.__loader__ = self._loader
-
-    def __getattr__(self, name: str):
-        return getattr(self._loader, name)
-
-
-class _ObservedMetaPathFinder:
-    """Wrap one sys.meta_path entry so find_spec runs once in its normal order."""
-
-    def __init__(self, finder, on_load: Callable[[str], None]):
-        self._finder = finder
-        self._on_load = on_load
-
-    def find_spec(self, fullname, path, target=None):
-        spec = self._finder.find_spec(fullname, path, target)
-        if (
-            spec is not None
-            and isinstance(spec.loader, ExtensionFileLoader)
-            and not isinstance(spec.loader, _ObservedExtensionLoader)
-        ):
-            spec.loader = _ObservedExtensionLoader(spec.loader, self._on_load)
-        return spec
-
-    def __getattr__(self, name: str):
-        return getattr(self._finder, name)
+def _extension_loader_classes() -> list[type]:
+    classes: list[type] = []
+    seen: set[type] = set()
+    stack: list[type] = [ExtensionFileLoader]
+    while stack:
+        cls = stack.pop()
+        if cls in seen:
+            continue
+        seen.add(cls)
+        classes.append(cls)
+        stack.extend(cls.__subclasses__())
+    return classes
 
 
 @contextmanager
 def _observe_native_imports(checkpoint: Checkpoint | None):
+    """Observe ExtensionFileLoader loads without mutating sys.meta_path."""
     if checkpoint is None:
         yield
         return
@@ -81,20 +49,61 @@ def _observe_native_imports(checkpoint: Checkpoint | None):
         if name not in checkpoint.native_imports:
             checkpoint.native_imports.append(name)
 
-    wrapped: dict[int, object] = {}
-    observed = []
-    for finder in sys.meta_path:
-        if hasattr(finder, "find_spec"):
-            proxy = _ObservedMetaPathFinder(finder, record)
-            wrapped[id(proxy)] = finder
-            observed.append(proxy)
+    saved: list[tuple[type, str, object]] = []
+    wrapped_classes: set[type] = set()
+
+    def wrap_class(cls: type) -> None:
+        if cls in wrapped_classes:
+            return
+        wrapped_classes.add(cls)
+        for attr in ("create_module", "exec_module"):
+            if attr not in cls.__dict__:
+                continue
+            orig = cls.__dict__[attr]
+            saved.append((cls, attr, orig))
+            if attr == "create_module":
+
+                def wrapped_create(self, spec, *args, _orig=orig, **kwargs):
+                    record(spec.name)
+                    target = _orig.__get__(self, type(self)) if hasattr(_orig, "__get__") else _orig
+                    return target(spec, *args, **kwargs)
+
+                setattr(cls, attr, wrapped_create)
+            else:
+
+                def wrapped_exec(self, module, *args, _orig=orig, **kwargs):
+                    spec = getattr(module, "__spec__", None)
+                    record(spec.name if spec is not None else module.__name__)
+                    target = _orig.__get__(self, type(self)) if hasattr(_orig, "__get__") else _orig
+                    return target(module, *args, **kwargs)
+
+                setattr(cls, attr, wrapped_exec)
+
+    orig_init_sub = ExtensionFileLoader.__dict__.get("__init_subclass__")
+    init_sub_installed = False
+
+    @classmethod
+    def observed_init_subclass(cls, **kwargs):
+        if orig_init_sub is not None:
+            orig_init_sub.__get__(None, cls)(**kwargs)
         else:
-            observed.append(finder)
-    sys.meta_path[:] = observed
+            super(ExtensionFileLoader, cls).__init_subclass__(**kwargs)
+        wrap_class(cls)
+
     try:
+        for cls in _extension_loader_classes():
+            wrap_class(cls)
+        ExtensionFileLoader.__init_subclass__ = observed_init_subclass
+        init_sub_installed = True
         yield
     finally:
-        sys.meta_path[:] = [wrapped.get(id(finder), finder) for finder in sys.meta_path]
+        if init_sub_installed:
+            if orig_init_sub is None:
+                delattr(ExtensionFileLoader, "__init_subclass__")
+            else:
+                ExtensionFileLoader.__init_subclass__ = orig_init_sub
+        for cls, attr, orig in reversed(saved):
+            setattr(cls, attr, orig)
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):

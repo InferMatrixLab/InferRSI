@@ -2927,3 +2927,96 @@ def test_native_import_observer_preserves_meta_path_order_and_single_miss_lookup
         assert box.uninstall()["code"] == "ok"
     finally:
         sys.modules.pop(hit_mod, None)
+
+
+def test_native_import_observer_preserves_meta_path_identity_and_idempotent_registration(
+    setup, tmp_path, monkeypatch
+):
+    """sys.meta_path keeps exact finder identities for membership, removal, and re-registration."""
+    from importlib.abc import MetaPathFinder
+
+    suffix = uuid4().hex[:8]
+    shim_pkg = f"shim_rereg_{suffix}"
+    removable_pkg = f"shim_remove_{suffix}"
+
+    class _IdempotentFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            return None
+
+    shim_finder = _IdempotentFinder()
+    removable_finder = _IdempotentFinder()
+
+    # Mirror setuptools._distutils_hack.add_shim(): check membership and insert if absent.
+    def add_shim():
+        if shim_finder not in sys.meta_path:
+            sys.meta_path.insert(0, shim_finder)
+
+    def remove_finder():
+        sys.meta_path.remove(removable_finder)
+
+    add_shim()
+    sys.meta_path.append(removable_finder)
+    shim_index_before = sys.meta_path.index(shim_finder)
+
+    helper_mod = f"shim_helper_{suffix}"
+    (tmp_path / f"{shim_pkg}.py").write_text(
+        f"import {helper_mod}\n"
+        f"{helper_mod}.add_shim()\n"
+        f"IN_META = {helper_mod}.shim_finder in __import__('sys').meta_path\n"
+        f"SAME_ID = any(f is {helper_mod}.shim_finder for f in __import__('sys').meta_path)\n"
+        "VAL = 7\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{removable_pkg}.py").write_text(
+        f"import {helper_mod}\n{helper_mod}.remove_finder()\nVAL = 3\n",
+        encoding="utf-8",
+    )
+    helper = ModuleType(helper_mod)
+    helper.add_shim = add_shim
+    helper.remove_finder = remove_finder
+    helper.shim_finder = shim_finder
+    monkeypatch.setitem(sys.modules, helper_mod, helper)
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    module, _, _, box = setup
+    from importlib.machinery import ExtensionFileLoader
+
+    orig_create = ExtensionFileLoader.__dict__["create_module"]
+    orig_exec = ExtensionFileLoader.__dict__["exec_module"]
+    orig_init_sub = ExtensionFileLoader.__dict__.get("__init_subclass__")
+    try:
+        # 1) Re-registering an already-present finder during Box install leaves exactly one copy
+        # at its original index and preserves object identity during observation.
+        rereg_patch = patch(
+            box,
+            module.__name__,
+            f"import {shim_pkg}\n" + BASE.replace("return x + G", f"return x + {shim_pkg}.VAL"),
+            name="rereg-shim",
+        )
+        assert box.install(rereg_patch)["code"] == "ok" and module.value(1) == 8
+        assert sys.modules[shim_pkg].IN_META is True
+        assert sys.modules[shim_pkg].SAME_ID is True
+        assert sum(1 for f in sys.meta_path if f is shim_finder) == 1
+        assert sys.meta_path.index(shim_finder) == shim_index_before
+        assert ExtensionFileLoader.__dict__["create_module"] is orig_create
+        assert ExtensionFileLoader.__dict__["exec_module"] is orig_exec
+        assert ExtensionFileLoader.__dict__.get("__init_subclass__") is orig_init_sub
+        assert box.uninstall()["code"] == "ok"
+
+        # 2) Removing an already-registered finder during Box install succeeds natively.
+        rem_patch = patch(
+            box,
+            module.__name__,
+            f"import {removable_pkg}\n"
+            + BASE.replace("return x + G", f"return x + {removable_pkg}.VAL"),
+            name="remove-finder",
+        )
+        assert box.install(rem_patch)["code"] == "ok" and module.value(1) == 4
+        assert removable_finder not in sys.meta_path
+        assert box.uninstall()["code"] == "ok"
+    finally:
+        for f in (shim_finder, removable_finder):
+            while f in sys.meta_path:
+                sys.meta_path.remove(f)
+        sys.modules.pop(shim_pkg, None)
+        sys.modules.pop(removable_pkg, None)
