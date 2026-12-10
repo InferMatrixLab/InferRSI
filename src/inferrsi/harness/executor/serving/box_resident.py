@@ -248,6 +248,7 @@ def _verify_zygote_dir_cleanup(
         or receipt.get("device_id") != owner_device
         or receipt.get("cleanup_complete") is not True
         or receipt.get("hbm_verified") is not True
+        or receipt.get("hbm_baseline_kind") != "pre_campaign"
         or receipt.get("consumers_empty") is not True
         or receipt.get("zygote_empty") is not True
         or receipt.get("sockets_removed") is not True
@@ -318,6 +319,7 @@ def session_zygote_cleanup_pending(root: Path, *, allow_active: bool = False) ->
             or receipt.get("campaign_id") != owner.get("campaign_id")
             or receipt.get("cleanup_complete") is not True
             or receipt.get("hbm_verified") is not True
+            or receipt.get("hbm_baseline_kind") != "pre_campaign"
         ):
             return True
         return False

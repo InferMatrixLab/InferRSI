@@ -222,6 +222,7 @@ class AscendZygoteServer:
         probed_npu: Mapping[str, Any] | None = None,
         max_spawn_history: int = _MAX_EXIT_HISTORY,
         idle_timeout_seconds: float | None = None,
+        recovery_lock_path: Path | None = None,
     ) -> None:
         self.socket_path = Path(socket_path).resolve()
         self.generation = generation
@@ -237,6 +238,9 @@ class AscendZygoteServer:
         self.max_spawn_history = max(1, int(max_spawn_history))
         self.idle_timeout_seconds = (
             float(idle_timeout_seconds) if idle_timeout_seconds is not None else None
+        )
+        self.recovery_lock_path = (
+            Path(recovery_lock_path).resolve() if recovery_lock_path is not None else None
         )
 
         self._start_env: dict[str, str] = dict(os.environ)
@@ -603,8 +607,9 @@ class AscendZygoteServer:
                     self.idle_timeout_seconds is not None
                     and (time.monotonic() - last_activity) >= self.idle_timeout_seconds
                 ):
-                    self._fenced = True
-                    break
+                    if self._try_idle_exit_locked(srv):
+                        break
+                    last_activity = time.monotonic()
         finally:
             self._fenced = True
             with contextlib.suppress(Exception):
@@ -619,6 +624,38 @@ class AscendZygoteServer:
                     os.close(self.parent_fd)
             with contextlib.suppress(OSError):
                 self.socket_path.unlink()
+
+    def _try_idle_exit_locked(self, srv: socket.socket) -> bool:
+        """Atomically verify no live children or queued clients under recovery.lock before exit.
+
+        Acquires ``recovery_lock_path`` (shared with ``ZygoteCampaign.attach_or_start``)
+        and re-checks both ``_live_children`` and queued socket connections before
+        closing and unlinking ``socket_path``, eliminating attach-vs-idle-exit TOCTOU.
+        """
+        lock_fd: int | None = None
+        try:
+            if self.recovery_lock_path is not None and fcntl is not None:
+                self.recovery_lock_path.parent.mkdir(parents=True, exist_ok=True)
+                lock_fd = os.open(self.recovery_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            self._reap_children()
+            if self._live_children:
+                return False
+            pending, _, _ = select.select([srv], [], [], 0.0)
+            if pending:
+                return False
+            self._fenced = True
+            with contextlib.suppress(OSError):
+                srv.close()
+            with contextlib.suppress(OSError):
+                self.socket_path.unlink()
+            return True
+        finally:
+            if lock_fd is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    os.close(lock_fd)
 
     def _handle_connection(
         self,
@@ -866,6 +903,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         )
         parent_root_raw = cfg.get("parent_root")
         ready_file_raw = cfg.get("ready_file")
+        lock_path_raw = cfg.get("recovery_lock_path")
         server = AscendZygoteServer(
             Path(cfg["socket_path"]),
             generation=str(cfg["generation"]),
@@ -877,6 +915,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             probed_npu=cfg.get("probed_npu"),
             max_spawn_history=int(cfg.get("max_spawn_history", _MAX_EXIT_HISTORY)),
             idle_timeout_seconds=cfg.get("idle_timeout_seconds"),
+            recovery_lock_path=Path(lock_path_raw) if lock_path_raw else None,
         )
         server.serve_forever()
         return 0

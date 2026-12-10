@@ -219,13 +219,30 @@ def test_parse_npu_smi_hbm_mb_and_resolve_physical_devices(monkeypatch: pytest.M
         )
         == (0,)
     )
-    # Multi-device snapshot never guesses an unknown card index.
+    # Multi-device snapshot never guesses an unknown card index for single-card topologies.
     assert (
         resolve_ascend_physical_devices(
             "npu:5", {}, observed_devices={0: 4757.0, 1: 4758.0}
         )
         == (5,)
     )
+    # Multi-rank topologies (TP=2, TP=4, TP=8, TP*PP) resolve all rank physical devices.
+    assert resolve_ascend_physical_devices(
+        "npu-0", {"ASCEND_RT_VISIBLE_DEVICES": "2,3"}, tensor_parallel_size=2
+    ) == (2, 3)
+    assert resolve_ascend_physical_devices(
+        "npu-0",
+        {},
+        observed_devices={i: 4750.0 for i in range(8)},
+        tensor_parallel_size=8,
+    ) == (0, 1, 2, 3, 4, 5, 6, 7)
+    assert resolve_ascend_physical_devices(
+        "npu-0",
+        {},
+        observed_devices={i: 4750.0 for i in range(8)},
+        tensor_parallel_size=2,
+        required_devices=4,
+    ) == (0, 1, 2, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -381,24 +398,97 @@ def test_native_vllm_box_search_gates_and_fallback_semantics(
         pass
     assert len(cold_calls) == 1
 
-    # Gate 2: TP > 1 never activates Zygote.
-    s_tp2 = NativeVllmBoxSearch(
-        tmp_path / "r_tp2", _make_ascend_spec(tp=2, executable="vllm"), base_settings, None
+    # Gate 2: Insufficient physical devices for multi-rank TP fails closed.
+    s_tp4_short = NativeVllmBoxSearch(
+        tmp_path / "r_tp4_short", _make_ascend_spec(tp=4, executable="vllm"), base_settings, None
     )
-    s_tp2._build_lab(ws, {}, {"revision": "r1"}, lambda: None)
-    assert s_tp2._zygote_state["reason"] == "topology_not_tp1"
-    assert s_tp2._zygote_campaign is None
+    s_tp4_short._zygote_hbm_probe = lambda devs: {str(d): 4750.0 for d in devs}
+    s_tp4_short._build_lab(
+        ws, {"ASCEND_RT_VISIBLE_DEVICES": "0,1"}, {"revision": "r1"}, lambda: None
+    )
+    assert s_tp4_short._zygote_state["reason"] == "insufficient_physical_devices_for_topology"
+    assert s_tp4_short._zygote_campaign is None
 
-    # Gate 3: launch prefix disables Zygote.
+    s_tp4_short_exp = NativeVllmBoxSearch(
+        tmp_path / "r_tp4_short_exp",
+        _make_ascend_spec(tp=4, executable="vllm"),
+        {**base_settings, "box_zygote": {"enabled": True}},
+        None,
+    )
+    s_tp4_short_exp._zygote_hbm_probe = lambda devs: {str(d): 4750.0 for d in devs}
+    with pytest.raises(BoxSearchError, match="world_size"):
+        s_tp4_short_exp._build_lab(
+            ws, {"ASCEND_RT_VISIBLE_DEVICES": "0,1"}, {"revision": "r1"}, lambda: None
+        )
+
+    # Gate 3: External binary launch prefix falls back safely to cold supervised_service;
+    # env-only launch prefix is adapted natively without blocking Zygote!
     s_pref = NativeVllmBoxSearch(
         tmp_path / "r_pref", _make_ascend_spec(executable="vllm"), base_settings, None
     )
     s_pref._build_lab(
-        ws, {}, {"revision": "r1"}, lambda: None, launch={"prefix": ["env"], "paths": {}}
+        ws,
+        {},
+        {"revision": "r1"},
+        lambda: None,
+        launch={"prefix": ["numactl", "--cpunodebind=0"], "paths": {}},
     )
-    assert s_pref._zygote_state["reason"] == "launch_prefix_present"
+    assert s_pref._zygote_state["reason"] == "launch_prefix_requires_cold_exec"
 
-    # Gate 4: explicit box_zygote.enabled=False disables Zygote.
+    s_env_pref = NativeVllmBoxSearch(
+        tmp_path / "r_env_pref",
+        _make_ascend_spec(executable="vllm"),
+        {
+            **base_settings,
+            "box_zygote": {
+                "base_modules": ["json"],
+                "enable_forksafe_npu": False,
+                "startup_timeout_seconds": 30.0,
+            },
+        },
+        None,
+    )
+    s_env_pref._zygote_hbm_probe = lambda devs: {str(d): 4750.0 for d in devs}
+    try:
+        s_env_pref._build_lab(
+            ws,
+            {"DROP_ME": "stale"},
+            {"revision": "r1"},
+            lambda: None,
+            launch={"prefix": ["env", "-u", "DROP_ME", "CUSTOM_FLAG=42"], "paths": {}},
+        )
+        assert s_env_pref._zygote_state["active"] is True
+        assert s_env_pref._zygote_campaign is not None
+    finally:
+        assert s_env_pref.close() is True
+
+    # Gate 4: Capability detection (not hardcoded OS check) drives platform fallback/fail-closed.
+    import inferrsi.box.repos.vllm_ascend as ascend_pkg
+
+    monkeypatch.setattr(
+        ascend_pkg,
+        "zygote_platform_capabilities",
+        lambda: {"fork": False, "setsid": True, "af_unix": True, "flock": True},
+    )
+    s_nocap = NativeVllmBoxSearch(
+        tmp_path / "r_nocap", _make_ascend_spec(executable="vllm"), base_settings, None
+    )
+    s_nocap._build_lab(ws, {}, {"revision": "r1"}, lambda: None)
+    assert s_nocap._zygote_state["reason"] == "platform_fork_capability_unavailable"
+    assert s_nocap._zygote_state["missing_capabilities"] == ["fork"]
+
+    s_nocap_exp = NativeVllmBoxSearch(
+        tmp_path / "r_nocap_exp",
+        _make_ascend_spec(executable="vllm"),
+        {**base_settings, "box_zygote": {"enabled": True}},
+        None,
+    )
+    with pytest.raises(BoxSearchError, match="host capabilities"):
+        s_nocap_exp._build_lab(ws, {}, {"revision": "r1"}, lambda: None)
+    monkeypatch.undo()
+    monkeypatch.setattr(box_search, "supervised_service", fake_supervised_service)
+
+    # Gate 5: explicit box_zygote.enabled=False disables Zygote.
     s_off = NativeVllmBoxSearch(
         tmp_path / "r_off",
         _make_ascend_spec(executable="vllm"),
@@ -408,7 +498,7 @@ def test_native_vllm_box_search_gates_and_fallback_semantics(
     s_off._build_lab(ws, {}, {"revision": "r1"}, lambda: None)
     assert s_off._zygote_state["reason"] == "disabled_by_config"
 
-    # Gate 5: cold launch without changed_files fails closed to cold spawn.
+    # Gate 6: cold launch without changed_files fails closed to cold spawn.
     s_cold_none = NativeVllmBoxSearch(
         tmp_path / "r_cold_none", _make_ascend_spec(executable="vllm"), base_settings, None
     )
@@ -417,9 +507,7 @@ def test_native_vllm_box_search_gates_and_fallback_semantics(
     )
     assert s_cold_none._zygote_state["reason"] == "cold_launch_changed_files_unspecified"
 
-    # Gate 6: Default-on (omitted) falls back safely on CPU host with no npu-smi.
-    import inferrsi.box.repos.vllm_ascend as ascend_pkg
-
+    # Gate 7: Default-on (omitted) falls back safely on CPU host with no npu-smi.
     monkeypatch.setattr(ascend_pkg, "query_ascend_hbm_snapshot", lambda **_k: None)
     s_cpu = NativeVllmBoxSearch(
         tmp_path / "r_cpu", _make_ascend_spec(executable="vllm"), base_settings, None
@@ -1094,3 +1182,540 @@ def test_session_zygote_status_retirement_and_promote_on_preloaded_root_change(
     finally:
         if (session_root / "zygote/campaign-owner.json").is_file():
             reconcile_campaign(session_root / "zygote", hbm_probe=hbm_ok)
+
+
+# ---------------------------------------------------------------------------
+# 11. Multi-rank TP=2 NativeVllmBoxSearch + all-ranks HBM & leak isolation
+# ---------------------------------------------------------------------------
+
+
+@POSIX_ONLY
+def test_multi_rank_tp2_native_vllm_box_search_and_all_ranks_hbm_monitoring(tmp_path: Path):
+    """TP=2 warm launch runs 2 distinct worker ranks in one PGID and monitors BOTH NPUs."""
+    session_root = tmp_path / "session_tp2"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases")
+    ws = tmp_path / "ws_tp2"
+    _write_http_standin_workspace(ws, token_offset=1)
+
+    hbm_per_card = {"2": 4750.0, "3": 4760.0}
+
+    def _hbm(devs: tuple[int, ...]) -> dict[str, float]:
+        return {str(d): hbm_per_card[str(d)] for d in devs}
+
+    spec = _make_ascend_spec(
+        device="npu-tp2",
+        tp=2,
+        executable="fake-vllm",
+        native_env={
+            "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}",
+            "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path / "tp2_state")}),
+        },
+    )
+    (tmp_path / "tp2_state").mkdir()
+    settings = {
+        "sampling": {"stage_timeout_seconds": 30.0},
+        "box_zygote": {
+            "base_modules": ["json", "http.server"],
+            "excluded_prefixes": ["native_fixture"],
+            "enable_forksafe_npu": False,
+            "executable_module_map": {"fake-vllm": "zygote_http_standin"},
+            "hbm_tolerance_mb": 64.0,
+            "hbm_timeout_seconds": 0.3,
+            "startup_timeout_seconds": 30.0,
+            "idle_timeout_seconds": 120.0,
+        },
+    }
+    env = {
+        **os.environ,
+        "ASCEND_RT_VISIBLE_DEVICES": "2,3",
+        "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}",
+    }
+    r1_dir = session_root / "search/r1"
+    r1_dir.mkdir(parents=True)
+    s1 = NativeVllmBoxSearch(
+        r1_dir, spec, settings, None, session_root=session_root, lease_dir=lease.directory
+    )
+    s1.formal = True
+    s1._close_external = lambda: True
+    s1._zygote_hbm_probe = _hbm
+
+    try:
+        with lease.guard("npu-tp2") as res1:
+            lab1 = s1._build_lab(ws, env, {"revision": "r1"}, lambda: None)
+            s1._lab = lab1
+            s1.box = Box(lab1, timeout=30.0)
+            s1.process, s1.owner = lab1._process, lab1._owner
+            assert s1._zygote_state["active"] is True
+            assert s1._zygote_state["tensor_parallel_size"] == 2
+            assert s1._zygote_state["world_size"] == 2
+            assert s1._zygote_state["physical_devices"] == [2, 3]
+            assert lab1._owner["zygote_route"]["mode"] == "zygote"
+            assert len(lab1.startup["workers"]) == 2
+            worker_pids = [w["pid"] for w in lab1.startup["workers"]]
+            assert len(set(worker_pids)) == 2
+
+            # Verify all_ranks witness check passes on the TP=2 Zygote-launched service.
+            chk = s1.box.check(
+                "generate",
+                {"prompt": "hi", "stream": False, "witness_policy": "all_ranks"},
+            )
+            assert chk["code"] == "ok"
+            assert chk["details"]["witness_policy"] == "all_ranks"
+            assert chk["details"]["witnesses"]["native_fixture:render_token"]["policy_satisfied"]
+
+            # Simulate HBM leak on rank 1 ONLY (card 3 leaks while card 2 stays clean!).
+            hbm_per_card["3"] = 9999.0
+            cleaned = s1.close()
+            assert cleaned is False
+            assert s1.cleanup_verified is False
+            assert s1.cleanup_error is not None and "device 3" in s1.cleanup_error
+            if cleaned:
+                res1.confirm_cleanup()
+
+        # DeviceLease must stay quarantined because card 3 leaked!
+        with pytest.raises(LeaseError, match="quarantined"):
+            lease.acquire("npu-tp2")
+    finally:
+        hbm_per_card["3"] = 4760.0
+        if (session_root / "zygote/campaign-owner.json").is_file():
+            reconcile_campaign(session_root / "zygote", hbm_probe=_hbm)
+
+
+# ---------------------------------------------------------------------------
+# 12. Dual HBM baselines (resident_ready vs pre_campaign) & receipt check
+# ---------------------------------------------------------------------------
+
+
+@POSIX_ONLY
+def test_dual_hbm_baselines_resident_ready_vs_pre_campaign_teardown(tmp_path: Path):
+    """Per-consumer HBM checks compare against resident_baseline_hbm_mb; full teardown
+    compares against pre-campaign baseline_hbm_mb and writes hbm_baseline_kind='pre_campaign'.
+    """
+    session_root = tmp_path / "session_dual_hbm"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases")
+    ws = tmp_path / "ws"
+    _write_http_standin_workspace(ws)
+
+    # Pre-campaign HBM = 4700 MB; after Zygote starts (call >= 2), steady resident HBM = 5200 MB.
+    hbm_state = {"calls": 0, "override": None}
+
+    def _dual_hbm(devs: tuple[int, ...]) -> dict[str, float]:
+        if hbm_state["override"] is not None:
+            return {str(d): hbm_state["override"] for d in devs}
+        hbm_state["calls"] += 1
+        # Call 1 = pre-check in _prepare_zygote_launcher, Call 2 = start() pre-campaign baseline.
+        # Call 3+ = post-ready resident steady-state baseline (5200 MB, +500 MB > 64 MB tol!).
+        val = 4700.0 if hbm_state["calls"] <= 2 else 5200.0
+        return {str(d): val for d in devs}
+
+    spec = _make_ascend_spec(
+        device="npu-0",
+        executable="fake-vllm",
+        native_env={
+            "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}",
+            "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path / "s_dual")}),
+        },
+    )
+    (tmp_path / "s_dual").mkdir()
+    settings = {
+        "sampling": {"stage_timeout_seconds": 30.0},
+        "box_zygote": {
+            "base_modules": ["json"],
+            "excluded_prefixes": ["native_fixture"],
+            "enable_forksafe_npu": False,
+            "executable_module_map": {"fake-vllm": "zygote_http_standin"},
+            "hbm_tolerance_mb": 64.0,
+            "hbm_timeout_seconds": 0.3,
+            "startup_timeout_seconds": 30.0,
+            "idle_timeout_seconds": 120.0,
+        },
+    }
+    env = {**os.environ, "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}"}
+    r1_dir = session_root / "search/r1"
+    r1_dir.mkdir(parents=True)
+    s1 = NativeVllmBoxSearch(
+        r1_dir, spec, settings, None, session_root=session_root, lease_dir=lease.directory
+    )
+    s1._zygote_hbm_probe = _dual_hbm
+
+    try:
+        with lease.guard("npu-0") as res1:
+            lab1 = s1._build_lab(ws, env, {"revision": "r1"}, lambda: None)
+            s1._lab = lab1
+            s1.box = Box(lab1, timeout=30.0)
+            s1.process, s1.owner = lab1._process, lab1._owner
+
+            owner_doc = json.loads((session_root / "zygote/campaign-owner.json").read_text())
+            assert owner_doc["baseline_hbm_mb"] == {"0": 4700.0}
+            assert owner_doc["resident_baseline_hbm_mb"] == {"0": 5200.0}
+
+            # Post-consumer HBM returns to 5210 MB (within 5200 + 64, even though > 4700 + 64!).
+            # Must PASS per-consumer check so session Zygote stays warm!
+            hbm_state["override"] = 5210.0
+            assert s1.close() is True
+            assert s1._zygote_state["session_kept_warm"] is True
+            assert s1._zygote_state["post_consumer_hbm_verified"] is True
+            assert s1._zygote_state["post_consumer_hbm_baseline_kind"] == "resident_ready"
+            res1.confirm_cleanup()
+
+        # Full teardown while HBM is STILL 5210 MB (> pre-campaign 4700 + 64) MUST FAIL!
+        assert retire_session_zygote(session_root, lease=lease, hbm_probe=_dual_hbm) is False
+        with pytest.raises(LeaseError, match="quarantined"):
+            lease.acquire("npu-0")
+
+        # Once HBM drops back to pre-campaign baseline (4710 MB), reconcile_campaign PASSES!
+        hbm_state["override"] = 4710.0
+        rec = reconcile_campaign(session_root / "zygote", hbm_probe=_dual_hbm)
+        assert rec.cleanup_complete is True
+        assert rec.hbm_verified is True
+        assert rec.hbm_baseline_kind == "pre_campaign"
+        assert rec.baseline_hbm_mb == {"0": 4700.0}
+        assert rec.resident_baseline_hbm_mb == {"0": 5200.0}
+
+        # Tampering cleanup-receipt.json hbm_baseline_kind to 'resident_ready' MUST be rejected!
+        receipt_path = session_root / "zygote/cleanup-receipt.json"
+        tampered = json.loads(receipt_path.read_text(encoding="utf-8"))
+        tampered["hbm_baseline_kind"] = "resident_ready"
+        receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+        assert session_zygote_cleanup_pending(session_root, allow_active=False) is True
+
+        proof_path = tmp_path / "proof.json"
+        atomic_write_json(
+            proof_path,
+            {
+                "schema_version": 1,
+                "status": "completed",
+                "domain_empty": True,
+                "device": "npu-0",
+                "lease_dir": str(lease.directory.resolve()),
+            },
+        )
+        with pytest.raises(ValueError, match="Zygote cleanup receipt"):
+            reconcile_resident_cleanup(session_root, proof_path)
+
+        # Restoring verified pre_campaign receipt allows session recover to clear quarantine.
+        tampered["hbm_baseline_kind"] = "pre_campaign"
+        receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+        assert session_zygote_cleanup_pending(session_root, allow_active=False) is False
+        cleared = reconcile_resident_cleanup(session_root, proof_path)
+        assert cleared is not None and cleared["quarantine_cleared"] is True
+        with lease.acquire("npu-0"):
+            pass
+    finally:
+        hbm_state["override"] = 4700.0
+        if (session_root / "zygote/campaign-owner.json").is_file():
+            reconcile_campaign(session_root / "zygote", hbm_probe=_dual_hbm)
+
+
+# ---------------------------------------------------------------------------
+# 13. Idle timeout refuses exit with live_children > 0; rebuilds gen N+1 without promote()
+# ---------------------------------------------------------------------------
+
+
+@POSIX_ONLY
+def test_idle_timeout_refuses_exit_with_live_child_and_rebuilds_without_promote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    camp_dir = tmp_path / "idle_live_child"
+    sleeper_dir = tmp_path / "sleeper_mod"
+    sleeper_dir.mkdir()
+    (sleeper_dir / "sleep_worker.py").write_text(
+        "import sys, time\ntime.sleep(float(sys.argv[1]))\n",
+        encoding="utf-8",
+    )
+
+    def hbm_ok(devs: tuple[int, ...]) -> dict[str, float]:
+        return {str(d): 4750.0 for d in devs}
+
+    env = {**os.environ, "PYTHONPATH": f"{sleeper_dir}{os.pathsep}{SRC_DIR}"}
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        purpose="round",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        use_watchdog_pipe=False,
+        idle_timeout_seconds=0.4,
+        startup_timeout_seconds=30.0,
+    )
+    camp1, reused1 = ZygoteCampaign.attach_or_start(cfg, hbm_probe=hbm_ok)
+    assert reused1 is False
+    gen1 = camp1.generation
+    sock1 = camp1.socket_path
+    assert sock1 is not None
+
+    # (a) With live_children > 0, server MUST refuse to exit even past 2x idle_timeout_seconds.
+    launcher = camp1.launcher(cold_launch=lambda *_: None, changed_files=(), base_env=env)
+    with launcher([sys.executable, "-m", "sleep_worker", "1.0"], 1) as (proc, owner):
+        assert owner["zygote_route"]["mode"] == "zygote"
+        time.sleep(0.75)
+        assert camp1.is_healthy() is True
+        assert sock1.exists()
+        assert proc.wait(timeout=5.0) == 0
+
+    # Once child finishes, server exits cleanly under recovery.lock and unlinks socket.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and sock1.exists():
+        time.sleep(0.05)
+    assert not sock1.exists()
+
+    # (b) Attach after idle exit creates generation N+1 cleanly WITHOUT calling promote()!
+    promote_called = False
+    orig_promote = ZygoteCampaign.promote
+
+    def _forbid_promote(self, *args, **kwargs):
+        nonlocal promote_called
+        promote_called = True
+        return orig_promote(self, *args, **kwargs)
+
+    monkeypatch.setattr(ZygoteCampaign, "promote", _forbid_promote)
+    cfg2 = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        purpose="round",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        env=env,
+        use_watchdog_pipe=False,
+        idle_timeout_seconds=60.0,
+        startup_timeout_seconds=30.0,
+    )
+    camp2, reused2 = ZygoteCampaign.attach_or_start(cfg2, hbm_probe=hbm_ok)
+    try:
+        assert promote_called is False
+        assert reused2 is False
+        assert camp2.generation != gen1
+        assert camp2.is_healthy() is True
+    finally:
+        assert camp2.close().cleanup_complete is True
+
+
+# ---------------------------------------------------------------------------
+# 14. Single continuous session: round -> screening reuse -> final gate
+# ---------------------------------------------------------------------------
+
+
+@POSIX_ONLY
+def test_continuous_session_round_to_screening_reuse_and_final_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from inferrsi.harness.manager import _service_search as svc_search
+
+    session_root = tmp_path / "session_continuous"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases")
+    ws = tmp_path / "ws_cont"
+    _write_http_standin_workspace(ws)
+
+    hbm_val = {"mb": 4750.0}
+
+    def _hbm(devs: tuple[int, ...]) -> dict[str, float]:
+        return {str(d): hbm_val["mb"] for d in devs}
+
+    spec = _make_ascend_spec(
+        device="npu-0",
+        executable="fake-vllm",
+        native_env={
+            "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}",
+            "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path / "s_cont")}),
+        },
+    )
+    (tmp_path / "s_cont").mkdir()
+    settings = {
+        "sampling": {"stage_timeout_seconds": 30.0},
+        "box_zygote": {
+            "base_modules": ["json"],
+            "excluded_prefixes": ["native_fixture"],
+            "enable_forksafe_npu": False,
+            "executable_module_map": {"fake-vllm": "zygote_http_standin"},
+            "hbm_tolerance_mb": 64.0,
+            "hbm_timeout_seconds": 0.3,
+            "startup_timeout_seconds": 30.0,
+            "idle_timeout_seconds": 120.0,
+        },
+    }
+    env = {**os.environ, "PYTHONPATH": f"{ws}{os.pathsep}{VLLM_COMMON_TESTS}{os.pathsep}{SRC_DIR}"}
+
+    try:
+        # 1. Formal Box round creates session Zygote (gen1, pid1).
+        r_dir = session_root / "search/round-1"
+        r_dir.mkdir(parents=True)
+        s_round = NativeVllmBoxSearch(
+            r_dir, spec, settings, None, session_root=session_root, lease_dir=lease.directory
+        )
+        s_round.formal = True
+        s_round._close_external = lambda: True
+        s_round._zygote_hbm_probe = _hbm
+        with lease.guard("npu-0") as res1:
+            lab_r = s_round._build_lab(ws, env, {"revision": "r1"}, lambda: None)
+            s_round._lab = lab_r
+            s_round.box = Box(lab_r, timeout=30.0)
+            s_round.process, s_round.owner = lab_r._process, lab_r._owner
+            assert s_round._zygote_state["purpose"] == "round"
+            assert s_round._zygote_state["reused"] is False
+            assert s_round.close() is True
+            res1.confirm_cleanup()
+
+        owner_1 = json.loads((session_root / "zygote/campaign-owner.json").read_text())
+        gen1, pid1 = owner_1["generation"], owner_1["zygote_pid"]
+
+        # 2. Subsequent screen-candidates batch reuses the EXACT same pid1 and gen1!
+        sc_dir = session_root / "search/screen-1"
+        sc_dir.mkdir(parents=True)
+        s_screen = NativeVllmBoxSearch(
+            sc_dir, spec, settings, None, session_root=session_root, lease_dir=lease.directory
+        )
+        s_screen.formal = False
+        s_screen._zygote_hbm_probe = _hbm
+        with lease.guard("npu-0") as res2:
+            lab_s = s_screen._build_lab(ws, env, {"revision": "r1"}, lambda: None)
+            s_screen._lab = lab_s
+            s_screen.box = Box(lab_s, timeout=30.0)
+            s_screen.process, s_screen.owner = lab_s._process, lab_s._owner
+            assert s_screen._zygote_state["purpose"] == "screening"
+            assert s_screen._zygote_state["reused"] is True
+            assert s_screen._zygote_state["generation"] == gen1
+            owner_2 = json.loads((session_root / "zygote/campaign-owner.json").read_text())
+            assert owner_2["zygote_pid"] == pid1
+            assert s_screen.close() is True
+            res2.confirm_cleanup()
+
+        # 3. Before session final: verified teardown clears old Zygote domain and HBM.
+        import inferrsi.box.repos.vllm_ascend as ascend_pkg
+
+        monkeypatch.setattr(ascend_pkg, "probe_ascend_hbm_mb", _hbm)
+        assert svc_search.retire_idle_resident(session_root) is True
+        assert svc_search.cleanup_pending(session_root, allow_idle=False) is False
+        rec = json.loads((session_root / "zygote/cleanup-receipt.json").read_text())
+        assert rec["cleanup_complete"] is True
+        assert rec["hbm_verified"] is True
+        assert rec["hbm_baseline_kind"] == "pre_campaign"
+        assert rec["zygote_empty"] is True
+        assert rec["consumers_empty"] is True
+
+        # 4. Independent cold-start final service runs without activating session Zygote.
+        with lease.acquire("npu-0"):
+            with pytest.raises(ValueError, match="purpose"):
+                ZygoteCampaignConfig(
+                    campaign_dir=session_root / "zygote",
+                    device_id="npu-0",
+                    purpose="final",
+                ).validate()
+            final_proc = subprocess.run(
+                [sys.executable, "-c", "import os; print(os.getpid())"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            final_pid = int(final_proc.stdout.strip())
+            assert final_pid != pid1
+            assert svc_search.cleanup_pending(session_root, allow_idle=False) is False
+
+        # 5. Same control flow with injected HBM cleanup failure blocks final from starting.
+        blocked_session = tmp_path / "session_cont_blocked"
+        blocked_session.mkdir()
+        blocked_dir = blocked_session / "search/round-1"
+        blocked_dir.mkdir(parents=True)
+        s_blocked = NativeVllmBoxSearch(
+            blocked_dir,
+            spec,
+            settings,
+            None,
+            session_root=blocked_session,
+            lease_dir=lease.directory,
+        )
+        s_blocked.formal = True
+        s_blocked._close_external = lambda: True
+        s_blocked._zygote_hbm_probe = _hbm
+        try:
+            with lease.guard("npu-0") as res_b:
+                lab_b = s_blocked._build_lab(ws, env, {"revision": "r1"}, lambda: None)
+                s_blocked._lab = lab_b
+                s_blocked.box = Box(lab_b, timeout=30.0)
+                s_blocked.process, s_blocked.owner = lab_b._process, lab_b._owner
+                assert s_blocked.close() is True
+                res_b.confirm_cleanup()
+
+            hbm_val["mb"] = 9999.0
+            assert svc_search.retire_idle_resident(blocked_session) is False
+            assert svc_search.cleanup_pending(blocked_session, allow_idle=False) is True
+            with pytest.raises(LeaseError, match="quarantined"):
+                lease.acquire("npu-0")
+        finally:
+            hbm_val["mb"] = 4750.0
+            if (blocked_session / "zygote/campaign-owner.json").is_file():
+                reconcile_campaign(blocked_session / "zygote", hbm_probe=_hbm)
+    finally:
+        hbm_val["mb"] = 4750.0
+        if (session_root / "zygote/campaign-owner.json").is_file():
+            reconcile_campaign(session_root / "zygote", hbm_probe=_hbm)
+
+
+# ---------------------------------------------------------------------------
+# 15. Real forked child honors adapted `env -u KEY KEY=VAL` launch prefix
+# ---------------------------------------------------------------------------
+
+
+@POSIX_ONLY
+def test_env_launch_prefix_sets_and_unsets_inside_real_forked_child(tmp_path: Path):
+    """Adapted `env [-u KEY] [KEY=VAL]` prefixes take effect in the forked child."""
+    ws = tmp_path / "ws_env"
+    ws.mkdir()
+    out_file = tmp_path / "child_env.json"
+    (ws / "env_probe_worker.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(sys.argv[1]).write_text(json.dumps({\n"
+        "    'drop_me': os.environ.get('DROP_ME'),\n"
+        "    'custom_flag': os.environ.get('CUSTOM_FLAG'),\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    camp = ZygoteCampaign(
+        ZygoteCampaignConfig(
+            campaign_dir=tmp_path / "zygote_env",
+            device_id="npu-0",
+            purpose="round",
+            policy=ZygotePreloadPolicy(
+                base_modules=("json",),
+                excluded_prefixes=("env_probe_worker",),
+                enable_forksafe_npu=False,
+            ),
+            env={**os.environ, "DROP_ME": "from_zygote_parent"},
+            startup_timeout_seconds=30.0,
+        ),
+        hbm_probe=lambda devs: {str(d): 4750.0 for d in devs},
+    )
+    camp.start()
+    try:
+        ok, overrides, unsets = box_search._adapt_launch_prefix(
+            ["env", "-u", "DROP_ME", "CUSTOM_FLAG=42", "--"]
+        )
+        assert ok is True
+        extra_env: dict[str, str | None] = {**overrides}
+        for key in unsets:
+            extra_env[key] = None
+
+        @contextmanager
+        def _forbid_cold(*_a, **_k):
+            raise AssertionError("should not fall back to cold launch")
+            yield  # pragma: no cover
+
+        launcher = camp.launcher(
+            cold_launch=_forbid_cold,
+            changed_files=(),
+            candidate_root=ws,
+            candidate_pythonpath=(ws,),
+            cwd=ws,
+            base_env={**os.environ, "DROP_ME": "stale_base"},
+            extra_env=extra_env,
+            log_dir=tmp_path / "logs",
+        )
+        with launcher([sys.executable, "-m", "env_probe_worker", str(out_file)], 1) as (proc, _):
+            assert proc.wait(timeout=15.0) == 0
+        observed = json.loads(out_file.read_text(encoding="utf-8"))
+        assert observed["drop_me"] is None
+        assert observed["custom_flag"] == "42"
+    finally:
+        assert camp.close().cleanup_complete is True

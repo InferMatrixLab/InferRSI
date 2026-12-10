@@ -1,6 +1,7 @@
 """Freeze service protocol settings and the declared candidate Git files."""
 
 import io
+import math
 import os
 import re
 import subprocess
@@ -12,6 +13,189 @@ from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
+
+_BOX_ZYGOTE_KEYS = frozenset({
+    "enabled",
+    "physical_devices",
+    "enable_forksafe_npu",
+    "base_modules",
+    "excluded_prefixes",
+    "hbm_tolerance_mb",
+    "hbm_timeout_seconds",
+    "startup_timeout_seconds",
+    "drain_seconds",
+    "spawn_timeout_seconds",
+    "idle_timeout_seconds",
+    "executable_module_map",
+    "python_executable",
+})
+DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS = 600.0
+
+
+def _zygote_finite_float(value: object, label: str, *, allow_zero: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite")
+    if allow_zero:
+        if fval < 0.0:
+            raise ValueError(f"{label} must be non-negative")
+    elif fval <= 0.0:
+        raise ValueError(f"{label} must be positive")
+    return fval
+
+
+def parse_box_zygote_settings(settings: dict | None) -> dict:
+    """Parse ``evaluation_settings["box_zygote"]`` with default ``enabled=True``.
+
+    Pure-stdlib parser kept in ``_plan.py`` so ``validate_service_settings`` never
+    imports ``box_search`` or ``inferrsi.box``. When ``"box_zygote"`` is omitted,
+    returns ``enabled=True`` and ``explicit=False`` so Ascend hosts with an
+    available ``npu-smi`` HBM probe automatically activate Zygote while non-Ascend
+    hosts safely fall back to cold launch. When explicitly provided with
+    ``enabled=True`` (or ``enabled`` omitted), ``explicit=True`` enforces
+    fail-closed behavior if the Ascend HBM probe is unavailable. Setting
+    ``{"enabled": False}`` opts out unconditionally.
+    """
+    defaults = {
+        "enabled": True,
+        "explicit": False,
+        "physical_devices": None,
+        "enable_forksafe_npu": True,
+        "base_modules": None,
+        "excluded_prefixes": None,
+        "hbm_tolerance_mb": 128.0,
+        "hbm_timeout_seconds": 10.0,
+        "startup_timeout_seconds": 120.0,
+        "drain_seconds": None,
+        "spawn_timeout_seconds": 30.0,
+        "idle_timeout_seconds": DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+        "executable_module_map": None,
+        "python_executable": None,
+    }
+    if not isinstance(settings, dict) or "box_zygote" not in settings:
+        return defaults
+    raw = settings["box_zygote"]
+    if not isinstance(raw, dict):
+        raise ValueError("box_zygote must be a JSON object")
+    unknown = sorted(set(raw) - _BOX_ZYGOTE_KEYS)
+    if unknown:
+        raise ValueError(f"box_zygote contains unknown keys: {', '.join(unknown)}")
+
+    enabled = raw.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError("box_zygote.enabled must be a bool")
+
+    enable_forksafe_npu = raw.get("enable_forksafe_npu", True)
+    if type(enable_forksafe_npu) is not bool:
+        raise ValueError("box_zygote.enable_forksafe_npu must be a bool")
+
+    physical_devices = None
+    if "physical_devices" in raw and raw["physical_devices"] is not None:
+        raw_devs = raw["physical_devices"]
+        if not isinstance(raw_devs, (list, tuple)) or not raw_devs:
+            raise ValueError("box_zygote.physical_devices must be a non-empty list of ints")
+        devs: list[int] = []
+        for item in raw_devs:
+            if type(item) is not int or item < 0:
+                raise ValueError(
+                    "box_zygote.physical_devices must contain non-negative ints"
+                )
+            if item not in devs:
+                devs.append(item)
+        physical_devices = tuple(devs)
+
+    def _parse_dotted_list(key: str) -> tuple[str, ...] | None:
+        if key not in raw or raw[key] is None:
+            return None
+        items = raw[key]
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(f"box_zygote.{key} must be a list of dotted module names")
+        parsed_items: list[str] = []
+        for item in items:
+            if (
+                not isinstance(item, str)
+                or not item
+                or not all(part.isidentifier() for part in item.split("."))
+            ):
+                raise ValueError(
+                    f"box_zygote.{key} entries must be valid dotted module identifiers"
+                )
+            parsed_items.append(item)
+        return tuple(parsed_items)
+
+    base_modules = _parse_dotted_list("base_modules")
+    excluded_prefixes = _parse_dotted_list("excluded_prefixes")
+
+    hbm_tolerance_mb = _zygote_finite_float(
+        raw.get("hbm_tolerance_mb", 128.0),
+        "box_zygote.hbm_tolerance_mb",
+        allow_zero=True,
+    )
+    hbm_timeout_seconds = _zygote_finite_float(
+        raw.get("hbm_timeout_seconds", 10.0),
+        "box_zygote.hbm_timeout_seconds",
+    )
+    startup_timeout_seconds = _zygote_finite_float(
+        raw.get("startup_timeout_seconds", 120.0),
+        "box_zygote.startup_timeout_seconds",
+    )
+    spawn_timeout_seconds = _zygote_finite_float(
+        raw.get("spawn_timeout_seconds", 30.0),
+        "box_zygote.spawn_timeout_seconds",
+    )
+    raw_idle = raw.get("idle_timeout_seconds", DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS)
+    idle_timeout_seconds = (
+        DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS
+        if raw_idle is None
+        else _zygote_finite_float(raw_idle, "box_zygote.idle_timeout_seconds")
+    )
+    raw_drain = raw.get("drain_seconds")
+    drain_seconds = (
+        None
+        if raw_drain is None
+        else _zygote_finite_float(raw_drain, "box_zygote.drain_seconds")
+    )
+
+    executable_module_map = None
+    if "executable_module_map" in raw and raw["executable_module_map"] is not None:
+        raw_map = raw["executable_module_map"]
+        if (
+            not isinstance(raw_map, dict)
+            or any(
+                not isinstance(k, str) or not k.strip()
+                or not isinstance(v, str) or not v.strip()
+                for k, v in raw_map.items()
+            )
+        ):
+            raise ValueError(
+                "box_zygote.executable_module_map must map non-empty executables to modules"
+            )
+        executable_module_map = dict(raw_map)
+
+    python_executable = None
+    if "python_executable" in raw and raw["python_executable"] is not None:
+        if not isinstance(raw["python_executable"], str) or not raw["python_executable"].strip():
+            raise ValueError("box_zygote.python_executable must be a non-empty string")
+        python_executable = raw["python_executable"]
+
+    return {
+        "enabled": enabled,
+        "explicit": True,
+        "physical_devices": physical_devices,
+        "enable_forksafe_npu": enable_forksafe_npu,
+        "base_modules": base_modules,
+        "excluded_prefixes": excluded_prefixes,
+        "hbm_tolerance_mb": hbm_tolerance_mb,
+        "hbm_timeout_seconds": hbm_timeout_seconds,
+        "startup_timeout_seconds": startup_timeout_seconds,
+        "drain_seconds": drain_seconds,
+        "spawn_timeout_seconds": spawn_timeout_seconds,
+        "idle_timeout_seconds": idle_timeout_seconds,
+        "executable_module_map": executable_module_map,
+        "python_executable": python_executable,
+    }
 
 
 def validate_service_conditions(conditions):
@@ -195,8 +379,6 @@ def validate_service_settings(
         ):
             raise ValueError("Screening must use retained protocol and result")
     if "box_zygote" in settings:
-        from .box_search import parse_box_zygote_settings
-
         parse_box_zygote_settings(settings)
 
 

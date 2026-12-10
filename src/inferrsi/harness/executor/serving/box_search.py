@@ -43,7 +43,11 @@ from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
-from ._plan import is_private_service_snapshot
+from ._plan import (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    is_private_service_snapshot,
+    parse_box_zygote_settings,
+)
 
 ENROLLMENT_REGISTERED = "registered_profile"
 ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
@@ -52,180 +56,10 @@ _LOCAL_ADAPTERS = frozenset({"attached_serving", "native_vllm_serve"})
 _NATIVE_BACKENDS = frozenset({"vllm", "vllm_ascend"})
 _CONTROL_PLANES = frozenset({"native_http"})
 _ALLOWED_REBUILD = frozenset({"recapture"})
-_BOX_ZYGOTE_KEYS = frozenset({
-    "enabled",
-    "physical_devices",
-    "enable_forksafe_npu",
-    "base_modules",
-    "excluded_prefixes",
-    "hbm_tolerance_mb",
-    "hbm_timeout_seconds",
-    "startup_timeout_seconds",
-    "drain_seconds",
-    "spawn_timeout_seconds",
-    "idle_timeout_seconds",
-    "executable_module_map",
-    "python_executable",
-})
-DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS = 600.0
-
-
-def _zygote_finite_float(value: object, label: str, *, allow_zero: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{label} must be a finite number")
-    fval = float(value)
-    if not math.isfinite(fval):
-        raise ValueError(f"{label} must be finite")
-    if allow_zero:
-        if fval < 0.0:
-            raise ValueError(f"{label} must be non-negative")
-    elif fval <= 0.0:
-        raise ValueError(f"{label} must be positive")
-    return fval
-
-
-def parse_box_zygote_settings(settings: dict | None) -> dict:
-    """Parse ``evaluation_settings["box_zygote"]`` with screening default ``enabled=True``.
-
-    When ``"box_zygote"`` is omitted, returns ``enabled=True`` and ``explicit=False``
-    so Ascend hosts with an available ``npu-smi`` HBM probe automatically activate
-    Zygote screening while non-Ascend/CPU hosts safely fall back to cold launch.
-    When ``"box_zygote"`` is explicitly provided with ``enabled=True`` (or ``enabled``
-    omitted), ``explicit=True`` enforces fail-closed behavior if the Ascend HBM probe
-    is unavailable. Setting ``{"enabled": False}`` opts out unconditionally.
-    """
-    defaults = {
-        "enabled": True,
-        "explicit": False,
-        "physical_devices": None,
-        "enable_forksafe_npu": True,
-        "base_modules": None,
-        "excluded_prefixes": None,
-        "hbm_tolerance_mb": 128.0,
-        "hbm_timeout_seconds": 10.0,
-        "startup_timeout_seconds": 120.0,
-        "drain_seconds": None,
-        "spawn_timeout_seconds": 30.0,
-        "idle_timeout_seconds": DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
-        "executable_module_map": None,
-        "python_executable": None,
-    }
-    if not isinstance(settings, dict) or "box_zygote" not in settings:
-        return defaults
-    raw = settings["box_zygote"]
-    if not isinstance(raw, dict):
-        raise ValueError("box_zygote must be a JSON object")
-    unknown = sorted(set(raw) - _BOX_ZYGOTE_KEYS)
-    if unknown:
-        raise ValueError(f"box_zygote contains unknown keys: {', '.join(unknown)}")
-
-    enabled = raw.get("enabled", True)
-    if type(enabled) is not bool:
-        raise ValueError("box_zygote.enabled must be a bool")
-
-    enable_forksafe_npu = raw.get("enable_forksafe_npu", True)
-    if type(enable_forksafe_npu) is not bool:
-        raise ValueError("box_zygote.enable_forksafe_npu must be a bool")
-
-    physical_devices = None
-    if "physical_devices" in raw and raw["physical_devices"] is not None:
-        raw_devs = raw["physical_devices"]
-        if not isinstance(raw_devs, (list, tuple)) or not raw_devs:
-            raise ValueError("box_zygote.physical_devices must be a non-empty list of ints")
-        devs: list[int] = []
-        for item in raw_devs:
-            if type(item) is not int or item < 0:
-                raise ValueError(
-                    "box_zygote.physical_devices must contain non-negative ints"
-                )
-            if item not in devs:
-                devs.append(item)
-        physical_devices = tuple(devs)
-
-    def _parse_dotted_list(key: str) -> tuple[str, ...] | None:
-        if key not in raw or raw[key] is None:
-            return None
-        items = raw[key]
-        if not isinstance(items, (list, tuple)):
-            raise ValueError(f"box_zygote.{key} must be a list of dotted module names")
-        parsed_items: list[str] = []
-        for item in items:
-            if (
-                not isinstance(item, str)
-                or not item
-                or not all(part.isidentifier() for part in item.split("."))
-            ):
-                raise ValueError(
-                    f"box_zygote.{key} entries must be valid dotted module identifiers"
-                )
-            parsed_items.append(item)
-        return tuple(parsed_items)
-
-    base_modules = _parse_dotted_list("base_modules")
-    excluded_prefixes = _parse_dotted_list("excluded_prefixes")
-
-    hbm_tolerance_mb = _zygote_finite_float(
-        raw.get("hbm_tolerance_mb", 128.0),
-        "box_zygote.hbm_tolerance_mb",
-        allow_zero=True,
-    )
-    hbm_timeout_seconds = _zygote_finite_float(
-        raw.get("hbm_timeout_seconds", 10.0),
-        "box_zygote.hbm_timeout_seconds",
-    )
-    startup_timeout_seconds = _zygote_finite_float(
-        raw.get("startup_timeout_seconds", 120.0),
-        "box_zygote.startup_timeout_seconds",
-    )
-    spawn_timeout_seconds = _zygote_finite_float(
-        raw.get("spawn_timeout_seconds", 30.0),
-        "box_zygote.spawn_timeout_seconds",
-    )
-    raw_idle = raw.get("idle_timeout_seconds", DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS)
-    idle_timeout_seconds = (
-        DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS
-        if raw_idle is None
-        else _zygote_finite_float(raw_idle, "box_zygote.idle_timeout_seconds")
-    )
-    drain_seconds = _normalize_drain_seconds(raw.get("drain_seconds"))
-
-    executable_module_map = None
-    if "executable_module_map" in raw and raw["executable_module_map"] is not None:
-        raw_map = raw["executable_module_map"]
-        if (
-            not isinstance(raw_map, dict)
-            or any(
-                not _nonempty_str(k) or not _nonempty_str(v)
-                for k, v in raw_map.items()
-            )
-        ):
-            raise ValueError(
-                "box_zygote.executable_module_map must map non-empty executables to modules"
-            )
-        executable_module_map = dict(raw_map)
-
-    python_executable = None
-    if "python_executable" in raw and raw["python_executable"] is not None:
-        if not _nonempty_str(raw["python_executable"]):
-            raise ValueError("box_zygote.python_executable must be a non-empty string")
-        python_executable = raw["python_executable"]
-
-    return {
-        "enabled": enabled,
-        "explicit": True,
-        "physical_devices": physical_devices,
-        "enable_forksafe_npu": enable_forksafe_npu,
-        "base_modules": base_modules,
-        "excluded_prefixes": excluded_prefixes,
-        "hbm_tolerance_mb": hbm_tolerance_mb,
-        "hbm_timeout_seconds": hbm_timeout_seconds,
-        "startup_timeout_seconds": startup_timeout_seconds,
-        "drain_seconds": drain_seconds,
-        "spawn_timeout_seconds": spawn_timeout_seconds,
-        "idle_timeout_seconds": idle_timeout_seconds,
-        "executable_module_map": executable_module_map,
-        "python_executable": python_executable,
-    }
+__all_zygote_reexports__ = (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    parse_box_zygote_settings,
+)
 
 
 class BoxSearchError(RuntimeError):
@@ -1473,6 +1307,52 @@ class ManagedBoxSearch:
         return self.cleanup_verified
 
 
+def _adapt_launch_prefix(
+    prefix: list[str] | tuple[str, ...] | None,
+) -> tuple[bool, dict[str, str], tuple[str, ...]]:
+    """Adapt safe env-only launch prefixes for Zygote child launch.
+
+    Returns ``(supported, env_overrides, unset_keys)``. Supports empty prefixes
+    and ``env [-u KEY] [KEY=VALUE]... [--]`` wrappers natively; returns
+    ``(False, {}, ())`` for external wrapper binaries (such as ``numactl`` or
+    profilers) so callers fail closed to cold ``supervised_service`` rather than
+    silently dropping the wrapper.
+    """
+    if not prefix:
+        return True, {}, ()
+    items = [str(part) for part in prefix]
+    if Path(items[0]).name != "env":
+        return False, {}, ()
+    overrides: dict[str, str] = {}
+    unsets: list[str] = []
+    idx = 1
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            return (idx == len(items) - 1), overrides, tuple(unsets)
+        if token in {"-u", "--unset"}:
+            if idx + 1 >= len(items) or not items[idx + 1] or "=" in items[idx + 1]:
+                return False, {}, ()
+            key = items[idx + 1]
+            overrides.pop(key, None)
+            if key not in unsets:
+                unsets.append(key)
+            idx += 2
+            continue
+        if token.startswith("-"):
+            return False, {}, ()
+        if "=" not in token:
+            return False, {}, ()
+        key, value = token.split("=", 1)
+        if not key:
+            return False, {}, ()
+        overrides[key] = value
+        if key in unsets:
+            unsets.remove(key)
+        idx += 1
+    return True, overrides, tuple(unsets)
+
+
 class NativeVllmBoxSearch(ManagedBoxSearch):
     """Manage one native vLLM process domain and its worker ranks."""
 
@@ -1531,8 +1411,31 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             }
             self._zygote_state = state
 
-        if os.name != "posix":
-            state.update(active=False, reason="non_posix_host")
+        from inferrsi.box.repos.vllm_ascend import (
+            DEFAULT_FROZEN_BASE_MODULES,
+            DEFAULT_HOT_ZONE_PREFIXES,
+            ZygoteCampaign,
+            ZygoteCampaignConfig,
+            ZygotePreloadPolicy,
+            probe_ascend_hbm_mb,
+            query_ascend_hbm_snapshot,
+            resolve_ascend_physical_devices,
+            zygote_platform_capabilities,
+        )
+
+        caps = zygote_platform_capabilities()
+        missing_caps = sorted(name for name, ok in caps.items() if not ok)
+        if missing_caps:
+            state.update(
+                active=False,
+                reason="platform_fork_capability_unavailable",
+                missing_capabilities=missing_caps,
+            )
+            if zcfg["explicit"] and zcfg["enabled"]:
+                raise BoxSearchError(
+                    "box_zygote is explicitly enabled but required host capabilities "
+                    f"are unavailable: {', '.join(missing_caps)}"
+                )
             return cold_launch_domain
         native = self.profile.native_serve
         if not isinstance(native, dict) or native.get("backend") != "vllm_ascend":
@@ -1542,14 +1445,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         tp = engine_args.get("tensor_parallel_size", 1)
         pp = engine_args.get("pipeline_parallel_size", 1)
         dp = engine_args.get("data_parallel_size", 1)
-        if tp != 1 or pp != 1 or dp != 1:
-            state.update(active=False, reason="topology_not_tp1")
+        if any(type(size) is not int or size < 1 for size in (tp, pp, dp)):
+            state.update(active=False, reason="invalid_parallel_topology")
             return cold_launch_domain
-        if launch and launch.get("prefix"):
-            state.update(active=False, reason="launch_prefix_present")
-            return cold_launch_domain
+        world_size = tp * pp * dp
         if not zcfg["enabled"]:
             state.update(active=False, reason="disabled_by_config")
+            return cold_launch_domain
+
+        prefix_ok, prefix_env, prefix_unsets = _adapt_launch_prefix(
+            launch.get("prefix") if launch else None
+        )
+        if not prefix_ok:
+            state.update(active=False, reason="launch_prefix_requires_cold_exec")
             return cold_launch_domain
 
         is_cold_launch = bool(launch and launch.get("cold"))
@@ -1574,18 +1482,11 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             state.update(active=False, reason="unsupported_zygote_entrypoint")
             return cold_launch_domain
 
-        from inferrsi.box.repos.vllm_ascend import (
-            DEFAULT_FROZEN_BASE_MODULES,
-            DEFAULT_HOT_ZONE_PREFIXES,
-            ZygoteCampaign,
-            ZygoteCampaignConfig,
-            ZygotePreloadPolicy,
-            probe_ascend_hbm_mb,
-            query_ascend_hbm_snapshot,
-            resolve_ascend_physical_devices,
-        )
-
-        zygote_env = {**base_env, **native_env}
+        effective_base_env = dict(base_env)
+        for unset_key in prefix_unsets:
+            effective_base_env.pop(unset_key, None)
+        effective_base_env.update(prefix_env)
+        zygote_env = {**effective_base_env, **native_env}
         injected_probe = getattr(self, "_zygote_hbm_probe", None)
         observed_devices = None
         if injected_probe is None:
@@ -1605,7 +1506,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             zygote_env,
             explicit_devices=zcfg["physical_devices"],
             observed_devices=observed_devices,
+            tensor_parallel_size=tp,
+            required_devices=world_size,
         )
+        if len(physical_devices) < world_size:
+            state.update(
+                active=False,
+                reason="insufficient_physical_devices_for_topology",
+                tensor_parallel_size=tp,
+                pipeline_parallel_size=pp,
+                data_parallel_size=dp,
+                world_size=world_size,
+                physical_devices=list(physical_devices),
+            )
+            if zcfg["explicit"]:
+                raise BoxSearchError(
+                    "box_zygote requires at least world_size physical devices "
+                    f"for HBM monitoring (got {list(physical_devices)} for "
+                    f"TP={tp}, PP={pp}, DP={dp}, world_size={world_size})"
+                )
+            return cold_launch_domain
 
         if injected_probe is None:
             initial_hbm = (
@@ -1684,7 +1604,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 campaign_dir=campaign_dir,
                 device_id=self.profile.device,
                 physical_devices=physical_devices,
-                tensor_parallel_size=1,
+                tensor_parallel_size=tp,
+                pipeline_parallel_size=pp,
+                data_parallel_size=dp,
                 purpose=purpose,
                 policy=policy,
                 parent_root=desired_parent_root,
@@ -1752,6 +1674,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             active=True,
             reason="active",
             purpose=purpose,
+            tensor_parallel_size=tp,
+            pipeline_parallel_size=pp,
+            data_parallel_size=dp,
+            world_size=world_size,
             session_scoped=session_scoped,
             reused=reused,
             campaign_id=campaign.campaign_id,
@@ -1760,6 +1686,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             campaign_dir=str(campaign.campaign_dir),
             preloaded_files_count=len(campaign.preloaded_files),
             preloaded_modules_count=len(campaign.preloaded_modules),
+            baseline_hbm_mb=campaign.baseline_hbm_mb,
+            resident_baseline_hbm_mb=campaign.resident_baseline_hbm_mb,
         )
 
         resolved_ws = Path(workspace).resolve()
@@ -1769,13 +1697,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         ):
             remove_sys_path = (campaign.parent_root,)
 
+        extra_child_env: dict[str, str | None] = {**prefix_env}
+        for unset_key in prefix_unsets:
+            extra_child_env[unset_key] = None
+
         zygote_domain = campaign.launcher(
             cold_launch=cold_launch_domain,
             changed_files=changed_files,
             candidate_root=candidate_root,
             remove_sys_path=remove_sys_path,
             cwd=resolved_ws,
-            base_env=base_env,
+            base_env=effective_base_env,
+            extra_env=extra_child_env,
             executable_module_map=exe_map,
             spawn_timeout_seconds=zcfg["spawn_timeout_seconds"],
         )
@@ -2260,6 +2193,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 if isinstance(zstate, dict):
                     zstate["post_consumer_hbm_verified"] = hbm_ok
                     zstate["post_consumer_hbm_mb"] = post_hbm
+                    zstate["post_consumer_hbm_baseline_kind"] = "resident_ready"
                 if self.cleanup_verified is True and hbm_ok:
                     if isinstance(zstate, dict):
                         zstate["session_kept_warm"] = True

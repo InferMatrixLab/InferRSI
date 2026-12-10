@@ -266,22 +266,32 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
-On POSIX hosts with `native_serve.backend == "vllm_ascend"` and `TP=1`
-(`PP=1, DP=1`), both Box `session round` (`plan["box_round"]`) and
-`session screen-candidates` enable a session-scoped Ascend Zygote
-(`<session>/zygote/`) by default (`evaluation_settings["box_zygote"]["enabled"]`
-defaults to `true`) when the built-in `npu-smi` HBM probe is available for the
-reserved device. The session Zygote amortizes framework pre-import across
-`restart_required` fallbacks, resident retirements, and repeated screening
-batches while failing closed to cold spawn whenever changed files intersect
-preloaded modules or cannot be identified. Set `"box_zygote": {"enabled": false}`
-to opt out unconditionally, or set `"box_zygote": {"enabled": true}` to fail
-closed whenever the HBM probe is unavailable. `session final` always retires
-and HBM-verifies the session Zygote before running on an independent cold
-service; multi-rank `TP > 1` topologies and non-Ascend backends also remain on
-independent cold launch. Zygote cleanup receipts (`zygote/cleanup-receipt.json`)
-gate `DeviceLease` quarantine release on teardown, retirement, and
-`session recover`.
+On hosts whose runtime provides fork/UDS/flock capabilities
+(`zygote_platform_capabilities()`) with `native_serve.backend == "vllm_ascend"`,
+both Box `session round` (`plan["box_round"]`) and `session screen-candidates`
+enable a session-scoped Ascend Zygote (`<session>/zygote/`) by default
+(`evaluation_settings["box_zygote"]["enabled"]` defaults to `true`) across
+single- and multi-rank topologies (`TP >= 1`, `PP >= 1`, `DP >= 1`,
+`world_size = TP * PP * DP`) when the built-in `npu-smi` HBM probe covers every
+physical device (`len(physical_devices) >= world_size`). Safe env-only
+`launch["prefix"]` wrappers (`env [-u KEY] [KEY=VAL]...`) are applied directly
+to the forked child; incompatible external wrapper binaries (such as `numactl`
+or profilers) and hosts lacking fork capabilities fail closed to cold launch.
+The session Zygote keeps `torch.npu.is_initialized() == False` before `fork()`
+so all ranks inherit pre-imported modules cleanly and initialize independent
+CANN/HCCL contexts after fork. It records both a pre-campaign HBM baseline
+(`baseline_hbm_mb`, used for full teardown) and a post-ready resident HBM
+baseline (`resident_baseline_hbm_mb`, used to verify each consumer exit while
+the Zygote remains warm). Idle timeout self-exit (`idle_timeout_seconds`,
+default `600s`) executes only when `live_children == 0` under `recovery.lock`
+to prevent attach-vs-exit races. Set `"box_zygote": {"enabled": false}` to opt
+out unconditionally, or set `"box_zygote": {"enabled": true}` to fail closed
+whenever required capabilities or full-topology HBM probing are unavailable.
+`session final` always retires and verifies every reserved NPU against the
+pre-campaign baseline (`hbm_baseline_kind == "pre_campaign"`) before running on
+an independent cold service. vLLM-Omni is not part of this Zygote path. Zygote
+cleanup receipts (`zygote/cleanup-receipt.json`) gate `DeviceLease` quarantine
+release on teardown, retirement, and `session recover`.
 
 ## Native managed rounds
 

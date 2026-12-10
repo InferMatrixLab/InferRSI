@@ -24,6 +24,7 @@ from .zygote_campaign import (
     query_ascend_hbm_snapshot,
     reconcile_campaign,
     resolve_ascend_physical_devices,
+    zygote_platform_capabilities,
 )
 from .zygote_protocol import (
     DEFAULT_FROZEN_BASE_MODULES,
@@ -65,5 +66,6 @@ __all__ = [
     "resolve_ascend_physical_devices",
     "snapshot_loaded_modules",
     "validate_eager_worker",
+    "zygote_platform_capabilities",
     "zygote_rpc",
 ]

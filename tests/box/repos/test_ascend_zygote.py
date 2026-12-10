@@ -194,11 +194,48 @@ def test_preload_policy_and_campaign_config_guards(tmp_path: Path):
             purpose="final",
         ).validate()
 
-    with pytest.raises(ValueError, match="TP=1"):
+    # Multi-rank topologies (TP/PP/DP >= 1) are accepted when physical_devices covers world_size.
+    ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "c_tp4",
+        device_id="npu-0",
+        tensor_parallel_size=4,
+        physical_devices=(0, 1, 2, 3),
+    ).validate()
+    ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "c_tp8",
+        device_id="npu-0",
+        tensor_parallel_size=8,
+        physical_devices=(0, 1, 2, 3, 4, 5, 6, 7),
+    ).validate()
+    ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "c_tp2_pp2",
+        device_id="npu-0",
+        tensor_parallel_size=2,
+        pipeline_parallel_size=2,
+        physical_devices=(0, 1, 2, 3),
+    ).validate()
+
+    with pytest.raises(ValueError, match="cover every topology rank"):
         ZygoteCampaignConfig(
             campaign_dir=tmp_path / "c3",
             device_id="npu-0",
             tensor_parallel_size=4,
+            physical_devices=(0,),
+        ).validate()
+
+    with pytest.raises(ValueError, match="duplicate"):
+        ZygoteCampaignConfig(
+            campaign_dir=tmp_path / "c3_dup",
+            device_id="npu-0",
+            tensor_parallel_size=2,
+            physical_devices=(0, 0),
+        ).validate()
+
+    with pytest.raises(ValueError, match="tensor_parallel_size >= 1"):
+        ZygoteCampaignConfig(
+            campaign_dir=tmp_path / "c3_zero",
+            device_id="npu-0",
+            tensor_parallel_size=0,
         ).validate()
 
     with pytest.raises(ValueError, match="single path segment"):

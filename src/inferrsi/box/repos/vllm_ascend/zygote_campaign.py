@@ -1,8 +1,10 @@
 """Campaign-scoped Ascend Zygote lifecycle, fail-closed launcher, and cleanup receipt.
 
-Addresses the Slice 1 (#1311) campaign ownership and crash-recovery contract:
-- **Opt-in, screening-only, TP=1 gated:** rejects formal rounds (``purpose != "screening"``)
-  and multi-rank topologies (``tensor_parallel_size != 1``).
+Addresses the Ascend Zygote campaign ownership and crash-recovery contract:
+- **Round/screening-scoped, all-rank HBM-monitored (`TP >= 1`):** permits
+  ``purpose in {"screening", "round"}`` across any single-EngineCore
+  ``tensor_parallel_size >= 1`` while requiring ``physical_devices`` to cover
+  every TP rank and rejecting ``purpose == "final"``.
 - **Windows-safe import:** defers POSIX-only ``fcntl`` usage to runtime so importing
   ``inferrsi.box.repos.vllm_ascend`` works on non-POSIX hosts.
 - **Persist ownership before launch & never clobber uncleaned state:** writes
@@ -30,6 +32,7 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -61,6 +64,16 @@ _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
 _POLL_INTERVAL_S = 0.05
 
 HbmProbe = Callable[[tuple[int, ...]], Mapping[str, float] | None]
+
+
+def zygote_platform_capabilities() -> dict[str, bool]:
+    """Detect runtime host capabilities required for Zygote fork/UDS/lock orchestration."""
+    return {
+        "fork": hasattr(os, "fork"),
+        "setsid": hasattr(os, "setsid"),
+        "af_unix": hasattr(socket, "AF_UNIX"),
+        "flock": fcntl is not None,
+    }
 
 _NPU_SMI_ROW_RE = re.compile(r"^\|\s*(\d+)\s*(?:\|\s*)?([^|\n]+?)\s*\|")
 _NPU_SMI_USAGE_PAIR_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
@@ -159,23 +172,33 @@ def resolve_ascend_physical_devices(
     *,
     explicit_devices: Sequence[int] | None = None,
     observed_devices: Mapping[int, float] | None = None,
+    tensor_parallel_size: int = 1,
+    required_devices: int | None = None,
 ) -> tuple[int, ...]:
-    """Resolve physical NPU device IDs for HBM monitoring.
+    """Resolve physical NPU device IDs for HBM monitoring across multi-rank topologies.
 
     Resolution order:
     1. ``explicit_devices`` when supplied.
     2. Visible-device environment variables (``ASCEND_RT_VISIBLE_DEVICES``,
        ``NPU_VISIBLE_DEVICES``, ``ASCEND_VISIBLE_DEVICES``) from ``env`` (or
        ``os.environ`` when ``env`` is ``None``).
-    3. Trailing non-negative integer in ``device_id`` (e.g. ``npu:2`` -> ``(2,)``).
-    4. Fallback ``(0,)``.
-
-    When ``explicit_devices`` is omitted and ``observed_devices`` reports exactly
-    one visible NPU (common inside ``--device=/dev/davinciN`` containers where
-    ``npu-smi`` renumbers the sole mapped card to ``0``), a single unresolved
-    device index maps to that sole observed device. Multi-device snapshots never
-    guess and preserve the resolved index so missing devices fail closed.
+    3. For single-device topologies (``target_count == 1``): trailing non-negative
+       integer in ``device_id`` (e.g. ``npu:2`` -> ``(2,)``), or ``(0,)``; inside a
+       single-mapped container exposing only one card in ``observed_devices``,
+       remaps a single unresolved index to that sole observed device.
+    4. For multi-device topologies (``target_count > 1``) when neither
+       ``explicit_devices`` nor a visible-device env var is set: selects the first
+       ``target_count`` sorted IDs from ``observed_devices`` (matching PyTorch/vLLM
+       default logical-to-physical mapping when ``ASCEND_RT_VISIBLE_DEVICES`` is
+       unset), or ``tuple(range(target_count))`` so missing cards fail closed.
     """
+    if type(tensor_parallel_size) is not int or tensor_parallel_size < 1:
+        raise ValueError(
+            f"tensor_parallel_size must be a positive int, got {tensor_parallel_size!r}"
+        )
+    target_count = tensor_parallel_size if required_devices is None else required_devices
+    if type(target_count) is not int or target_count < 1:
+        raise ValueError(f"required_devices must be a positive int, got {required_devices!r}")
     if explicit_devices is not None:
         devs: list[int] = []
         for item in explicit_devices:
@@ -210,6 +233,10 @@ def resolve_ascend_physical_devices(
             break
 
     if candidate is None:
+        if target_count > 1:
+            if observed_devices is not None and len(observed_devices) >= target_count:
+                return tuple(sorted(observed_devices)[:target_count])
+            return tuple(range(target_count))
         match = _TRAILING_DEVICE_INDEX_RE.search(device_id) if isinstance(device_id, str) else None
         candidate = (int(match.group(1)),) if match else (0,)
 
@@ -550,12 +577,14 @@ def _check_hbm_baseline(
 
 @dataclass(frozen=True)
 class ZygoteCampaignConfig:
-    """Configuration for one opt-in, screening-only TP=1 Ascend Zygote campaign."""
+    """Configuration for one Ascend Zygote campaign (``screening`` or ``round``, ``TP >= 1``)."""
 
     campaign_dir: Path
     device_id: str
     physical_devices: tuple[int, ...] = (0,)
     tensor_parallel_size: int = 1
+    pipeline_parallel_size: int = 1
+    data_parallel_size: int = 1
     purpose: str = "screening"
     policy: ZygotePreloadPolicy = ZygotePreloadPolicy()
     parent_root: Path | None = None
@@ -581,16 +610,34 @@ class ZygoteCampaignConfig:
                 "Ascend Zygote is limited to 'screening' and 'round'; "
                 f"final evaluations must use cold spawn (got purpose={self.purpose!r})"
             )
-        if type(self.tensor_parallel_size) is not int or self.tensor_parallel_size != 1:
-            raise ValueError(
-                "Slice 1 Ascend Zygote gates on TP=1; "
-                f"got tensor_parallel_size={self.tensor_parallel_size!r}"
-            )
+        for label, size in (
+            ("tensor_parallel_size", self.tensor_parallel_size),
+            ("pipeline_parallel_size", self.pipeline_parallel_size),
+            ("data_parallel_size", self.data_parallel_size),
+        ):
+            if type(size) is not int or size < 1:
+                raise ValueError(
+                    f"Ascend Zygote requires {label} >= 1; got {label}={size!r}"
+                )
+        world_size = (
+            self.tensor_parallel_size * self.pipeline_parallel_size * self.data_parallel_size
+        )
         if not self.physical_devices or any(
             type(d) is not int or d < 0 for d in self.physical_devices
         ):
             raise ValueError(
                 f"physical_devices must contain non-negative ints: {self.physical_devices!r}"
+            )
+        if len(set(self.physical_devices)) != len(self.physical_devices):
+            raise ValueError(
+                f"physical_devices must not contain duplicate device IDs: {self.physical_devices!r}"
+            )
+        if len(self.physical_devices) < world_size:
+            raise ValueError(
+                "physical_devices must cover every topology rank "
+                f"(got {len(self.physical_devices)} devices for "
+                f"TP={self.tensor_parallel_size}, PP={self.pipeline_parallel_size}, "
+                f"DP={self.data_parallel_size}, world_size={world_size})"
             )
         _validate_finite_float(self.hbm_tolerance_mb, "hbm_tolerance_mb", allow_zero=True)
         _validate_finite_float(self.hbm_timeout_seconds, "hbm_timeout_seconds", allow_zero=False)
@@ -633,6 +680,8 @@ class CampaignCleanupReceipt:
     cleanup_complete: bool
     quarantine_reason: str | None
     reconciled_at: str
+    hbm_baseline_kind: str = "pre_campaign"
+    resident_baseline_hbm_mb: dict[str, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -649,6 +698,8 @@ class CampaignCleanupReceipt:
             "shm_removed": self.shm_removed,
             "remaining_shm_paths": list(self.remaining_shm_paths),
             "baseline_hbm_mb": self.baseline_hbm_mb,
+            "resident_baseline_hbm_mb": self.resident_baseline_hbm_mb,
+            "hbm_baseline_kind": self.hbm_baseline_kind,
             "post_hbm_mb": self.post_hbm_mb,
             "hbm_verified": self.hbm_verified,
             "cleanup_complete": self.cleanup_complete,
@@ -672,6 +723,8 @@ class CampaignCleanupReceipt:
             shm_removed=bool(data["shm_removed"]),
             remaining_shm_paths=tuple(str(x) for x in data["remaining_shm_paths"]),
             baseline_hbm_mb=data.get("baseline_hbm_mb"),
+            resident_baseline_hbm_mb=data.get("resident_baseline_hbm_mb"),
+            hbm_baseline_kind=str(data.get("hbm_baseline_kind", "pre_campaign")),
             post_hbm_mb=data.get("post_hbm_mb"),
             hbm_verified=bool(data["hbm_verified"]),
             cleanup_complete=bool(data["cleanup_complete"]),
@@ -1093,6 +1146,12 @@ def reconcile_campaign(
             shm_removed=len(remaining_shm) == 0,
             remaining_shm_paths=tuple(remaining_shm),
             baseline_hbm_mb=baseline_hbm if isinstance(baseline_hbm, dict) else None,
+            resident_baseline_hbm_mb=(
+                record.get("resident_baseline_hbm_mb")
+                if isinstance(record.get("resident_baseline_hbm_mb"), dict)
+                else None
+            ),
+            hbm_baseline_kind="pre_campaign",
             post_hbm_mb=post_hbm,
             hbm_verified=hbm_verified,
             cleanup_complete=cleanup_complete,
@@ -1131,7 +1190,7 @@ def reconcile_campaign(
 
 
 class ZygoteCampaign:
-    """Manages one opt-in, screening-only TP=1 Ascend Zygote campaign and its receipts."""
+    """Manages one Ascend Zygote campaign (``TP >= 1``) and its cleanup receipts."""
 
     def __init__(
         self,
@@ -1157,6 +1216,7 @@ class ZygoteCampaign:
         self._owned_procs: list[subprocess.Popen[bytes]] = []
         self._watchdog_w: int | None = None
         self._baseline_hbm_mb: dict[str, float] | None = None
+        self._resident_baseline_hbm_mb: dict[str, float] | None = None
         self._preloaded_files: tuple[str, ...] = ()
         self._preloaded_modules: tuple[str, ...] = ()
         self._preload_summary: dict[str, Any] = {}
@@ -1291,6 +1351,7 @@ class ZygoteCampaign:
             bootstrap["max_spawn_history"] = self.config.max_spawn_history
         if self.config.idle_timeout_seconds is not None:
             bootstrap["idle_timeout_seconds"] = self.config.idle_timeout_seconds
+        bootstrap["recovery_lock_path"] = str(self.lock_path)
         _atomic_write_json(bootstrap_file, bootstrap)
 
         env = self._build_zygote_env(
@@ -1428,6 +1489,8 @@ class ZygoteCampaign:
                 "owner_token": self._owner_token,
                 "purpose": self.config.purpose,
                 "tensor_parallel_size": self.config.tensor_parallel_size,
+                "pipeline_parallel_size": self.config.pipeline_parallel_size,
+                "data_parallel_size": self.config.data_parallel_size,
                 "device_id": self.config.device_id,
                 "physical_devices": list(self.config.physical_devices),
                 "policy": self.config.policy.to_dict(),
@@ -1446,6 +1509,7 @@ class ZygoteCampaign:
                 "pending_generation": None,
                 "retired_generations": [],
                 "baseline_hbm_mb": baseline_hbm,
+                "resident_baseline_hbm_mb": None,
                 "hbm_tolerance_mb": self.config.hbm_tolerance_mb,
                 "hbm_timeout_seconds": self.config.hbm_timeout_seconds,
                 "state": "starting",
@@ -1497,6 +1561,19 @@ class ZygoteCampaign:
         self._preloaded_modules = tuple(ping.get("preloaded_modules") or ())
         self._preload_summary = dict(ping.get("preload") or {})
 
+        # Capture resident steady-state HBM baseline AFTER Zygote reports ready
+        # (used to verify each consumer exit while the Zygote remains resident,
+        # while pre-campaign baseline_hbm_mb remains reserved for full teardown).
+        raw_res_hbm = self.hbm_probe(self.config.physical_devices)
+        resident_hbm, res_err = _validate_hbm_readings(
+            raw_res_hbm, self.config.physical_devices, "resident-ready"
+        )
+        if res_err is not None or resident_hbm is None:
+            with contextlib.suppress(_OwnerMismatchError):
+                self.close()
+            raise RuntimeError(f"Post-ready resident HBM baseline check failed: {res_err}")
+        self._resident_baseline_hbm_mb = dict(resident_hbm)
+
         # Re-verify expected owner, generation, PID, and starting state under lock
         # so a generation fenced or cleaned during startup never transitions back to active.
         with _exclusive_file_lock(self.lock_path):
@@ -1536,6 +1613,7 @@ class ZygoteCampaign:
                     "startup; refusing to transition to active"
                 )
             rec["state"] = "active"
+            rec["resident_baseline_hbm_mb"] = dict(resident_hbm)
             rec["preloaded_files_count"] = len(self._preloaded_files)
             rec["modules_loaded"] = len(self._preloaded_modules)
             rec["preload_s"] = self._preload_summary.get("preload_s")
@@ -1546,6 +1624,18 @@ class ZygoteCampaign:
     @property
     def parent_root(self) -> Path | None:
         return self._parent_root
+
+    @property
+    def baseline_hbm_mb(self) -> dict[str, float] | None:
+        return dict(self._baseline_hbm_mb) if self._baseline_hbm_mb is not None else None
+
+    @property
+    def resident_baseline_hbm_mb(self) -> dict[str, float] | None:
+        return (
+            dict(self._resident_baseline_hbm_mb)
+            if self._resident_baseline_hbm_mb is not None
+            else None
+        )
 
     def has_preloaded_under(self, root: Path | None) -> bool:
         """Return True iff any live preloaded file resolves inside ``root``."""
@@ -1561,17 +1651,25 @@ class ZygoteCampaign:
         return False
 
     def verify_post_consumer_hbm(self) -> tuple[dict[str, float] | None, bool, str | None]:
-        """Verify reserved physical devices returned to pre-campaign HBM baseline."""
-        baseline = self._baseline_hbm_mb
-        if baseline is None and self.owner_path.is_file():
+        """Verify reserved physical devices returned to resident-ready HBM baseline.
+
+        Compares against ``resident_baseline_hbm_mb`` (captured after the Zygote
+        parent reported ready) so the resident Zygote can remain warm across
+        consumers, while full teardown (``reconcile_campaign``) compares against
+        the pre-campaign ``baseline_hbm_mb``.
+        """
+        resident_base = self._resident_baseline_hbm_mb
+        if resident_base is None and self.owner_path.is_file():
             with contextlib.suppress(OSError, ValueError):
                 rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
-                if isinstance(rec, dict) and isinstance(rec.get("baseline_hbm_mb"), dict):
-                    baseline = dict(rec["baseline_hbm_mb"])
+                if isinstance(rec, dict):
+                    raw_res = rec.get("resident_baseline_hbm_mb")
+                    if isinstance(raw_res, dict):
+                        resident_base = dict(raw_res)
         return _check_hbm_baseline(
             self.hbm_probe,
             self.config.physical_devices,
-            baseline,
+            resident_base,
             self.config.hbm_tolerance_mb,
             self.config.hbm_timeout_seconds,
         )
@@ -1626,6 +1724,9 @@ class ZygoteCampaign:
                     gen = rec.get("generation")
                     compatible = (
                         rec.get("device_id") == config.device_id
+                        and rec.get("tensor_parallel_size") == config.tensor_parallel_size
+                        and rec.get("pipeline_parallel_size", 1) == config.pipeline_parallel_size
+                        and rec.get("data_parallel_size", 1) == config.data_parallel_size
                         and tuple(rec.get("physical_devices") or ()) == config.physical_devices
                         and rec.get("policy") == config.policy.to_dict()
                         and isinstance(sock_raw, str)
@@ -1667,6 +1768,11 @@ class ZygoteCampaign:
                         if isinstance(rec.get("baseline_hbm_mb"), dict):
                             camp._baseline_hbm_mb = {
                                 str(k): float(v) for k, v in rec["baseline_hbm_mb"].items()
+                            }
+                        if isinstance(rec.get("resident_baseline_hbm_mb"), dict):
+                            camp._resident_baseline_hbm_mb = {
+                                str(k): float(v)
+                                for k, v in rec["resident_baseline_hbm_mb"].items()
                             }
                         recorded_root_raw = rec.get("parent_root")
                         camp._parent_root = (
@@ -1951,6 +2057,15 @@ class ZygoteCampaign:
         with contextlib.suppress(OSError):
             old_sock.unlink()
         if old_empty and not old_sock.exists():
+            refreshed_res_hbm: dict[str, float] | None = None
+            if self.hbm_probe is not None:
+                with contextlib.suppress(Exception):
+                    raw_res = self.hbm_probe(self.config.physical_devices)
+                    cand_res, cand_err = _validate_hbm_readings(
+                        raw_res, self.config.physical_devices, "resident-ready"
+                    )
+                    if cand_err is None and cand_res is not None:
+                        refreshed_res_hbm = cand_res
             with _exclusive_file_lock(self.lock_path):
                 rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
                 if isinstance(rec, dict) and rec.get("owner_token") == self._owner_token:
@@ -1959,6 +2074,9 @@ class ZygoteCampaign:
                         for item in (rec.get("retired_generations") or [])
                         if item.get("generation") != old_gen
                     ]
+                    if refreshed_res_hbm is not None:
+                        rec["resident_baseline_hbm_mb"] = dict(refreshed_res_hbm)
+                        self._resident_baseline_hbm_mb = dict(refreshed_res_hbm)
                     _atomic_write_json(self.owner_path, rec)
 
         return ping
@@ -2065,7 +2183,7 @@ class ZygoteCampaign:
         cold_only_files: Collection[str] = (),
         cwd: Path | None = None,
         base_env: Mapping[str, str] | None = None,
-        extra_env: Mapping[str, str] | None = None,
+        extra_env: Mapping[str, str | None] | None = None,
         log_dir: Path | None = None,
         executable_module_map: Mapping[str, str] | None = None,
         spawn_timeout_seconds: float = 30.0,
@@ -2169,7 +2287,7 @@ class ZygoteProcessDomain:
         cold_only_files: Collection[str] = (),
         cwd: Path | None = None,
         base_env: Mapping[str, str] | None = None,
-        extra_env: Mapping[str, str] | None = None,
+        extra_env: Mapping[str, str | None] | None = None,
         log_dir: Path | None = None,
         executable_module_map: Mapping[str, str] | None = None,
         spawn_timeout_seconds: float = 30.0,
