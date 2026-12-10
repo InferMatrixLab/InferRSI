@@ -1634,6 +1634,34 @@ def test_absent_box_keys_on_staged_configs_preserve_zero_disturbance(
     assert not campaign["root"].exists()
 
 
+def test_managed_start_asks_for_box_once_before_the_brief(campaign, capsys):  # noqa: F811
+    arguments, _, _ = _managed_sequential_start(campaign)
+    arguments = calibrated_start(arguments)
+    record = write_start_record(arguments)
+    prepare = [*arguments, "--intake", str(record), "--prepare-intake", "--ask-box"]
+
+    assert cli.main(prepare) == 2
+    first = json.loads(capsys.readouterr().out)
+    question, = first["questions"]
+    assert question["field"] == intake.HOT_RELOAD_BOX
+    assert [option["value"] for option in question["options"]] == ["off", "on"]
+    assert cli.main(prepare) == 2
+    assert json.loads(capsys.readouterr().out)["questions"] == [question]
+
+    assert cli.main([
+        "task", "intake", "answer", "--record", str(record),
+        "--question", question["id"], "--value", "off", "--json",
+    ]) == 0
+    capsys.readouterr()
+    assert cli.main(prepare) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    brief = prepared["task_brief"]
+    assert brief["conditions"][intake.HOT_RELOAD_BOX] == "off"
+    assert "box_round" not in brief["campaign_launch"]
+    assert [question["id"] for question in prepared["questions"]] == [brief["id"]]
+    assert not campaign["root"].exists()
+
+
 @pytest.mark.parametrize("mode", ["registered_profile", "ad_hoc_local_search_only"])
 def test_explicit_box_screen_only_requires_enrollment_mode_and_discloses_in_brief(mode):
     spec = spec_for()

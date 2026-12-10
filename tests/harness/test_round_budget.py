@@ -7,6 +7,8 @@ import pytest
 
 from inferrsi.harness.manager._round_budget import (
     BudgetError,
+    LaneKey,
+    admit_attempt,
     admit_from_path,
     advance,
     attempt_plan_digest,
@@ -134,3 +136,87 @@ def test_exact_deadline_is_closed_for_ensure_open_and_seconds_remaining(tmp_path
     with pytest.raises(BudgetError, match="lane deadline passed"):
         admit_from_path(plan_path, ledger, "L1", cutoff)
     assert ledger.charged == 0
+
+
+def test_admit_attempt_enforces_lane_key_and_cap_binding(tmp_path):
+    plan = _plan(tmp_path / "round-plan.json", cap=2, worst=1)
+    matching = empty_ledger(ROUND, "L1", cap=2)
+    updated, binding = admit_attempt(plan, matching, "L1", WHEN, token="ticket-1")
+    assert updated.key == LaneKey(ROUND, "L1")
+    assert updated.cap == 2
+    assert updated.charged == 1
+    assert binding.run_id == "L1#1@ticket-1"
+
+    inflated_cap = empty_ledger(ROUND, "L1", cap=5)
+    with pytest.raises(BudgetError, match="cap"):
+        admit_attempt(plan, inflated_cap, "L1", WHEN)
+    assert inflated_cap.charged == 0
+
+    foreign_round = empty_ledger("b" * 64, "L1", cap=2)
+    with pytest.raises(BudgetError, match="lane"):
+        admit_attempt(plan, foreign_round, "L1", WHEN)
+
+    foreign_lane = empty_ledger(ROUND, "L2", cap=2)
+    with pytest.raises(BudgetError, match="lane"):
+        admit_attempt(plan, foreign_lane, "L1", WHEN)
+
+
+def test_admit_attempt_rejects_invalid_token_ledger_and_malformed_plan(tmp_path):
+    plan = _plan(tmp_path / "round-plan.json", cap=2, worst=1)
+    ledger = empty_ledger(ROUND, "L1", cap=2)
+
+    for bad_token in ("", "   ", "x" * 513, 0, 123, True, ["ticket-1"]):
+        with pytest.raises(BudgetError):
+            admit_attempt(plan, ledger, "L1", WHEN, token=bad_token)
+
+    for bad_ledger in (None, {}, "ledger", 42):
+        with pytest.raises(BudgetError):
+            admit_attempt(plan, bad_ledger, "L1", WHEN)
+
+    malformed_plans = (
+        None,
+        [],
+        "plan",
+        {},
+        {"round_digest": "", "lanes": plan["lanes"]},
+        {"round_digest": ROUND, "lanes": "L1"},
+        {"round_digest": ROUND, "lanes": [None]},
+        {
+            "round_digest": ROUND,
+            "lanes": [
+                {
+                    "id": "L1",
+                    "per_attempt_worst_case": 1,
+                    "deadline_utc": "2099-01-01T00:00:00+00:00",
+                }
+            ],
+        },
+        {
+            "round_digest": ROUND,
+            "lanes": [
+                {
+                    "id": "L1",
+                    "cap": True,
+                    "per_attempt_worst_case": 1,
+                    "deadline_utc": "2099-01-01T00:00:00+00:00",
+                }
+            ],
+        },
+        {
+            "round_digest": ROUND,
+            "lanes": [{"id": "L1", "cap": 2, "per_attempt_worst_case": 1}],
+        },
+        {
+            "round_digest": ROUND,
+            "lanes": [
+                {
+                    "id": "L1",
+                    "cap": 2,
+                    "deadline_utc": "2099-01-01T00:00:00+00:00",
+                }
+            ],
+        },
+    )
+    for bad_plan in malformed_plans:
+        with pytest.raises(BudgetError):
+            admit_attempt(bad_plan, ledger, "L1", WHEN)

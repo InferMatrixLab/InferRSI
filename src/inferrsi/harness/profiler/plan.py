@@ -1,9 +1,26 @@
 """Validate the diagnostic contract independently of the formal sampling policy."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from ..records.profile_evidence import DecoderVersion, raw_limit
 from ..records.service_io import positive_number
+
+
+def validate_trace_pattern(pattern: object) -> str:
+    if (
+        not isinstance(pattern, str)
+        or not pattern
+        or not pattern.strip()
+        or len(pattern) > 128
+        or "/" in pattern
+        or "\\" in pattern
+        or ".." in pattern
+        or any(ord(ch) < 32 or ord(ch) == 127 or not ch.isprintable() for ch in pattern)
+    ):
+        raise ValueError("invalid profiler trace_pattern")
+    return pattern
 
 
 @dataclass(frozen=True)
@@ -19,6 +36,15 @@ class ProfilerPlan:
     options: dict
     metric: str
     unit: str
+    trace_pattern: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY and self.driver != "http":
+            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
+        if self.trace_pattern is not None:
+            validate_trace_pattern(self.trace_pattern)
+        elif self.decoder == DecoderVersion.TORCH_NPU_DIRECTORY:
+            raise ValueError("torch-npu-dir-tar-v1 requires an explicit trace_pattern")
 
     @classmethod
     def parse(cls, spec, settings):
@@ -33,7 +59,14 @@ class ProfilerPlan:
             "timeout_seconds",
             "max_raw_bytes",
         }
-        optional = {"activities", "record_shapes", "with_stack", "metric", "unit"}
+        optional = {
+            "activities",
+            "record_shapes",
+            "with_stack",
+            "metric",
+            "unit",
+            "trace_pattern",
+        }
         if (
             not isinstance(spec, dict)
             or not required <= spec.keys()
@@ -53,8 +86,16 @@ class ProfilerPlan:
             DecoderVersion.KINETO_DIRECTORY,
             DecoderVersion.KINETO_SUMMARY,
             DecoderVersion.TORCH_NPU,
+            DecoderVersion.TORCH_NPU_DIRECTORY,
         ):
             raise ValueError("unsupported HTTP decoder")
+        if decoder == DecoderVersion.TORCH_NPU_DIRECTORY and driver != "http":
+            raise ValueError("torch-npu-dir-tar-v1 requires the http capture driver")
+        trace_pattern = None
+        if "trace_pattern" in spec:
+            trace_pattern = validate_trace_pattern(spec["trace_pattern"])
+        elif decoder == DecoderVersion.TORCH_NPU_DIRECTORY:
+            raise ValueError("torch-npu-dir-tar-v1 requires an explicit trace_pattern")
         window = spec["window"]
         if (
             not isinstance(window, dict)
@@ -118,4 +159,5 @@ class ProfilerPlan:
             options,
             names[2],
             names[3],
+            trace_pattern,
         )

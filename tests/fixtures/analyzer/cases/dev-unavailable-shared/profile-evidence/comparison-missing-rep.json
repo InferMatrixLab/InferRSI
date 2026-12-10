@@ -1,0 +1,129 @@
+{
+  "baseline": [
+    {
+      "capture_id": "capture-base-0",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 0,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-base-1",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 1,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-base-2",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 2,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-base-3",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 3,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-base-4",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 4,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-base-5",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 5,
+      "window": "one request",
+      "workload": "load"
+    }
+  ],
+  "baseline_revision": "base",
+  "candidate": [
+    {
+      "capture_id": "capture-candidate-0",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 0,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-candidate-1",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 1,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-candidate-2",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 2,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-candidate-3",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 3,
+      "window": "one request",
+      "workload": "load"
+    },
+    {
+      "capture_id": "capture-candidate-4",
+      "clock": "single_trace_us",
+      "comparison": "comparison",
+      "member": null,
+      "rank": "0",
+      "repetition": 4,
+      "window": "one request",
+      "workload": "load"
+    }
+  ],
+  "candidate_revision": "candidate",
+  "repetitions": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "scopes": [
+    "stage"
+  ]
+}

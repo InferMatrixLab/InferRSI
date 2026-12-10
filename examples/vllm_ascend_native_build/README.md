@@ -38,12 +38,29 @@ build environment to enable reuse. Configure `native_build_cache` with:
   build and registration check do not load it. These files are absent from
   the build copy and remain in the candidate launch workspace. All other source
   paths contribute to the fingerprint.
+- `incremental_native_build`, an optional boolean for tasks using the
+  vLLM-Ascend CMake/Make extension build and Ninja ACLNN package. A clean
+  build retains verified build trees in the task's cache. For native source
+  edits with known dependencies, the adapter reads Ninja's source-copy
+  commands and target graph to rebuild affected ACLNN device variants. It
+  also uses the CMake compile database and build rules to rebuild extension
+  sources. It runs the retained package and extension targets directly.
+  Extension-only edits reuse the ACLNN package. The adapter verifies and
+  publishes the complete bundle.
 
 Unavailable pins or an implicit SoC use a clean build. Cache lookups verify the
 complete file manifest under a per-key lock. A corrupt bundle is replaced only
 after its clean replacement is built and validated. Each entry point records
 the source revision, native fingerprint, artifact hashes, build mode and reason,
 and separate build and validation times in the attempt directory.
+
+Incremental attempts report `build_mode: incremental_build` and the verified
+targets in `rebuilt_targets`. Changes to headers, textually included sources,
+the source inventory, build rules, SoC, or toolchain select a clean build.
+The adapter scans the frozen inputs for literal includes, including directives
+with comments. Nonliteral includes in native inputs, edits without proven
+dependencies, damaged build state, unsuccessful rebuilds, and incomplete
+bundles also take the clean path.
 
 Reuse the same attempt directory when restarting its retained workspace. The
 adapter records which files it installed, verifies their hashes, and excludes
@@ -57,4 +74,5 @@ python -m pytest tests/apps/test_vllm_ascend_native_build_example.py
 
 The CPU regression uses Git snapshots and a stand-in build command to check
 cache reuse across revisions, cold installation, same-workspace relaunch,
-invalidation, and concurrent publication.
+invalidation, concurrent publication, ACLNN and extension rebuilds, and clean
+fallback.

@@ -99,7 +99,10 @@ Image validators and target engines retain their own optional dependencies.
 
 On first use, the launcher verifies the payload and expands it into a per-bundle
 cache in the system temporary directory. Later invocations verify and reuse
-that directory as long as it exists.
+that directory as long as it exists. On Windows with the default profile Temp,
+a read-only Codex session can use a verified cache for the installed bundle. If
+the bundle has no cache yet, run InferRSI once in a writable Codex session to
+initialize it.
 If the launcher reports a runtime cache verification failure, stop InferRSI
 invocations and remove the named cache entry. The next invocation recreates it
 from the installed plugin.

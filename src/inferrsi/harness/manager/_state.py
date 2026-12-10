@@ -125,6 +125,7 @@ def _control(root):
                 or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
+                or manifest.get("box_round") != plan.get("box_round")
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
                 or manifest.get(static_round.CONFIG) != plan.get(static_round.CONFIG)
                 or manifest.get(static_round.LEVEL_KEY) != plan.get(static_round.LEVEL_KEY)
@@ -2173,6 +2174,7 @@ def _service_initialize(root, plan):
             "protocol_id": state["protocol_id"],
             **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
+            **({"box_round": plan["box_round"]} if "box_round" in plan else {}),
             **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
             **({"ranking_policy_source": plan["ranking_policy_source"]}
@@ -2662,6 +2664,18 @@ def _service_establish_guard(plan, state):
         state["reference_block_reason"] = None
 
 
+def _service_round_choice(plan, state, record):
+    if record["assessment"]["verdict"] != "PASS":
+        return None, False
+    execution = record["execution"]
+    choice = evaluator.service_choice(record, execution)
+    reference = state["best"]
+    return choice, reference is None or evaluator.prefer_service_measurements(
+        plan["evaluation_settings"], choice["measurements"]["values"],
+        reference["measurements"]["values"],
+    )
+
+
 def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
     from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
@@ -2760,18 +2774,16 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     if guard_reason in reference_guard.REFERENCE_BLOCK_REASONS:
         state["reference_block_reason"] = guard_reason
     if kind == "round":
-        choice = (
-            evaluator.service_choice(record, record["execution"]) if verdict == "PASS" else None
-        )
+        choice, record["selected"] = _service_round_choice(plan, state, record)
+        handoff = record["execution"].get("box", {}).get("handoff")
+        if handoff is not None and handoff["retained"] != record["selected"]:
+            from ._service_search import retire_idle_resident
+
+            if not retire_idle_resident(root):
+                state["state"] = "blocked"
+                atomic_write_json(root / "state.json", state)
+                return _service_command_result(root, plan, state, execution)
         record["profiling"] = _service_profiling(root, record)
-        record["selected"] = choice is not None and (
-            state["best"] is None
-            or evaluator.prefer_service_measurements(
-                plan["evaluation_settings"],
-                choice["measurements"]["values"],
-                state["best"]["measurements"]["values"],
-            )
-        )
         record["best_after"] = (
             choice if record["selected"] else evaluator.service_reference_snapshot(state["best"])
         )
@@ -2910,6 +2922,10 @@ def _service_execute(root, directory, plan, state, deadline):
                 "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
                 "cleanup_verified": True, "elapsed_seconds": 0,
             }
+        if plan.get("box_round"):
+            from . import _service_box
+
+            return _service_box.execute(root, directory, plan, state, pending, deadline)
     if pending["kind"] == "refresh" and (
         pending.get("switch_target") or plan.get("stage_parent_only")
     ):
@@ -3249,7 +3265,9 @@ def service_command(root, request, *, ranking_policy_for=None):
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
-        retire_idle_resident(root)
+        reuse_round = plan.get("box_round") and action in ("round", "diagnose")
+        if not reuse_round:
+            retire_idle_resident(root)
         if action == "recover" and getattr(request, "cleanup_receipt", None) is not None:
             reconciled = reconcile_resident_owner(root, request.cleanup_receipt)
             if reconciled is not None:
@@ -3257,7 +3275,7 @@ def service_command(root, request, *, ranking_policy_for=None):
                 plan, state = _service_load(root, plan, state)
                 result = _service_status_with_rounds(root, plan, state)
                 return {**result, "resident_reconciled": reconciled}
-        if cleanup_pending(root):
+        if cleanup_pending(root, allow_idle=bool(reuse_round)):
             raise cleanup_error()
         plan, state = _control(root)
         if error := state.get("integrity_error"):

@@ -345,6 +345,8 @@ def test_compound_profile_cli_enrollment(tmp_path):
     )
     legacy_fields = asdict(profile)
     assert legacy_fields.pop("worker_check_evidence") is False
+    assert legacy_fields.pop("round_qualification") is None
+    assert legacy_fields.pop("native_serve") is None
     assert profile.registration == "sha256:" + source_hash(encode(legacy_fields).decode("ascii"))
     atomic_write_json(path, asdict(profile))
     assert _box_search_profile(path).registration == profile.registration

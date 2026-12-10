@@ -1,11 +1,13 @@
 """Bounded acquisition of one diagnostic workload on an already owned service."""
 
+import fnmatch
 import hashlib
 import http.client
 import io
 import json
 import tarfile
 import time
+from contextlib import nullcontext
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -14,6 +16,7 @@ from ..records.atomic_json import atomic_write_json
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .decoders.archive import MAX_TRACES
+from .plan import validate_trace_pattern
 
 
 class CaptureDriver(Protocol):
@@ -33,11 +36,15 @@ def remaining(deadline):
 def collect_traces(directory, limit, *, archive, pattern=None):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("missing or symbolic profiler output directory")
+    if pattern is not None:
+        validate_trace_pattern(pattern)
     traces = []
     for path in directory.rglob("*"):
         if path.is_symlink():
             raise ValueError("symbolic profile output")
-        if path.name.endswith((".json", ".json.gz")) and (not pattern or path.match(pattern)):
+        if path.name.endswith((".json", ".json.gz")) and (
+            pattern is None or fnmatch.fnmatchcase(path.name, pattern)
+        ):
             traces.append(path)
             if len(traces) > MAX_TRACES:
                 raise ValueError("profile trace file count exceeds limit")
@@ -85,15 +92,14 @@ class HttpCapture:
         self.directory = service_io.safe_path(directory, connection.get("trace_directory"))
         self.plan = plan
         self.deadline = deadline
+        self.headers = {"Content-Type": "application/json"}
 
     def post(self, path):
         connection = http.client.HTTPConnection(
             self.endpoint.hostname, self.endpoint.port, timeout=remaining(self.deadline)
         )
         try:
-            connection.request(
-                "POST", path, body=b"{}", headers={"Content-Type": "application/json"}
-            )
+            connection.request("POST", path, body=b"{}", headers=self.headers)
             response = connection.getresponse()
             if not 200 <= response.status < 300:
                 raise ValueError(f"{path} returned HTTP {response.status}")
@@ -113,7 +119,9 @@ class HttpCapture:
             raw = collect_traces(
                 self.directory,
                 self.plan.limit,
-                archive=self.plan.decoder == DecoderVersion.KINETO_DIRECTORY,
+                archive=self.plan.decoder
+                in (DecoderVersion.KINETO_DIRECTORY, DecoderVersion.TORCH_NPU_DIRECTORY),
+                pattern=self.plan.trace_pattern,
             )
             return finish(raw)
 
@@ -150,7 +158,9 @@ def publish_ready(directory, binding, declaration, raw):
     )
 
 
-def capture_session(plan, driver: CaptureDriver, directory, binding, run_phase):
+def capture_session(
+    plan, driver: CaptureDriver, directory, binding, run_phase, *, active_scope=None,
+):
     """run_phase supervises a dedicated protocol process under the shared deadline."""
 
     def phase(name):
@@ -179,30 +189,33 @@ def capture_session(plan, driver: CaptureDriver, directory, binding, run_phase):
 
     for name in ("wait", "warmup"):
         phase(name)
+
     def finish(raw):
-        nonlocal ended
+        nonlocal ended, raw_capture
         ended = time.time()
-        declaration = {
+        raw_capture = raw
+        return {
             "capture_id": binding["run_id"],
             "metric": plan.metric,
             "unit": plan.unit,
             "decoder_version": plan.decoder.value,
             "raw_artifact": "execution/profile/capture.raw",
         }
-        if raw is not None:
-            publish_ready(directory, binding, declaration, raw)
-        return declaration
 
     ended = None
-    started = time.time()
-    driver.start()
-    workload = None
-    try:
-        workload = phase("active")
-    finally:
-        declaration = driver.stop(workload, finish)
+    raw_capture = None
+    with active_scope if active_scope is not None else nullcontext():
+        started = time.time()
+        driver.start()
+        workload = None
+        try:
+            workload = phase("active")
+        finally:
+            declaration = driver.stop(workload, finish)
     if declaration is None or ended is None:
         raise ValueError("driver did not declare a completed capture")
+    if raw_capture is not None:
+        publish_ready(directory, binding, declaration, raw_capture)
     result = {
         "status": "completed",
         "binding": binding,

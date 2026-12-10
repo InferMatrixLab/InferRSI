@@ -10,8 +10,15 @@ from ..records.atomic_json import durable_write_json
 from . import _service_stages as stages
 
 
-def cleanup_pending(root):
-    return (root / "service-search-owner.json").exists()
+def cleanup_pending(root, *, allow_idle=False):
+    if not (root / "service-search-owner.json").exists():
+        return False
+    if allow_idle:
+        from ..executor.serving.box_resident import is_resident_record, read_owner_record
+
+        record = read_owner_record(root)
+        return not (is_resident_record(record) and record.get("state") == "idle_ready")
+    return True
 
 
 def retire_idle_resident(root):

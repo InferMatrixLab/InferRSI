@@ -636,3 +636,35 @@ def test_replay_trials_mark_hot_fail_on_drain_probe(tmp_path: Path):
     assert rows["hot"]["status"] == "fail"
     assert "inflight_drain_503_order" in rows["hot"]["conclusion"]
     assert sum(row["status"] == "pass" for row in rows.values()) == 5
+
+
+def test_pilot_runner_builds_cuda_and_hsdp_config():
+    import run_omni_npu_pilot as pilot
+
+    npu_cfg = pilot._build_config("/models/MiniMax-H3")
+    assert "PYTORCH_NPU_ALLOC_CONF" in npu_cfg.env
+    assert "PYTORCH_CUDA_ALLOC_CONF" not in npu_cfg.env
+    assert npu_cfg.engine_args["diffusion_offload_config"]["mode"] == "layer"
+    assert "use_hsdp" not in npu_cfg.engine_args
+
+    cuda_cfg = pilot._build_config(
+        "/models/MiniMax-H3",
+        device_prefix="cuda",
+        num_gpus=4,
+        ulysses_degree=4,
+        use_hsdp=True,
+        hsdp_shard_size=4,
+        hsdp_replicate_size=1,
+        offload_mode="none",
+    )
+    assert "PYTORCH_CUDA_ALLOC_CONF" in cuda_cfg.env
+    assert "PYTORCH_NPU_ALLOC_CONF" not in cuda_cfg.env
+    assert "diffusion_offload_config" not in cuda_cfg.engine_args
+    assert cuda_cfg.engine_args["use_hsdp"] is True
+    assert cuda_cfg.engine_args["hsdp_shard_size"] == 4
+    assert cuda_cfg.engine_args["hsdp_replicate_size"] == 1
+    assert cuda_cfg.engine_args["ulysses_degree"] == 4
+    assert cuda_cfg.effective_engine_args("cuda")["worker_extension_cls"].endswith(
+        "CudaDiffusionWorkerExtension"
+    )
+

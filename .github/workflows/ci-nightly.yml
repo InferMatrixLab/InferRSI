@@ -40,7 +40,20 @@ jobs:
       - name: Lint
         run: ruff check src tests tools
       - name: Full test suite
-        run: pytest
+        # Explicit Bash enables pipefail, so tee cannot hide pytest failures.
+        shell: bash
+        run: >-
+          pytest --durations=30 --junitxml="$RUNNER_TEMP/pytest-full.xml"
+          2>&1 | tee "$RUNNER_TEMP/pytest-full.log"
+      - name: Retain full test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-pytest-3.11-full
+          path: |
+            ${{ runner.temp }}/pytest-full.xml
+            ${{ runner.temp }}/pytest-full.log
+          if-no-files-found: warn
       - name: Read-only evidence inventory and manifest checks
         run: python tools/validate_evidence.py
       - name: Read-only label drift report

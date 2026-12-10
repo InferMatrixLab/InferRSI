@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "label_scope": "Synthetic CPU contract fixtures for offline Analyzer paired stage-hotspot comparison (heldout split). Disjoint case directories and scope names; not real GPU/NPU campaign evidence.",
+  "top_k": 1,
+  "cases": [
+    {
+      "id": "hold01-dominant-stage",
+      "split": "heldout",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "gemm"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Held-out dominant stage: gemm dominates candidate duration (75%).",
+      "directory": "cases/hold01-dominant-stage",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "06eb71c3b0a75395f82978e967a0d876fb186932d8dff0e85f11f618d9686346",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "a33c2bada967f0e1e79ba292d78c63b8a57141dfb8c1e852d552d1f1432475a1",
+        "capture-base-1": "26c599a49ee85a94e69e97e3461488ec44953aedabb03ba1eab06fd7cff9b068",
+        "capture-base-2": "6d3698b4f4c1aa6a230d4deb7a3a45cce64383997dde70f70efa9b485af74154",
+        "capture-base-3": "84f42e3659ae5b1043958bbbfe8c425d60f27b49d8a3b79c8c1c11637c4dce18",
+        "capture-base-4": "51ff30e9916549a037dcef3b54ba727f56b62ee9cded83c95cbfe391b85360f6",
+        "capture-base-5": "b6900b26f5c7b9c2cbc5c0fafc5c83fd6dbb27dd9adffffc6da337301eea11b6",
+        "capture-candidate-0": "3f492915c03d1eb27feecb5fe68435366658acf1e85e888b16cff6bf81a35a4e",
+        "capture-candidate-1": "bdc4633ae1935650e138a2e06e022163b7ec74fc5ab623ee4988e7bceff5f4f9",
+        "capture-candidate-2": "f15b2a4a1800500ab59a8e39e24739c1bd1ea2a9def6ac2c01959501341aac41",
+        "capture-candidate-3": "389be4c19c8ecdad761fc21e72bfd3886531018a5ac3cc11e3f6b5fffa5ec9f6",
+        "capture-candidate-4": "14cfd9f7c257fdaea322308364f711553ee7cf305742b7ae94f424fd86f428a3",
+        "capture-candidate-5": "1816f5b66f857db5c770b288776ca36a4bdfc504093b8497e94289b17b63cc37"
+      }
+    },
+    {
+      "id": "hold02-confirmed-regression",
+      "split": "heldout",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "allreduce"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Held-out injected confirmed regression in allreduce (+153%, observed=increase) while ffn improved.",
+      "directory": "cases/hold02-confirmed-regression",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "5506fb45cbb96c4a6686c1658f01fbbaf04a44f9a089b7f6feaf61911b7f181f",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "17c595b7bb9a13b5676be3273c28e66305215158edbdd1cc47eafc1744bcaa52",
+        "capture-base-1": "c8131953901ee95c4245cf9e11723b7cb0ab9ca99988b39f9ea45855f0407838",
+        "capture-base-2": "9eefae1564230368a33ae4c5fe7d7fb7c353fe486c451d2d93c0e1fa586fcabd",
+        "capture-base-3": "f199661284244205e1ee628378ae8f8cbe962523bcbfec602749e1783001852a",
+        "capture-base-4": "c8444b74ffac53f7a24f5bdd88c22393b588f53e705ee409982acb5512ee222d",
+        "capture-base-5": "d27e09c213ac51cd8a1d5df6d7a566ffaf49808065a6816da4bde2073855ec97",
+        "capture-candidate-0": "476c8ee07b97cecc5e1960b76b6788b1f2361fdc536110dcff24705c66a23a0d",
+        "capture-candidate-1": "e9af8d4456581c21da9d2384037e6020fc48a90322d19eb18f14fc8bba9f67d7",
+        "capture-candidate-2": "16ade5ad04c474791f7ff5cec7782db1849718fffb9279daa688f14c9cc9acd0",
+        "capture-candidate-3": "ed62161721728baf546353a2c5b3ea1d6e19922627e778f040ea1281c2693006",
+        "capture-candidate-4": "8d0083a1367ff71f6c969ce7dc3471d1169385efae8146004879b8ddc9b5e26a",
+        "capture-candidate-5": "5b6270c1f524dcca1fef340c939bd4d59def36700be6cb7b4469208a593f2fdd"
+      }
+    },
+    {
+      "id": "hold03-missing-bindings-pin",
+      "split": "heldout",
+      "expected_status": "unavailable",
+      "expected_hotspots": [],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Held-out missing bindings_sha256 pin; must preserve status=unavailable and replay retest request.",
+      "directory": "cases/hold03-missing-bindings-pin",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "793c37a2cfe0a999d06bb55915a3ecdd39ee42d563cc534cb66c17dda8a3d273",
+      "bindings_sha256": null,
+      "raw_sha256": {
+        "capture-base-0": "8214914f9e3f42ccff8a5b41ad24823ccd59b610a4a54bd81830e3634d8b80bf",
+        "capture-base-1": "97a279fb4ce0346086a5d994bed87502db83df6df0308b937ae3e9583f20319d",
+        "capture-base-2": "86af644f04d626efa142c5c994cd9f700b5a4067a375d7161bc9e459111450f3",
+        "capture-base-3": "ab1d26cf12fadd56300d0476f859da5b332bb9a267554e1d065affe24938abcf",
+        "capture-base-4": "b11e758c60e2e6a4bbf8c33f56cf003d960bac08e024fdfddae453713066248c",
+        "capture-base-5": "d4850d8b49c89fb40846caf3907c8a6222faeb29315616b46be3249a9af55560",
+        "capture-candidate-0": "b3b57c6d6ae8eec2fcd1ada2b01998177d9c50ba98f18f4aed8561d6de70c646",
+        "capture-candidate-1": "7d1656828ebf10cd46e08602bfedfaeddd5bafaff0bec3160afee8a4d5cc3aae",
+        "capture-candidate-2": "64eaf7c0479b2ac44febb37cf4c3441bec75d4a6cfc54a4de2d1686f32657f96",
+        "capture-candidate-3": "1fcf67929b9c603fc04d2b49291f66014e72007903dad17849679fb2f6eec04c",
+        "capture-candidate-4": "f50758aee1044cee98af389f841bd4822d75758d2df10d1680dd927d52d5e830",
+        "capture-candidate-5": "34915afad645f8816e40e8524bb82d68f82de1bce002f6edc45d5c26a93c79d8"
+      }
+    }
+  ]
+}

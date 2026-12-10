@@ -286,6 +286,11 @@ def rank_paired_regions(
         if duration_share < min_share:
             continue
         observed = entry.get("observed")
+        # observed == "increase" comes from paired per-repetition ratio intervals
+        # (measurement.py:_paired_change), whereas cand_med and base_med are
+        # separate arm medians. When they disagree (observed == "increase" yet
+        # cand_med <= base_med), the median-duration delta is non-positive and
+        # intentionally contributes 0.0 here via max(0.0, cand_med - base_med).
         reg_delta_share = (
             max(0.0, cand_med - base_med) / total_cand
             if observed == "increase" and total_cand > 0.0
@@ -333,8 +338,10 @@ def _analysis_report(
     else:
         gap = None if regions else "No projected stage scopes in the retained pairs"
     hotspots = []
+    filtered_scope_count = 0
     if gap is None:
         ranked, _ = rank_paired_regions(regions, policy)
+        filtered_scope_count = len(regions) - len(ranked)
         for name in ranked:
             domain, path = comparison.scopes[name]
             hotspots.append({
@@ -344,6 +351,7 @@ def _analysis_report(
                 "baseline_median_us": regions[name]["baseline_median"],
                 "candidate_median_us": regions[name]["candidate_median"],
             })
+    conditions["filtered_scope_count"] = filtered_scope_count
     method = (
         DEFAULT_PAIRED_METHOD if policy == DEFAULT_ANALYSIS_POLICY else POLICY_PAIRED_METHOD
     )
