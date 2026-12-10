@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import shlex
 from pathlib import Path
@@ -21,6 +23,7 @@ POLICY_FILES = (
 
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _PLACEHOLDER = re.compile(r"<[^>\s]+>")
+_PAIRED_ROLLOUT = ROOT / "tests/fixtures/retrieval-routing/skill-policy-pair.json"
 
 
 def _documented_find_templates() -> list[tuple[Path, str, list[str]]]:
@@ -101,3 +104,31 @@ def test_skill_policy_covers_triggers_routing_external_gate_and_post_stagnation(
     assert "revisit_when" in opt_policy
     assert "work elimination" in opt_policy
     assert "agents dispatch" in opt_policy
+
+
+def test_captured_skill_rollout_respects_the_frozen_knowledge_condition():
+    capture = json.loads(_PAIRED_ROLLOUT.read_text(encoding="utf-8"))
+    loaded_skills = (POLICY_FILES[0], POLICY_FILES[2])
+    assert capture["policy_sha256"] == {
+        path.relative_to(ROOT).as_posix(): hashlib.sha256(
+            path.read_text(encoding="utf-8").encode("utf-8")
+        ).hexdigest()
+        for path in loaded_skills
+    }, "Recapture the paired rollout when either loaded Skill changes."
+
+    enabled = capture["cases"]["on"]
+    disabled = capture["cases"]["off"]
+    assert enabled["handoff"].strip() and disabled["handoff"].strip()
+    off_dispatches = list(zip(disabled["dispatches"], disabled["dispatch_exit_codes"], strict=True))
+    assert any(argv[:2] == ["session", "status"] and code == 0 for argv, code in off_dispatches)
+    assert all(argv[:1] not in (["find"], ["read"]) for argv, _ in off_dispatches)
+    assert disabled["external_lookup_hints"] == []
+
+    on_dispatches = zip(enabled["dispatches"], enabled["dispatch_exit_codes"], strict=True)
+    (argv, code), = [(argv, code) for argv, code in on_dispatches if argv[:1] == ["find"]]
+    assert code == 0
+    check = parser().parse_args(argv)
+    assert check.session == Path("{session}")
+    assert check.kinds == "case,record"
+    assert check.no_external
+    assert check.query.endswith("constraint pitfall")

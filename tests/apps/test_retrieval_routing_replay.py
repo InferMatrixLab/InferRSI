@@ -1,4 +1,4 @@
-"""Paired Knowledge-On vs. Knowledge-Off replay tests for retrieval routing policy."""
+"""Exercise managed knowledge routing and forced lookup refusal through Apps."""
 
 from __future__ import annotations
 
@@ -11,12 +11,6 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.integrations.cannbot import project as cannbot_channel
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start
-
-ROOT = Path(__file__).resolve().parents[2]
-TASK_PERFORMANCE_SKILL = (
-    ROOT / "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md"
-)
-ENTRY_SKILL = ROOT / "plugins/inferrsi/skills/inferrsi/SKILL.md"
 
 _LOCATOR = "ops/ascendc/apis/synthetic"
 _REVISION = "a" * 40
@@ -45,7 +39,7 @@ def _make_recorder(capsys):
     return dispatched, invoke
 
 
-def _replay_skill_round(
+def _run_project_round(
     *,
     repo: Path,
     session_root: Path,
@@ -107,18 +101,11 @@ def _replay_skill_round(
     return status, round_result
 
 
-def test_paired_skill_policy_replay_records_zero_find_on_off_and_positive_on_on(
+def test_managed_rounds_route_knowledge_by_frozen_mode(
     project, tmp_path, capsys, monkeypatch
 ):
     repo, protocol, instructions, _ = project
     upstream = _setup_cannbot_grant(repo, tmp_path, monkeypatch)
-
-    assert "skip all lookups under\n`knowledge-off` isolation" in ENTRY_SKILL.read_text(
-        encoding="utf-8"
-    )
-    assert "skip this step completely under `knowledge-off` isolation" in (
-        TASK_PERFORMANCE_SKILL.read_text(encoding="utf-8")
-    )
 
     external_searches: list[str] = []
     external_reads: list[int] = []
@@ -175,7 +162,7 @@ def test_paired_skill_policy_replay_records_zero_find_on_off_and_positive_on_on(
     assert "external_knowledge" in on_start
 
     on_dispatched, on_invoke = _make_recorder(capsys)
-    on_status, on_round = _replay_skill_round(
+    on_status, on_round = _run_project_round(
         repo=repo,
         session_root=on_root,
         invoke=on_invoke,
@@ -206,7 +193,7 @@ def test_paired_skill_policy_replay_records_zero_find_on_off_and_positive_on_on(
     assert "read_args for external hits" not in off_start.get("instructions", "")
 
     off_dispatched, off_invoke = _make_recorder(capsys)
-    off_status, off_round = _replay_skill_round(
+    off_status, off_round = _run_project_round(
         repo=repo,
         session_root=off_root,
         invoke=off_invoke,
