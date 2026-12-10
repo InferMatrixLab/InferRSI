@@ -25,6 +25,9 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   no topology at all replays unchanged only while it is confirmed single-rank:
   every arm of a multi-rank bundle must carry a verifiable topology, because the
   independent expected-rank-set check derives its expectation from ``num_gpus``.
+  An HSDP topology that records a replicate factor must record one equal to
+  ``num_gpus / hsdp_shard_size``: the per-rank group check reads only the shard
+  factor, so a contradictory replicate factor would otherwise go unnoticed.
 - Mandatory in-process no-op ``install`` -> ``check`` -> ``uninstall`` -> ``check``
   rollback attribution control; if the no-op control fails against ``cold-parent``
   under the derived rule, the rolled-back arm verdict is ``"unattributable"``
@@ -155,6 +158,53 @@ def _participant_hsdp_issues(
     except BoxError as exc:
         return [f"{label}: participant {part_label} {exc}"]
     return []
+
+
+def _hsdp_topology_issues(arms: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
+    """Flag an HSDP topology whose recorded replicate factor contradicts its mesh.
+
+    ``_validate_hsdp_topology`` refuses an HSDP stage whose resolved
+    ``parallel.world_size`` differs from ``num_gpus``, and the mesh is
+    ``arange(world_size).reshape(replicate, shard)``, so a recorded replicate
+    factor must be ``num_gpus // hsdp_shard_size``. The per-rank group check
+    above only reads the shard factor, so a record whose replicate factor
+    disagrees with it would otherwise pass unnoticed. An archive that records no
+    replicate factor states nothing to contradict.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
+    """
+    issues: list[tuple[str, str]] = []
+    for arm, doc in arms.items():
+        topology = doc.get("topology")
+        if not isinstance(topology, dict) or topology.get("use_hsdp") is not True:
+            continue
+        replicate = topology.get("hsdp_replicate_size")
+        if replicate is None:
+            continue
+        num_gpus = topology.get("num_gpus")
+        shard = topology.get("hsdp_shard_size")
+        if type(num_gpus) is not int or type(shard) is not int or shard < 1 or num_gpus % shard:
+            issues.append(
+                (
+                    arm,
+                    f"topology: arm {arm} records hsdp_replicate_size={replicate!r} without a mesh "
+                    f"it can be checked against (num_gpus={num_gpus!r}, "
+                    f"hsdp_shard_size={shard!r})",
+                )
+            )
+            continue
+        expected = num_gpus // shard
+        if type(replicate) is not int or replicate != expected:
+            issues.append(
+                (
+                    arm,
+                    f"topology: arm {arm} records hsdp_replicate_size={replicate!r} but num_gpus "
+                    f"{num_gpus} / hsdp_shard_size {shard} = {expected}; the recorded HSDP mesh "
+                    "does not describe the ranks the arm booted",
+                )
+            )
+    return issues
 
 
 def _check_receipt_binding(
@@ -701,11 +751,16 @@ def audit_pilot_bundle(
     checks["multi_rank_startup_rank_set"] = not startup_rank_issues
     failures.extend(issue for _, issue in startup_rank_issues)
 
+    hsdp_issues = _hsdp_topology_issues(arms)
+    checks["hsdp_topology_consistent"] = not hsdp_issues
+    failures.extend(issue for _, issue in hsdp_issues)
+
     arm_failures, arm_checks = _attribute_bundle_issues(
         consistency_issues,
         {
             "multi_rank_topology_recorded": topology_issues,
             "multi_rank_startup_rank_set": startup_rank_issues,
+            "hsdp_topology_consistent": hsdp_issues,
         },
     )
 
