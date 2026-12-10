@@ -114,7 +114,9 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
     guide_commit = (
-        RETRIEVAL_POLICY_SOURCE if name == "task-performance" else INTAKE_SOURCES.get(name, OLD["commit"])
+        RETRIEVAL_POLICY_SOURCE
+        if name == "task-performance"
+        else INTAKE_SOURCES.get(name, OLD["commit"])
     )
     guide_root = source_roots[guide_commit] / LIBRARY
     expected_guide = (guide_root / before["source"]).read_bytes()
