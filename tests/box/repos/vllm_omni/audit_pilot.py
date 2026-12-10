@@ -546,7 +546,9 @@ def _arm_is_multi_rank(doc: dict[str, Any]) -> bool:
     )
 
 
-def _multi_rank_startup_rank_set_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
+def _multi_rank_startup_rank_set_issues(
+    arms: dict[str, dict[str, Any]],
+) -> list[tuple[str, str]]:
     """Bind every multi-rank arm's booted rank set to the frozen topology rank set.
 
     ``_declared_rank_count`` only decided whether the bundle was multi-rank, and
@@ -556,11 +558,14 @@ def _multi_rank_startup_rank_set_issues(arms: dict[str, dict[str, Any]]) -> list
     when it records the startup, so a disagreement is an inconsistent or edited
     archive. An arm whose topology is not verifiable is left to
     ``_multi_rank_topology_issues`` rather than reported twice.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
     """
-    issues: list[str] = []
+    issues: list[tuple[str, str]] = []
     for arm, doc in arms.items():
         ranks, problems = _startup_workers(doc)
-        issues.extend(f"startup: arm {arm} {problem}" for problem in problems)
+        issues.extend((arm, f"startup: arm {arm} {problem}") for problem in problems)
         if not _arm_is_multi_rank(doc):
             continue
         topology = doc.get("topology")
@@ -573,14 +578,17 @@ def _multi_rank_startup_rank_set_issues(arms: dict[str, dict[str, Any]]) -> list
         expected = list(range(topology["num_gpus"]))
         if sorted(ranks) != expected:
             issues.append(
-                f"startup: arm {arm} booted ranks {sorted(ranks)} != {expected} from the "
-                "frozen topology num_gpus; the startup rank set must equal the frozen "
-                "topology rank set"
+                (
+                    arm,
+                    f"startup: arm {arm} booted ranks {sorted(ranks)} != {expected} from the "
+                    "frozen topology num_gpus; the startup rank set must equal the frozen "
+                    "topology rank set",
+                )
             )
     return issues
 
 
-def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
+def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
     """Require a verifiable frozen topology on every arm of a multi-rank bundle.
 
     The independent expected-rank-set check derives its expectation from
@@ -589,11 +597,14 @@ def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
     allowed only for a bundle confirmed to be a legacy single-rank archive: no
     receipt may carry more than one participant or expect more than one rank, and
     no arm may have booted more than one worker.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
     """
     multi_rank = any(_arm_is_multi_rank(doc) for doc in arms.values())
     if not multi_rank:
         return []
-    issues: list[str] = []
+    issues: list[tuple[str, str]] = []
     for arm, doc in arms.items():
         topology = doc.get("topology")
         if (
@@ -603,11 +614,40 @@ def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[str]:
         ):
             continue
         issues.append(
-            f"topology: arm {arm} does not record a verifiable topology (a mapping with a "
-            "positive integer num_gpus) although the bundle is multi-rank; the independent "
-            "expected-rank-set check has no expectation without it"
+            (
+                arm,
+                f"topology: arm {arm} does not record a verifiable topology (a mapping with a "
+                "positive integer num_gpus) although the bundle is multi-rank; the independent "
+                "expected-rank-set check has no expectation without it",
+            )
         )
     return issues
+
+
+def _attribute_bundle_issues(
+    cross_arm_issues: list[str],
+    per_arm_issues: dict[str, list[tuple[str, str]]],
+) -> tuple[dict[str, list[str]], dict[str, dict[str, bool]]]:
+    """Split bundle-level refusals into the per-arm rows each one invalidates.
+
+    A cross-arm refusal invalidates the whole bundle, so it reaches every arm's
+    row; a per-arm refusal reaches only the row of the arm it names. The per-arm
+    check map mirrors the bundle-level checks, so a failing bundle-level check
+    cannot be dropped by a row whose own message filter never sees its text.
+    """
+    failures = {arm: list(cross_arm_issues) for arm in REQUIRED_ARMS}
+    checks = {
+        arm: {
+            **dict.fromkeys(per_arm_issues, True),
+            "cross_arm_backend_topology": not cross_arm_issues,
+        }
+        for arm in REQUIRED_ARMS
+    }
+    for name, issues in per_arm_issues.items():
+        for arm, issue in issues:
+            failures[arm].append(issue)
+            checks[arm][name] = False
+    return failures, checks
 
 
 def audit_pilot_bundle(
@@ -627,6 +667,8 @@ def audit_pilot_bundle(
             "rollback_verdict": "unattributable",
             "missing_arms": missing_arms,
             "checks": {},
+            "arm_checks": {arm: {} for arm in REQUIRED_ARMS},
+            "arm_failures": {arm: [] for arm in REQUIRED_ARMS},
             "failures": [f"missing evidence.json for arms: {missing_arms}"],
         }
 
@@ -653,11 +695,19 @@ def audit_pilot_bundle(
 
     topology_issues = _multi_rank_topology_issues(arms)
     checks["multi_rank_topology_recorded"] = not topology_issues
-    failures.extend(topology_issues)
+    failures.extend(issue for _, issue in topology_issues)
 
     startup_rank_issues = _multi_rank_startup_rank_set_issues(arms)
     checks["multi_rank_startup_rank_set"] = not startup_rank_issues
-    failures.extend(startup_rank_issues)
+    failures.extend(issue for _, issue in startup_rank_issues)
+
+    arm_failures, arm_checks = _attribute_bundle_issues(
+        consistency_issues,
+        {
+            "multi_rank_topology_recorded": topology_issues,
+            "multi_rank_startup_rank_set": startup_rank_issues,
+        },
+    )
 
     # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
     media_bindings = {
@@ -1110,6 +1160,8 @@ def audit_pilot_bundle(
         "parity_rule": rule.to_dict(),
         "rollback_verdict": rollback_verdict,
         "checks": checks,
+        "arm_checks": arm_checks,
+        "arm_failures": arm_failures,
         "comparisons": comparisons,
         "failures": failures,
     }
@@ -1190,12 +1242,20 @@ LIMITS = (
 def _arm_result(
     arm: str, doc: dict[str, Any], report: dict[str, Any]
 ) -> tuple[bool, list[str]]:
-    """Derive one arm's own verdict; the cross-arm verdict stays in the summary."""
+    """Derive one arm's own verdict plus every bundle-level refusal that reaches it.
+
+    ``arm_failures`` carries the bundle-level refusals this arm is answerable
+    for: the ones naming it, and the cross-arm ones that invalidate the whole
+    bundle. ``arm_checks`` mirrors the bundle-level checks per arm, so a failing
+    bundle-level check reaches the row it names without a message filter.
+    """
     failures = report["failures"]
+    attributed = report["arm_failures"][arm]
+    arm_checks = report["arm_checks"][arm]
     cleanup = (doc.get("cleanup_proof") or {}).get("domain_empty") is True
     if arm == "graph-refusal":
-        ok = doc.get("refused_code") == "restart_required" and cleanup
-        return ok, [f for f in failures if "graph_refusal" in f]
+        ok = doc.get("refused_code") == "restart_required" and cleanup and not attributed
+        return ok, [f for f in failures if "graph_refusal" in f] + attributed
     if arm == "fault-isolation":
         ok = (
             doc.get("isolated_after_timeout") is True
@@ -1205,8 +1265,10 @@ def _arm_result(
             and (doc.get("post_respawn_models") or {}).get("code") == "ok"
             and doc.get("cleanup_ok") is True
             and cleanup
+            and not attributed
         )
-        return ok, [f for f in failures if "fault_isolation" in f or "domain_empty" in f]
+        reasons = [f for f in failures if "fault_isolation" in f or "domain_empty" in f]
+        return ok, reasons + attributed
     if arm == "hot":
         reasons = [
             f
@@ -1216,6 +1278,7 @@ def _arm_result(
             or "code_hash" in f
             or "witness" in f
         ]
+        reasons = list(dict.fromkeys(reasons + attributed))
         checks = report["checks"]
         hot_checks = (
             "hot_parent_parity",
@@ -1227,6 +1290,7 @@ def _arm_result(
             "inflight_drain_503_order",
         )
         failed_checks = [name for name in hot_checks if checks.get(name) is not True]
+        failed_checks += [name for name, passed in arm_checks.items() if passed is not True]
         if doc.get("async_videos_route_status") != 404:
             failed_checks.append("async_videos_route_status")
         if (doc.get("recoverable_refusal") or {}).get("code") not in {
@@ -1250,6 +1314,7 @@ def _arm_result(
         for f in failures
         if arm in f or ("cold_baseline_parity" in f and arm.startswith("cold-parent"))
     ]
+    reasons = list(dict.fromkeys(reasons + attributed))
     ok = (doc.get("check_receipt") or {}).get("code") == "ok" and cleanup and not reasons
     return ok, reasons
 

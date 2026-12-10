@@ -885,6 +885,58 @@ def test_audit_rejects_startup_rank_set_that_disagrees_with_frozen_topology(tmp_
     )
 
 
+def test_replay_trials_blame_the_hot_arm_for_its_own_startup_rank_set(tmp_path: Path):
+    """A bundle-level refusal that names an arm must reach that arm's trial row.
+
+    The message starts with ``startup:`` and carries none of the hot filters, so
+    the per-arm index dropped it and wrote ``pass`` / ``verified`` for the very
+    trial the bundle audit refused.
+    """
+    media_map = _write_bundle(
+        tmp_path, world_size=2, device_prefix="cuda", topology=TWO_RANK_TOPOLOGY
+    )
+    path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    worker = doc["startup"]["worker"]
+    doc["startup"]["workers"] = [
+        {**worker, "rank": rank, "pid": worker["pid"] + rank, "device": f"cuda:{rank}"}
+        for rank in range(4)
+    ]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["multi_rank_startup_rank_set"] is False
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert "booted ranks [0, 1, 2, 3]" in rows["hot"]["conclusion"]
+    for arm in ("cold-parent-1", "cold-parent-2", "cold-candidate", "graph-refusal",
+                "fault-isolation"):
+        assert rows[arm]["status"] == "pass", rows[arm]
+
+
+def test_replay_trials_mark_every_arm_fail_on_a_cross_arm_mismatch(tmp_path: Path):
+    """A cross-arm refusal invalidates the bundle, so it reaches every arm's row."""
+    media_map = _write_bundle(
+        tmp_path, world_size=4, device_prefix="cuda", topology=FOUR_RANK_TOPOLOGY
+    )
+    path = tmp_path / "cold-parent-1" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["device_prefix"] = "npu"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["checks"]["cross_arm_backend_topology"] is False
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    for arm, row in rows.items():
+        assert row["status"] == "fail", arm
+        assert "device_prefix" in row["conclusion"], arm
+
+
 def test_audit_rejects_participant_pid_from_another_ranks_startup_worker(tmp_path: Path):
     """A participant may not borrow the PID of a different rank's startup worker.
 
