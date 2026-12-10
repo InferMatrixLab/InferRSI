@@ -58,6 +58,25 @@ def _resolve_cli_analysis_policy(args):
     return None
 
 
+def _frozen_plan_analysis_policy(root: Path):
+    plan_path = Path(root) / "plan.json"
+    if not plan_path.is_file():
+        return None
+    from ...harness.analyzer.analysis_policy import resolve_frozen_analysis_policy
+    from ...harness.analyzer.attribution import bounded_json
+
+    plan_doc, _ = bounded_json(plan_path, 256 * 1024)
+    if not isinstance(plan_doc, dict):
+        return None
+    if "analysis_policy" not in plan_doc and "analysis_policy_source" not in plan_doc:
+        return None
+    eval_settings = plan_doc.get("evaluation_settings")
+    service_mode = plan_doc.get("schema_version") == 3 or (
+        isinstance(eval_settings, dict) and "protocol_id" in eval_settings
+    )
+    return resolve_frozen_analysis_policy(plan_doc, service_mode=service_mode)
+
+
 def comparison(
     root, manifest, *, bindings_sha256=None, include_analysis=False, analysis_policy=None
 ):
@@ -65,12 +84,15 @@ def comparison(
     from ...harness.analyzer.profile_diagnostics import compare_manifest
 
     doc, _ = bounded_json(manifest, 65536)
+    effective_policy = analysis_policy
+    if include_analysis and effective_policy is None:
+        effective_policy = _frozen_plan_analysis_policy(Path(root))
     return compare_manifest(
         root,
         doc,
         bindings_sha256=bindings_sha256,
         include_analysis=include_analysis,
-        analysis_policy=analysis_policy,
+        analysis_policy=effective_policy,
     )
 
 

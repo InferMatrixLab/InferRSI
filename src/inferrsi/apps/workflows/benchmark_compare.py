@@ -213,11 +213,11 @@ def _freeze_knowledge_delivery(manifest, task):
 
 
 def _arms_for_focus(focus):
-    return ("candidate", "baseline") if focus == "indexer" else ("on", "off")
+    return ("candidate", "baseline") if focus in ("indexer", "analyzer") else ("on", "off")
 
 
 def _knowledge_enabled(plan, trial):
-    return plan.get("focus") == "indexer" or trial["condition"] == "on"
+    return plan.get("focus") in ("indexer", "analyzer") or trial["condition"] == "on"
 
 
 def _knowledge_requirement(plan, trial):
@@ -226,21 +226,24 @@ def _knowledge_requirement(plan, trial):
     return None
 
 
-def _validate_evolution_overhead(evo_doc, evo_sha, *, base_meta, cand_meta):
-    if evo_doc.get("kind") != "indexer_evolution_report":
-        raise ValueError("--evolution-report must be an indexer_evolution_report JSON")
+def _validate_evolution_overhead(
+    evo_doc, evo_sha, *, base_meta, cand_meta,
+    expected_kind="indexer_evolution_report", policy_label="ranking",
+):
+    if evo_doc.get("kind") != expected_kind:
+        raise ValueError(f"--evolution-report must be an {expected_kind} JSON")
     if type(evo_doc.get("schema_version")) is not int or evo_doc["schema_version"] != 1:
         raise ValueError("--evolution-report requires schema_version == 1")
     selected_rule = evo_doc.get("selected_rule")
     if not isinstance(selected_rule, dict) or selected_rule != cand_meta["receipt"]:
         raise ValueError(
-            "--evolution-report selected_rule receipt does not match the candidate "
-            "ranking policy"
+            f"--evolution-report selected_rule receipt does not match the candidate "
+            f"{policy_label} policy"
         )
     report_h0 = evo_doc.get("h0_receipt")
     if not isinstance(report_h0, dict) or report_h0 != base_meta["receipt"]:
         raise ValueError(
-            "--evolution-report h0_receipt does not match the baseline ranking policy"
+            f"--evolution-report h0_receipt does not match the baseline {policy_label} policy"
         )
     evolver_mode = evo_doc.get("evolver_mode")
     if not isinstance(evolver_mode, str) or not evolver_mode.strip():
@@ -325,25 +328,96 @@ def _resolve_indexer_inputs(args):
     return {"baseline": base_meta, "candidate": cand_meta}, overhead
 
 
+def _resolve_analyzer_policy_meta(*, name, config_path, role):
+    from inferrsi.harness.analyzer.analysis_policy import (
+        load_analysis_policy_file,
+        managed_analysis_policy,
+    )
+
+    if config_path is not None:
+        policy = load_analysis_policy_file(config_path)
+        source = "configuration"
+    else:
+        policy = managed_analysis_policy(name)
+        source = "named"
+    return {
+        "role": role,
+        "source": source,
+        "receipt": policy.receipt(),
+    }
+
+
+def _resolve_analyzer_inputs(args):
+    baseline_file = getattr(args, "baseline_analysis_policy_file", None)
+    raw_baseline_name = getattr(args, "baseline_analysis_policy", None)
+    if baseline_file is not None and raw_baseline_name is not None:
+        raise ValueError(
+            "Supply at most one of --baseline-analysis-policy and "
+            "--baseline-analysis-policy-file"
+        )
+    baseline_name = None if baseline_file is not None else raw_baseline_name or "default"
+    candidate_file = getattr(args, "candidate_analysis_policy_file", None)
+    candidate_name = getattr(args, "candidate_analysis_policy", None)
+    if candidate_file is not None and candidate_name is not None:
+        raise ValueError(
+            "Supply at most one of --candidate-analysis-policy and "
+            "--candidate-analysis-policy-file"
+        )
+    if candidate_name is None and candidate_file is None:
+        raise ValueError(
+            "--focus analyzer requires --candidate-analysis-policy or "
+            "--candidate-analysis-policy-file"
+        )
+    base_meta = _resolve_analyzer_policy_meta(
+        name=baseline_name, config_path=baseline_file, role="baseline",
+    )
+    cand_meta = _resolve_analyzer_policy_meta(
+        name=candidate_name, config_path=candidate_file, role="candidate",
+    )
+    overhead = None
+    evo_path = getattr(args, "evolution_report", None)
+    if evo_path is not None:
+        evo_doc, evo_sha = _read_json_object(
+            evo_path, label="--evolution-report", max_bytes=MAX_SUITE_BYTES,
+        )
+        overhead = _validate_evolution_overhead(
+            evo_doc, evo_sha, base_meta=base_meta, cand_meta=cand_meta,
+            expected_kind="analyzer_evolution_report", policy_label="analysis",
+        )
+    return {"baseline": base_meta, "candidate": cand_meta}, overhead
+
+
 def prepare(args):
     focus = getattr(args, "focus", "knowledge")
-    if focus not in ("knowledge", "indexer"):
+    if focus not in ("knowledge", "indexer", "analyzer"):
         raise ValueError(f"Unsupported comparison focus: {focus}")
     indexer_flags = (
         "baseline_ranking_policy",
         "baseline_ranking_policy_file",
         "candidate_ranking_policy",
         "candidate_ranking_policy_file",
-        "evolution_report",
     )
-    if focus == "knowledge" and any(
-        getattr(args, name, None) is not None for name in indexer_flags
+    analyzer_flags = (
+        "baseline_analysis_policy",
+        "baseline_analysis_policy_file",
+        "candidate_analysis_policy",
+        "candidate_analysis_policy_file",
+    )
+    if focus != "indexer" and any(getattr(args, name, None) is not None for name in indexer_flags):
+        raise ValueError("Ranking policy options require --focus indexer")
+    if focus != "analyzer" and any(
+        getattr(args, name, None) is not None for name in analyzer_flags
     ):
-        raise ValueError("Ranking policy and evolution report options require --focus indexer")
+        raise ValueError("Analysis policy options require --focus analyzer")
+    if focus == "knowledge" and getattr(args, "evolution_report", None) is not None:
+        raise ValueError("--evolution-report requires --focus indexer or --focus analyzer")
     ranking_policies = None
+    analysis_policies = None
     evolution_overhead = None
     if focus == "indexer":
         ranking_policies, evolution_overhead = _resolve_indexer_inputs(args)
+    elif focus == "analyzer":
+        analysis_policies, evolution_overhead = _resolve_analyzer_inputs(args)
 
     config, sources = resolve_config(args)
     if not config["environment_id"]:
@@ -356,7 +430,7 @@ def prepare(args):
                     "--execution-instructions or project .inferrsi/benchmarks.json. Inspect task "
                     "requirements with benchmarks show. Credentials stay outside configuration.",
                 }}
-    prefix = "indexer-" if focus == "indexer" else "knowledge-"
+    prefix = f"{focus}-"
     root = (args.output or Path("outputs") / (
         prefix + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + "-" + uuid.uuid4().hex[:8]
@@ -389,6 +463,7 @@ def prepare(args):
         _prepare_at(
             config, sources, runtime, task_settings, staging,
             focus=focus, ranking_policies=ranking_policies,
+            analysis_policies=analysis_policies,
             evolution_overhead=evolution_overhead,
         )
         _publish_directory(staging, _io_path(root))
@@ -397,7 +472,8 @@ def prepare(args):
 
 def _prepare_at(
     config, sources, runtime, task_settings, root,
-    *, focus="knowledge", ranking_policies=None, evolution_overhead=None,
+    *, focus="knowledge", ranking_policies=None, analysis_policies=None,
+    evolution_overhead=None,
 ):
     runtime_files = _manifest(runtime)
     knowledge_files = {key: value for key, value in runtime_files.items()
@@ -411,7 +487,7 @@ def _prepare_at(
                 trial_id = f"{task}-r{repeat:03d}-{condition}"
                 workspace = root / "trials" / f"{len(trials) + 1:04d}"
                 workspace.mkdir(parents=True)
-                copy_mode = "on" if focus == "indexer" else condition
+                copy_mode = "on" if focus in ("indexer", "analyzer") else condition
                 _copy_runtime(runtime, workspace / "runtime/inferrsi", copy_mode)
                 entry = {"id": trial_id, "task": task, "repeat": repeat,
                          "condition": condition,
@@ -421,6 +497,14 @@ def _prepare_at(
                     atomic_write_json(policy_path, ranking_policies[condition]["receipt"])
                     entry["ranking_policy_file"] = "ranking_policy.json"
                     entry["ranking_policy_file_sha256"] = sha256(policy_path)
+                if (
+                    focus == "analyzer"
+                    and analysis_policies[condition]["source"] == "configuration"
+                ):
+                    policy_path = workspace / "analysis_policy.json"
+                    atomic_write_json(policy_path, analysis_policies[condition]["receipt"])
+                    entry["analysis_policy_file"] = "analysis_policy.json"
+                    entry["analysis_policy_file_sha256"] = sha256(policy_path)
                 trials.append(entry)
     plan = {"schema_version": 1, "focus": focus, "config": config,
             "metrics_policy": POLICY,
@@ -435,6 +519,10 @@ def _prepare_at(
             "filesystem/network access follows identical task instructions, not an OS sandbox"}
     if focus == "indexer":
         plan["ranking_policies"] = ranking_policies
+        if evolution_overhead is not None:
+            plan["evolution_overhead"] = evolution_overhead
+    elif focus == "analyzer":
+        plan["analysis_policies"] = analysis_policies
         if evolution_overhead is not None:
             plan["evolution_overhead"] = evolution_overhead
     atomic_write_json(root / "experiment.json", plan)
@@ -598,13 +686,23 @@ def _runtime_error(root, plan, trial, number):
             return "missing"
         if _manifest(runtime) != _expected_runtime(plan, trial):
             return "changed"
-        policy_rel = trial.get("ranking_policy_file")
-        if policy_rel is not None:
-            policy_path = _io_path(workspace / policy_rel)
-            if policy_path.is_symlink() or not policy_path.is_file():
-                return "missing_ranking_policy"
-            if sha256(policy_path) != trial.get("ranking_policy_file_sha256"):
-                return "changed_ranking_policy"
+        for field_key, sha_key, missing_err, changed_err in (
+            (
+                "ranking_policy_file", "ranking_policy_file_sha256",
+                "missing_ranking_policy", "changed_ranking_policy",
+            ),
+            (
+                "analysis_policy_file", "analysis_policy_file_sha256",
+                "missing_analysis_policy", "changed_analysis_policy",
+            ),
+        ):
+            policy_rel = trial.get(field_key)
+            if policy_rel is not None:
+                policy_path = _io_path(workspace / policy_rel)
+                if policy_path.is_symlink() or not policy_path.is_file():
+                    return missing_err
+                if sha256(policy_path) != trial.get(sha_key):
+                    return changed_err
         return None
     except (OSError, ValueError) as error:
         return type(error).__name__
@@ -654,6 +752,14 @@ def _prompt(root, plan, trial, workspace):
             start.extend(("--ranking-policy-file", str(workspace / trial["ranking_policy_file"])))
         else:
             start.extend(("--ranking-policy", arm_policy["receipt"]["id"]))
+    elif plan.get("focus") == "analyzer":
+        arm_policy = plan["analysis_policies"][trial["condition"]]
+        if arm_policy["source"] == "configuration":
+            start.extend(
+                ("--analysis-policy-file", str(workspace / trial["analysis_policy_file"]))
+            )
+        else:
+            start.extend(("--analysis-policy", arm_policy["receipt"]["id"]))
     start.extend([
              "--evaluation-prefix", plan["task_settings"][trial["task"]]["evaluation_prefix"],
              "--evaluation-args", config["task_arguments"][trial["task"]],
@@ -1108,6 +1214,16 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 result["gaps"].append(
                     "Campaign ranking policy differs from frozen comparison arm"
                 )
+        elif plan.get("focus") == "analyzer":
+            arm_policy = plan["analysis_policies"][trial["condition"]]
+            expected_source = (
+                "configuration" if arm_policy["source"] == "configuration" else None
+            )
+            if (campaign_plan.get("analysis_policy") != arm_policy["receipt"]
+                    or campaign_plan.get("analysis_policy_source") != expected_source):
+                result["gaps"].append(
+                    "Campaign analysis policy differs from frozen comparison arm"
+                )
         if plan.get("diagnosis_required") and campaign_plan.get("diagnosis_required") is not True:
             result["gaps"].append("Campaign did not require measured bottleneck evidence")
         if campaign_plan.get("runtime_identity") != plan["session_runtime_identity"]:
@@ -1245,17 +1361,25 @@ def retry(root, trial_id, *, parallel=False):
                                  + " before retrying, or pass --parallel")
     expected = _expected_runtime(plan, trial)
     destination = _io_path(_workspace(root, trial, number + 1))
-    policy_rel = trial.get("ranking_policy_file")
-    expected_entries = sorted(["runtime", *([policy_rel] if policy_rel else [])])
+    policy_files = [
+        (trial[fk], trial.get(sk), label)
+        for fk, sk, label in (
+            ("ranking_policy_file", "ranking_policy_file_sha256", "ranking policy"),
+            ("analysis_policy_file", "analysis_policy_file_sha256", "analysis policy"),
+        )
+        if trial.get(fk) is not None
+    ]
+    expected_entries = sorted(["runtime", *(rel for rel, _, _ in policy_files)])
     if destination.exists():
         # Only an identical runtime left by an interrupted retry is reused.
-        policy_dest = (destination / policy_rel) if policy_rel else None
         if (sorted(path.name for path in destination.iterdir()) != expected_entries
                 or _manifest(destination / "runtime/inferrsi") != expected
-                or (policy_dest is not None and (
-                    policy_dest.is_symlink() or not policy_dest.is_file()
-                    or sha256(policy_dest) != trial.get("ranking_policy_file_sha256")
-                ))):
+                or any(
+                    (destination / rel).is_symlink()
+                    or not (destination / rel).is_file()
+                    or sha256(destination / rel) != expected_sha
+                    for rel, expected_sha, _ in policy_files
+                )):
             raise ValueError("Retry workspace already exists with other content")
     else:
         with TemporaryDirectory(prefix=".retry-", dir=_io_path(root)) as temporary:
@@ -1267,13 +1391,13 @@ def retry(root, trial_id, *, parallel=False):
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             if _manifest(staging / "runtime/inferrsi") != expected:
                 raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
-            if policy_rel:
-                policy_src = _io_path(_workspace(root, trial, number) / policy_rel)
+            for rel, expected_sha, label in policy_files:
+                policy_src = _io_path(_workspace(root, trial, number) / rel)
                 if policy_src.is_symlink() or not policy_src.is_file():
-                    raise ValueError(f"Frozen comparison ranking policy changed: {trial_id}")
-                shutil.copy2(policy_src, staging / policy_rel)
-                if sha256(staging / policy_rel) != trial.get("ranking_policy_file_sha256"):
-                    raise ValueError(f"Frozen comparison ranking policy changed: {trial_id}")
+                    raise ValueError(f"Frozen comparison {label} changed: {trial_id}")
+                shutil.copy2(policy_src, staging / rel)
+                if sha256(staging / rel) != expected_sha:
+                    raise ValueError(f"Frozen comparison {label} changed: {trial_id}")
             _publish_directory(staging, destination)
     job_path, workspace = _attempt_paths(trial, number)
     state.setdefault("attempts", {}).setdefault(trial_id, []).append({
@@ -1427,6 +1551,10 @@ def report(root):
               )}
     if focus == "indexer":
         result["ranking_policies"] = plan["ranking_policies"]
+        if "evolution_overhead" in plan:
+            result["evolution_overhead"] = plan["evolution_overhead"]
+    elif focus == "analyzer":
+        result["analysis_policies"] = plan["analysis_policies"]
         if "evolution_overhead" in plan:
             result["evolution_overhead"] = plan["evolution_overhead"]
     result["benchmark_metrics"] = metrics_comparison(

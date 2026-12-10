@@ -140,6 +140,18 @@ def _control(root):
             raise ValueError("Incompatible service campaign records")
         if manifest.get("ranking_policy_source") != plan.get("ranking_policy_source"):
             raise ValueError("Frozen ranking policy source differs between campaign records")
+        if any(
+            key in manifest or key in plan
+            for key in ("analysis_policy", "analysis_policy_source")
+        ):
+            if (
+                manifest.get("analysis_policy") != plan.get("analysis_policy")
+                or manifest.get("analysis_policy_source") != plan.get("analysis_policy_source")
+            ):
+                raise ValueError("Frozen analysis policy differs between campaign records")
+            from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+            resolve_frozen_analysis_policy(plan, service_mode=True)
         service_io.require_frozen_execution_policy(plan, manifest)
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
@@ -2244,6 +2256,9 @@ def _service_initialize(root, plan):
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
             **({"ranking_policy_source": plan["ranking_policy_source"]}
                if "ranking_policy_source" in plan else {}),
+            **({"analysis_policy": plan["analysis_policy"]} if "analysis_policy" in plan else {}),
+            **({"analysis_policy_source": plan["analysis_policy_source"]}
+               if "analysis_policy_source" in plan else {}),
             **({"allow_final_continuation": True} if plan.get("allow_final_continuation") else {}),
             **({static_round.CONFIG: config} if config else {}),
             **({static_round.LEVEL_KEY: plan[static_round.LEVEL_KEY]}
@@ -3416,6 +3431,9 @@ def service_command(root, request, *, ranking_policy_for=None):
             result["read_only"] = True
         else:
             indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+            resolve_frozen_analysis_policy(plan, service_mode=True)
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
@@ -3445,9 +3463,15 @@ def service_command(root, request, *, ranking_policy_for=None):
             from . import _service_backfill as service_backfill
 
             indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+            from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+            resolve_frozen_analysis_policy(plan, service_mode=True)
             return service_backfill.run(root, request)
         plan, state = _service_load(root, plan, state)
         indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+        resolve_frozen_analysis_policy(plan, service_mode=True)
         stage_action = getattr(request, "next_stage", False) or getattr(
             request, "stage_config", None
         )
