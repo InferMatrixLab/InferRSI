@@ -1,6 +1,6 @@
 ---
 name: task-performance
-description: Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.
+description: Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.
 metadata:
   inferrsi: |
     {
@@ -21,16 +21,46 @@ metadata:
       "empirical_validation": "not_run",
       "searchspace_not_applicable": "The procedure selects supporting evidence and tests within the caller's declared search space.",
       "applicability": {
-        "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
-        "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
-        "produced_artifact": "Baseline and candidate measurements, quality checks, trade-offs and final replay.",
+        "scope": "Measured optimization under fixed conditions or explicitly requested native Ascend operator development.",
+        "input_contract": "For optimization, the existing baseline, workload, acceptance gate, diagnosis, permitted changes and budget. For a new operator, the target revision and toolchain, caller contract, reference and authorized edits and checks.",
+        "produced_artifact": "Baseline and final replay for optimization, or a native implementation with caller and correctness checks for a new operator.",
         "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
       },
       "provenance_readsets": []
     }
 ---
 
-# Optimize a measured inference bottleneck
+# Improve a measured result or develop a native Ascend operator
+
+## Choose the workflow before intake
+
+Use the native operator preflight when the user explicitly asks to implement a
+new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend, with
+functional acceptance. A new operator can start with a reference implementation
+and caller contract. The measured intake below applies when the requested
+deliverable includes meeting a performance target on a working baseline. A
+question about an operator goes through knowledge lookup. A read-only request
+permits investigation and a verification plan within the requested scope.
+
+### Run the native operator preflight
+
+1. Inspect the target checkout and pin its repository and revision, the caller,
+   the target SoC, CANN and compiler versions, and the engine and PyTorch-NPU
+   versions for vLLM-Ascend. Check the nearest operator for the same package and
+   SoC. Record which edits, builds and device checks the user has authorized.
+2. Record the inputs, outputs, shape, dtype, layout, numerical tolerance and
+   behavior for unsupported inputs. Identify a reference implementation and a
+   minimal caller replay that includes a non-divisible tail if the operator
+   supports one. Ask for missing details that block the next authorized step.
+3. With Task knowledge enabled, load `kernel-writing-guide` through the same
+   launcher using local Find and the returned `read_args`. Follow its Ascend
+   integration handoff for the target package and keep the guide revisions in
+   the replay. Follow the assigned knowledge condition in frozen evaluations.
+4. Implement and validate within the authorized scope. Record the target source
+   paths, parity and actual caller dispatch, and retain a bounded microbenchmark
+   recipe for authorized device use. Any project performance campaign still
+   uses the measured intake and approved brief below. Report build, parity,
+   dispatch and timing separately, with the commands and results available.
 
 ## Collect the measured task inputs
 
@@ -114,11 +144,29 @@ symptom, then verify any result against the actual model, engine, OS and device.
 | --- | --- | --- |
 | The supplied benchmark lacks an agreed workload boundary or modality quality oracle. | `inference-benchmark-design` | Obtain a workload and parity protocol. Resolve the missing gate and measure the baseline before comparing candidates. |
 | A profile hotspot or queue is visible, but which dependency delays the target is unclear. | `diagnose-inference-bottleneck` | Trace the metric to an event or capacity limit, retain the replayable evidence and choose one falsifiable control. |
+| Replayable evidence puts an Ascend device operator on the target metric's critical path, and the approved brief permits native edits. | `kernel-writing-guide` | Apply the native operator preflight to the diagnosed caller. Use the target's integration guide and retain the approved comparison and quality checks. |
 | The candidate dependency is known and its achievable end-to-end contribution needs a bound. | `performance-ceiling-analysis` | Estimate stage share and achievable headroom. Investigate the next limiting stage if even eliminating this one cannot meet the target. |
 | Several legal changes could address the profiled limit. | `optimization-search-policy` | Obtain a ranked shortlist with mechanisms, expected signals and cost. Test one bounded candidate, then retain or revert it using the paired evidence. |
 | A prior trial appears to match the bottleneck or an earlier candidate failed. | `inference-optimization-casebook` | Retrieve the prior workload, decision and retry condition. Reuse its hypothesis only after comparing target conditions and retest on this run. |
 
+Continue host diagnosis for a host-bound limit. If the device critical path is
+unclear or the brief permits only read access to native code, retain the
+diagnosis and evidence as a handoff for the next authorized step.
+
 ## Acceptance and handoff
+
+### Functional delivery of a new native operator
+
+Complete the functional handoff when the authorized build succeeds at the
+pinned target revision with the selected toolchain, numerical checks pass
+against the reference under the frozen contract, and a replay exercises the
+intended caller and registered path. Retain the ACLNN caller or vLLM-Ascend
+Torch dispatch results, including applicable graph and fallback checks. If
+authorization or the target environment is missing, record the checks actually
+run and leave the remaining checks pending. A functional request with no
+performance target uses these criteria to close the task.
+
+### Delivery against an approved performance target
 
 Finish when the selected candidate meets the user's metric and quality criteria on an independent end-to-end replay. If trials disagree, identify a targeted control such as an unchanged repeat to separate run variance from the candidate effect. Retain the best verified baseline if budget expires.
 If the allowed search space or budget is exhausted, record the blocker, the
