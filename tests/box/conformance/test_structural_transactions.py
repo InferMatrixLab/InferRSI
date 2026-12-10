@@ -1,5 +1,6 @@
 """CPU contracts for structural planning, one live namespace, and reversible settlement."""
 
+import builtins
 import importlib
 import linecache
 import sys
@@ -17,6 +18,7 @@ from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.jit import JitSnapshot, record_registrations
 from inferrsi.box.kernel.journal import Journal
 from inferrsi.box.kernel.swap import CompiledCode, ManagedModule, discover_targets
+from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from tests.box.vllm_common.fake_jit import FakeJit, FakeTuner
@@ -2280,6 +2282,228 @@ def _make_imported_module_box(tmp_path, monkeypatch, source):
                 linecache.cache.pop(filename)
 
     return module, managed, box, cleanup
+
+
+_JIT_IMPORT = "from triton.fixture_exports import jit\n"
+_MIXED_IMPORT = "from triton.fixture_exports import jit, language as tl\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "decorator", "source_drift"),
+    [
+        pytest.param(_JIT_IMPORT * 2, _JIT_IMPORT, "jit", False, id="deduplicate"),
+        pytest.param(_JIT_IMPORT, _JIT_IMPORT * 2, "jit", False, id="repeat"),
+        pytest.param(
+            _MIXED_IMPORT + "EARLY = jit\n" + _JIT_IMPORT,
+            _MIXED_IMPORT + "EARLY = jit\n",
+            "jit",
+            False,
+            id="deduplicate-overlap",
+        ),
+        pytest.param(
+            _MIXED_IMPORT, _MIXED_IMPORT + _JIT_IMPORT, "jit", False, id="overlap"
+        ),
+        pytest.param(
+            "import triton as tr\nimport math as ops\n",
+            "import triton as tr, math as ops\n",
+            "tr.jit",
+            False,
+            id="merge",
+        ),
+        pytest.param(
+            "import triton.fixture_exports as tr, math as ops\n",
+            "import triton.fixture_exports as tr\nimport math as ops\n",
+            "tr.jit",
+            False,
+            id="split",
+        ),
+        pytest.param(_JIT_IMPORT * 2, _JIT_IMPORT, "jit", True, id="source-drift-repeat"),
+        pytest.param(
+            _MIXED_IMPORT + _JIT_IMPORT, _MIXED_IMPORT, "jit", True, id="source-drift-overlap"
+        ),
+    ],
+)
+def test_equivalent_imports_keep_live_bindings_and_kernel(
+    tmp_path, monkeypatch, before, after, decorator, source_drift
+):
+    triton = ModuleType("triton")
+    triton.jit = FakeJit
+    triton.__path__ = []
+    triton.fixture_exports = exports = ModuleType("triton.fixture_exports")
+    exports.jit = FakeJit
+    exports.language = object()
+    monkeypatch.setitem(sys.modules, triton.__name__, triton)
+    monkeypatch.setitem(sys.modules, exports.__name__, exports)
+    base = before + BASE
+    candidate = after + BASE.replace("return x + G", "return kernel_new.run(x)")
+    candidate += f"\n@{decorator}\ndef kernel_new(x):\n    return x + 12\n"
+    check_unstarted_edit(base, candidate)
+
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        source = box.source(module.__name__)["details"]
+        original = module.value
+        namespace = vars(module)
+        bindings = {name: namespace[name] for name in namespace.keys() & {"jit", "tl", "tr", "ops"}}
+        candidate_patch = patch(box, module.__name__, candidate)
+        imports, writes = [], []
+
+        def trace_import(importer):
+            def traced(name, *args, **kwargs):
+                if name in ("triton", exports.__name__, "math"):
+                    imports.append(name)
+                return importer(name, *args, **kwargs)
+
+            return traced
+
+        write_mapping = Journal.mapping
+
+        def trace_write(journal, mapping, name, value):
+            if mapping is namespace and name in bindings:
+                writes.append(name)
+            return write_mapping(journal, mapping, name, value)
+
+        monkeypatch.setattr(builtins, "__import__", trace_import(builtins.__import__))
+        monkeypatch.setattr(importlib, "import_module", trace_import(importlib.import_module))
+        monkeypatch.setattr(Journal, "mapping", trace_write)
+        if source_drift:
+            monkeypatch.setattr(exports, "jit", object())
+
+        installed = box.install(candidate_patch)
+        assert not imports and not writes
+        assert all(namespace[name] is value for name, value in bindings.items())
+        if source_drift:
+            assert installed["code"] == "restart_required", installed
+        else:
+            assert installed["code"] == "ok", installed
+            assert box.source(module.__name__)["details"]["source"] == candidate
+            kernel = module.kernel_new
+            assert kernel.starting_line_number == candidate.splitlines().index(f"@{decorator}") + 1
+            result = box.check("value", 3)["details"]
+            assert result["output"] == 15
+            witness = result["witnesses"][f"{module.__name__}:kernel_new"]
+            assert witness["triton_launches"] == witness["compiled_cache_entries"] == 1
+            assert box.uninstall()["code"] == "ok"
+            assert not kernel.pre_run_hooks and not kernel.device_caches
+        restored = box.source(module.__name__)["details"]
+        assert restored["source"] == base and restored["structure_hash"] == source["structure_hash"]
+        assert not restored["patch_stack"]
+        assert "kernel_new" not in namespace and module.value is original and original(3) == 5
+        assert all(namespace[name] is value for name, value in bindings.items())
+        assert not imports and not writes
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        pytest.param("bound = object()\n", id="constant"),
+        pytest.param("def bound():\n    pass\n", id="function"),
+        pytest.param("class bound:\n    pass\n", id="class"),
+        pytest.param("from math import ceil as bound\n", id="import"),
+        pytest.param("len(())\n", id="effect"),
+    ],
+)
+def test_equivalent_imports_cannot_drop_an_effective_rebinding(tmp_path, monkeypatch, middle):
+    first = "from math import sqrt as bound, floor\n"
+    before = first + middle + "from math import sqrt as bound\n"
+    _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, first + middle)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(
+            "import sys, math\n",
+            "import math\nimport sys\n",
+            id="load-order",
+        ),
+        pytest.param(
+            "from math import sqrt as bound\nEARLY = bound\nfrom math import sqrt as bound\n",
+            "EARLY = bound\nfrom math import sqrt as bound\n",
+            id="early-reader",
+        ),
+        pytest.param(
+            "import math, sys\nlen(())\n",
+            "import math\nlen(())\nimport sys\n",
+            id="across-effect",
+        ),
+    ],
+)
+def test_equivalent_imports_preserve_first_binding_position(tmp_path, monkeypatch, before, after):
+    _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, after)
+
+
+def _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, after):
+    base = before + BASE
+    candidate = after + BASE.replace("return x + G", "return x + G + 1")
+    with pytest.raises(BoxError) as exc:
+        check_unstarted_edit(base, candidate)
+    assert exc.value.code == "restart_required"
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        result = box.install(patch(box, module.__name__, candidate))
+        assert result["code"] == "restart_required", result
+        assert box.source(module.__name__)["details"]["source"] == base
+        assert module.value(3) == 5
+    finally:
+        cleanup()
+
+
+def test_equivalent_imports_leave_a_different_source_on_the_real_import_path(tmp_path, monkeypatch):
+    cmath = importlib.import_module("cmath")
+    unchanged = "import sys as retained\n"
+    base = unchanged * 2 + "from math import sqrt as bound\n" + BASE
+    candidate = unchanged + "from cmath import sqrt as bound\n" + BASE
+    check_unstarted_edit(base, candidate)
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        previous = module.bound
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert module.bound is cmath.sqrt and module.retained is sys
+        assert box.uninstall()["code"] == "ok"
+        assert module.bound is previous and module.retained is sys
+    finally:
+        cleanup()
+
+
+def test_unproved_import_regrouping_uses_the_original_import_plan(tmp_path, monkeypatch):
+    base = "import math as bound\nimport sys\n" + BASE
+    candidate = "import math as bound, sys\n" + BASE
+    check_unstarted_edit(base, candidate)
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        module.bound = previous = object()
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert module.bound is sys.modules["math"]
+        assert box.uninstall()["code"] == "ok"
+        assert module.bound is previous
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize("slot", ["member", "source"])
+def test_prepared_equivalent_imports_recheck_live_identity(setup, monkeypatch, slot):
+    module, _, endpoint, box = setup
+    dependency = ModuleType("proof_dependency")
+    dependency.member = value = object()
+    monkeypatch.setitem(sys.modules, dependency.__name__, dependency)
+    statement = "from proof_dependency import member\n"
+    assert box.install(patch(box, module.__name__, statement + BASE))["code"] == "ok"
+    candidate = statement * 2 + BASE.replace("return x + G", "return x + G + 1")
+    wire = command(box, "install", patch(box, module.__name__, candidate, name="next").payload())
+    plan = endpoint.preflight_mutation(wire)
+    if slot == "member":
+        monkeypatch.setattr(dependency, "member", object())
+    else:
+        replacement = ModuleType(dependency.__name__)
+        replacement.member = value
+        monkeypatch.setitem(sys.modules, dependency.__name__, replacement)
+    result = decode(endpoint.apply_prepared(wire, plan))
+    assert result["code"] == "binding_mismatch", result
+    assert result["phase"] == "rejected"
+    assert module.member is value and module.value(3) == 5
 
 
 def test_added_definitions_calling_imported_module_attrs_enroll_and_rollback(

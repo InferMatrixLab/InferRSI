@@ -19,6 +19,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from importlib.machinery import ModuleSpec
+from importlib.util import resolve_name
 from itertools import chain, pairwise
 from pathlib import Path
 from types import (
@@ -732,6 +733,9 @@ class SourcePlan:
     removed_annotations: set = field(default_factory=set)
     removals: tuple = ()
     imports: dict = field(default_factory=dict)
+    retained_imports: dict[syntax.ImportBinding, tuple[ModuleType, object]] = field(
+        default_factory=dict
+    )
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
     repairs: dict = field(default_factory=dict)
@@ -834,6 +838,36 @@ def _import_bindings(nodes, package):
         elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
             ((module, names),) = syntax.import_sources(node, package)
             yield from zip(syntax.names(node), ((module, name) for name in names), strict=True)
+
+
+def _import_identity(binding, namespace, package):
+    try:
+        name = resolve_name(binding.source, package)
+    except ImportError:
+        return None
+    source = sys.modules.get(name)
+    if type(source) is not ModuleType:
+        return None
+    value = source
+    if binding.member is not None:
+        space = syntax.raw_namespace(source)
+        if "__getattr__" in space:
+            return None
+        value = space.get(binding.member, MISSING)
+
+    # Dotted imports also rely on the live parent package attributes.
+    module = source
+    while "." in name:
+        name, _, leaf = name.rpartition(".")
+        parent = sys.modules.get(name)
+        if type(parent) is not ModuleType or syntax.raw_namespace(parent).get(leaf) is not module:
+            return None
+        module = parent
+    if binding.binds_root:
+        value = module
+    if value is not MISSING and namespace.get(binding.local, MISSING) is value:
+        return source, value
+    return None
 
 
 def inactive_typing(tree, namespace, package):
@@ -1359,6 +1393,14 @@ class ManagedModule:
             "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
         }
 
+    def verify_retained_imports(self, imports):
+        namespace = syntax.raw_namespace(self.module)
+        package = self.module.__package__
+        for binding, (source, value) in imports.items():
+            identity = _import_identity(binding, namespace, package)
+            if identity is None or identity[0] is not source or identity[1] is not value:
+                raise BoxError("binding_mismatch", "prepared equivalent import binding changed")
+
     def prepare(
         self, patch: PatchSpec, *, enrolled=(), repair_root=None, pristine_field=None
     ) -> SourcePlan:
@@ -1371,25 +1413,46 @@ class ManagedModule:
         old, new = (_parse(source, filename) for source in (self.source, patch.source))
         compiled = _compile(new, filename)
         flags = compiled.co_flags & _FUTURES
-        guarded = ()
-        if self.branch and not creating:
-            changes, guarded = self.branch.differences(old, new, self.bindings)
-            if guarded:
-                self.branch.verify(self.module)
-        else:
-            changes = [] if creating else list(syntax.differences(old.body, new.body))
-        if not creating and not changes:
-            raise BoxError("no_change", "candidate has no declarative change")
+
+        def differences(before, after):
+            if self.branch:
+                return self.branch.differences(old, new, self.bindings, before.body, after.body)
+            return list(syntax.differences(before.body, after.body)), ()
+
         package = self.module.__package__
         namespace = syntax.raw_namespace(self.module)
+        retained = {}
+        if creating:
+            comparison_old, comparison_new = old, new
+            changes, guarded = [], ()
+        else:
+            comparison_old, comparison_new, equivalent = syntax.equivalent_imports(old, new)
+            changes, guarded = differences(comparison_old, comparison_new)
+            for binding in equivalent:
+                identity = _import_identity(binding, namespace, package)
+                if identity is None:
+                    # An unproved rewrite still goes through normal import admission.
+                    comparison_old, comparison_new = old, new
+                    changes, guarded = differences(old, new)
+                    retained.clear()
+                    break
+                retained[binding] = identity
+            if guarded:
+                self.branch.verify(self.module)
+        if not creating and not changes:
+            raise BoxError("no_change", "candidate has no declarative change")
         typing = inactive_typing(new, namespace, package)
         plan = SourcePlan(
             branch=self.branch if guarded else None,
             created_code=compiled if creating else None,
+            retained_imports=retained,
             requested_imports=tuple(
                 source
                 for node in syntax.additions(
-                    old, new, old_typing=inactive_typing(old, namespace, package), new_typing=typing
+                    comparison_old,
+                    comparison_new,
+                    old_typing=inactive_typing(old, namespace, package),
+                    new_typing=typing,
                 )
                 for source in syntax.import_sources(node, package)
             ),
