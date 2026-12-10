@@ -81,7 +81,7 @@ matching `_parallel_round.py` today.
 | `globs` | Disjoint path ownership |
 | `base_digest` | HEAD digest **at measure time** (required) |
 | `work_tree` | Lane fork directory |
-| `status` | `claimed` / `measuring` / `pass` / `retain` / `failed` / `queued_merge` / `merged` / `discarded` |
+| `status` | `claimed` / `measuring` / `pass` / `retain` / `failed` / `queued_merge` / `merged` / `discarded` / `apply_failed` |
 | `metric` | Measured value under the frozen gate |
 | `receipt` | Path to immutable attempt receipt |
 
@@ -95,9 +95,10 @@ member's `base_digest` and the target HEAD digest used for the batch close.
 | `merge_seq` | Monotonic |
 | `target_head_digest` | HEAD digest at close start |
 | `members[]` | Tickets included, each with `attempt_id` + `base_digest` |
-| `stack_digest` | Digest of the stacked tree |
+| `stack_digest` | Digest of the stacked tree (absent on `apply_failed`) |
 | `pre_metrics` | Per-ticket metrics vs their own `base_digest` (informational) |
-| `close_metric` | Single measurement of the stack vs `target_head` under the frozen gate |
+| `close_metric` | Measurement used for the promote/retain decision vs `target_head` |
+| `close_metric_source` | Always `stack_measure` in **M0** (see Merge policy; no ticket-metric reuse) |
 | `verdict` | `promote` / `retain` / `shrink` / `discard_members` |
 | `new_head_digest` | Set only on `promote` |
 
@@ -133,14 +134,22 @@ There is no round-wide sync barrier. Completion times across lanes may skew.
 As requested in maintainer review: keep attribution simple.
 
 - Merge queue is **strictly one ticket at a time**.
-- If `ticket.base_digest == current head_digest` (true fast-forward), close
-  may reuse the ticket metric **only if** the frozen gate's repeat / margin
-  policy still holds; otherwise re-measure once on the stacked tree.
-- If `ticket.base_digest != current head_digest`, **re-measure is mandatory**
-  after applying the ticket onto current HEAD. Disjoint globs do **not**
-  waive re-measure (runtime interaction is possible).
+- Apply the ticket onto **current** HEAD first. On text / overlay conflict
+  before any close measurement exists: settle the ticket as `apply_failed`
+  (terminal), append a merge receipt with `verdict: discard_members` and no
+  `new_head_digest`, and return the conflict paths to the caller. The merge
+  worker does **not** auto-retry that ticket.
+- **Always** boot + measure once on the applied tree under the frozen gate
+  (`close_metric_source: stack_measure`). M0 does **not** reuse the ticket's
+  pre-metric even on a true fast-forward (`base_digest == head_digest`), so
+  replay can always tell that `close_metric` came from the close path. The
+  ticket pre-metric remains informational on the receipt.
+- If `ticket.base_digest != current head_digest`, the same apply + measure
+  path is mandatory; disjoint globs do **not** waive it (runtime interaction
+  is possible).
 - Promote updates HEAD atomically and appends a merge receipt.
-- Failed / regressing tickets are marked `discarded` and do not mutate HEAD.
+- Failed / regressing tickets (including close that does not beat HEAD) are
+  marked `discarded` and do not mutate HEAD.
 
 MVP empirical acceptance (CPU, two lanes) follows the reviewer sketch:
 
@@ -177,9 +186,14 @@ M1 is specified here so batch merge is not treated as an afterthought, but
 
 - Active lane serve/measure and merge close compete for the same lease pool
   unless the caller reserves a **merge slot**.
-- Contract: merge worker acquires leases with **priority equal to lanes** by
-  default; callers that need non-starvation may pin one free device group as
-  `merge_slot` in the campaign ledger.
+- **M0 default (anti-starvation):** while the merge queue is non-empty, the
+  merge worker acquires leases **ahead of new ticket claims**. Callers may
+  still pin a free device group as `merge_slot` for stronger isolation; that
+  is optional on top of the default.
+- Equal-priority acquisition (merge competing with new claims with no
+  preference) is **not** the M0 default, because lanes may claim the next
+  ticket immediately and would otherwise keep the pool busy while HEAD stays
+  stale under mandatory close re-measure.
 - Deadlock avoidance: a lane must release its lease before its ticket enters
   `queued_merge` wait (measure is already done). Merge never waits on a lane
   that still holds devices for that same ticket.
@@ -201,6 +215,7 @@ Budget units replace "outer rounds":
 | Ticket claim that reaches measure start | **1 attempt** |
 | Measure that fails to produce a metric (boot fail, timeout) | **1 attempt** (already counted at measure start; no second count) |
 | PASS enqueued then discarded on merge re-measure | **1 attempt** (no extra); merge re-measure wall time is recorded but not a second attempt |
+| Apply conflict on merge (`apply_failed`) | **1 attempt** (already counted at measure start; no second count); merge receipt with `verdict: discard_members`, no `new_head_digest` |
 | Successful HEAD promote | **1 merge** |
 | Duplicate submit of the same `attempt_id` | **0** additional (idempotent settle) |
 
