@@ -194,6 +194,10 @@ def validate_service_settings(
             "{protocol}" in arg for arg in screen["command"]
         ):
             raise ValueError("Screening must use retained protocol and result")
+    if "box_zygote" in settings:
+        from .box_search import parse_box_zygote_settings
+
+        parse_box_zygote_settings(settings)
 
 
 def is_private_service_snapshot(root, source):

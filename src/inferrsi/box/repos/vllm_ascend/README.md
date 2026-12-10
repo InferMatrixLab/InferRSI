@@ -251,11 +251,19 @@ a failure, and measured outputs remain available for the functional comparison.
 Managed device qualification for the delivered revision is `INCONCLUSIVE`
 until the independent on-device run records the comparisons and cleanup.
 
-## Opt-in Ascend Zygote warm respawn (screening only)
+## Ascend Zygote warm respawn (`session round` and `screening`)
 
-For single-card (`TP=1`) screening workflows that incur `restart_required` or
-fault recovery, `ZygoteCampaign` and `ZygoteProcessDomain` provide an explicit
-opt-in Tier 2 warm respawn launcher for `NativeHttpVllmLab`:
+For single-card (`TP=1`) `vllm_ascend` Box workflows, `ZygoteCampaign` and
+`ZygoteProcessDomain` provide a Tier 2 warm launcher for `NativeHttpVllmLab`.
+Harness Box sessions (`NativeVllmBoxSearch`, `_ResidentSupervisor`, and
+`_service_box`) maintain a session-scoped Zygote under `<session>/zygote/` with
+`evaluation_settings["box_zygote"]["enabled"]` defaulting to `true` on POSIX
+hosts when the built-in `npu-smi` HBM probe (`probe_ascend_hbm_mb` /
+`resolve_ascend_physical_devices`) is available, falling back safely to cold
+launch on non-Ascend hosts when omitted, failing closed when explicitly enabled
+without an HBM probe, and supporting `"box_zygote": {"enabled": false}` opt-out.
+`session final` always retires and HBM-verifies the session Zygote first and
+runs on an independent cold service:
 
 - **Forksafe layered pre-import (`forksafe_npu.py`, `zygote.py`):** Probes NPU
   properties once in a short helper subprocess and installs guards under
@@ -273,9 +281,10 @@ opt-in Tier 2 warm respawn launcher for `NativeHttpVllmLab`:
   (including worktree-mapped relative paths) routes to `cold`. Lost spawn ACKs
   are reconciled by `request_id` (`spawn_status`) so a forked child is drained
   or the generation is fenced before any fallback launch.
-- **Screening-only & TP=1 guard:** `ZygoteCampaignConfig` rejects
-  `purpose != "screening"` and `tensor_parallel_size != 1`. Formal `round` and
-  `final` evaluations continue to use independent cold spawns.
+- **Round/screening-only & TP=1 guard:** `ZygoteCampaignConfig` permits only
+  `purpose in {"screening", "round"}` and `tensor_parallel_size == 1`, rejecting
+  `purpose="final"` and multi-rank topologies. `session final` always retires
+  the session Zygote and runs on an independent cold spawn.
 - **Campaign cleanup receipt & crash reconciliation (`zygote_campaign.py`):**
   Requires an `hbm_probe` returning finite readings for every reserved physical
   device, persists `campaign-owner.json` (generation, device, socket namespace,

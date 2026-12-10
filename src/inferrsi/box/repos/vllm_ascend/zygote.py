@@ -221,6 +221,7 @@ class AscendZygoteServer:
         ready_file: Path | None = None,
         probed_npu: Mapping[str, Any] | None = None,
         max_spawn_history: int = _MAX_EXIT_HISTORY,
+        idle_timeout_seconds: float | None = None,
     ) -> None:
         self.socket_path = Path(socket_path).resolve()
         self.generation = generation
@@ -234,6 +235,9 @@ class AscendZygoteServer:
         self.ready_file = Path(ready_file).resolve() if ready_file is not None else None
         self.probed_npu = dict(probed_npu) if probed_npu is not None else None
         self.max_spawn_history = max(1, int(max_spawn_history))
+        self.idle_timeout_seconds = (
+            float(idle_timeout_seconds) if idle_timeout_seconds is not None else None
+        )
 
         self._start_env: dict[str, str] = dict(os.environ)
         self._import_mutated_keys: set[str] = set()
@@ -400,6 +404,45 @@ class AscendZygoteServer:
                     # while keeping the parent Zygote's forksafe guards intact.
                     self._guard_handle.uninstall()
 
+            remove_paths: set[str] = set()
+            for raw_rm in req.get("remove_sys_path") or ():
+                if raw_rm:
+                    text = str(raw_rm)
+                    remove_paths.add(text)
+                    with contextlib.suppress(OSError):
+                        remove_paths.add(str(Path(text).resolve()))
+            if remove_paths:
+                kept_sys_path: list[str] = []
+                for entry in sys.path:
+                    resolved_entry = entry
+                    with contextlib.suppress(OSError):
+                        if entry:
+                            resolved_entry = str(Path(entry).resolve())
+                    if entry in remove_paths or resolved_entry in remove_paths:
+                        continue
+                    kept_sys_path.append(entry)
+                sys.path[:] = kept_sys_path
+                for mod_obj in list(sys.modules.values()):
+                    pkg_path = getattr(mod_obj, "__path__", None)
+                    if pkg_path is None:
+                        continue
+                    filtered: list[str] = []
+                    for entry in pkg_path:
+                        entry_path = Path(entry)
+                        if any(
+                            entry == rm
+                            or entry_path == Path(rm)
+                            or entry_path.is_relative_to(Path(rm))
+                            for rm in remove_paths
+                        ):
+                            continue
+                        filtered.append(entry)
+                    if isinstance(pkg_path, list):
+                        pkg_path[:] = filtered
+                    else:
+                        mod_obj.__path__ = filtered
+                importlib.invalidate_caches()
+
             prepend_paths = [str(p) for p in (req.get("prepend_sys_path") or ()) if p]
             if prepend_paths:
                 for path_entry in reversed(prepend_paths):
@@ -514,6 +557,7 @@ class AscendZygoteServer:
                 },
             )
 
+        last_activity = time.monotonic()
         try:
             while not stop_requested:
                 watch_fds: list[Any] = [srv, sig_r]
@@ -547,11 +591,20 @@ class AscendZygoteServer:
                     except BlockingIOError:
                         continue
                     conn.settimeout(15.0)
+                    last_activity = time.monotonic()
                     should_stop = self._handle_connection(conn, srv, sig_r, sig_w)
                     if should_stop:
                         break
 
                 self._reap_children()
+                if self._live_children:
+                    last_activity = time.monotonic()
+                elif (
+                    self.idle_timeout_seconds is not None
+                    and (time.monotonic() - last_activity) >= self.idle_timeout_seconds
+                ):
+                    self._fenced = True
+                    break
         finally:
             self._fenced = True
             with contextlib.suppress(Exception):
@@ -823,6 +876,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
             ready_file=Path(ready_file_raw) if ready_file_raw else None,
             probed_npu=cfg.get("probed_npu"),
             max_spawn_history=int(cfg.get("max_spawn_history", _MAX_EXIT_HISTORY)),
+            idle_timeout_seconds=cfg.get("idle_timeout_seconds"),
         )
         server.serve_forever()
         return 0

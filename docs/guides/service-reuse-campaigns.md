@@ -266,6 +266,23 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
+On POSIX hosts with `native_serve.backend == "vllm_ascend"` and `TP=1`
+(`PP=1, DP=1`), both Box `session round` (`plan["box_round"]`) and
+`session screen-candidates` enable a session-scoped Ascend Zygote
+(`<session>/zygote/`) by default (`evaluation_settings["box_zygote"]["enabled"]`
+defaults to `true`) when the built-in `npu-smi` HBM probe is available for the
+reserved device. The session Zygote amortizes framework pre-import across
+`restart_required` fallbacks, resident retirements, and repeated screening
+batches while failing closed to cold spawn whenever changed files intersect
+preloaded modules or cannot be identified. Set `"box_zygote": {"enabled": false}`
+to opt out unconditionally, or set `"box_zygote": {"enabled": true}` to fail
+closed whenever the HBM probe is unavailable. `session final` always retires
+and HBM-verifies the session Zygote before running on an independent cold
+service; multi-rank `TP > 1` topologies and non-Ascend backends also remain on
+independent cold launch. Zygote cleanup receipts (`zygote/cleanup-receipt.json`)
+gate `DeviceLease` quarantine release on teardown, retirement, and
+`session recover`.
+
 ## Native managed rounds
 
 With Box approved for formal rounds at `session start project`, a registered Box

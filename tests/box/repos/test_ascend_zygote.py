@@ -169,14 +169,25 @@ def test_preload_policy_and_campaign_config_guards(tmp_path: Path):
     with pytest.raises(ValueError, match="excluded hot-zone"):
         bad_policy.validate()
 
-    with pytest.raises(ValueError, match="screening-only"):
+    ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "c_screen",
+        device_id="npu-0",
+        purpose="screening",
+    ).validate()
+    ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "c_round",
+        device_id="npu-0",
+        purpose="round",
+    ).validate()
+
+    with pytest.raises(ValueError, match="final"):
         ZygoteCampaignConfig(
             campaign_dir=tmp_path / "c1",
             device_id="npu-0",
             purpose="formal_round",
         ).validate()
 
-    with pytest.raises(ValueError, match="screening-only"):
+    with pytest.raises(ValueError, match="final"):
         ZygoteCampaignConfig(
             campaign_dir=tmp_path / "c2",
             device_id="npu-0",

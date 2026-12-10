@@ -65,6 +65,13 @@ class ZygotePreloadPolicy:
                     f"base module {mod!r} conflicts with excluded hot-zone prefixes"
                 )
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "base_modules": list(self.base_modules),
+            "excluded_prefixes": list(self.excluded_prefixes),
+            "enable_forksafe_npu": self.enable_forksafe_npu,
+        }
+
 
 @dataclass(frozen=True)
 class RouteDecision:
