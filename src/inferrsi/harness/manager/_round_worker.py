@@ -124,7 +124,7 @@ def _execute(root, directory, plan, state, pending, deadline):
     from ..executor import execute_ordinary
     from ..executor._ordinary import execute_project_single_side
 
-    service = plan.get("evaluation_mode") == "service_reuse"
+    service = service_io.is_service_record(plan)
     sequential = plan.get("schema_version") == 4
     receipt = directory / "execution/execution.json"
     try:
@@ -194,7 +194,7 @@ def accept(root, directory, relative):
     deadline = pending.get("evaluation_deadline", _check_binding(pending)["search_deadline"])
     status = EXPIRED
     receipt = {"attempt_id": attempt_id}
-    service = plan.get("evaluation_mode") == "service_reuse"
+    service = service_io.is_service_record(plan)
     if service:
         _require_writable_service(plan)
     if service and pending["revision"] is None and time.time() < deadline:

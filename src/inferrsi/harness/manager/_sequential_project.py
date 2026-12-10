@@ -23,7 +23,7 @@ from ..executor._ordinary import (
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
-from ..records.service_io import safe_path
+from ..records.service_io import execution_plan_view, safe_path
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _static_round as static_round
@@ -197,7 +197,7 @@ def _final_attempts(state):
 
 
 def _status(root, plan, state):
-    from ._state import _diagnosis, _execution_plan_view
+    from ._state import _diagnosis
 
     now = time.time()
     reason = _final_reason(plan, state, now)
@@ -218,7 +218,7 @@ def _status(root, plan, state):
             blocked = "investigate_then_explicit_retry_or_resume"
     diagnosis = _diagnosis(state)
     result = {
-        "session": str(root), "state": state["state"], **_execution_plan_view(plan),
+        "session": str(root), "state": state["state"], **execution_plan_view(plan),
         "can_finalize": reason is None and state["state"] == "active",
         "final_block_reason": reason,
         "completed_rounds": completed_rounds(state), "allocated_rounds": len(state["rounds"]),

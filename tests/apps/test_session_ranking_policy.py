@@ -202,7 +202,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     root, _ = managed_session
     plan = read(root / "plan.json")
     state = read(root / "state.json")
-    if plan.get("evaluation_mode") == "service_reuse":
+    if plan.get("service_lifetime", {}).get("scope") == "attempt":
         deadline = optimization._service_deadline(state)
     else:
         deadline = state["deadline"]
@@ -302,8 +302,14 @@ def test_managed_policy_binds_delivery_and_guards_resume(lane, request, tmp_path
     else:
         campaign = request.getfixturevalue("campaign")
         root = campaign["root"]
+        legacy = campaign["start"].index("--evaluation-mode")
+        del campaign["start"][legacy:legacy + 2]
+        config = service.settings()
+        config["reference_guard"] = {"disabled": True, "reason": "CPU ranking fixture"}
+        campaign["config"].write_text(json.dumps(config), encoding="utf-8")
         campaign["start"] += ["--ranking-policy", rule.policy_id]
         service.call(campaign, "start")
+        assert "evaluation_mode" not in read(root / "plan.json")
         service.diagnose(campaign)
         expected = rule.configuration()
         operation = ["session", "baseline", "--session", str(root)]

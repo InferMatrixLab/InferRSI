@@ -167,8 +167,8 @@ metric is replaced with zero.
 
 ## Campaign integration
 
-For managed [service-reuse campaigns](guides/service-reuse-campaigns.md), the dashboard
-reads the control record and displays per-objective values, stage verdicts,
+For [evaluations with a per-attempt service instance](guides/service-reuse-campaigns.md),
+the dashboard reads the control record and displays per-objective values, stage verdicts,
 selections, repairs, references, reminders and final prerequisites. It uses the
 same navigation, filters, language controls and local review export. The live
 view refreshes its records while preserving the selected candidate and expanded
@@ -426,8 +426,8 @@ Both session modes accept the same options. The
 receipt identifies the original submitted observation by its path and digest.
 The original round call still determines when the decision was made. A receipt read
 after a historical window supplies no evidence inside that window.
-Service-reuse sessions retain knowledge in their own records.
-See [service reuse](guides/service-reuse-campaigns.md#records-compatibility-and-validation).
+Evaluations with a per-attempt service instance retain knowledge in their own records.
+See the [record formats](guides/service-reuse-campaigns.md#records-compatibility-and-validation).
 
 For a manual campaign, put the citation in the existing log's round
 `rationale` or `decision.reason`. State that same reason in the conversation

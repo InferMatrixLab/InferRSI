@@ -137,13 +137,7 @@ def _load_project_control(root: Path) -> tuple[dict, dict, bool]:
         return plan, state, True
     if "service_lifetime" in plan and not isinstance(plan["service_lifetime"], dict):
         raise ValueError("Invalid service_lifetime policy")
-    service_lifetime = plan.get("service_lifetime")
-    uses_service = (
-        (isinstance(service_lifetime, dict) and service_lifetime.get("scope") == "attempt")
-        or plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or manifest.get("evaluation_mode") == "service_reuse"
-    )
+    uses_service = service_io.is_service_record(plan) or service_io.is_service_record(manifest)
     if uses_service or plan.get("task_source") != "project":
         raise ValueError("Unsupported session type for project attempt replay")
     if plan.get("schema_version") not in (1, 2) or state.get("schema_version") != 1:

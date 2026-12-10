@@ -3,7 +3,7 @@
 import hashlib
 from typing import NamedTuple
 
-from ..records import atomic_capture, knowledge_capture
+from ..records import atomic_capture, knowledge_capture, service_io
 from ..records.evidence import sanitized_text
 
 
@@ -36,7 +36,7 @@ def resolve_frozen_ranking(plan, ranking_policy_for, *, read_only=False):
             ) from error
     else:
         raise ValueError("Unknown frozen ranking policy source, use the original runtime")
-    effective = (policy.configuration() if plan.get("evaluation_mode") == "service_reuse"
+    effective = (policy.configuration() if service_io.is_service_record(plan)
                  else policy.receipt())
     require_ranking_policy(recorded, effective)
     return policy

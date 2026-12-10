@@ -171,8 +171,8 @@ winner against its recorded acceptance parent and A. Final passes the same
 reference checks as a round, except the completed round limit, before it
 measures the winner.
 
-Use one-shot commands for `service_lifetime.scope = "task_protocol"` or
-`--evaluation-config` for an [attempt-scoped managed service](service-reuse-campaigns.md).
+Use one-shot command evaluation for `service_lifetime.scope = "task_protocol"` or
+`--evaluation-config` for [evaluation with a per-attempt service instance](service-reuse-campaigns.md).
 For one-shot commands, supply an approved `--reference-guard <json>`. Choose a
 maximum reference age, completed round limit, or both. An optional short check
 measures the frozen baseline, not the candidate. Use the

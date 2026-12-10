@@ -132,21 +132,11 @@ def _load_control(root: Path) -> tuple[dict, dict, str]:
 
     if "service_lifetime" in plan and not isinstance(plan["service_lifetime"], dict):
         raise ValueError("Invalid service_lifetime policy")
-    service_lifetime = plan.get("service_lifetime")
-    uses_service = (
-        (isinstance(service_lifetime, dict) and service_lifetime.get("scope") == "attempt")
-        or plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or manifest.get("evaluation_mode") == "service_reuse"
-    )
-    if uses_service:
+    if service_io.is_service_record(plan) or service_io.is_service_record(manifest):
         settings = plan.get("evaluation_settings")
         if (
-            plan.get("evaluation_mode") != "service_reuse"
-            or plan.get("schema_version") != 3
-            or state.get("schema_version") != 2
+            not service_io.service_record_versions_match(plan, state, manifest)
             or not isinstance(settings, dict)
-            or manifest.get("evaluation_mode") != "service_reuse"
             or manifest.get("protocol_id") != settings.get("protocol_id")
             or (
                 not state.get("stage_index")
@@ -160,6 +150,11 @@ def _load_control(root: Path) -> tuple[dict, dict, str]:
             or manifest.get("candidate_pre_check") != plan.get("candidate_pre_check")
         ):
             raise ValueError("Incompatible service campaign records")
+        if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+            service_io.require_frozen_execution_policy(plan, manifest)
+            service_io.require_frozen_ranking_configuration(plan, manifest)
+            if manifest.get("ranking_policy_source") != plan.get("ranking_policy_source"):
+                raise ValueError("Frozen ranking policy source differs between campaign records")
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
         service_io.no_fingerprints(manifest)
@@ -205,17 +200,6 @@ def _effective_level(plan: dict) -> tuple[str, dict]:
         elif not isinstance(config.get("probe_thresholds"), dict):
             raise ValueError("Missing frozen L1 probe thresholds")
     return level, config
-
-
-def _workload_id(plan: dict) -> str:
-    if existing := plan.get("workload_id"):
-        return str(existing)
-    return digest({
-        "task": plan.get("task"),
-        "evaluation_mode": plan.get("evaluation_mode"),
-        "conditions": plan.get("conditions"),
-        "evaluation_settings": plan.get("evaluation_settings"),
-    })
 
 
 def _target_entry_name(plan: dict) -> str:
@@ -575,7 +559,7 @@ def _replay_l0(
         or check.get("candidate_id") != record.get("candidate_id")
         or check.get("baseline_id") != expected_baseline
         or check.get("snapshot_id") != expected_snapshot
-        or check.get("workload_id") != _workload_id(plan)
+        or check.get("workload_id") != service_io.screening_workload_id(plan)
         or check.get("rules_version") != config["rules_version"]
         or not _l1_gate._deadlines_match(config["timeout_seconds"], check.get("timeout_seconds"))
         or not _l1_gate._deadlines_match(float(started_at), check.get("started_at"))
@@ -922,7 +906,7 @@ def _replay_l1(
     started_at_f = float(started_at)
     outer_deadline_f = float(outer_deadline)
     l0_deadline = min(started_at_f + float(config["timeout_seconds"]), outer_deadline_f)
-    workload_id = _workload_id(plan)
+    workload_id = service_io.screening_workload_id(plan)
 
     audit = _read_strict_private_object(
         service_io.safe_path(root, f".private/precheck-{attempt_id}.json"),

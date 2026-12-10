@@ -234,7 +234,7 @@ textarea { display:block; width:100%; min-height:85px; resize:vertical; backgrou
   </div>
 __DASHBOARD_OVERVIEW__
 </section>
-<section class="panel panel-body" id="service-summary" aria-label="Service-reuse optimization" hidden></section>
+<section class="panel panel-body" id="service-summary" aria-labelledby="service-summary-title" hidden></section>
 __DASHBOARD_FALLBACK__
   <details class="metrics-fold" data-live-key="overview-stats">
     <summary><span>Overview · all candidates</span> <small id="overview-note"></small></summary>
@@ -309,7 +309,8 @@ __DASHBOARD_ROUND_DECISIONS__
   const liveMode = data.live === true;
   const byId = id => document.getElementById(id);
   const chinese = {
-    'Service-reuse optimization':'服务复用优化','Service objectives':'服务优化指标',
+    'Evaluation with a per-attempt service instance':'轮内单尝试常驻实例评测',
+    'Service objectives':'服务优化指标',
     'Campaign state':'实验状态','Completed rounds':'已完成轮次','Selected candidate':'当前入选候选',
     'Recorded blocked action':'记录的阻塞处置',
     'Recover the existing attempt without relaunching the service':'恢复原尝试，无需重启服务',
@@ -1191,7 +1192,10 @@ __DASHBOARD_ROUND_DECISIONS__
     const root=byId('service-summary'), summary=data.sequential_optimization||data.service_optimization;
     root.hidden=!summary;
     if(!summary)return;
-    root.replaceChildren(node('h2',data.sequential_optimization?'Sequential project optimization':'Service-reuse optimization'));
+    const heading=node('h2',data.sequential_optimization?'Sequential project optimization':
+      'Evaluation with a per-attempt service instance');
+    heading.id='service-summary-title';
+    root.replaceChildren(heading);
     const fields=node('div',undefined,'goal');
     const completed=summary.completed_rounds==null?'Not recorded':
       [summary.completed_rounds,summary.planned_rounds].filter(n=>n!=null).join(' / ');

@@ -64,6 +64,21 @@ def test_poll_reads_new_records_and_uses_conditional_updates(dashboard_server, t
     assert rows[0]["improvement_pct"] is None
 
 
+def test_attempt_service_snapshot_does_not_need_compatibility_mode(dashboard_server, monkeypatch):
+    data = {
+        "comparison": {"protocol": "reference_then_candidate"},
+        "service_lifetime": {"scope": "attempt"},
+        "service_optimization": {},
+    }
+    snapshot = {"data": data, "chart": "", "temporal": ""}
+    monkeypatch.setattr(dashboard_live, "dashboard_snapshot", lambda *_: snapshot)
+
+    status, headers, body = request(dashboard_server, "/api/state")
+
+    assert status == 200 and "ETag" not in headers
+    assert json.loads(body) == snapshot
+
+
 @pytest.mark.parametrize("gain,target", [
     (1.7976931348623157e308, 20),
     (-1.7976931348623157e308, 1.7976931348623157e308),
