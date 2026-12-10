@@ -195,12 +195,34 @@ attempt with `session recover`.
 
 ## Gather evidence for a Task
 
-Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
-questions. Add `--kinds case` for past observations. Browse sealed libraries
-with `knowledge navigation` and source builds with `knowledge list`.
-Check applicability to the actual workload and stack before using a result.
+When the frozen knowledge condition allows retrieval (skip all lookups under
+`knowledge-off` isolation), run `find` only when an open decision question has
+concrete anchors (stage, bottleneck symptom, error code or target stack) and
+target source plus measurements have not already settled it. Do not run broad
+pre-profiling queries, do not use `find` to inspect present-day code in the
+target checkout, and stop after two reformulated `no_match` queries to run a
+minimal discriminating check instead.
+
+Route managed (`--session <dir>`) and standalone queries separately—managed
+`find` uses the session's frozen external grant and rejects standalone flags
+such as `--decision-cards`, `--external-source`, `--platform`,
+`--searchspace-coordinate` and `--external-limit`:
+
+| Need / observed signal | Mode | Command template |
+| --- | --- | --- |
+| Benchmark boundary, profiling or ceiling method | Managed | `find "<method topic>" --session <dir> --kinds skill --no-external` |
+| Diagnosed bottleneck, prior wins or negative cases | Managed | `find "<stage> <symptom> <op>" --session <dir> --kinds case,record --no-external` |
+| Vendor API or hardware error (with frozen external grant) | Managed | `find "<api_or_error>" --session <dir> --backend ascend` |
+| Unresolved Ascend framework lookup via MindIE | Standalone | `find "<symptom>" --backend ascend --external-source mindie-agent` |
+| Standalone lookup with L1 decision-card sizing | Standalone | `find "<api_or_symptom>" --backend ascend --decision-cards` |
+
+Always open selected hits (local or external) with their emitted `read_args`
+and `next_read_args` through the same launcher. Treat external hits as
+`not locally verified` and cross-check them against local target source and
+installed versions before editing. Browse sealed libraries with
+`knowledge navigation` and source builds with `knowledge list`.
 For a Codex search capture, record its starting line in a separate tool call
-before the first search.
+before the first search and run each `find` and `read` as one simple command.
 Open references as needed.
 
 - [Search, pinned reads and resources](references/knowledge-search.md)

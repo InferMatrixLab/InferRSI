@@ -51,3 +51,71 @@ inventory. For model research, run `find`
 for each open question about the model, framework or mechanism. The MiniMax-H3
 residency audit links its component profile and weight inventory. Read them at
 the returned revision. In a campaign, scope each question with `--session DIR`.
+
+## Information-gap trigger and non-search boundaries
+
+Invoke `find` only when all four conditions hold:
+
+1. The session or task allows retrieval (never run `find` under frozen
+   `knowledge-off` isolation).
+2. An explicit open decision question blocks the next step.
+3. Concrete anchors exist (stage, bottleneck symptom, operator, error code or
+   target backend/hardware).
+4. Current measurements and the target repository source have not already
+   settled the question.
+
+Do not run `find` when:
+
+- Measurements or current target source already decide the action.
+- Baseline measurement and coarse profiling have not yet established a concrete
+  bottleneck (avoid generic queries such as `"optimize <model> faster"`).
+- You need present-day implementation details, default flags or call stacks in
+  the target checkout—read and search the checkout directly instead.
+- Two reformulated queries (switching to corpus vocabulary or underlying
+  mechanism terms) still return `no_match`—stop searching and run the smallest
+  discriminating experiment instead.
+
+For Codex rollout capture, execute each `find` and `read` as an isolated simple
+tool call without pipes, redirections or compound `&&` shell operators.
+
+## Four-factor query formulation
+
+Combine explicit structured flags with 3–5 discriminative terms:
+
+1. **Phase → `--kinds` and channel:** use `--kinds skill` for methodology,
+   `--kinds case,record` for prior wins/rejections, and an authorized external
+   channel for vendor APIs or hardware errors.
+2. **Stack → explicit `--backend`:** pass the task's actual backend (`ascend`,
+   `cuda`, `rocm`, `mlx`, `cpu`) rather than expecting the runtime to infer it
+   from query text.
+3. **Observed evidence → atomic terms:** prefer `stage + symptom + op/error`
+   (e.g. `"ACLGraph fallback decode host gap"`) over long natural-language
+   sentences.
+4. **Negative frontier → exclude refuted directions:** avoid re-querying
+   mechanisms already disproved under the same conditions; pivot terms toward
+   competing explanations or the next exposed hotspot.
+
+## Managed vs. standalone routing and external verification
+
+Managed session search (`find "<query>" --session <dir>`) binds the session's
+frozen external grant and rejects standalone-only flags (`--decision-cards`,
+`--input`, `--external-source`, `--platform`, `--searchspace-coordinate`,
+`--show-searchspace-coordinates`, `--external-limit`, and non-default
+`--external-timeout`). Use standalone `find` (without `--session`) when you
+need `--decision-cards` or explicit `--external-source mindie-agent`.
+
+Every external hit is **`not locally verified`** and stays separated from local
+`items`. Before turning an external hit into a code change, complete four steps:
+
+1. **Locate:** inspect `external[]` entries only when `state == "ok"`, checking
+   that reported platforms match the target device (treat `not_enabled`,
+   `timeout`, `unreachable` and `index_stale` as channel failures, never as
+   "no knowledge exists").
+2. **Read pinned content:** execute the hit's emitted `read_args` (and
+   `next_read_args` for additional pages) through the same launcher; never edit
+   code from a search snippet alone.
+3. **Cross-check locally:** verify API signatures, flags and behavior against
+   the actual target checkout and installed driver/framework versions.
+4. **Validate empirically:** test one bounded hypothesis under the session's
+   formal performance and quality gates, citing the external source and exact
+   revision in `--hypothesis`.
