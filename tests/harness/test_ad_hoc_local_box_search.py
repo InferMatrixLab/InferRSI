@@ -526,6 +526,12 @@ class RuntimeExtension(CudaExtension):
         if rank == 1 and os.environ.get("BOX_RUNTIME_FAULT") == "missing_rank":
             sys.modules.pop("native_other.native_other")
 
+    def box_set_instrumentation_json(self, payload_json):
+        reply = super().box_set_instrumentation_json(payload_json)
+        if self.rank == 1 and os.environ.get("BOX_RUNTIME_FAULT") == "unproved_hook_removal":
+            reply["enabled"] = True
+        return reply
+
     def box_boot(self, *args):
         reply = super().box_boot(*args)
         fault = os.environ.get("BOX_RUNTIME_FAULT")
@@ -1990,7 +1996,8 @@ def test_native_formal_cold_round_handoff(
 
 @pytest.mark.parametrize(
     "fault", [
-        "", "missing_rank", "partial_commit", "rollback_loss", "bad_probe", "qualification_drift",
+        "", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
+        "bad_probe", "qualification_drift",
     ],
 )
 def test_formal_round_binds_previously_unregistered_modules(
@@ -2019,12 +2026,33 @@ def test_formal_round_binds_previously_unregistered_modules(
         output = capsys.readouterr()
         path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
         record = service_io.read(path / "observation.json")
-        assert status == 0 or fault == "rollback_loss", (output.out, output.err, record)
+        assert status == 0 or fault in ("rollback_loss", "unproved_hook_removal"), (
+            output.out, output.err, record
+        )
         return record
+
+    def assert_hooks_disabled(box, key, identity):
+        assert box[key] == [
+            {
+                "rank": worker["rank"], "pid": worker["pid"], "identity": identity,
+                "enabled": False, "reset_items": box["evaluation_reset"]["details"]["reset_items"],
+            }
+            for worker in box["workers"]
+        ]
 
     try:
         record = evaluate(1, first)
         first_run = record["execution"]
+        if fault == "unproved_hook_removal":
+            assert not record["selected"]
+            assert first_run["assessment"]["verdict"] == "INCONCLUSIVE"
+            assert first_run["box"]["check"]["code"] == "ok"
+            assert not any(
+                step["id"].startswith(("warmup-", "measure-")) for step in first_run["steps"]
+            )
+            assert "box_fallback" not in first_run
+            assert first_run["cleanup_verified"] and not read_owner_record(root)
+            return
         assert record["selected"], first_run
         intake_reasons = {
             "bad_probe": "invalid_box_adapter",
@@ -2039,6 +2067,9 @@ def test_formal_round_binds_previously_unregistered_modules(
         initial = first_run["box"]
         assert initial["install"]["details"]["first_bindings"] == ["native_worker"]
         assert initial["runtime_targets"] == {"native_worker": ["offset"]}
+        assert_hooks_disabled(
+            initial, "measurement_instrumentation", initial["activation"]["identity"],
+        )
         assert first_run["measurements"]["values"] == {"latency": 80.0}
         assert [
             step["id"]
@@ -2073,9 +2104,13 @@ def test_formal_round_binds_previously_unregistered_modules(
             "policy_satisfied"
         ] for name in ("bias", "gain"))
         assert active["check"]["details"]["witnesses"]["native_worker:offset"]["policy_satisfied"]
+        assert_hooks_disabled(
+            active, "measurement_instrumentation", active["activation"]["identity"],
+        )
         assert active["uninstall"]["details"]["source_hashes"] == (
             initial["activation"]["modules"]
         )
+        assert_hooks_disabled(active, "rollback_instrumentation", active["handoff"]["identity"])
         owner = read_owner_record(root)
         assert owner["binding"]["parent_revision"] == first_rev
         assert owner["patch_stack"] == [initial["patch_id"]]

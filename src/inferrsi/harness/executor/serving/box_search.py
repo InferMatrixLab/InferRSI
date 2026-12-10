@@ -1554,6 +1554,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         super().__init__(directory, spec, settings, cancellation)
         self._lab = None
         self._stage_identity = None
+        self._witness_instrumentation_disabled = False
         self._session_root = Path(session_root).resolve() if session_root is not None else None
         self._lease_dir = str(Path(lease_dir).resolve()) if lease_dir is not None else None
         self._zygote_session_scoped = self._session_root is not None
@@ -2136,6 +2137,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
             self._current_evidence = evidence
             return self.process, self.owner
+        if self._witness_instrumentation_disabled:
+            self._set_witness_instrumentation(True)
         install_kwargs = {}
         if self.profile.rebuild:
             install_kwargs["rebuild"] = list(self.profile.rebuild)
@@ -2155,6 +2158,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 raise BoxSearchError("Native Box check did not prove the launched worker ranks")
             evidence["workers"] = workers
         self._stage_identity = self.box.identity
+        if isinstance(self.profile, RuntimeBoxRoundAdapter):
+            evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",
@@ -2165,6 +2170,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         }
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
+
+    def _set_witness_instrumentation(self, enabled):
+        self.require_owner()
+        replies = self._lab.set_witness_instrumentation(
+            enabled, self.box.identity,
+            deadline=min(self.end, time.monotonic() + self._timeout),
+            cancellation=self.cancellation,
+        )
+        self._witness_instrumentation_disabled = not enabled
+        return replies
+
+    def settle_round(self, evidence, *, keep):
+        rolling_back = not keep and self._witness_instrumentation_disabled
+        if rolling_back:
+            # Uninstall journals were recorded with witness instrumentation enabled.
+            self.end = time.monotonic() + self._timeout
+            self._set_witness_instrumentation(True)
+        super().settle_round(evidence, keep=keep)
+        if rolling_back and self.parent_stack:
+            evidence["rollback_instrumentation"] = self._set_witness_instrumentation(False)
 
     def _workers(self):
         return [

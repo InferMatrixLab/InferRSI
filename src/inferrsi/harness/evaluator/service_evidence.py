@@ -242,6 +242,22 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             )
         ):
             return False
+        if adapter is not None:
+            switches = box.get("measurement_instrumentation")
+            reset_items = box["evaluation_reset"]["details"]["reset_items"]
+            if (
+                not isinstance(switches, list) or len(switches) != len(workers)
+                or any(
+                    not isinstance(switch, dict)
+                    or switch.get("enabled") is not False
+                    or switch.get("identity") != identity
+                    or switch.get("rank") != worker["rank"]
+                    or switch.get("pid") != worker["pid"]
+                    or switch.get("reset_items") != reset_items
+                    for switch, worker in zip(switches, workers)
+                )
+            ):
+                return False
     if not (
         activation["revision"] == record["revision"]
         and activation["profile"] == plan["box_round"]["registration"]

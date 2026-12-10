@@ -324,6 +324,9 @@ An inadmissible round uses the submitted revision after verified retirement.
 Use the same performance and quality collectors on both paths. Native hot
 rounds check the owned inference proxy's completed request counts for each
 evaluation stage, and check the server's success counter when vLLM reports it.
+After the execution check, a runtime-bound round verifies that every worker
+has disabled its witness hooks before warmup and scoring. The hot service
+re-enables them for the next candidate's check.
 
 HTTP profiling runs on the live candidate through the same request window. A
 `commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the

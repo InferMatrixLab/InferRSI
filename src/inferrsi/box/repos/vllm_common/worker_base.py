@@ -1057,6 +1057,41 @@ class WorkerExtension:
                 }
             }
 
+    def box_set_instrumentation_json(self, payload_json: str) -> dict:
+        service = self.box_service
+        payload = fields(json.loads(payload_json), {"identity", "enabled"})
+        enabled = payload["enabled"]
+        if (
+            not service.native_http
+            or not service.config.auto_bind_modules
+            or service.graphs is not None
+            or service.endpoint._isolated
+            or service.observation is not None
+            or service.prepared is not None
+            or service.pending_reversal is not None
+            or Identity.parse(payload["identity"]) != service.endpoint.identity
+            or type(enabled) is not bool
+        ):
+            raise BoxError("in_doubt", "instrumentation change lacks a quiescent activation")
+        service.state.drained = True
+        try:
+            reset_items = service.state.reset()
+            service.verify_runtime()
+            service.endpoint.log.verify(quiescent=True)
+            for module in service.endpoint.log.modules.values():
+                if enabled:
+                    module.activate()
+                else:
+                    module.deactivate()
+            service.verify_runtime()
+        finally:
+            service.state.drained = False
+        return {
+            "identity": asdict(service.endpoint.identity),
+            "rank": self.rank, "pid": os.getpid(), "enabled": enabled,
+            "reset_items": list(reset_items),
+        }
+
     def box_group_rpc_json(self, payload_json: str) -> dict:
         """JSON-safe group RPC entry point for vLLM's public POST /collective_rpc."""
         try:
