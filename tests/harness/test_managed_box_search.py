@@ -1433,7 +1433,6 @@ def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_pa
         NativeVllmBoxSearch,
     )
 
-    # 1. ServingAdmission._begin still rejects limit=0 fail-closed (no wire protocol relaxation).
     adm = ServingAdmission(
         endpoint=None,
         profile="sha256:" + "a" * 64,
@@ -1460,7 +1459,6 @@ def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_pa
         })
     assert exc.value.code == "invalid_request"
 
-    # 2. Both ManagedBoxSearch and NativeVllmBoxSearch skip warmup admission when warmup_requests=0.
     prof_zero = BoxSearchProfile(
         id="p-zero",
         qualification="q1",
@@ -1497,8 +1495,6 @@ def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_pa
     })()
     assert native.begin_stage("warmup-001", time.monotonic() + 10.0) is None
 
-    # 3. _box_ready settles ready with completed warmup-001 (skipped) + verified measure-001,
-    #    while rejecting warmup_requests=1 missing warmup audit and measure/quality <= 0.
     root = tmp_path / "campaign"
     (root / "search" / "res1" / "service").mkdir(parents=True)
     (root / "frozen").mkdir(parents=True)
@@ -1586,14 +1582,49 @@ def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_pa
     )
     assert _box_ready(root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"})
 
-    # Negative: when frozen profile has warmup_requests=1, missing warmup audit STILL fails closed.
-    prof_one = replace(prof_zero, warmup_requests=1)
-    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_one)))
+    prof_mismatched_zero = replace(prof_zero, id="p-other-zero")
+    assert prof_mismatched_zero.registration != reg
+    (root / "frozen" / "box-round-profile.json").write_text(
+        json.dumps(asdict(prof_mismatched_zero))
+    )
     assert not _box_ready(
         root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"}
     )
 
-    # Negative: measure-001 or quality with requests_required=0 STILL fails closed.
+    prof_one = replace(prof_zero, warmup_requests=1)
+    plan_one = {
+        "box_round": {"registration": prof_one.registration, "native_tensor_parallel_size": 1}
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_one)))
+    ex_one = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_one["box"]["activation"] = {**activation, "profile": prof_one.registration}
+    assert not _box_ready(
+        root, plan_one, record, ex_one, ready, lambda s: {"status": "completed"}
+    )
+
+    prof_bool = replace(prof_zero, warmup_requests=False)
+    plan_bool = {
+        "box_round": {"registration": prof_bool.registration, "native_tensor_parallel_size": 1}
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_bool)))
+    ex_bool = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_bool["box"]["activation"] = {**activation, "profile": prof_bool.registration}
+    assert not _box_ready(
+        root, plan_bool, record, ex_bool, ready, lambda s: {"status": "completed"}
+    )
+
     (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_zero)))
     zero_measure = {**good_measure, "requests_required": 0, "completed_requests_delta": 0}
     ex_zero_measure = make_exec(

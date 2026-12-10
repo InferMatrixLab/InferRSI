@@ -1,6 +1,5 @@
 """Validate the retained receipts that underlie service-reuse campaign decisions."""
 
-import json
 from pathlib import Path
 
 from ..records import service_io
@@ -304,29 +303,16 @@ def _box_ready(root, plan, record, execution, ready, receipt):
 
 def _box_warmup_skipped(root, plan) -> bool:
     box_round = plan.get("box_round")
-    if not isinstance(box_round, dict):
+    registration = box_round.get("registration") if isinstance(box_round, dict) else None
+    if not isinstance(registration, str) or not registration:
         return False
-    configured = box_round.get("warmup_requests")
-    if configured is not None and type(configured) is not int:
-        return False
+    from ..executor.serving.box_resident import read_round_profile
+
     try:
-        path = service_io.safe_path(root, "frozen/box-round-profile.json")
-    except ValueError:
+        profile = read_round_profile(root, registration)
+    except (OSError, UnicodeError, ValueError):
         return False
-    if path.is_file():
-        try:
-            if path.stat().st_size > 65536:
-                return False
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            return False
-        if not isinstance(data, dict) or type(data.get("warmup_requests")) is not int:
-            return False
-        frozen_warmup = data["warmup_requests"]
-        if configured is not None and configured != frozen_warmup:
-            return False
-        return frozen_warmup == 0
-    return configured == 0
+    return type(profile.warmup_requests) is int and profile.warmup_requests == 0
 
 
 def evaluation_reason(root, plan, record):
