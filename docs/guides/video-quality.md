@@ -10,12 +10,15 @@ New CLI preparations default to `--quality-mode gates`: performance first,
 then output checks, then VBench only when necessary. This path uses no confidence
 sequence, risk allocation or statistical early acceptance. It judges the frozen
 selected target; it does not claim a confidence level about unselected prompts.
-The existing project session still decides performance using real paired timing
-and the task's speed target. A direct `video-quality run` judges quality only.
+The existing project session still owns real performance measurements and the
+candidate retention rule. A direct `video-quality run` judges quality only.
 
 The ordered rules are:
 
-1. The session rejects performance that misses the task target before any quality work.
+1. Measure the candidate against its comparison reference. In the default sequential
+   project session this is the currently retained parent, before the attempt.
+   A candidate without the required positive gain skips quality; a failed attempt
+   leaves the parent unchanged. The final campaign target is checked separately.
 2. Check every generated output for defects. NaN/Inf, shape/dtype mismatch,
    whole-black output, excessive relative blur or appearance drift give FAIL.
    These checks take precedence over pixel acceptance.
@@ -211,8 +214,10 @@ ordinary `session start project` entry with the approved intake, instructions,
 project includes, time/round budgets and performance criteria:
 
 ```text
---comparison abba
+--comparison reference_then_candidate
+--reference-guard '<approved reference-guard JSON>'
 --quality-order after_performance
+--min-improvement-pct 0
 --measure-command '"{python}" "{protocol}/adapter/measure.py" "{candidate}" "{result}"'
 --quality-command '<quality_command printed by prepare>'
 --quality-key quality_passed
@@ -231,12 +236,30 @@ Boolean bound must not reinterpret the percentage as an absolute quality score.
 The gates loss default is 1%, recorded as `threshold_source: rule_gates_default`;
 an explicit override is recorded separately. No statistical risk is claimed.
 
-After necessary existing prechecks, AB/BA performance measurements run first.
-FAIL or INCONCLUSIVE performance skips **both** quality commands and records
-`quality_status: not_performed`, `quality_passed: null`. A successful performance
-check runs baseline quality, then candidate quality. Default project ordering
-remains available through `before_performance`. The new ordering currently
-requires one-shot AB/BA; it is rejected for sequential/managed-service sessions.
+After necessary existing prechecks, warmups and performance measurements run first.
+For sequential sessions, run `session baseline` once before `diagnose` and search;
+the baseline is fully checked. Each candidate must improve on its retained parent
+before candidate quality is dispatched. FAIL or INCONCLUSIVE performance skips
+quality and records `quality_status: not_performed`, `quality_passed: null`.
+Only candidates passing performance and quality become the next parent.
+The immutable initial baseline remains the video quality reference, preventing
+small quality losses from silently accumulating across accepted parents.
+
+`--min-improvement-pct` is the candidate retention threshold. Zero requires a
+strictly positive measured gain; a task may explicitly choose a larger threshold.
+It is independent of `protocol.target_kind` and `protocol.target_value` in the
+approved intake. For example, latency 100 → 90 → 75 → 60 has a cumulative 40%
+reduction, although no individual step saves 40%. A 90 → 93 regression is rejected
+before quality even though it remains faster than the initial 100. Independent
+final checks the retained candidate against its recorded acceptance parent and
+checks the total goal against the initial baseline. Do not copy a requested
+total reduction into the candidate threshold.
+
+Explicit `--comparison abba` retains paired measurements against the frozen
+baseline; failed performance skips both quality commands. It does not implement
+the moving-parent comparison used for incremental search. `before_performance`
+keeps its existing ordering. Managed-service sessions use their own staged
+evaluation policy and do not accept this one-shot ordering option.
 
 The gates baseline is generated and output-checked on its first invocation;
 its VBench scores are computed lazily only for fallback. Media and full-score
