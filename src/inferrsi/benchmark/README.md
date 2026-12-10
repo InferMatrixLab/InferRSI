@@ -33,6 +33,11 @@ delivers Knowledge context where the workflow calls for it.
   and descriptive scoring rules for two paired Analyzer `AnalysisPolicy` arms
   over normalized `compare_manifest` replay facts
   (`inferrsi benchmarks analyzer-compare`).
+- [`analyzer_evolution.py`](analyzer_evolution.py) holds pure CPU evolution
+  rules (disjoint dev/held-out suite validation, proposal envelope verification,
+  development selection, mandatory rerun agreement, deterministic coordinate
+  control, and single-use held-out gate) for P2 Analyzer rule iteration
+  (`inferrsi benchmarks analyzer-evolve`).
 
 ## Add an engineering task
 
