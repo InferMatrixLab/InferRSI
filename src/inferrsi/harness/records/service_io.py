@@ -6,6 +6,9 @@ import re
 import sys
 from pathlib import Path
 
+from .artifact_primitives import digest
+from .evidence import validate_quality_unit
+
 JSON_SIZE_LIMIT = 4 * 1024 * 1024
 LEGACY_PLAN_SCHEMA = 3
 ATTEMPT_PLAN_SCHEMA = 5
@@ -34,7 +37,14 @@ def attempt_execution_policy(guard=None):
 
 def require_frozen_execution_policy(plan, manifest):
     execution_policy = execution_plan_view(plan)
-    guard = plan["evaluation_settings"].get("reference_guard")
+    settings = plan["evaluation_settings"]
+    if plan["schema_version"] == ATTEMPT_PLAN_SCHEMA:
+        for record in (settings, plan["comparison"], manifest["comparison"]):
+            if "reference_guard" in record:
+                validate_reference_guard(
+                    record["reference_guard"], allow_disabled_without_intake=True,
+                )
+    guard = settings.get("reference_guard")
     if execution_policy != execution_plan_view(manifest) or (
         (execution_policy or guard is not None)
         and execution_policy != attempt_execution_policy(guard)
@@ -77,6 +87,23 @@ def service_record_versions_match(plan: dict, state: dict, manifest: dict) -> bo
     )
 
 
+def screening_workload_id(plan: dict) -> str:
+    if existing := plan.get("workload_id"):
+        return str(existing)
+    # Retained pre-checks must keep their original input to the workload identity.
+    execution = (
+        {key: plan[key] for key in ("comparison", "service_lifetime")}
+        if plan.get("schema_version") == ATTEMPT_PLAN_SCHEMA
+        else {"evaluation_mode": plan.get("evaluation_mode")}
+    )
+    return digest({
+        "task": plan.get("task"),
+        **execution,
+        "conditions": plan.get("conditions"),
+        "evaluation_settings": plan.get("evaluation_settings"),
+    })
+
+
 def finite_number(value):
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -86,6 +113,51 @@ def finite_number(value):
 
 def positive_number(value):
     return finite_number(value) and value > 0
+
+
+def validate_reference_guard(raw, *, allow_disabled_without_intake=False):
+    if not isinstance(raw, dict):
+        raise ValueError("reference_guard must be an explicit object")
+    if "disabled" in raw:
+        if (
+            raw.keys() != {"disabled", "reason"} or raw["disabled"] is not True
+            or not isinstance(raw["reason"], str) or not raw["reason"].strip()
+        ):
+            raise ValueError("Disabled reference_guard requires only disabled: true and a reason")
+        if not allow_disabled_without_intake:
+            raise ValueError("Disabling reference_guard requires explicit approval")
+        return raw
+    limits = {"max_age_seconds", "max_rounds_without_refresh"}
+    if raw.keys() - (limits | {"short_check"}) or not (raw.keys() & limits):
+        raise ValueError("reference_guard requires a maximum age or round count and known keys")
+    if "max_age_seconds" in raw and not positive_number(raw["max_age_seconds"]):
+        raise ValueError("reference_guard.max_age_seconds must be positive and finite")
+    if "max_rounds_without_refresh" in raw and (
+        type(raw["max_rounds_without_refresh"]) is not int or raw["max_rounds_without_refresh"] < 1
+    ):
+        raise ValueError("reference_guard.max_rounds_without_refresh must be a positive integer")
+    if "short_check" in raw:
+        check = raw["short_check"]
+        required = {"command", "metric_key", "unit", "max_drift_pct", "check_point"}
+        if not isinstance(check, dict) or check.keys() - {"timeout_seconds"} != required:
+            raise ValueError("reference_guard.short_check must declare all required fields")
+        command = check["command"]
+        if (
+            not isinstance(command, list) or not command
+            or any(not isinstance(arg, str) or not arg.strip() for arg in command)
+            or not all(any(token in arg for arg in command) for token in ("{protocol}", "{result}"))
+        ):
+            raise ValueError("short_check.command must use retained {protocol} and write {result}")
+        if not isinstance(check["metric_key"], str) or not check["metric_key"].strip():
+            raise ValueError("short_check.metric_key is required")
+        validate_quality_unit(check["unit"])
+        if not finite_number(check["max_drift_pct"]) or check["max_drift_pct"] < 0:
+            raise ValueError("short_check.max_drift_pct must be nonnegative and finite")
+        if check["check_point"] != "before_comparison":
+            raise ValueError("short_check.check_point must be before_comparison")
+        if "timeout_seconds" in check and not positive_number(check["timeout_seconds"]):
+            raise ValueError("short_check.timeout_seconds must be positive and finite")
+    return raw
 
 
 def safe_path(root, relative):

@@ -211,25 +211,34 @@ def test_frozen_and_attempt_scoped_delivery_keep_the_v1_compatibility_field(tmp_
     plan["schema_version"] = ATTEMPT_PLAN_SCHEMA
     policy = {"comparison": {"protocol": "reference_then_candidate"},
               "service_lifetime": {"scope": "attempt"}}
-    guard = {"max_rounds_without_refresh": 3}
+    guard = {"max_rounds_without_refresh": 1}
     plan["evaluation_settings"]["reference_guard"] = guard
     atomic_write_json(root / "frozen/evaluation.json", plan["evaluation_settings"])
     ranking = managed_ranking_policy("applicability").configuration()
-    for path, record in ((plan_path, plan), (campaign_path, campaign)):
-        record.update(policy, ranking_policy=ranking)
-        atomic_write_json(path, record)
-
-    output = tmp_path / "contradictory-guard"
-    with pytest.raises(ValueError, match="Incompatible frozen service execution policy"):
-        delivery.project(root, export_id=output.name)
-    receipt = delivery.export_bundle(root, output, export_id=output.name)
-    assert receipt["status"] == "error" and not output.exists()
+    for name, fields, error in (
+        ("missing-guard", {}, "Incompatible frozen service execution policy"),
+        ("boolean-guard", {"reference_guard": {"max_rounds_without_refresh": True}},
+         "max_rounds_without_refresh must be a positive integer"),
+    ):
+        for path, record in ((plan_path, plan), (campaign_path, campaign)):
+            record.update(
+                policy, comparison={**policy["comparison"], **fields}, ranking_policy=ranking,
+            )
+            atomic_write_json(path, record)
+        output = tmp_path / name
+        with pytest.raises(ValueError, match=error):
+            delivery.project(root, export_id=output.name)
+        receipt = delivery.export_bundle(root, output, export_id=output.name)
+        assert receipt["status"] == "error" and not output.exists()
 
     policy["comparison"]["reference_guard"] = guard
     for path, record in ((plan_path, plan), (campaign_path, campaign)):
+        record.update(policy)
         atomic_write_json(path, record)
     new, _ = export(root, tmp_path, "attempt-scoped")
     assert new["execution"] == {**historical["execution"], **policy}
+    projected_guard = new["execution"]["comparison"]["reference_guard"]
+    assert type(projected_guard["max_rounds_without_refresh"]) is int
     assert "evaluation_mode" not in json.loads(plan_path.read_bytes())
     assert "evaluation_mode" not in json.loads(campaign_path.read_bytes())
 

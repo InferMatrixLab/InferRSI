@@ -11,6 +11,7 @@ import pytest
 from inferrsi.harness import executor
 from inferrsi.harness.executor import local_process
 from inferrsi.harness.manager import _round_worker, _static_round
+from inferrsi.harness.records import service_io
 from inferrsi.harness.records.artifact_primitives import digest, file_lock
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.fixtures import service_reuse
@@ -27,11 +28,11 @@ def test_static_workload_identity_keeps_legacy_inputs_and_uses_attempt_policy():
         "service_lifetime": {"scope": "attempt"},
     }
     new = {"schema_version": 5, **policy, **inputs}
-    assert _static_round.workload_id(legacy) == digest(
+    assert service_io.screening_workload_id(legacy) == digest(
         {**inputs, "evaluation_mode": "service_reuse"}
     )
-    assert _static_round.workload_id(new) == digest({**inputs, **policy})
-    assert _static_round.workload_id({**legacy, "workload_id": "retained"}) == "retained"
+    assert service_io.screening_workload_id(new) == digest({**inputs, **policy})
+    assert service_io.screening_workload_id({**legacy, "workload_id": "retained"}) == "retained"
 
 
 def test_service_static_round_accepts_uncommitted_candidate_and_reuses_it_in_final(campaign):

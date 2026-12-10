@@ -9,6 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -20,6 +21,7 @@ from inferrsi.harness.manager import _l1_device as l1_device
 from inferrsi.harness.manager import _l1_worker as l1_worker
 from inferrsi.harness.manager import _round_worker as round_worker
 from inferrsi.harness.manager import _static_round as static_round
+from inferrsi.harness.records import service_io
 from inferrsi.harness.records.artifact_primitives import digest, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json, durable_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
@@ -1380,6 +1382,24 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
     return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 
+def test_frozen_schema3_service_control_remains_readable(tmp_path):
+    sample = "service-blocked-no-pending"
+    archive_path = (Path(__file__).resolve().parents[1] / "fixtures"
+                    / "optimization-session" / "rfc-766-freeze" / "samples.zip")
+    with ZipFile(archive_path) as archive:
+        archive.extractall(tmp_path, [name for name in archive.namelist()
+                                      if name.startswith(sample + "/")])
+    root = tmp_path / sample
+    before = _snapshot(root)
+    plan = json.loads(before[Path("plan.json")][0])
+    assert plan["schema_version"] == service_io.LEGACY_PLAN_SCHEMA
+    state = json.loads(before[Path("state.json")][0])
+    replay = replay_screening_attempt_evidence(root, state["attempts"][-1]["path"])
+    assert replay["status"] == "refused"
+    assert replay["reason"] == "Session does not enable candidate pre-check"
+    assert _snapshot(root) == before
+
+
 def test_service_reuse_screening_live_vs_replay_and_refusals(
     tmp_path: Path,
     capsys: pytest.CaptureFixture,
@@ -1398,13 +1418,30 @@ def test_service_reuse_screening_live_vs_replay_and_refusals(
     state_l0 = json.loads((svc_l0["root"] / "state.json").read_text(encoding="utf-8"))
     att_l0 = state_l0["attempts"][-1]
     before_l0 = _snapshot(svc_l0["root"])
+    plan_l0 = json.loads(before_l0[Path("plan.json")][0])
+    assert plan_l0["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA
+    assert "evaluation_mode" not in plan_l0
     rep_l0 = replay_screening_attempt_evidence(svc_l0["root"], att_l0["path"])
-    assert rep_l0["status"] == "verified"
+    assert rep_l0["status"] == "verified", rep_l0
     assert rep_l0["mode"] == "service"
     assert rep_l0["level"] == "l0"
     assert rep_l0["verdict"] == "PASS"
     assert rep_l0["basis"] == "clear"
     assert _snapshot(svc_l0["root"]) == before_l0
+
+    for name, change in (
+        ("plan.json", {"schema_version": service_io.LEGACY_PLAN_SCHEMA}),
+        ("campaign.json", {"evaluation_mode": "service_reuse"}),
+    ):
+        path = svc_l0["root"] / name
+        original = path.read_bytes()
+        atomic_write_json(path, {**json.loads(original), **change})
+        before_mixed = _snapshot(svc_l0["root"])
+        mixed = replay_screening_attempt_evidence(svc_l0["root"], att_l0["path"])
+        assert mixed["status"] == "refused"
+        assert mixed["reason"] == "Incompatible service campaign records"
+        assert _snapshot(svc_l0["root"]) == before_mixed
+        path.write_bytes(original)
 
     baseline_layer = svc_l0["root"] / "frozen/baseline/models/layer.py"
     baseline_layer.chmod(0o644)
@@ -1470,7 +1507,7 @@ def test_service_reuse_screening_live_vs_replay_and_refusals(
     att_l1 = state_l1["attempts"][-1]
     before_l1 = _snapshot(svc_l1["root"])
     rep_l1 = replay_screening_attempt_evidence(svc_l1["root"], att_l1["path"])
-    assert rep_l1["status"] == "verified"
+    assert rep_l1["status"] == "verified", rep_l1
     assert rep_l1["mode"] == "service"
     assert rep_l1["level"] == "l1"
     assert rep_l1["verdict"] == "FAIL"

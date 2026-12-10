@@ -1031,10 +1031,12 @@ def test_service_reuse_session_trace_and_captures_ingested_and_tamper_rejected(t
     ("invalid-id", "Frozen ranking policy"),
     ("rounded-weight", "Frozen ranking policy"),
     ("missing-guard", "Incompatible frozen service execution policy"),
+    ("boolean-guard", "max_rounds_without_refresh must be a positive integer"),
+    ("boolean-frozen-guard", "max_rounds_without_refresh must be a positive integer"),
 ])
 def test_attempt_session_rejects_conflicting_frozen_policy_before_trace(tmp_path, damage, error):
     ranking = DEFAULT_RANKING_POLICY.configuration()
-    guard = {"max_rounds_without_refresh": 3}
+    guard = {"max_rounds_without_refresh": 1}
     comparison = {"protocol": "reference_then_candidate", "reference_guard": guard}
     if damage == "missing-weight":
         del ranking["weights"]["title"]
@@ -1048,6 +1050,10 @@ def test_attempt_session_rejects_conflicting_frozen_policy_before_trace(tmp_path
         ranking["weights"]["title"] = 2**53 + 1
     elif damage == "missing-guard":
         del comparison["reference_guard"]
+    elif damage == "boolean-guard":
+        comparison["reference_guard"] = {"max_rounds_without_refresh": True}
+    elif damage == "boolean-frozen-guard":
+        guard["max_rounds_without_refresh"] = True
 
     header = {
         "comparison": comparison,

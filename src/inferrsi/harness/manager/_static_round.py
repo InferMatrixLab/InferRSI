@@ -12,7 +12,7 @@ from ..executor import _git_worker, candidates
 from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
-from ..records.artifact_primitives import digest, file_lock
+from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import durable_write_json
 from ._round_worker import LOCK as RUNTIME_LOCK
 from ._round_worker import child_command, child_directory
@@ -213,23 +213,6 @@ def binding(pending: dict) -> dict:
     return pending[PRE_CHECK] if PRE_CHECK in pending else pending["static_check"]
 
 
-def workload_id(plan: dict) -> str:
-    if existing := plan.get("workload_id"):
-        return str(existing)
-    # Retained pre-checks must keep their original input to the workload identity.
-    execution = (
-        {key: plan[key] for key in ("comparison", "service_lifetime")}
-        if plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA
-        else {"evaluation_mode": plan.get("evaluation_mode")}
-    )
-    return digest({
-        "task": plan.get("task"),
-        **execution,
-        "conditions": plan.get("conditions"),
-        "evaluation_settings": plan.get("evaluation_settings"),
-    })
-
-
 def target_entry_name(plan: dict) -> str:
     if plan.get("candidate_kind") != "file":
         return "candidate.py"
@@ -260,7 +243,7 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     evaluation_deadline = min(search_deadline, pending.get("evaluation_deadline", search_deadline))
     baseline_id = plan.get("baseline_sha256") or config["baseline_id"]
     snap_id = pending.get("candidate_sha256") or snapshot_id
-    w_id = workload_id(plan)
+    w_id = service_io.screening_workload_id(plan)
     if level == "l0":
         pending["static_check"] = {
             **config,
