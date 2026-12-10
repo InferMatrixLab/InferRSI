@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from time import monotonic
 from typing import Any
@@ -134,6 +134,37 @@ def minimax_h3_disaggregated_profile(
         connector_kind="SharedMemoryConnector",
         admitted_routes=MINIMAX_H3_ADMITTED_HTTP_ROUTES,
     )
+
+
+def expanded_roles(role: str) -> tuple[str, ...]:
+    """Roles one ``PatchSpec.role`` claims, matching ``patch.install_specs``/``edit_summaries``."""
+    return ("worker", "core") if role == "all" else (role,)
+
+
+def edit_role_modules(edits: Iterable[PatchSpec]) -> list[tuple[str, str]]:
+    """``(role, module)`` pairs an edit list claims, from the single role expansion."""
+    return [(role, edit.module) for edit in edits for role in expanded_roles(edit.role)]
+
+
+def install_module_maps(
+    routed: Mapping[tuple[int, str], Iterable[PatchSpec]],
+) -> tuple[
+    dict[tuple[int, str], list[tuple[str, str]]],
+    dict[tuple[int, str], list[tuple[str, str]]],
+]:
+    """Return the ``(role, module)`` maps an install must prove and must prove absent.
+
+    Both maps come from :func:`edit_role_modules`, so the tuple-equality strip in
+    ``_rollback_committed`` can never stop matching the created entries.
+    """
+    extra_modules: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    created_modules: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    for address, edits in routed.items():
+        extra_modules[address] = edit_role_modules(edits)
+        created = edit_role_modules([edit for edit in edits if edit.action == "create"])
+        if created:
+            created_modules[address] = created
+    return extra_modules, created_modules
 
 
 @dataclass(frozen=True)
@@ -624,12 +655,7 @@ class MultiStageCoordinator:
             self.profile.stage_by_address(edit.stage_id, edit.model_role)
             revisions.add((edit.baseline_revision, edit.candidate_revision))
             if self._active_manifest is not None:
-                mkey = module_key(
-                    edit.role,
-                    edit.module,
-                    stage_id=edit.stage_id,
-                    model_role=edit.model_role,
-                )
+                mkey = self._manifest_key_for(edit)
                 if edit.action == "edit" and not is_sha256(edit.base_hash):
                     raise BoxError(
                         "invalid_request",
@@ -736,6 +762,23 @@ class MultiStageCoordinator:
             )
         self.profile.stage_by_address(m_stage_id, m_model_role)
         return (m_stage_id, m_model_role), m_role, m_module
+
+    def _manifest_key_for(self, edit: PatchSpec) -> str:
+        """Return the runtime-manifest key one edit claims, admitted only if it parses.
+
+        A stage process only exposes ``role='worker'`` modules, so the manifest must never
+        gain a key that ``_parse_manifest_key`` (and therefore every later proof collection
+        and uninstall) would reject. Building the key through the parser keeps the write
+        side and the read side on one vocabulary instead of two.
+        """
+        mkey = module_key(
+            edit.role,
+            edit.module,
+            stage_id=edit.stage_id,
+            model_role=edit.model_role,
+        )
+        self._parse_manifest_key(mkey)
+        return mkey
 
     def _manifest_extra_modules(
         self,
@@ -1104,26 +1147,7 @@ class MultiStageCoordinator:
                 },
             )
 
-        extra_modules: dict[tuple[int, str], list[tuple[str, str]]] = {
-            address: [
-                (role, edit.module)
-                for edit in edits
-                for role in (("worker", "core") if edit.role == "all" else (edit.role,))
-            ]
-            for address, edits in routed.items()
-        }
-        created_modules: dict[tuple[int, str], list[tuple[str, str]]] = {
-            address: [
-                (role, edit.module)
-                for edit in edits
-                if edit.action == "create"
-                for role in (("worker", "core") if edit.role == "all" else (edit.role,))
-            ]
-            for address, edits in routed.items()
-        }
-        created_modules = {
-            address: items for address, items in created_modules.items() if items
-        }
+        extra_modules, created_modules = install_module_maps(routed)
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
         committed: list[tuple[StageParticipant, Command]] = []
@@ -1236,12 +1260,7 @@ class MultiStageCoordinator:
                 if self._active_manifest is not None:
                     candidate_manifest = dict(self._active_manifest)
                     for edit in all_edits:
-                        mkey = module_key(
-                            edit.role,
-                            edit.module,
-                            stage_id=edit.stage_id,
-                            model_role=edit.model_role,
-                        )
+                        mkey = self._manifest_key_for(edit)
                         candidate_manifest[mkey] = source_hash(edit.source)
                     self._validate_manifest_sources(
                         candidate_manifest, sources, context="post-commit install verification"
@@ -1309,7 +1328,7 @@ class MultiStageCoordinator:
                     )
                     for addr in sorted(routed)
                     for edit in routed[addr]
-                    for role in (("worker", "core") if edit.role == "all" else (edit.role,))
+                    for role in expanded_roles(edit.role)
                 ],
                 "reset": reset_proof,
                 "residency": residency_proof,
