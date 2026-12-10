@@ -3028,28 +3028,51 @@ def test_uncalled_lazy_import_rolls_back_while_called_lazy_import_isolates(setup
     assert box.isolated and "lazy_boom" not in vars(module) and called_cold not in sys.modules
 
 
-def test_unrestricted_install_refuses_when_audit_hook_cannot_activate(setup, monkeypatch):
-    """If sys.addaudithook declines registration, refuse unrestricted install before execution."""
+@pytest.mark.parametrize("failure_mode", ["declined", "handshake_error"])
+def test_unrestricted_install_refuses_when_audit_hook_cannot_activate(
+    setup, monkeypatch, failure_mode
+):
+    """Failed audit-hook activation refuses before execution and never registers twice."""
     import inferrsi.box.kernel.transaction as tx_mod
 
     module, _, endpoint, box = setup
     suffix = uuid4().hex[:8]
     executed: list[str] = []
+    registrations = 0
     module.record_exec = lambda: executed.append("ran") or 1
 
-    monkeypatch.setattr(tx_mod, "_IMPORT_AUDIT_INSTALLED", False)
-    monkeypatch.setattr(sys, "addaudithook", lambda _hook: None)
+    def stub_addaudithook(_hook):
+        nonlocal registrations
+        registrations += 1
+
+    orig_audit = sys.audit
+
+    def stub_audit(event, *args):
+        if failure_mode == "handshake_error" and event == tx_mod._AUDIT_HANDSHAKE_EVENT:
+            raise RuntimeError("existing audit hook rejected readiness handshake")
+        return orig_audit(event, *args)
+
+    monkeypatch.setattr(tx_mod, "_IMPORT_AUDIT_STATUS", None)
+    monkeypatch.setattr(sys, "addaudithook", stub_addaudithook)
+    monkeypatch.setattr(sys, "audit", stub_audit)
 
     candidate = patch(
         box,
         module.__name__,
         f"import nonexistent_guard_{suffix}\n" + BASE + "\nPROBE = record_exec()\n",
-        name="audit-declined",
+        name="audit-declined-1",
     )
-    result = box.install(candidate)
-    assert result["code"] == "restart_required"
+    second = patch(
+        box,
+        module.__name__,
+        f"import nonexistent_guard_{suffix}\n" + BASE + "\nPROBE = record_exec()\n",
+        name="audit-declined-2",
+    )
+    assert box.install(candidate)["code"] == "restart_required"
+    assert box.install(second)["code"] == "restart_required"
     assert not box.isolated
-    assert tx_mod._IMPORT_AUDIT_INSTALLED is False
+    assert tx_mod._IMPORT_AUDIT_STATUS == "failed"
+    assert registrations == 1
     assert executed == []
     assert "PROBE" not in vars(module)
 

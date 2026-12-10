@@ -25,17 +25,21 @@ from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_meth
 
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
-_IMPORT_AUDIT_INSTALLED = False
+_IMPORT_AUDIT_STATUS: str | None = None
 _AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
 
 
 def _ensure_import_audit_hook() -> None:
-    global _IMPORT_AUDIT_INSTALLED
-    if _IMPORT_AUDIT_INSTALLED:
+    global _IMPORT_AUDIT_STATUS
+    if _IMPORT_AUDIT_STATUS == "ready":
         return
+    if _IMPORT_AUDIT_STATUS == "failed":
+        raise BoxError("restart_required", "import audit hook could not be activated")
     with _IMPORT_AUDIT_LOCK:
-        if _IMPORT_AUDIT_INSTALLED:
+        if _IMPORT_AUDIT_STATUS == "ready":
             return
+        if _IMPORT_AUDIT_STATUS == "failed":
+            raise BoxError("restart_required", "import audit hook could not be activated")
         token = object()
         confirmed = False
 
@@ -52,10 +56,12 @@ def _ensure_import_audit_hook() -> None:
             sys.addaudithook(hook)
             sys.audit(_AUDIT_HANDSHAKE_EVENT, token)
         except Exception as exc:
+            _IMPORT_AUDIT_STATUS = "failed"
             raise BoxError("restart_required", "import audit hook could not be activated") from exc
         if not confirmed:
+            _IMPORT_AUDIT_STATUS = "failed"
             raise BoxError("restart_required", "import audit hook could not be activated")
-        _IMPORT_AUDIT_INSTALLED = True
+        _IMPORT_AUDIT_STATUS = "ready"
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
