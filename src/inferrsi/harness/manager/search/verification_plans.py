@@ -5,11 +5,14 @@ is a proposal against a budget view, never a resource reservation or execution g
 """
 
 from dataclasses import dataclass
-from itertools import combinations
 
-from inferrsi.contracts.claim import Verdict
-
-from .search_tree import accept, candidate_valid, evidence, missing_checks
+from .search_tree import (
+    _has_failed_evidence,
+    _has_unsettled_attempts,
+    accept,
+    candidate_valid,
+    missing_checks,
+)
 
 
 @dataclass(frozen=True)
@@ -50,21 +53,16 @@ class Plan:
     state_revision: int
 
 
-def completion_menu(state, jobs, *, available_budget, available_jobs, max_targets, max_jobs):
-    """Enumerate unions of up to max_targets completion seeds, retaining every feasible seed.
-
-The caller must settle a synchronous work block first. Preparation jobs have no
-candidate/check pair. Shared prerequisites are charged once per proposed plan;
-conflicts prohibit co-scheduling even when only one side declares the relation.
-"""
+def _completion_menu_with_singletons(
+    state, jobs, *, available_budget, available_jobs, max_targets, max_jobs
+):
     for value, minimum in ((available_budget, 0), (available_jobs, 0),
                            (max_targets, 1), (max_jobs, 1)):
         if type(value) is not int or value < minimum:
             raise ValueError("Menu limits and available budget must be known integers")
     accept(state)
-    receipts = {item.attempt.attempt_id for item in state.receipts}
     # An invalidated in-flight job is still real work; only its owner can settle it.
-    if any(item.attempt_id not in receipts for item in state.attempts):
+    if _has_unsettled_attempts(state):
         raise ValueError("Settle the current work block before constructing another menu")
     jobs = tuple(jobs)
     if len(jobs) > max_jobs:
@@ -73,73 +71,259 @@ conflicts prohibit co-scheduling even when only one side declares the relation.
     if len(by_id) != len(jobs):
         raise ValueError("Duplicate job identity")
     checks = {}
+    checks_set = frozenset(state.contract.checks)
     for job in jobs:
-        if (set(job.prerequisites) | set(job.conflicts)) - by_id.keys():
+        if (job.prerequisites and any(p not in by_id for p in job.prerequisites)) or (
+            job.conflicts and any(c not in by_id for c in job.conflicts)
+        ):
             raise ValueError("Unknown job relation")
         if job.candidate_id is not None:
             candidate_valid(state, job.candidate_id)  # Reject unknown candidate IDs.
-            if job.check_id not in state.contract.checks:
+            if job.check_id not in checks_set:
                 raise ValueError("Unknown required check")
             pair = (job.candidate_id, job.check_id)
             if pair in checks:
                 raise ValueError("Ambiguous jobs for one candidate check")
             checks[pair] = job.job_id
 
-    closures = {}
+    levels = {}
+    visiting = set()
 
-    def closure(job_id, visiting=frozenset()):
+    def compute_level(job_id):
         if job_id in visiting:
             raise ValueError("Cyclic job prerequisites")
-        if job_id not in closures:
-            result = {job_id}
-            for parent in by_id[job_id].prerequisites:
-                result.update(closure(parent, visiting | {job_id}))
-            closures[job_id] = frozenset(result)
-        return closures[job_id]
+        level = levels.get(job_id)
+        if level is None:
+            visiting.add(job_id)
+            prereqs = by_id[job_id].prerequisites
+            level = 0 if not prereqs else 1 + max(compute_level(p) for p in prereqs)
+            visiting.remove(job_id)
+            levels[job_id] = level
+        return level
 
     for job in jobs:
-        closure(job.job_id)
+        compute_level(job.job_id)
 
-    seeds = {}
+    if not jobs:
+        return (), ()
+
+    ordered_jobs = sorted(jobs, key=lambda job: (levels[job.job_id], job.job_id))
+    job_ids = tuple(job.job_id for job in ordered_jobs)
+    job_costs = tuple(job.cost for job in ordered_jobs)
+    bit_of = {jid: i for i, jid in enumerate(job_ids)}
+
+    closure_masks = [0] * len(ordered_jobs)
+    conflict_masks = [0] * len(ordered_jobs)
+    check_jobs_mask = 0
+    illegal_mask = 0
+    for i, job in enumerate(ordered_jobs):
+        bit = 1 << i
+        mask = bit
+        for prereq in job.prerequisites:
+            mask |= closure_masks[bit_of[prereq]]
+        closure_masks[i] = mask
+        if job.conflicts:
+            cmask = 0
+            for other in job.conflicts:
+                j = bit_of[other]
+                cmask |= 1 << j
+                conflict_masks[j] |= bit
+            conflict_masks[i] |= cmask
+        if job.candidate_id is not None:
+            check_jobs_mask |= bit
+            if not candidate_valid(state, job.candidate_id) or (
+                job.check_id not in missing_checks(state, job.candidate_id)
+            ):
+                illegal_mask |= bit
+
+    def mask_cost(mask):
+        total = 0
+        m = mask
+        while m:
+            lsb = m & -m
+            total += job_costs[lsb.bit_length() - 1]
+            m ^= lsb
+        return total
+
+    def mask_conflicts(mask):
+        cmask = 0
+        m = mask
+        while m:
+            lsb = m & -m
+            cmask |= conflict_masks[lsb.bit_length() - 1]
+            m ^= lsb
+        return cmask
+
+    def mask_job_ids(mask):
+        result = []
+        m = mask
+        while m:
+            lsb = m & -m
+            result.append(job_ids[lsb.bit_length() - 1])
+            m ^= lsb
+        return tuple(result)
+
+    raw_seeds = {}
     for node in state.candidates:
         cid = node.candidate_id
-        if not candidate_valid(state, cid) or any(
-            item.verdict == Verdict.FAIL for item in evidence(state, cid).values()
-        ):
+        if cid in raw_seeds:
+            continue
+        if not candidate_valid(state, cid) or _has_failed_evidence(state, cid):
             continue
         missing = missing_checks(state, cid)
         if not missing or any((cid, check) not in checks for check in missing):
             continue
-        seeds[cid] = frozenset().union(*(closure(checks[(cid, check)]) for check in missing))
+        mask = 0
+        for check in missing:
+            mask |= closure_masks[bit_of[checks[(cid, check)]]]
+        raw_seeds[cid] = mask
 
-    plans = {}
     remaining_attempts = state.contract.max_attempts - len(state.attempts)
-    for size in range(1, min(max_targets, len(seeds)) + 1):
-        for targets in combinations(sorted(seeds), size):
-            union = frozenset().union(*(seeds[cid] for cid in targets))
-            if len(union) > available_jobs:
-                continue
-            check_jobs = [by_id[jid] for jid in union if by_id[jid].candidate_id is not None]
-            if len(check_jobs) > remaining_attempts:
-                continue
-            # A cross-candidate prerequisite must itself be a legal outstanding check.
-            if any(job.check_id not in missing_checks(state, job.candidate_id)
-                   or not candidate_valid(state, job.candidate_id) for job in check_jobs):
-                continue
-            if any(set(by_id[jid].conflicts) & union for jid in union):
-                continue
-            cost = sum(by_id[jid].cost for jid in union)
-            if cost > available_budget:
-                continue
-            # Stable topological order, so an adapter never receives a child before setup.
-            ordered = []
-            remaining = set(union)
-            while remaining:
-                ready = sorted(jid for jid in remaining
-                               if not (set(by_id[jid].prerequisites) & remaining))
-                ordered.extend(ready)
-                remaining.difference_update(ready)
-            completed = tuple(sorted(cid for cid, seed in seeds.items() if seed <= union))
-            plan = Plan(completed, tuple(ordered), cost, state.contract.search_id, state.revision)
-            plans[plan.job_ids] = plan
-    return tuple(sorted(plans.values(), key=lambda plan: (plan.cost, plan.job_ids)))
+    feasible = []
+    seen_check_bits = 0
+    disjoint_seed_checks = True
+    for cid in sorted(raw_seeds):
+        smask = raw_seeds[cid]
+        if smask & illegal_mask:
+            continue
+        job_count = smask.bit_count()
+        if job_count > available_jobs:
+            continue
+        check_bits = smask & check_jobs_mask
+        check_count = check_bits.bit_count()
+        if check_count > remaining_attempts:
+            continue
+        scmask = mask_conflicts(smask)
+        if scmask & smask:
+            continue
+        scost = mask_cost(smask)
+        if scost > available_budget:
+            continue
+        if seen_check_bits & check_bits:
+            disjoint_seed_checks = False
+        else:
+            seen_check_bits |= check_bits
+        feasible.append((cid, smask, scmask, scost, job_count, check_count))
+
+    n_seeds = len(feasible)
+    if n_seeds == 0:
+        return (), ()
+
+    search_id = state.contract.search_id
+    revision = state.revision
+    seen_masks = set()
+    plans = []
+    singleton_plans = []
+
+    for cid, smask, _, scost, _, _ in feasible:
+        if smask in seen_masks:
+            continue
+        seen_masks.add(smask)
+        completed = (
+            (cid,)
+            if disjoint_seed_checks
+            else tuple(item[0] for item in feasible if (item[1] & smask) == item[1])
+        )
+        plan = Plan(completed, mask_job_ids(smask), scost, search_id, revision)
+        plans.append(plan)
+        singleton_plans.append(plan)
+
+    max_size = min(max_targets, n_seeds)
+    if max_size >= 2:
+        for i in range(n_seeds):
+            cid1, m1, cm1, cost1, cnt1, ccnt1 = feasible[i]
+            for j in range(i + 1, n_seeds):
+                cid2, m2, _, cost2, cnt2, ccnt2 = feasible[j]
+                if cm1 & m2:
+                    continue
+                overlap = m1 & m2
+                if not overlap:
+                    if cnt1 + cnt2 > available_jobs or ccnt1 + ccnt2 > remaining_attempts:
+                        continue
+                    cost = cost1 + cost2
+                    if cost > available_budget:
+                        continue
+                    union_mask = m1 | m2
+                else:
+                    union_mask = m1 | m2
+                    if union_mask.bit_count() > available_jobs:
+                        continue
+                    if (union_mask & check_jobs_mask).bit_count() > remaining_attempts:
+                        continue
+                    cost = cost1 + cost2 - mask_cost(overlap)
+                    if cost > available_budget:
+                        continue
+                if union_mask in seen_masks:
+                    continue
+                seen_masks.add(union_mask)
+                completed = (
+                    (cid1, cid2)
+                    if disjoint_seed_checks
+                    else tuple(item[0] for item in feasible if (item[1] & union_mask) == item[1])
+                )
+                plans.append(Plan(completed, mask_job_ids(union_mask), cost, search_id, revision))
+
+    if max_size >= 3:
+        def _extend(start, slots_left, union_mask, union_cmask, union_cost, targets):
+            if slots_left == 0:
+                if union_mask in seen_masks:
+                    return
+                seen_masks.add(union_mask)
+                completed = (
+                    targets
+                    if disjoint_seed_checks
+                    else tuple(item[0] for item in feasible if (item[1] & union_mask) == item[1])
+                )
+                plans.append(
+                    Plan(completed, mask_job_ids(union_mask), union_cost, search_id, revision)
+                )
+                return
+            limit = n_seeds - slots_left + 1
+            for idx in range(start, limit):
+                cid, m, cm, cost, _, _ = feasible[idx]
+                if union_cmask & m:
+                    continue
+                overlap = union_mask & m
+                new_cost = union_cost + cost - (mask_cost(overlap) if overlap else 0)
+                if new_cost > available_budget:
+                    continue
+                new_mask = union_mask | m
+                if new_mask.bit_count() > available_jobs:
+                    continue
+                if (new_mask & check_jobs_mask).bit_count() > remaining_attempts:
+                    continue
+                _extend(
+                    idx + 1,
+                    slots_left - 1,
+                    new_mask,
+                    union_cmask | cm,
+                    new_cost,
+                    (*targets, cid),
+                )
+
+        for size in range(3, max_size + 1):
+            _extend(0, size, 0, 0, 0, ())
+
+    plans.sort(key=lambda plan: (plan.cost, plan.job_ids))
+    if max_size == 1:
+        sorted_plans = tuple(plans)
+        return sorted_plans, sorted_plans
+    singleton_plans.sort(key=lambda plan: (plan.cost, plan.job_ids))
+    return tuple(plans), tuple(singleton_plans)
+
+
+def completion_menu(state, jobs, *, available_budget, available_jobs, max_targets, max_jobs):
+    """Enumerate unions of up to max_targets completion seeds, retaining every feasible seed.
+
+The caller must settle a synchronous work block first. Preparation jobs have no
+candidate/check pair. Shared prerequisites are charged once per proposed plan;
+conflicts prohibit co-scheduling even when only one side declares the relation.
+"""
+    return _completion_menu_with_singletons(
+        state,
+        jobs,
+        available_budget=available_budget,
+        available_jobs=available_jobs,
+        max_targets=max_targets,
+        max_jobs=max_jobs,
+    )[0]

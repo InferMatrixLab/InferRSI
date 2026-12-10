@@ -12,13 +12,12 @@ import uuid
 from dataclasses import asdict, dataclass, replace
 from itertools import combinations
 
-from inferrsi.contracts.claim import Verdict
 from inferrsi.harness.records.artifact_primitives import digest
 
 from . import search_tree as tree
 from .search_adapter import development_binding, validate_development_evidence
 from .search_records import decode, encode, initial_conditions
-from .verification_plans import completion_menu
+from .verification_plans import _completion_menu_with_singletons
 
 
 @dataclass(frozen=True)
@@ -70,15 +69,21 @@ class Action:
 
     @property
     def key(self):
-        return digest(asdict(self))
+        return digest(
+            {
+                "kind": self.kind,
+                "parents": self.parents,
+                "depth": self.depth,
+                "jobs": self.jobs,
+                "cost_ms": self.cost_ms,
+            }
+        )
 
 
 def depth(state, node):
-    result = 0
-    while node.parent_id is not None:
-        result += 1
-        node = tree.candidate(state, node.parent_id)
-    return result
+    if node.parent_id is None:
+        return 0
+    return 1 + tree._candidate_depth(state, node.parent_id)
 
 
 def decision_count(record):
@@ -105,7 +110,7 @@ def features(state, action, available, settings):
 def menu(state, jobs, available, settings, snapshot):
     """Preserve singleton completion seeds before optionally refining their unions."""
     available = min(available, settings.search_ms)
-    plans = completion_menu(
+    plans, singleton_plans = _completion_menu_with_singletons(
         state,
         jobs,
         available_budget=max(0, available),
@@ -113,43 +118,37 @@ def menu(state, jobs, available, settings, snapshot):
         max_targets=settings.max_targets,
         max_jobs=settings.max_jobs,
     )
-    singleton_plans = completion_menu(
-        state,
-        jobs,
-        available_budget=max(0, available),
-        available_jobs=settings.max_jobs,
-        max_targets=1,
-        max_jobs=settings.max_jobs,
-    )
     seeds = [Action("verify", jobs=plan.job_ids, cost_ms=plan.cost) for plan in singleton_plans]
     unions = [Action("verify", jobs=plan.job_ids, cost_ms=plan.cost) for plan in plans]
-    allowed = {frozenset(a.jobs): a for a in unions}
     # Refine priority among feasible bounded unions without evicting completion
     # seeds or bypassing Solver's frozen target/job/cost/attempt constraints.
-    by_job = {job.job_id: job for job in jobs}
-    queries = 0
     extra = []
-    for left, right in combinations(seeds, 2):
-        if queries + 2 > settings.refine_queries:
-            break
-        union = tuple(dict.fromkeys((*left.jobs, *right.jobs)))
-        if frozenset(union) not in allowed:
-            continue
-        cost = sum(by_job[jid].cost for jid in union)
-        attempts = sum(by_job[jid].candidate_id is not None for jid in union)
-        if (
-            cost > available
-            or len(union) > settings.max_jobs
-            or attempts + len(state.attempts) > state.contract.max_attempts
-            or any(set(by_job[jid].conflicts) & set(union) for jid in union)
-        ):
-            continue
-        trial = allowed[frozenset(union)]
-        queries += 2
-        if snapshot.predict(features(state, trial, available, settings)) > snapshot.predict(
-            features(state, left, available, settings)
-        ):
-            extra.append(trial)
+    if settings.refine_queries >= 2 and len(seeds) >= 2:
+        allowed = {frozenset(a.jobs): a for a in unions}
+        by_job = {job.job_id: job for job in jobs}
+        queries = 0
+        for left, right in combinations(seeds, 2):
+            if queries + 2 > settings.refine_queries:
+                break
+            union = tuple(dict.fromkeys((*left.jobs, *right.jobs)))
+            union_set = frozenset(union)
+            if union_set not in allowed:
+                continue
+            cost = sum(by_job[jid].cost for jid in union)
+            attempts = sum(by_job[jid].candidate_id is not None for jid in union)
+            if (
+                cost > available
+                or len(union) > settings.max_jobs
+                or attempts + len(state.attempts) > state.contract.max_attempts
+                or any(set(by_job[jid].conflicts) & union_set for jid in union)
+            ):
+                continue
+            trial = allowed[union_set]
+            queries += 2
+            if snapshot.predict(features(state, trial, available, settings)) > snapshot.predict(
+                features(state, left, available, settings)
+            ):
+                extra.append(trial)
     if not settings.bundled:
         # Ablation: individual executable jobs, explicitly retaining incomplete evidence.
         seeds = []
@@ -162,10 +161,7 @@ def menu(state, jobs, available, settings, snapshot):
                     and job.cost <= available
                     and job.candidate_id is not None
                     and tree.candidate_valid(state, job.candidate_id)
-                    and not any(
-                        item.verdict == Verdict.FAIL
-                        for item in tree.evidence(state, job.candidate_id).values()
-                    )
+                    and not tree._has_failed_evidence(state, job.candidate_id)
                     and job.check_id in tree.missing_checks(state, job.candidate_id)
                 ),
                 key=lambda action: (action.cost_ms, action.jobs),
@@ -174,47 +170,70 @@ def menu(state, jobs, available, settings, snapshot):
             else []
         )
         unions = []
-    parents = [
-        node
-        for node in state.candidates
-        if tree.candidate_valid(state, node.candidate_id)
-        and (settings.draft_ahead or node in tree.complete_candidates(state))
-    ]
+    if settings.draft_ahead:
+        parents = [
+            node
+            for node in state.candidates
+            if tree.candidate_valid(state, node.candidate_id)
+        ]
+    else:
+        complete = set(tree.complete_candidates(state))
+        parents = [
+            node
+            for node in state.candidates
+            if tree.candidate_valid(state, node.candidate_id) and node in complete
+        ]
     drafts = []
     slots = state.contract.max_candidates - len(state.candidates)
-    for count in range(1, min(len(parents), settings.max_parents) + 1):
-        for selected in combinations(parents, count):
-            for height in range(1, settings.draft_depth + 1):
-                cost = count * height * settings.draft_ms
-                if (
-                    cost <= available
-                    and count * height <= slots
-                    and all(
-                        depth(state, node) + height <= state.contract.max_depth for node in selected
-                    )
-                ):
-                    drafts.append(
-                        Action(
-                            "draft",
-                            tuple(node.candidate_id for node in selected),
-                            height,
-                            cost_ms=cost,
-                        )
-                    )
-                if len(drafts) >= settings.max_plans:
-                    break
-            if len(drafts) >= settings.max_plans:
+    max_depth = state.contract.max_depth
+    if slots > 0 and available >= settings.draft_ms and parents:
+        eligible_parents = []
+        for node in parents:
+            rem = max_depth - depth(state, node)
+            if rem >= 1:
+                eligible_parents.append((node.candidate_id, rem))
+        max_plans = settings.max_plans
+        draft_ms = settings.draft_ms
+        draft_depth = settings.draft_depth
+        for count in range(1, min(len(eligible_parents), settings.max_parents) + 1):
+            max_h_count = min(draft_depth, slots // count, available // (count * draft_ms))
+            if max_h_count < 1:
                 break
-        if len(drafts) >= settings.max_plans:
-            break
+            step_cost = count * draft_ms
+            if count == 1:
+                for cid, rem in eligible_parents:
+                    max_h = max_h_count if max_h_count < rem else rem
+                    for height in range(1, max_h + 1):
+                        drafts.append(Action("draft", (cid,), height, cost_ms=height * step_cost))
+                        if len(drafts) >= max_plans:
+                            break
+                    if len(drafts) >= max_plans:
+                        break
+            else:
+                for selected in combinations(eligible_parents, count):
+                    max_h = max_h_count
+                    for _, rem in selected:
+                        if rem < max_h:
+                            max_h = rem
+                    parent_ids = tuple(cid for cid, _ in selected)
+                    for height in range(1, max_h + 1):
+                        drafts.append(
+                            Action("draft", parent_ids, height, cost_ms=height * step_cost)
+                        )
+                        if len(drafts) >= max_plans:
+                            break
+                    if len(drafts) >= max_plans:
+                        break
+            if len(drafts) >= max_plans:
+                break
     required = [Action("accept"), *seeds]
     if len(required) > settings.max_plans:
         raise ValueError("Menu cap cannot preserve all feasible completion seeds")
-    unique = {action.key: action for action in required}
+    unique = {action: action for action in required}
     for action in (*extra, *drafts, *unions):
         if len(unique) >= settings.max_plans:
             break
-        unique[action.key] = action
+        unique[action] = action
     return tuple(unique.values())
 
 
