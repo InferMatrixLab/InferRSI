@@ -59,13 +59,18 @@ An unverifiable reversal isolates the participant until verified respawn.
   the managed module dictionary through the journal so `uninstall` removes those
   module bindings while retaining committed external modules in `sys.modules`
   (avoiding unsafe unloading of C extensions or custom-op registries). Under
-  the default unrestricted import mode (`allowed_import=None`), if an `install`
-  or multi-rank group reversal fails after attempting a cold external import,
-  Box fails closed to `in_doubt` rather than hooking Python's import machinery
-  or assuming partial C-extension / `TORCH_LIBRARY` side effects are reversible;
-  failed installs that only reference already-loaded modules (or trusted
-  pure-Python imports under an explicit `allowed_import` callback) still roll
-  back cleanly (`rolled_back`). Same-patch
+  the default unrestricted import mode (`allowed_import=None`), Box uses a
+  thread-local PEP 578 `sys.addaudithook` (`import` event) plus the post-`exec`
+  `sys.modules` diff—without mutating `sys.meta_path` or loader classes—so if
+  an `install` or multi-rank group reversal fails after actually attempting a
+  cold import (including mistyped top-level imports, called lazy imports,
+  evicted native `_imp.create_dynamic` loads, or pure-Python `TORCH_LIBRARY`
+  wrappers), Box fails closed to `in_doubt`. Uncalled function-local lazy
+  imports and already-loaded imports do not fire the audit hook and still roll
+  back cleanly (`rolled_back`), as do trusted pure-Python imports under an
+  explicit `allowed_import` callback; pure-Python modules invoked solely via
+  `importlib.import_module()` that raise before any nested `import` or native
+  load are outside CPython's `import` audit event. Same-patch
   `action="create"` modules are still removed from `sys.modules` on `uninstall`.
   Callers that need a restricted import set may still pass an explicit
   `allowed_import` callback to `Endpoint` / `TransactionLog`, which enforces

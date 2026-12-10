@@ -2970,3 +2970,59 @@ def test_unrestricted_imports_leave_import_machinery_untouched(setup, tmp_path, 
             sys.meta_path.remove(finder)
         for name in (shim_pkg, cls_mod, static_mod):
             sys.modules.pop(name, None)
+
+
+def test_uncalled_lazy_import_rolls_back_while_called_lazy_import_isolates(setup):
+    """Uncalled lazy imports roll back cleanly on unrelated failure; called ones isolate."""
+    from time import monotonic
+
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    unused_cold = f"unloaded_lazy_unused_{suffix}"
+    called_cold = f"unloaded_lazy_called_{suffix}"
+
+    # 1) Uncalled function-local lazy import + unrelated failure rolls back without isolation.
+    uncalled_fail = patch(
+        box,
+        module.__name__,
+        BASE
+        + f"\ndef lazy_helper(x=1):\n    import {unused_cold}\n    return x + 1\n"
+        + "\nBROKEN = 1 / 0\n",
+        name="uncalled-lazy-fail",
+    )
+    assert box.install(uncalled_fail)["code"] == "rolled_back"
+    assert not box.isolated
+    assert "lazy_helper" not in vars(module) and unused_cold not in sys.modules
+
+    # 2) Multi-rank group commit reversal of a patch containing only an uncalled lazy import
+    #    reverses cleanly without false in_doubt isolation.
+    lazy_only = patch(
+        box,
+        module.__name__,
+        BASE + f"\ndef lazy_helper(x=1):\n    import {unused_cold}\n    return x + 1\n",
+        name="uncalled-lazy-group",
+    )
+    changes, stack, details = endpoint.log.install(lazy_only)
+    checkpoint = endpoint.log.checkpoint(changes)
+    code, _ = endpoint.log.execute(changes, stack, details, monotonic() + 5, checkpoint=checkpoint)
+    assert code == "ok" and "lazy_helper" in vars(module) and unused_cold not in sys.modules
+    rev_proof = endpoint.log.reverse(checkpoint)
+    assert rev_proof["restored_request_state"] is True
+    assert "lazy_helper" not in vars(module) and unused_cold not in sys.modules
+
+    # Follow-up normal install still works cleanly on the non-isolated Box.
+    ok_followup = patch(box, module.__name__, BASE.replace("G = 2", "G = 9"), name="ok-after-lazy")
+    assert box.install(ok_followup)["code"] == "ok" and module.value(1) == 10
+    assert box.uninstall()["code"] == "ok"
+
+    # 3) Actually calling the lazy function during install attempts the cold import and isolates.
+    called_fail = patch(
+        box,
+        module.__name__,
+        BASE
+        + f"\ndef lazy_boom():\n    import {called_cold}\n    return 1\n"
+        + "\nVAL = lazy_boom()\n",
+        name="called-lazy-fail",
+    )
+    assert box.install(called_fail)["code"] == "in_doubt"
+    assert box.isolated and "lazy_boom" not in vars(module) and called_cold not in sys.modules

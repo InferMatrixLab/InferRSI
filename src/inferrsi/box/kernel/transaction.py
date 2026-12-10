@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cache, partial
@@ -21,6 +22,27 @@ from ..protocol import BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+
+_IMPORT_AUDIT_STATE = threading.local()
+_IMPORT_AUDIT_LOCK = threading.Lock()
+_IMPORT_AUDIT_INSTALLED = False
+
+
+def _import_audit_hook(event: str, _args: tuple) -> None:
+    if event == "import":
+        checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
+        if checkpoint is not None:
+            checkpoint.unverified_cold_imports = True
+
+
+def _ensure_import_audit_hook() -> None:
+    global _IMPORT_AUDIT_INSTALLED
+    if _IMPORT_AUDIT_INSTALLED:
+        return
+    with _IMPORT_AUDIT_LOCK:
+        if not _IMPORT_AUDIT_INSTALLED:
+            sys.addaudithook(_import_audit_hook)
+            _IMPORT_AUDIT_INSTALLED = True
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -600,7 +622,6 @@ class TransactionLog:
 
     def _run_source(self, code, namespace, scratch, *, change, journal, checkpoint=None):
         track_imports = bool(change.imports)
-        cold = change.imports - sys.modules.keys() if track_imports else frozenset()
         modules = sys.modules.copy() if track_imports else {}
         packages = {
             name: space.copy()
@@ -611,11 +632,14 @@ class TransactionLog:
         fresh = namespace.copy() if namespace is scratch else None
         registered = jit.registry() if (change.plan.additions or track_imports) else None
         before = registered.copy() if registered is not None else None
-        if checkpoint is not None and self.allowed_import is None and cold:
-            checkpoint.unverified_cold_imports = True
+        prev_checkpoint = getattr(_IMPORT_AUDIT_STATE, "checkpoint", None)
+        if checkpoint is not None and self.allowed_import is None:
+            _ensure_import_audit_hook()
+            _IMPORT_AUDIT_STATE.checkpoint = checkpoint
         try:
             exec(code, namespace, scratch)
         finally:
+            _IMPORT_AUDIT_STATE.checkpoint = prev_checkpoint
             if fresh is not None:
                 journal.track_mapping(namespace, fresh)
             imported_spaces = []
