@@ -858,6 +858,54 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "--output", type=Path,
         help="Write the JSON comparison report to a new file path",
     )
+    analyzer_compare = actions.add_parser(
+        "analyzer-compare",
+        help="Compare two Analyzer paired ranking policies on CPU over a frozen profile suite",
+        description=(
+            "Read-only CPU paired stage-hotspot ranking comparison between a baseline and "
+            "candidate AnalysisPolicy over a frozen paired-Profile suite. Reports descriptive "
+            "offline top_k_hit_rate and safety invariants only; establishes no optimization "
+            "task gain, service PASS, or P0-complete rule slot."
+        ),
+    )
+    analyzer_compare.add_argument(
+        "--suite", type=Path, required=True,
+        help="Frozen schema v1 paired-Profile Analyzer suite JSON file",
+    )
+    analyzer_baseline = analyzer_compare.add_mutually_exclusive_group()
+    analyzer_baseline.add_argument(
+        "--baseline", choices=("default",), default="default",
+        help="Registered baseline AnalysisPolicy (default: default)",
+    )
+    analyzer_baseline.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline AnalysisPolicy configuration JSON file",
+    )
+    analyzer_candidate = analyzer_compare.add_mutually_exclusive_group(required=True)
+    analyzer_candidate.add_argument(
+        "--candidate", choices=("default",),
+        help="Registered candidate AnalysisPolicy",
+    )
+    analyzer_candidate.add_argument(
+        "--candidate-file", type=Path,
+        help="Candidate AnalysisPolicy configuration JSON file (unregistered id)",
+    )
+    analyzer_compare.add_argument(
+        "--space-file", type=Path,
+        help="Optional frozen AnalysisSpace JSON; candidate weights must lie inside it",
+    )
+    analyzer_compare.add_argument(
+        "--allowed-split", action="append", default=[],
+        help="Restrict allowed case split names (e.g. development); repeatable",
+    )
+    analyzer_compare.add_argument(
+        "--tolerance", type=float, default=0.0,
+        help="Finite nonnegative neutral band for descriptive conclusion (default: 0.0)",
+    )
+    analyzer_compare.add_argument(
+        "--output", type=Path,
+        help="Write the JSON comparison report to a new file path",
+    )
     indexer_evolve = actions.add_parser(
         "indexer-evolve",
         help="Run a bounded P1 Indexer evolution loop on CPU (deterministic control or provider)",

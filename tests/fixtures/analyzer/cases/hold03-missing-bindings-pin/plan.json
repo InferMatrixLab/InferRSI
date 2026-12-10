@@ -1,0 +1,8 @@
+{
+  "profiler": {
+    "scopes": [
+      "kernel"
+    ],
+    "workload": "load"
+  }
+}

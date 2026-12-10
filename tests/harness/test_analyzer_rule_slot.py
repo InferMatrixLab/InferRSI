@@ -643,3 +643,68 @@ def test_non_available_evidence_absent_and_unavailable_bypass_ranking(tmp_path):
     assert rep_u["hotspots"] == []
     assert rep_u["retest_request"]["action"] == "replay_with_matching_retained_profiles"
     assert rep_u["conditions"]["analysis_policy"] == cand_policy.receipt()
+    assert rep_u["conditions"]["filtered_scope_count"] == 0
+
+
+def test_min_share_emptying_available_report_keeps_available_and_records_filtered_count(tmp_path):
+    """Over-filtering via min_share keeps status=='available' and surfaces filtered_scope_count."""
+    base_other = [("stage-reg", 20), ("stage-flat", 25)]
+    cand_other = [("stage-reg", 35), ("stage-flat", 25)]
+    base = _captures(tmp_path, "base", 100, other_scopes=base_other)
+    cand = _captures(tmp_path, "candidate", 40, other_scopes=cand_other)
+    scopes = ["stage", "stage-reg", "stage-flat"]
+    doc = {
+        "baseline": [asdict(c) for c in base],
+        "candidate": [asdict(c) for c in cand],
+        "baseline_revision": "base",
+        "candidate_revision": "candidate",
+        "repetitions": list(range(len(base))),
+        "scopes": scopes,
+    }
+    plan = _frozen_plan(tmp_path)
+    plan["manifest"].rename(tmp_path / "profile-evidence/diagnostic-bindings.json")
+    digest = plan["manifest_sha256"]
+    (tmp_path / "plan.json").write_text(
+        json.dumps({"profiler": {"workload": "load", "scopes": scopes}})
+    )
+
+    # Projected shares are 0.40, 0.35, 0.25 -> min_share=0.90 filters all 3 scopes.
+    over_filter = AnalysisPolicy("cand-overfilter", {"min_share": 0.90})
+    res = compare_manifest(
+        tmp_path,
+        doc,
+        bindings_sha256=digest,
+        include_analysis=True,
+        analysis_policy=over_filter,
+    )
+    report = res["analysis_report"]
+    assert set(report) == _EXPECTED_REPORT_KEYS
+    assert report["status"] == "available"
+    assert report["hotspots"] == []
+    assert report["coverage_gaps"] == []
+    assert report["retest_request"] is None
+    assert report["conditions"]["filtered_scope_count"] == 3
+
+
+def test_increase_with_nonpositive_median_delta_contributes_zero_regression_weight():
+    """Pin semantics when paired ratios confirm increase yet candidate_median <= baseline_median."""
+    # n=9 pairs: interval_rank(9, 0.95) == 1 (2nd smallest ratio sets lower CI bound).
+    # Paired ratios for stage-skew: [0.05, 1.01, 1.01, 1.01, 1.01, 2.0, 2.0, 2.0, 2.0]
+    # -> lower bound 1.01 > 1.0 => observed == "increase", yet median(c)=50 < median(b)=100.
+    base_skew = [1000, 100, 100, 100, 100, 10, 10, 10, 10]
+    cand_skew = [50, 101, 101, 101, 101, 20, 20, 20, 20]
+    base_profiles = [{"breakdown": {"stage-skew": b, "stage-ref": 100}} for b in base_skew]
+    cand_profiles = [{"breakdown": {"stage-skew": c, "stage-ref": 100}} for c in cand_skew]
+    evidence = profile_evidence(base_profiles, cand_profiles)
+    assert evidence["status"] == "available"
+    skew = evidence["regions"]["stage-skew"]
+    assert skew["observed"] == "increase"
+    assert skew["baseline_median"] == 100
+    assert skew["candidate_median"] == 50
+
+    policy = AnalysisPolicy("cand-reg-heavy", {"paired_confirmed_regression": 10.0})
+    ranked, scores = rank_paired_regions(evidence["regions"], policy)
+    # stage-skew median delta is negative -> max(0, 50 - 100) == 0 -> contributes 0.0 to score.
+    assert scores["stage-skew"] == pytest.approx(50.0 / 150.0)
+    assert scores["stage-ref"] == pytest.approx(100.0 / 150.0)
+    assert ranked == ["stage-ref", "stage-skew"]

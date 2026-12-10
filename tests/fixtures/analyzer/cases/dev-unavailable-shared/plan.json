@@ -1,0 +1,8 @@
+{
+  "profiler": {
+    "scopes": [
+      "stage"
+    ],
+    "workload": "load"
+  }
+}

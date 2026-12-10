@@ -1,0 +1,10 @@
+{
+  "profiler": {
+    "scopes": [
+      "allreduce",
+      "embed",
+      "ffn"
+    ],
+    "workload": "load"
+  }
+}

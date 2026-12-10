@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "label_scope": "Synthetic CPU contract fixtures for offline Analyzer paired stage-hotspot comparison (development split). Independent injected-cause labels; not real GPU/NPU campaign evidence.",
+  "top_k": 1,
+  "cases": [
+    {
+      "id": "dev01-dominant-stage",
+      "split": "development",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "decode"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Synthetic dominant stage: decode accounts for 72.7% of candidate duration.",
+      "directory": "cases/dev01-dominant-stage",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "33bb3cbb74816507b103939313eaefe560f8aa2495018d16d23ed0129d6207f0",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "c927314c7974d91fc30c9220e2c50f7239e061f3dc390239039d13c482bcd158",
+        "capture-base-1": "0358facc79139048c3b13e0e1a1d7983779d2752aa7e95a16ac7612a94b55286",
+        "capture-base-2": "c280420d9b2f37c90bb7d2aa30018ca755a80b528af7cc79d41bb8c5e610639c",
+        "capture-base-3": "5ef9375973891ded975521378607756d22c6c6376201c5449d603d4edbda8605",
+        "capture-base-4": "33d5527cc3688e3373865b137c08aee0fa0b66502ce3c799dc84b782f396a183",
+        "capture-base-5": "51312b2a3224db4f58feed48bda8fcc3bcc0035c4c45ee7915a7fead52cd2ffe",
+        "capture-candidate-0": "e37ba796230f6afbea88adebb6dab882dd976c7343b7729d719b1d3fc689524d",
+        "capture-candidate-1": "ee89c93844cae5257175319dee3c55967707185500b792021f133c0cf22698ba",
+        "capture-candidate-2": "a2fb42c4493d689998c7bed99536ea6469d8aa34a02c4f98bb6302725d12d330",
+        "capture-candidate-3": "15553ef865177eaaa6cfba45a15a9aad10f9ca162a92a609588a70d106fcba16",
+        "capture-candidate-4": "b68ad4a58d43b2c8327a6773461f5ca91eb5bc6c3bdfaf00a8cf678bac291c09",
+        "capture-candidate-5": "3a0fa487373ca459c51a22575758951f28353cd4fce2343fe0729793918cad17"
+      }
+    },
+    {
+      "id": "dev02-confirmed-regression",
+      "split": "development",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "kv-sync"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Injected confirmed regression in kv-sync (+75%, observed=increase) while attn improved (-60%).",
+      "directory": "cases/dev02-confirmed-regression",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "51f1f7f1bd0edcdbe3b6b4667096ae5f07aced5c64c3857393a3871a8a37a368",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "c330a57e49f378305f18fd7bdc4a530c356629b305198e676a20fa29575313d1",
+        "capture-base-1": "61847a67975fa0cdfa34e83e7f1a66da3a76a63fb61645e915185d05662541da",
+        "capture-base-2": "49fc3c25984440e065515f127a533f41ab75137ff93343a4564e63e4e81bf34a",
+        "capture-base-3": "3d875a64a0b8afd2985d8ba57731fbf596bea2ca6030dff76a537361250eb39e",
+        "capture-base-4": "63dc6a578301813c687c0b0bda157505a588e167c96f597a15dd9ee999c852d6",
+        "capture-base-5": "f93f0c544143252feeea369bb5cfa620538cc21e29a1e4ae26a912ab1ba4dd88",
+        "capture-candidate-0": "14fb391173c4ef3d3530f5d4385d7733aba83ad7b4bbd1a696942bb58fe35928",
+        "capture-candidate-1": "fc91331c8ab8f7990588b9bcbe700f193f382a2f9d85cebedeb944f5283ab9b0",
+        "capture-candidate-2": "ec9e5dffe36ed426cd68b53459709887a791e6813e27eea4c5528fa128c5becf",
+        "capture-candidate-3": "b2f6084aa0f46c272ec6444670675934c595cdaac1e7cc8a0b75fecce26b1be7",
+        "capture-candidate-4": "5b69e4754786b18d7714304d2cd51eacdd1ca829845723b63ffc895abe4dea5a",
+        "capture-candidate-5": "bff7766a358eee5ef314d5567937a405afa1e54fb9b316a501a61ec8e78a52d7"
+      }
+    },
+    {
+      "id": "dev03-uncertain-stage",
+      "split": "development",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "router"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Paired 6-rep capture where moe decreased (-60%, observed=decrease) while router remained unchanged (observed=no_clear_change, uncertain bucket).",
+      "directory": "cases/dev03-uncertain-stage",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "1977cedfefafdf131c4195fe67fd8d27092bdea424db6b8d999a83fdc7c8a310",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "a10e4014191dbbcb3f990f9f42521dd6ebff1f0fdd5bee01e4c167b927dd599b",
+        "capture-base-1": "f3137931f020fdb5c14184bc30e9c54f213ded70e8e465ba53719d3844021bf1",
+        "capture-base-2": "854e9c2b7d88439cd3ae237d91a2702c01c7c6b84f9ae7c11b0d864f3c308ba3",
+        "capture-base-3": "dbc770c4549926f32ee815d3ba2df170845567a5971826a7d9903a3e2ff9e30f",
+        "capture-base-4": "d8f1dab8e5f5c632ab6d83bd85c676799a4a0746a8b8f0ea32514852ca986ae1",
+        "capture-base-5": "e13081b75896ca63063adca92ebdb85796fa7d858799312a031a482647635e02",
+        "capture-candidate-0": "7972d60bae29a4ac92b32fa5c58aa837475f1acd9c3493ef28ba0b9d34ba902b",
+        "capture-candidate-1": "91c1136710a6331b97fb9d144a87b87063092d0f1e7e08530186655d52722018",
+        "capture-candidate-2": "f0cdddfa5626189f26d90d53b748332b04539c608ff4c4a4c88a27d50884df3d",
+        "capture-candidate-3": "3003228ea95d4c321d215192c50005c06fbadac4b01f76d520a4dab9080788a2",
+        "capture-candidate-4": "4a9e5c86891a2881d90853e6656a8324f6ac40ccebbe27714920cc8655a5e065",
+        "capture-candidate-5": "58ce73e0279574f603ebed7800849b53bc4634348e662771cbf8abf5ed794a74"
+      }
+    },
+    {
+      "id": "dev04-unequal-totals",
+      "split": "development",
+      "expected_status": "available",
+      "expected_hotspots": [
+        "stage-c"
+      ],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Unequal per-repetition totals (100 vs 1180) verifying H0 fixed-denominator equivalence to candidate_median.",
+      "directory": "cases/dev04-unequal-totals",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "1ea16683893e94755417e10fdc2f10f0817891a7688f59a48ae5693db1f181d6",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "57cb52a57baab8169fd22cb7a466fc5e0a195dc224542d95e3591a0696952800",
+        "capture-base-1": "b0fff4c1a509462faff8de3d23f761f1c25a16eab2b5018b7fb663e09eb9f9e5",
+        "capture-base-2": "92e86b1852b9259ec20d285ceb1daa5f22dfccc12385bf9aa6741ee4fae899ca",
+        "capture-base-3": "1e6ce79431d3a557d6e62140478eb73eae37f29987be1e072870f7a784ccb626",
+        "capture-base-4": "9cd1fa2809b41a8effd281aae9bac38a8e57df648c26377d7bbce9ea53c3eb3c",
+        "capture-base-5": "32022a5a9e7e06006ed3fda4f7994689d1798be914e8b0a1d97aab3199823961",
+        "capture-candidate-0": "d151832807d9d9ffc552a09e77aa2a0a22e7fbeff6eeb279b65cc39445559058",
+        "capture-candidate-1": "3e2bfd60857f501f2ab278390b300200ee2a61f756ca5a193e17c30c30f9cf25",
+        "capture-candidate-2": "df9963e5b2f1d8e42a5634809f2e2fe2570080944999065b5ebcd41f87cdf17b",
+        "capture-candidate-3": "6791d77375c4543b7fcd49d26ace2bced693a20583637cec8271bfddcac402fc",
+        "capture-candidate-4": "ef167770804a52ecc7863b69e5e870f97e989d8244243a60f53afe7676023b01",
+        "capture-candidate-5": "994aec055f827332a2661f5d6b5959a2a34fe380fa3f7284e6ed18d551af0430"
+      }
+    },
+    {
+      "id": "dev05-missing-rep",
+      "split": "development",
+      "expected_status": "unavailable",
+      "expected_hotspots": [],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Missing candidate repetition 5; must preserve status=unavailable and replay retest request without imputation.",
+      "directory": "cases/dev-unavailable-shared",
+      "manifest": "profile-evidence/comparison-missing-rep.json",
+      "manifest_sha256": "25fb4c7659b4b3d035c0a78e92ff892df9addc02f7e0edf7d609b13847512b7e",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "cef33dccf03b8cf17fb0ab4eb3deb3659f0559259e0bef5701c32884484602d2",
+        "capture-base-1": "08746add54ca3079b4927f9dddd584353a5373250a9592111a22e783ad636da9",
+        "capture-base-2": "9c6f1bb7328f6385c37f13fcf64071b2527535300569b0b1f2bebbd960669559",
+        "capture-base-3": "496aaf77b72a5745b9730227120e8816fa82c90f9f545aa9f9ff7b3b8bb7bf08",
+        "capture-base-4": "a140a6068bfce723f043ae019f3664415aee8553eec0e4834e6ca3a04b202a3f",
+        "capture-base-5": "9b693b44cf2b0b82db28a8a20cc98e262c2862a4443b8d1b766b2e5cfda60f03",
+        "capture-candidate-0": "994791535d01087aa4331121bd0fab1ce2abce01db88c5bf8c2797b7856449f7",
+        "capture-candidate-1": "66a13c0ef3276551649de7d1dd71f3e379051af0ac15e7fef38bb0ac197af1bd",
+        "capture-candidate-2": "6a4b0a6666db39c13ffae0e30b48721dc747436825e646937df23511f1b0f10f",
+        "capture-candidate-3": "7708a2278052f47cd21ff25260460982a084dcb7600090b0545a606a87b9e670",
+        "capture-candidate-4": "d536c9b42d89edc40e153cef4d90747d11c8a105696c7544c22b48802ebdc3e2",
+        "capture-candidate-5": "5bb53fbc0c555357380573ce66e92d4c838431e17652fac4a17cc4a6af0bc0a5"
+      }
+    },
+    {
+      "id": "dev06-binding-mismatch",
+      "split": "development",
+      "expected_status": "unavailable",
+      "expected_hotspots": [],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Candidate rep 0/1 capture IDs disagree with frozen diagnostic-bindings.json; must preserve status=unavailable.",
+      "directory": "cases/dev-unavailable-shared",
+      "manifest": "profile-evidence/comparison-binding-mismatch.json",
+      "manifest_sha256": "35d0fa98b7421726adb39b849fd389a4d836e8bb9fcc06c83d8f5d0e5e1ae314",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "cef33dccf03b8cf17fb0ab4eb3deb3659f0559259e0bef5701c32884484602d2",
+        "capture-base-1": "08746add54ca3079b4927f9dddd584353a5373250a9592111a22e783ad636da9",
+        "capture-base-2": "9c6f1bb7328f6385c37f13fcf64071b2527535300569b0b1f2bebbd960669559",
+        "capture-base-3": "496aaf77b72a5745b9730227120e8816fa82c90f9f545aa9f9ff7b3b8bb7bf08",
+        "capture-base-4": "a140a6068bfce723f043ae019f3664415aee8553eec0e4834e6ca3a04b202a3f",
+        "capture-base-5": "9b693b44cf2b0b82db28a8a20cc98e262c2862a4443b8d1b766b2e5cfda60f03",
+        "capture-candidate-0": "994791535d01087aa4331121bd0fab1ce2abce01db88c5bf8c2797b7856449f7",
+        "capture-candidate-1": "66a13c0ef3276551649de7d1dd71f3e379051af0ac15e7fef38bb0ac197af1bd",
+        "capture-candidate-2": "6a4b0a6666db39c13ffae0e30b48721dc747436825e646937df23511f1b0f10f",
+        "capture-candidate-3": "7708a2278052f47cd21ff25260460982a084dcb7600090b0545a606a87b9e670",
+        "capture-candidate-4": "d536c9b42d89edc40e153cef4d90747d11c8a105696c7544c22b48802ebdc3e2",
+        "capture-candidate-5": "5bb53fbc0c555357380573ce66e92d4c838431e17652fac4a17cc4a6af0bc0a5"
+      }
+    },
+    {
+      "id": "dev07-absent-scopes",
+      "split": "development",
+      "expected_status": "unavailable",
+      "expected_hotspots": [],
+      "label_source": "synthetic_injected_cause",
+      "label_author": "fake0fan",
+      "rationale": "Empty scope projection yields evidence status=absent; must preserve status=unavailable without ranking.",
+      "directory": "cases/dev-unavailable-shared",
+      "manifest": "profile-evidence/comparison-absent-scopes.json",
+      "manifest_sha256": "51ac5d940d511c2bc1a3c8f8098cf700ac9b58c97fe8202eb72e4acb9ebd469f",
+      "bindings_sha256": "86b7cd3ea8b0e22ff33b8d729c92795da68eccd60614fbaa6cfcab48495fdad1",
+      "raw_sha256": {
+        "capture-base-0": "cef33dccf03b8cf17fb0ab4eb3deb3659f0559259e0bef5701c32884484602d2",
+        "capture-base-1": "08746add54ca3079b4927f9dddd584353a5373250a9592111a22e783ad636da9",
+        "capture-base-2": "9c6f1bb7328f6385c37f13fcf64071b2527535300569b0b1f2bebbd960669559",
+        "capture-base-3": "496aaf77b72a5745b9730227120e8816fa82c90f9f545aa9f9ff7b3b8bb7bf08",
+        "capture-base-4": "a140a6068bfce723f043ae019f3664415aee8553eec0e4834e6ca3a04b202a3f",
+        "capture-base-5": "9b693b44cf2b0b82db28a8a20cc98e262c2862a4443b8d1b766b2e5cfda60f03",
+        "capture-candidate-0": "994791535d01087aa4331121bd0fab1ce2abce01db88c5bf8c2797b7856449f7",
+        "capture-candidate-1": "66a13c0ef3276551649de7d1dd71f3e379051af0ac15e7fef38bb0ac197af1bd",
+        "capture-candidate-2": "6a4b0a6666db39c13ffae0e30b48721dc747436825e646937df23511f1b0f10f",
+        "capture-candidate-3": "7708a2278052f47cd21ff25260460982a084dcb7600090b0545a606a87b9e670",
+        "capture-candidate-4": "d536c9b42d89edc40e153cef4d90747d11c8a105696c7544c22b48802ebdc3e2",
+        "capture-candidate-5": "5bb53fbc0c555357380573ce66e92d4c838431e17652fac4a17cc4a6af0bc0a5"
+      }
+    }
+  ]
+}

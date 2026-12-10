@@ -1,0 +1,1 @@
+{"distributedInfo":{"rank":0},"traceEvents":[{"cat":"user_annotation","dur":40,"name":"attn","ph":"X","pid":1,"tid":1,"ts":1000},{"cat":"user_annotation","dur":35,"name":"kv-sync","ph":"X","pid":1,"tid":1,"ts":1050},{"cat":"user_annotation","dur":25,"name":"norm","ph":"X","pid":1,"tid":1,"ts":1095}]}
