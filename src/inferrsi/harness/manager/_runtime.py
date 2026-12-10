@@ -88,8 +88,8 @@ def source_files(root):
         if name in visited or not included_module(name):
             continue
         visited.add(name)
-        parts = name.split(".")
-        location = root.joinpath(*parts[1:])
+        parts = name.split(".")[1:]
+        location = root.joinpath(*parts)
         path = location / "__init__.py"
         if path.is_file():
             package = name
@@ -100,7 +100,13 @@ def source_files(root):
             package = name.rpartition(".")[0]
         if name != "inferrsi":
             pending.append(name.rpartition(".")[0])
-        relative = path.relative_to(root).as_posix()
+        # Ordinary module names already encode the relative path. Unusual literals
+        # and a package root resolved as a file keep pathlib's path and error semantics.
+        if all(part.isidentifier() for part in parts) and (parts or package == name):
+            relative = ("/".join((*parts, "__init__.py")) if package == name
+                        else "/".join(parts) + ".py")
+        else:
+            relative = path.relative_to(root).as_posix()
         sources.add(relative)
         pending.extend(_module_imports(path.read_bytes(), package, relative))
     return sorted(sources)
