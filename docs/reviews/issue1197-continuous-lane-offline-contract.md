@@ -160,7 +160,16 @@ As requested in maintainer review: keep attribution simple.
 - If `ticket.base_digest != current head_digest`, the same apply + measure
   path is mandatory; disjoint globs do **not** waive it (runtime interaction
   is possible).
-- Promote updates HEAD atomically and appends a merge receipt.
+- **Winning close durable commit point (M0):** after a winning
+  `stack_measure`, the worker must (1) persist the measured stack snapshot,
+  then (2) append the merge receipt keyed by `merge_seq` with
+  `verdict: promote`, `new_head_digest`, `close_metric_source: stack_measure`,
+  and the merge budget charge. That receipt is the **sole** durable commit
+  for the promote. (3) Trunk HEAD is then **derived / restored** from the
+  latest durable promote receipt (readers must not observe a HEAD advance
+  that lacks a matching receipt). Storage implementation is free; the
+  contract requires this ordering and idempotency by `merge_seq` /
+  `attempt_id`.
 - Failed / regressing tickets (including close that does not beat HEAD) are
   marked `discarded` and do not mutate HEAD.
 
@@ -172,6 +181,10 @@ MVP empirical acceptance (CPU, two lanes) follows the reviewer sketch:
   not overwrite the newer HEAD without winning the re-measure.
 - Fail, timeout, and duplicate submit each settle **at most once** in the
   budget ledger.
+- **Recovery fixture:** interrupt a winning close after measure but before
+  the promote receipt is durable, then run recovery twice. Both recoveries
+  must yield the same HEAD, exactly one winning receipt, one merge charge,
+  and the original attempt count (no re-measure, no double bookkeeping).
 
 ### Milestone M1 (default batch stack; post-MVP)
 
@@ -223,14 +236,28 @@ M1 is specified here so batch merge is not treated as an afterthought, but
 ## Close crash / recovery (M0 unique settlement)
 
 A merge close that starts for `attempt_id` (or a batch `merge_seq`) must
-settle **exactly once**:
+settle **exactly once**. HEAD, the merge receipt, and the merge budget charge
+are one recoverable settlement keyed by `merge_seq` (and member
+`attempt_id`s). On restart the worker must look up that key and return the
+same result — **no** re-measure and **no** double charge.
+
+**Durable promote order:** measured snapshot → promote receipt (`merge_seq`)
+→ HEAD pointer derived from that receipt. Until the promote receipt is
+durable, trunk HEAD must still equal the pre-close digest; therefore a
+pre-receipt crash cannot leave “HEAD already contains the winner” while the
+retry path thinks the ticket is still pending.
 
 | Failure mode | Settlement |
 | --- | --- |
-| Worker crash / process kill before a merge receipt is appended | Ticket(s) remain `queued_merge` (or return to it); next merge worker may retry the same `attempt_id` / members. **No** extra attempt count. |
-| Close measure starts then fails (boot fail, timeout, infra error) with a receipt | `verdict: discard_members` (or `retain`); tickets → `discarded` / terminal; attempt already counted; **no** second attempt. |
-| Duplicate close submit for the same `merge_seq` / members after a receipt exists | Idempotent no-op (**0** additional attempt / merge). |
-| Crash after HEAD promote + receipt appended | Replay from receipts; do **not** re-promote; trunk stays at `new_head_digest`. |
+| Crash / kill **before** a merge receipt is durable (including after measure, before receipt) | No promote has committed. Ticket(s) stay / return to `queued_merge`; retry same `attempt_id` / members. **No** extra attempt. Safe because HEAD cannot have advanced without a receipt. |
+| Close measure fails (boot fail, timeout, infra) with a non-promote receipt | `verdict: discard_members` (or `retain`); tickets terminal; attempt already counted; **no** second attempt. |
+| Promote receipt durable; crash before / while refreshing a cached HEAD pointer | Replay: restore HEAD from the receipt's `new_head_digest` / snapshot; tickets → `merged`; merge charge already in the receipt. **Do not** re-close or re-measure. |
+| Duplicate close submit after a receipt for that `merge_seq` exists | Idempotent no-op (**0** additional attempt / merge); return the existing receipt / HEAD. |
+
+Forbidden / undefined under M0: publishing a new HEAD digest that readers can
+observe without a matching durable promote receipt, then retrying the same
+ticket into `apply_failed`. That hole is closed by making the receipt the
+commit point and HEAD a projection of receipts.
 
 There is no second “shadow” close path and no silent metric reuse on recovery:
 any successful promote still requires a receipt with
