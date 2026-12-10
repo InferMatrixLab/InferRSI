@@ -72,7 +72,7 @@ performance Task. The task's frozen Knowledge condition applies throughout.
    version and SoC. Run the target hit's `read_args` and any `next_read_args`
    the Read returns. If the implementation guide is a bundle resource, use
    the exact resource key listed by Read at that revision. Run
-   `read <ref> --revision <revision> --layer L3 --resource <exact-listed-key> --json`
+   `read <ref> --revision <revision> --layer L3 --resource <exact-listed-key>`
    with the hit's source selection. A relative link in the skill body may
    differ from the installed resource key.
 3. Read the target implementation and verification material, and record its
