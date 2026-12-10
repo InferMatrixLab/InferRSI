@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from time import monotonic
 from typing import Any
 
 from ...patch import PatchSpec, install_specs, install_summary, module_key
-from ...protocol import BoxError, Command, Identity, decode, identifier, receipt, source_hash
+from ...protocol import (
+    BoxError,
+    Command,
+    Identity,
+    decode,
+    identifier,
+    is_sha256,
+    receipt,
+    runtime_manifest_digest,
+    source_hash,
+)
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
 MINIMAX_H3_ADMITTED_HTTP_ROUTES: frozenset[tuple[str, str]] = frozenset(
@@ -124,6 +134,37 @@ def minimax_h3_disaggregated_profile(
         connector_kind="SharedMemoryConnector",
         admitted_routes=MINIMAX_H3_ADMITTED_HTTP_ROUTES,
     )
+
+
+def expanded_roles(role: str) -> tuple[str, ...]:
+    """Roles one ``PatchSpec.role`` claims, matching ``patch.install_specs``/``edit_summaries``."""
+    return ("worker", "core") if role == "all" else (role,)
+
+
+def edit_role_modules(edits: Iterable[PatchSpec]) -> list[tuple[str, str]]:
+    """``(role, module)`` pairs an edit list claims, from the single role expansion."""
+    return [(role, edit.module) for edit in edits for role in expanded_roles(edit.role)]
+
+
+def install_module_maps(
+    routed: Mapping[tuple[int, str], Iterable[PatchSpec]],
+) -> tuple[
+    dict[tuple[int, str], list[tuple[str, str]]],
+    dict[tuple[int, str], list[tuple[str, str]]],
+]:
+    """Return the ``(role, module)`` maps an install must prove and must prove absent.
+
+    Both maps come from :func:`edit_role_modules`, so the tuple-equality strip in
+    ``_rollback_committed`` can never stop matching the created entries.
+    """
+    extra_modules: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    created_modules: dict[tuple[int, str], list[tuple[str, str]]] = {}
+    for address, edits in routed.items():
+        extra_modules[address] = edit_role_modules(edits)
+        created = edit_role_modules([edit for edit in edits if edit.action == "create"])
+        if created:
+            created_modules[address] = created
+    return extra_modules, created_modules
 
 
 @dataclass(frozen=True)
@@ -332,12 +373,36 @@ class MultiStageCoordinator:
         participants: list[StageParticipant],
         connectors: list[VersionedStageConnector],
         identity: Identity,
+        *,
+        allow_compound: bool = False,
+        baseline_modules: Mapping[str, str] | None = None,
     ):
         self.profile = profile
         self.identity = identity
         self.pipeline_generation = identity.generation
         self.isolated = False
         self.draining = False
+        if type(allow_compound) is not bool:
+            raise BoxError("invalid_request", "allow_compound must be a boolean")
+        self._allow_compound = allow_compound
+        self._baseline_manifest: dict[str, str] | None = None
+        self._active_manifest: dict[str, str] | None = None
+        self._manifest_by_patch: dict[str, dict[str, str]] = {}
+        if allow_compound and baseline_modules is None:
+            raise BoxError(
+                "invalid_request",
+                "allow_compound=True requires baseline_modules",
+            )
+        if baseline_modules is not None:
+            if not allow_compound:
+                raise BoxError(
+                    "invalid_request",
+                    "baseline_modules requires allow_compound=True",
+                )
+            modules = dict(baseline_modules)
+            runtime_manifest_digest(modules)
+            self._baseline_manifest = dict(sorted(modules.items()))
+            self._active_manifest = dict(self._baseline_manifest)
         self._participants: dict[tuple[int, str, int], StageParticipant] = {}
         for item in participants:
             if item.key in self._participants:
@@ -353,6 +418,20 @@ class MultiStageCoordinator:
         self._applied_stages_by_patch: dict[str, tuple[tuple[int, str], ...]] = {}
         self._patch_stack: list[str] = []
         self._reset_items: tuple[str, ...] = ("requests", "stage_buffers", "connectors", "rng")
+
+    @property
+    def allow_compound(self) -> bool:
+        return self._allow_compound
+
+    @property
+    def runtime_manifest(self) -> dict[str, str] | None:
+        return dict(self._active_manifest) if self._active_manifest is not None else None
+
+    @property
+    def artifact_id(self) -> str | None:
+        if self._active_manifest is None:
+            return None
+        return "sha256:" + runtime_manifest_digest(self._active_manifest)
 
     @property
     def reset_items(self) -> tuple[str, ...]:
@@ -412,6 +491,9 @@ class MultiStageCoordinator:
                 f"enrolled connectors {sorted(self._connectors)} do not match profile "
                 f"{sorted(expected_connectors)}",
             )
+        if self._active_manifest is not None:
+            for mkey in self._active_manifest:
+                self._parse_manifest_key(mkey)
         for cid, conn in sorted(self._connectors.items()):
             if conn.generation != self.pipeline_generation:
                 raise BoxError(
@@ -438,11 +520,19 @@ class MultiStageCoordinator:
         """Capture and freeze baseline residency witnesses for all enrolled stages and ranks."""
         snapshot = self._collect_residency()
         self._baseline_residency = dict(snapshot)
-        return {
+        result: dict[str, Any] = {
             "pipeline": self.profile.name,
             "generation": self.pipeline_generation,
             "residency": compare_residency_witnesses(self._baseline_residency, snapshot),
         }
+        if self._active_manifest is not None:
+            _, sources, _ = self._collect_module_proofs()
+            self._validate_manifest_sources(
+                self._active_manifest, sources, context="boot manifest verification"
+            )
+            result["artifact_id"] = "sha256:" + runtime_manifest_digest(self._active_manifest)
+            result["manifest_modules"] = dict(self._active_manifest)
+        return result
 
     def _collect_residency(self) -> dict[tuple[int, str, int], ResidencyWitness]:
         collected: dict[tuple[int, str, int], ResidencyWitness] = {}
@@ -505,6 +595,16 @@ class MultiStageCoordinator:
             conn.drain(deadline)
 
     def _reset_pipeline_state(self, new_generation: int) -> dict[str, Any]:
+        stages_by_address = {stage.address: stage for stage in self.profile.stages}
+        for key, participant in sorted(self._participants.items()):
+            stage = stages_by_address[participant.address]
+            if participant.reset_state.has_kv_cache != stage.has_kv_cache:
+                raise BoxError(
+                    "in_doubt",
+                    f"participant {key} reset state has_kv_cache="
+                    f"{participant.reset_state.has_kv_cache} drifted from stage "
+                    f"has_kv_cache={stage.has_kv_cache}",
+                )
         stage_resets = [
             self._participants[key].reset_state.reset(new_generation)
             for key in sorted(self._participants)
@@ -529,9 +629,10 @@ class MultiStageCoordinator:
 
     def _route_install_edits(
         self, command: Command
-    ) -> tuple[str, dict[tuple[int, str], list[PatchSpec]]]:
+    ) -> tuple[str, tuple[PatchSpec, ...], dict[tuple[int, str], list[PatchSpec]]]:
         patch_id, edits = install_specs(command.payload)
         routed: dict[tuple[int, str], list[PatchSpec]] = {}
+        revisions: set[tuple[str | None, str | None]] = set()
         for edit in edits:
             if edit.instance_id != self.identity.instance_id:
                 raise BoxError("stale_instance", "patch refers to another pipeline instance")
@@ -544,7 +645,7 @@ class MultiStageCoordinator:
             if edit.role != "worker":
                 raise BoxError(
                     "invalid_request",
-                    f"multi-stage PR-1 coordinator supports role='worker' only (got {edit.role!r})",
+                    f"multi-stage coordinator supports role='worker' only (got {edit.role!r})",
                 )
             if edit.stage_id is None or edit.model_role is None:
                 raise BoxError(
@@ -552,27 +653,165 @@ class MultiStageCoordinator:
                     "multi-stage install edits must specify both stage_id and model_role",
                 )
             self.profile.stage_by_address(edit.stage_id, edit.model_role)
+            revisions.add((edit.baseline_revision, edit.candidate_revision))
+            if self._active_manifest is not None:
+                mkey = self._manifest_key_for(edit)
+                if edit.action == "edit" and not is_sha256(edit.base_hash):
+                    raise BoxError(
+                        "invalid_request",
+                        f"compound multi-stage edit {mkey!r} requires a valid sha256 base_hash",
+                    )
+                if edit.action == "create":
+                    if mkey in self._active_manifest:
+                        raise BoxError(
+                            "conflict",
+                            f"cannot create an active runtime manifest module {mkey!r}",
+                        )
+                elif mkey not in self._active_manifest:
+                    raise BoxError(
+                        "invalid_request",
+                        f"edit {mkey!r} is outside the active runtime manifest",
+                    )
+                elif edit.base_hash != self._active_manifest[mkey]:
+                    raise BoxError(
+                        "base_mismatch",
+                        f"edit {mkey!r} base_hash does not match the active runtime manifest",
+                    )
             routed.setdefault((edit.stage_id, edit.model_role), []).append(edit)
         if len(routed) > 1:
+            if not self._allow_compound:
+                raise BoxError(
+                    "invalid_request",
+                    "multi-stage coordinator admits single-target-stage installs by default; "
+                    f"enable allow_compound=True for simultaneous multi-stage activation "
+                    f"({sorted(routed)})",
+                )
+            if "edits" not in command.payload:
+                raise BoxError(
+                    "invalid_request",
+                    "simultaneous multi-stage activation requires a compound edits payload",
+                )
+            if any(
+                field_name in command.payload
+                for field_name in ("rebuild", "sizes", "release_old")
+            ):
+                raise BoxError(
+                    "invalid_request",
+                    "simultaneous multi-stage compound activation does not admit rebuild options",
+                )
+        if self._allow_compound and len(revisions) > 1:
             raise BoxError(
                 "invalid_request",
-                "PR-1 multi-stage coordinator admits single-target-stage installs only; "
-                f"simultaneous multi-stage activation ({sorted(routed)}) is reserved for PR-2",
+                "compound multi-stage edits must share (baseline_revision, candidate_revision)",
             )
-        return patch_id, routed
+        if self._active_manifest is not None and (
+            edits[0].candidate_revision is None or len(revisions) != 1
+        ):
+            raise BoxError(
+                "invalid_request",
+                "manifest-tracked compound multi-stage installs require shared provenance "
+                "revisions",
+            )
+        return patch_id, edits, routed
+
+    def _provenance_details(self, manifest: Mapping[str, str] | None) -> dict[str, Any]:
+        if manifest is None:
+            return {}
+        return {
+            "artifact_id": "sha256:" + runtime_manifest_digest(manifest),
+            "manifest_modules": dict(sorted(manifest.items())),
+        }
+
+    def _validate_manifest_sources(
+        self,
+        expected_manifest: Mapping[str, str],
+        sources: Mapping[str, str],
+        *,
+        context: str,
+    ) -> None:
+        mismatched = [
+            key
+            for key, expected_hash in sorted(expected_manifest.items())
+            if sources.get(key) != expected_hash
+        ]
+        if mismatched:
+            raise BoxError(
+                "in_doubt",
+                f"{context}: runtime manifest hash mismatch for {mismatched}",
+            )
+
+    def _parse_manifest_key(self, mkey: str) -> tuple[tuple[int, str], str, str]:
+        parts = mkey.split(":", 3)
+        if len(parts) != 4 or not parts[0].startswith("stage"):
+            raise BoxError(
+                "invalid_request",
+                f"manifest key {mkey!r} must use stage<id>:<model_role>:<role>:<module>",
+            )
+        try:
+            m_stage_id = int(parts[0][5:])
+        except ValueError as exc:
+            raise BoxError(
+                "invalid_request",
+                f"manifest key {mkey!r} has non-integer stage_id",
+            ) from exc
+        m_model_role, m_role, m_module = parts[1], parts[2], parts[3]
+        if m_role != "worker" or not m_module:
+            raise BoxError(
+                "invalid_request",
+                f"manifest key {mkey!r} must target role='worker' and a module",
+            )
+        self.profile.stage_by_address(m_stage_id, m_model_role)
+        return (m_stage_id, m_model_role), m_role, m_module
+
+    def _manifest_key_for(self, edit: PatchSpec) -> str:
+        """Return the runtime-manifest key one edit claims, admitted only if it parses.
+
+        A stage process only exposes ``role='worker'`` modules, so the manifest must never
+        gain a key that ``_parse_manifest_key`` (and therefore every later proof collection
+        and uninstall) would reject. Building the key through the parser keeps the write
+        side and the read side on one vocabulary instead of two.
+        """
+        mkey = module_key(
+            edit.role,
+            edit.module,
+            stage_id=edit.stage_id,
+            model_role=edit.model_role,
+        )
+        self._parse_manifest_key(mkey)
+        return mkey
+
+    def _manifest_extra_modules(
+        self,
+        manifest: Mapping[str, str] | None,
+        extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+    ) -> dict[tuple[int, str], list[tuple[str, str]]]:
+        merged: dict[tuple[int, str], list[tuple[str, str]]] = {
+            addr: list(items) for addr, items in (extra_modules or {}).items()
+        }
+        if manifest is not None:
+            for mkey in sorted(manifest):
+                addr, role, mod_name = self._parse_manifest_key(mkey)
+                entries = merged.setdefault(addr, [])
+                if (role, mod_name) not in entries:
+                    entries.append((role, mod_name))
+        return merged
 
     def _collect_module_proofs(
         self,
         extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+        *,
+        manifest: Mapping[str, str] | None = None,
     ) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, str]]:
-        """Collect lead-rank (rank 0) protocol-keyed module proofs per stage.
+        """Collect protocol-keyed module proofs per stage and verify cross-rank parity.
 
         Residency witnesses cover every rank; module bindings/hashes are collected
-        from each stage's lead participant.
+        from each stage's lead participant and cross-checked against follower ranks.
         """
         bindings: dict[str, dict[str, Any]] = {}
         sources: dict[str, str] = {}
         structures: dict[str, str] = {}
+        target_manifest = self._active_manifest if manifest is None else manifest
+        resolved_extras = self._manifest_extra_modules(target_manifest, extra_modules)
         for stage in self.profile.stages:
             address = stage.address
             participants = self._stage_participants(address)
@@ -586,10 +825,12 @@ class MultiStageCoordinator:
             mod_entries: list[tuple[str, str, Any]] = [
                 (role_name, name, managed) for name, managed in log.modules.items()
             ]
-            for extra_role, extra_mod in (extra_modules or {}).get(address, ()):
+            for extra_role, extra_mod in resolved_extras.get(address, ()):
                 if extra_mod not in log.modules:
                     managed = log.inspect_module(extra_mod)
                     mod_entries.append((extra_role, extra_mod, managed))
+            # Collect proofs from every stage (and fail closed if any rank in a multi-rank
+            # stage disagrees with its stage lead on source hashes or target code hashes).
             for role, mod_name, managed in mod_entries:
                 key = module_key(
                     role,
@@ -597,12 +838,80 @@ class MultiStageCoordinator:
                     stage_id=stage.stage_id,
                     model_role=stage.model_role,
                 )
-                sources[key] = source_hash(managed.source)
-                structures[key] = managed.fingerprint()
-                bindings[key] = {
+                lead_source = source_hash(managed.source)
+                lead_structure = managed.fingerprint()
+                lead_bindings = {
                     target: binding.describe() for target, binding in managed.bindings.items()
                 }
+                for follower in participants[1:]:
+                    f_log = getattr(getattr(follower.service, "endpoint", None), "log", None)
+                    if f_log is None:
+                        raise BoxError(
+                            "in_doubt",
+                            f"rank {follower.key} missing endpoint.log for cross-rank parity check",
+                        )
+                    f_managed = (
+                        f_log.modules[mod_name]
+                        if mod_name in f_log.modules
+                        else f_log.inspect_module(mod_name)
+                    )
+                    if source_hash(f_managed.source) != lead_source:
+                        raise BoxError(
+                            "in_doubt",
+                            f"rank {follower.key} source hash for {key!r} drifted from lead rank",
+                        )
+                    f_bindings = {
+                        target: binding.describe()
+                        for target, binding in f_managed.bindings.items()
+                    }
+                    lead_code = {
+                        target: (proof["code_hash"], proof["verified_aliases"])
+                        for target, proof in lead_bindings.items()
+                    }
+                    f_code = {
+                        target: (proof["code_hash"], proof["verified_aliases"])
+                        for target, proof in f_bindings.items()
+                    }
+                    if f_code != lead_code:
+                        raise BoxError(
+                            "in_doubt",
+                            f"rank {follower.key} bindings for {key!r} drifted from lead rank",
+                        )
+                sources[key] = lead_source
+                structures[key] = lead_structure
+                bindings[key] = lead_bindings
         return bindings, sources, structures
+
+    def _verify_modules_absent(
+        self,
+        modules_by_address: Mapping[tuple[int, str], list[tuple[str, str]]],
+        *,
+        context: str,
+    ) -> None:
+        """Fail closed unless every affected rank dropped the named modules from its log.
+
+        ``_collect_module_proofs`` only enumerates the modules a stage lead still
+        exposes, so a follower rank that retained a removed module is invisible to
+        the lead-keyed proof set. Absence is therefore re-checked per rank here.
+        """
+        for address in sorted(modules_by_address):
+            entries = modules_by_address[address]
+            if not entries:
+                continue
+            for participant in self._stage_participants(address):
+                log = getattr(getattr(participant.service, "endpoint", None), "log", None)
+                if log is None:
+                    raise BoxError(
+                        "in_doubt",
+                        f"{context}: rank {participant.key} missing endpoint.log for module "
+                        "absence check",
+                    )
+                retained = sorted({name for _, name in entries if name in log.modules})
+                if retained:
+                    raise BoxError(
+                        "in_doubt",
+                        f"{context}: rank {participant.key} still lists module(s) {retained}",
+                    )
 
     def _cancel_prepared(
         self,
@@ -688,6 +997,7 @@ class MultiStageCoordinator:
         cause: str,
         started: float,
         extra_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
+        created_modules: Mapping[tuple[int, str], list[tuple[str, str]]] | None = None,
         force_isolate: bool = False,
     ) -> dict[str, Any]:
         rollback_errors: list[str] = []
@@ -730,9 +1040,34 @@ class MultiStageCoordinator:
             )
         try:
             residency_proof = self.verify_residency()
-            bindings, sources, structures = self._collect_module_proofs(
-                extra_modules=extra_modules
+            # Reversal removed the modules this install tried to create, so they must not be
+            # re-inspected; only the pre-install manifest and the still-present edits are proven.
+            created_by_address = {
+                address: set(items) for address, items in (created_modules or {}).items()
+            }
+            remaining_extras = (
+                {
+                    address: [
+                        item
+                        for item in items
+                        if item not in created_by_address.get(address, ())
+                    ]
+                    for address, items in extra_modules.items()
+                }
+                if extra_modules
+                else None
             )
+            bindings, sources, structures = self._collect_module_proofs(
+                extra_modules=remaining_extras
+            )
+            if self._active_manifest is not None:
+                self._validate_manifest_sources(
+                    self._active_manifest, sources, context="post-rollback verification"
+                )
+            if created_modules:
+                self._verify_modules_absent(
+                    created_modules, context="post-rollback verification"
+                )
         except Exception as res_exc:
             self.isolated = True
             return receipt(
@@ -759,6 +1094,7 @@ class MultiStageCoordinator:
             "patch_stack": list(self._patch_stack),
             "reset": reset_proof,
             "residency": residency_proof,
+            **self._provenance_details(self._active_manifest),
         }
         if failed_participant is not None:
             details["failed_stage"] = list(failed_participant.key)
@@ -782,7 +1118,7 @@ class MultiStageCoordinator:
             )
         try:
             self._require_pipeline_identity(command)
-            patch_id, routed = self._route_install_edits(command)
+            patch_id, all_edits, routed = self._route_install_edits(command)
         except BoxError as exc:
             receipt_identity = command.expected if exc.code == "stale_instance" else self.identity
             details: dict[str, Any] = {
@@ -811,14 +1147,7 @@ class MultiStageCoordinator:
                 },
             )
 
-        extra_modules: dict[tuple[int, str], list[tuple[str, str]]] = {
-            address: [
-                (role, edit.module)
-                for edit in edits
-                for role in (("worker", "core") if edit.role == "all" else (edit.role,))
-            ]
-            for address, edits in routed.items()
-        }
+        extra_modules, created_modules = install_module_maps(routed)
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
         committed: list[tuple[StageParticipant, Command]] = []
@@ -917,15 +1246,32 @@ class MultiStageCoordinator:
                         cause=str(commit_exc),
                         started=started,
                         extra_modules=extra_modules,
+                        created_modules=created_modules,
                     )
                 committed.append((participant, stage_cmd))
 
             # Verify residency and collect module proofs while reversals are still available.
+            candidate_manifest: dict[str, str] | None = None
             try:
                 residency_proof = self.verify_residency()
                 bindings, sources, structures = self._collect_module_proofs(
                     extra_modules=extra_modules
                 )
+                if self._active_manifest is not None:
+                    candidate_manifest = dict(self._active_manifest)
+                    for edit in all_edits:
+                        mkey = self._manifest_key_for(edit)
+                        candidate_manifest[mkey] = source_hash(edit.source)
+                    self._validate_manifest_sources(
+                        candidate_manifest, sources, context="post-commit install verification"
+                    )
+                    if not set(candidate_manifest) <= set(structures) or not all(
+                        is_sha256(structures[k]) for k in candidate_manifest
+                    ):
+                        raise BoxError(
+                            "in_doubt",
+                            "post-commit install verification: missing structure hashes",
+                        )
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,
@@ -947,6 +1293,9 @@ class MultiStageCoordinator:
                 reset_proof = self._reset_pipeline_state(next_gen)
                 summary = install_summary(command.payload)
                 self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
+                if candidate_manifest is not None:
+                    self._active_manifest = dict(sorted(candidate_manifest.items()))
+                    self._manifest_by_patch[patch_id] = dict(self._active_manifest)
                 self._patch_stack.append(patch_id)
                 self._advance_identity(next_gen, command.transaction_id)
             except Exception as fin_exc:
@@ -961,34 +1310,38 @@ class MultiStageCoordinator:
                         "elapsed_seconds": max(0.0, monotonic() - started),
                     },
                 )
+            details = {
+                **summary,
+                "elapsed_seconds": max(0.0, monotonic() - started),
+                "bindings": bindings,
+                "source_hashes": sources,
+                "structure_hashes": structures,
+                "reset_items": list(self._reset_items),
+                "patch_stack": list(self._patch_stack),
+                "stages": [list(addr) for addr in sorted(routed)],
+                "module_keys": [
+                    module_key(
+                        role,
+                        edit.module,
+                        stage_id=edit.stage_id,
+                        model_role=edit.model_role,
+                    )
+                    for addr in sorted(routed)
+                    for edit in routed[addr]
+                    for role in expanded_roles(edit.role)
+                ],
+                "reset": reset_proof,
+                "residency": residency_proof,
+                **self._provenance_details(self._active_manifest),
+            }
+            if candidate_manifest is not None:
+                details["candidate_revision"] = all_edits[0].candidate_revision
             return receipt(
                 command,
                 self.identity,
                 "ok",
                 phase="committed",
-                details={
-                    **summary,
-                    "elapsed_seconds": max(0.0, monotonic() - started),
-                    "bindings": bindings,
-                    "source_hashes": sources,
-                    "structure_hashes": structures,
-                    "reset_items": list(self._reset_items),
-                    "patch_stack": list(self._patch_stack),
-                    "stages": [list(addr) for addr in sorted(routed)],
-                    "module_keys": [
-                        module_key(
-                            role,
-                            edit.module,
-                            stage_id=edit.stage_id,
-                            model_role=edit.model_role,
-                        )
-                        for addr in sorted(routed)
-                        for edit in routed[addr]
-                        for role in (("worker", "core") if edit.role == "all" else (edit.role,))
-                    ],
-                    "reset": reset_proof,
-                    "residency": residency_proof,
-                },
+                details=details,
             )
         except TimeoutError as exc:
             return receipt(
@@ -1185,9 +1538,45 @@ class MultiStageCoordinator:
                     )
                 committed.append((participant, stage_cmd))
 
+            restored_manifest: dict[str, str] | None = None
+            removed_manifest_keys: set[str] = set()
+            removed_by_address: dict[tuple[int, str], list[tuple[str, str]]] = {}
             try:
                 residency_proof = self.verify_residency()
-                bindings, sources, structures = self._collect_module_proofs()
+                if self._active_manifest is not None:
+                    remaining_stack = self._patch_stack[:index]
+                    if remaining_stack:
+                        restored_manifest = dict(self._manifest_by_patch[remaining_stack[-1]])
+                    else:
+                        if self._baseline_manifest is None:
+                            raise BoxError(
+                                "in_doubt",
+                                "post-commit uninstall verification: missing baseline manifest",
+                            )
+                        restored_manifest = dict(self._baseline_manifest)
+                    removed_manifest_keys = set(self._active_manifest) - set(restored_manifest)
+                    for mkey in sorted(removed_manifest_keys):
+                        m_address, m_role, m_module = self._parse_manifest_key(mkey)
+                        removed_by_address.setdefault(m_address, []).append((m_role, m_module))
+                bindings, sources, structures = self._collect_module_proofs(
+                    manifest=restored_manifest
+                )
+                if restored_manifest is not None:
+                    self._validate_manifest_sources(
+                        restored_manifest, sources, context="post-commit uninstall verification"
+                    )
+                    still_present = sorted(k for k in removed_manifest_keys if k in sources)
+                    if still_present:
+                        raise BoxError(
+                            "in_doubt",
+                            "post-commit uninstall verification: removed module(s) still "
+                            f"present: {still_present}",
+                        )
+                    # The lead-keyed proofs cannot see a follower rank that kept a removed
+                    # module, so absence is re-checked on every affected rank.
+                    self._verify_modules_absent(
+                        removed_by_address, context="post-commit uninstall verification"
+                    )
             except Exception as res_exc:
                 return self._rollback_committed(
                     command,
@@ -1208,7 +1597,10 @@ class MultiStageCoordinator:
                 reset_proof = self._reset_pipeline_state(next_gen)
                 for pid in removed_ids:
                     self._applied_stages_by_patch.pop(pid, None)
+                    self._manifest_by_patch.pop(pid, None)
                 self._patch_stack = self._patch_stack[:index]
+                if restored_manifest is not None:
+                    self._active_manifest = dict(sorted(restored_manifest.items()))
                 self._advance_identity(next_gen, command.transaction_id)
             except Exception as fin_exc:
                 self.isolated = True
@@ -1239,6 +1631,7 @@ class MultiStageCoordinator:
                     "stages": [list(addr) for addr in ordered_addresses],
                     "reset": reset_proof,
                     "residency": residency_proof,
+                    **self._provenance_details(self._active_manifest),
                 },
             )
         except TimeoutError as exc:
@@ -1299,6 +1692,10 @@ class MultiStageCoordinator:
             self._drain_pipeline(command.deadline)
             residency_proof = self.verify_residency()
             bindings, sources, structures = self._collect_module_proofs()
+            if self._active_manifest is not None:
+                self._validate_manifest_sources(
+                    self._active_manifest, sources, context="reset_state manifest verification"
+                )
             next_gen = self.pipeline_generation + 1
             reset_proof = self._reset_pipeline_state(next_gen)
             self._advance_identity(next_gen, command.transaction_id)
@@ -1316,6 +1713,7 @@ class MultiStageCoordinator:
                     "patch_stack": list(self._patch_stack),
                     "reset": reset_proof,
                     "residency": residency_proof,
+                    **self._provenance_details(self._active_manifest),
                 },
             )
         except TimeoutError as exc:

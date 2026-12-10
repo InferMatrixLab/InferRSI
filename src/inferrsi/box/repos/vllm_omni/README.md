@@ -36,14 +36,23 @@ This adapter covers:
   unconditional fresh-pool teardown (`#1173`, zero deferred releases in `group_finalize`
   per `#1117`), proves three-state load-time and per-step replay witnesses, and leaves
   CUDA Graph interface-only via `DenoiseGraphDeviceOps`.
-- Multi-stage vLLM-Omni coordinator (`#1140` PR-1 CPU contracts; Sub-stage 4 in PR-2,
-  Ascend 910B1 device qualification in PR-3): `multistage.py` coordinates declared
-  stages `0..N-1` (frozen first profile `minimax_h3_disaggregated`: stage 0 `ar_encoder`
-  + stage 1 `dit_diffusion` via `SharedMemoryConnector`), addresses edits by
-  `(stage_id, model_role)` without overloading `PatchSpec.role`, compares per-stage
-  residency witnesses (PID, model-instance ID, weight-storage ID), performs whole-pipeline
-  drain + versioned stage-buffer/KV/connector/RNG reset, rejects delayed cross-generation
-  connector chunks, and enforces atomic multi-stage commit/rollback/isolation.
+- Multi-stage vLLM-Omni coordinator (`#1140` PR-1 single-target + PR-2 Sub-stage 4
+  simultaneous multi-stage CPU contracts; Ascend 910B1 device qualification in PR-3):
+  `multistage.py` coordinates declared stages `0..N-1` (frozen first profile
+  `minimax_h3_disaggregated`: stage 0 `ar_encoder` + stage 1 `dit_diffusion` via
+  `SharedMemoryConnector`), addresses edits by `(stage_id, model_role)` without
+  overloading `PatchSpec.role`, compares per-stage residency witnesses (PID,
+  model-instance ID, weight-storage ID), performs whole-pipeline drain + versioned
+  stage-buffer/KV/connector/RNG reset, rejects delayed cross-generation connector
+  chunks, and enforces atomic commit/rollback/isolation (single target stage by
+  default, or simultaneous multi-stage compound activation via `allow_compound=True`
+  with a required non-empty `baseline_modules` manifest reusing the `#1133`
+  `runtime_manifest_digest` contract; uninstalling a compound patch that created
+  modules restores the prior manifest and verifies the created module keys are
+  absent from the runtime). Module absence is proven per rank, not per stage lead:
+  every rank of an affected stage must drop a created or removed module from its log,
+  and a rank that exposes no `endpoint.log` fails closed with `in_doubt` and isolates
+  the pipeline instead of being exempted from the parity and absence checks.
 
 Data-parallel replicas and NPU/CUDA kernel or
 controlled-config hot-swaps are tracked in follow-up slices under #863.
