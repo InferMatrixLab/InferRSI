@@ -187,6 +187,10 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
     original; this mount must refuse rather than read that module as the parent
     and overwrite the only copy of the original.
 
+    A module that already carries the visible perturbation is not the parent, and
+    the anchor is a prefix of the perturbation, so this mount refuses before it
+    creates a backup or writes the target.
+
     Once the backup exists this mount owns the installed module. Every step after
     it can leave the target truncated or carrying the candidate, and the caller
     only reaches its ``finally`` after this returns, so any failure from here on
@@ -198,9 +202,24 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
     # text-mode form ``box.source()`` reports, which is what the parent-identity
     # guard compares the registered source against.
     parent_source = path.read_text(encoding="utf-8")
+    backup = path.with_name(path.name + ".inferrsi-parent-backup")
+    # The anchor ``_make_visible_source`` replaces is a prefix of the perturbation
+    # itself, so mounting a module that already carries it would write the
+    # perturbation a second time and the cold arm would measure a different
+    # candidate than the hot arm. Refuse while nothing has been created or
+    # written. A leftover backup is the more severe state and keeps its own
+    # refusal below, because that module is not known to be the original either.
+    if VISIBLE_PERTURBATION in parent_source and not backup.exists():
+        raise RuntimeError(
+            f"visible-source mount refused: the on-disk module {path} already contains the "
+            f"visible perturbation {VISIBLE_PERTURBATION!r}, so it is not the parent source and "
+            "mounting it again would apply the perturbation a second time; the module was left "
+            f"untouched and no backup was created at {backup}. Run the arm against this "
+            "pre-mounted module without --mount-visible-source, or restore the parent source "
+            f"in {path} before running it again."
+        )
     visible_source = _make_visible_source(parent_bytes.decode("utf-8"))
     visible_bytes = visible_source.encode("utf-8")
-    backup = path.with_name(path.name + ".inferrsi-parent-backup")
     record: dict[str, Any] = {
         "visible_source_mounted": True,
         "module_path": str(path),
@@ -216,6 +235,9 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
             fh.write(parent_bytes)
     except FileExistsError as exc:
         raise _leftover_backup_error(path, backup, refused="visible-source mount refused") from exc
+    # A cancellation and an interpreter exit are ``BaseException`` without being
+    # ``Exception``, so this clause has to be the wider one or a Ctrl-C here
+    # leaves the candidate installed with no ``finally`` to undo it.
     try:
         path.write_bytes(visible_bytes)
         record["mounted_sha256"] = _sha256_file(path)
@@ -224,7 +246,7 @@ def _mount_visible_source(path: Path) -> dict[str, Any]:
                 f"visible-source mount wrote {path} but its digest "
                 f"{record['mounted_sha256']} is not the digest of the visible source"
             )
-    except Exception as exc:
+    except BaseException as exc:
         _restore_after_failed_mount(record, exc)
     return record
 
@@ -251,6 +273,11 @@ def _restore_after_failed_mount(record: dict[str, Any], cause: BaseException) ->
     wrote, leaves the installed module truncated or carrying the candidate. The
     restore is proven against the pre-mount digest; when it cannot be proven the
     backup is kept and the error names the state the module is in.
+
+    A cancellation or an interpreter exit is a ``BaseException`` that is not an
+    ``Exception``, so it must not be turned into the wrapping ``RuntimeError``:
+    once the parent is back and proven, the original interruption propagates
+    unchanged.
     """
     path = Path(record["module_path"])
     backup = Path(record["backup_path"])
@@ -262,6 +289,8 @@ def _restore_after_failed_mount(record: dict[str, Any], cause: BaseException) ->
             f"({restore_exc}); {path} is in an unknown state and the parent backup {backup} "
             "was kept"
         ) from restore_exc
+    if not isinstance(cause, Exception):
+        raise cause
     raise RuntimeError(
         f"visible-source mount failed ({cause}); {path} was restored to the pre-mount parent "
         f"and verified against digest {record['parent_sha256']}"

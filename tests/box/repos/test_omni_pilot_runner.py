@@ -264,6 +264,66 @@ def test_a_leftover_backup_error_names_the_path_and_the_operator_repair(tmp_path
     assert f"delete {backup}" in message
 
 
+# --- Defect 5: a cancellation inside the mount must still restore ---------------
+
+
+def test_mount_restores_the_module_when_the_post_write_digest_is_cancelled(
+    tmp_path: Path, monkeypatch
+):
+    """A Ctrl-C is a ``BaseException``, so the restore has to run before it propagates.
+
+    ``_visible_source_mount`` calls the mount before its ``yield``, so a
+    cancellation during mount setup never reaches the caller's ``finally`` and
+    the installed module would stay carrying the candidate with the backup
+    beside it.
+    """
+    path = _module_file(tmp_path)
+    original = path.read_bytes()
+    real_sha256_file = pilot._sha256_file
+    digests = {"n": 0}
+
+    def cancelled_digest(p: Path) -> str:
+        digests["n"] += 1
+        if digests["n"] == 2:  # the parent digest, then the digest of what was written
+            raise KeyboardInterrupt
+        return real_sha256_file(p)
+
+    monkeypatch.setattr(pilot, "_sha256_file", cancelled_digest)
+
+    with pytest.raises(KeyboardInterrupt):
+        pilot._mount_visible_source(path)
+
+    # The backup is unlinked only after the restored digest matches the pre-mount
+    # one, so its absence proves the restore was verified and not merely written.
+    assert path.read_bytes() == original
+    assert not _backup_of(path).exists()
+
+
+# --- Defect 6: an already-visible module must not be perturbed twice -----------
+
+
+def test_mount_refuses_a_module_that_already_carries_the_visible_perturbation(tmp_path: Path):
+    """The anchor is a prefix of the perturbation, so a second mount applies it twice.
+
+    The cold arm would then measure a candidate the hot arm never measured, and
+    ``_require_visible_source`` accepts it because the recorded parent source is
+    the pre-mounted text.
+    """
+    path = tmp_path / "scheduling_minimax_h3_euler_ancestral.py"
+    path.write_text(pilot._make_visible_source(PARENT_SOURCE), encoding="utf-8")
+    original = path.read_bytes()
+
+    with pytest.raises(RuntimeError) as excinfo:
+        pilot._mount_visible_source(path)
+
+    message = str(excinfo.value)
+    assert "already contains the visible perturbation" in message
+    assert str(path) in message
+    assert "--mount-visible-source" in message
+    assert path.read_bytes() == original
+    assert not _backup_of(path).exists()
+
+
 @pytest.mark.parametrize(
     ("arm_name", "start"),
     [
