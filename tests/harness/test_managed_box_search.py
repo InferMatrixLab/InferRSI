@@ -1582,6 +1582,46 @@ def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_pa
     )
     assert _box_ready(root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"})
 
+    prof_compound_zero = CompoundBoxSearchProfile(
+        id="p-compound-zero",
+        qualification="q1",
+        device="cuda:0",
+        conditions_digest="sha256:" + "1" * 64,
+        protocol_digest="sha256:" + "2" * 64,
+        modules=(EnrolledModule("m", "m.py", ("fn",)),),
+        workload="w",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="p1",
+        round_qualification="rq1",
+    )
+    plan_compound = {
+        "box_round": {
+            "registration": prof_compound_zero.registration,
+            "native_tensor_parallel_size": 1,
+        }
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(
+        json.dumps(asdict(prof_compound_zero))
+    )
+    ex_compound = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_compound["box"]["activation"] = {**activation, "profile": prof_compound_zero.registration}
+    assert _box_ready(
+        root, plan_compound, record, ex_compound, ready, lambda s: {"status": "completed"}
+    )
+
+    (root / "frozen" / "box-round-profile.json").unlink()
+    assert not _box_ready(
+        root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"}
+    )
+
     prof_mismatched_zero = replace(prof_zero, id="p-other-zero")
     assert prof_mismatched_zero.registration != reg
     (root / "frozen" / "box-round-profile.json").write_text(

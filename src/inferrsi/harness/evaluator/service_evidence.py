@@ -304,15 +304,11 @@ def _box_ready(root, plan, record, execution, ready, receipt):
 def _box_warmup_skipped(root, plan) -> bool:
     box_round = plan.get("box_round")
     registration = box_round.get("registration") if isinstance(box_round, dict) else None
-    if not isinstance(registration, str) or not registration:
-        return False
-    from ..executor.serving.box_resident import read_round_profile
-
     try:
-        profile = read_round_profile(root, registration)
-    except (OSError, UnicodeError, ValueError):
+        data = service_io.read_verified_round_profile_data(root, registration)
+    except (OSError, UnicodeError, TypeError, ValueError):
         return False
-    return type(profile.warmup_requests) is int and profile.warmup_requests == 0
+    return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
 def evaluation_reason(root, plan, record):

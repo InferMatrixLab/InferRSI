@@ -170,16 +170,11 @@ def _rpc(socket_path: str | Path, payload: dict, timeout: float = 15.0) -> dict:
     return response
 
 
-ROUND_PROFILE_PATH = "frozen/box-round-profile.json"
+ROUND_PROFILE_PATH = service_io.ROUND_PROFILE_PATH
 
 
 def read_round_profile(root, registration):
-    path = service_io.safe_path(root, ROUND_PROFILE_PATH)
-    if not path.is_file() or path.stat().st_size > 65536:
-        raise ValueError("Invalid frozen Box round profile")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid frozen Box round profile")
+    data = service_io.read_verified_round_profile_data(root, registration)
     try:
         profile = _reconstruct_spec("compound_profile" if "modules" in data else "profile", data)
     except (KeyError, TypeError) as error:

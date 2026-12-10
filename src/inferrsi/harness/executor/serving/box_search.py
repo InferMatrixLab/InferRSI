@@ -83,12 +83,7 @@ class EnrolledModule:
 
 
 def _profile_registration(payload):
-    # Keep existing enrollment digests when worker-check evidence is disabled.
-    if payload.get("worker_check_evidence") is False:
-        del payload["worker_check_evidence"]
-    if payload.get("round_qualification") is None:
-        payload.pop("round_qualification", None)
-    return "sha256:" + source_hash(encode(payload).decode("ascii"))
+    return service_io.box_profile_registration(payload)
 
 
 class _RegisteredProfile:
