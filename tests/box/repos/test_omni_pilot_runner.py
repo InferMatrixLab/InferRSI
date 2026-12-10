@@ -461,6 +461,39 @@ def test_visible_source_mount_restores_when_the_handoff_is_cancelled(tmp_path: P
     assert record["restored_sha256"] == record["parent_sha256"]
 
 
+def test_visible_source_mount_reports_a_backup_that_vanishes_inside_the_body(
+    tmp_path: Path, monkeypatch
+):
+    """A backup removed after a successful mount must not be passed over silently.
+
+    The outer scope used to gate its restore on the backup still being on disk,
+    so a backup that disappeared inside the ``with`` body skipped the cleanup
+    entirely: the context returned normally, ``restore_verified`` stayed false
+    and the candidate stayed installed. No backup is left for the next arm's
+    leftover-backup gate to find, so that arm would read the candidate as its
+    parent baseline.
+    """
+    path = _module_file(tmp_path)
+    monkeypatch.setattr(pilot, "_resolve_module_file", lambda module: path)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        with pilot._visible_source_mount(True, module="pkg.mod") as record:
+            Path(record["backup_path"]).unlink()
+
+    message = str(excinfo.value)
+    assert "visible-source cleanup failed" in message
+    assert "pkg.mod" in message
+    assert str(path) in message
+    assert str(_backup_of(path)) in message
+    # The mount succeeded, so the scope owns the installation and has to say it
+    # could not put the parent back rather than exit as if it had.
+    assert record["visible_source_mounted"] is True
+    assert record["restore_verified"] is False
+    assert record["restored_sha256"] is None
+    assert pilot.VISIBLE_PERTURBATION in path.read_text(encoding="utf-8")
+    assert not _backup_of(path).exists()
+
+
 # --- Defect 2: the drain window must not be vacuous on a fast device -----------------
 
 

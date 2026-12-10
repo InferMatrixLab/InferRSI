@@ -328,9 +328,12 @@ def _visible_source_mount(enabled: bool, *, module: str = TARGET_MODULE):
     entered.
 
     A mount that failed inside its own handler already restored and proved the
-    parent and unlinked the backup, so there is nothing left for this scope to
-    do; a backup that is still on disk means the installed module is not proven
-    to be the parent and is restored here.
+    parent, so ``restore_verified`` is set and there is nothing left for this
+    scope to do. Any other mount that published ``backup_path`` left the target
+    carrying the candidate, so this scope restores it - whether or not the
+    backup is still on disk. A backup that vanished after a successful mount
+    holds the only copy of the parent, so the restore cannot be attempted and
+    the cleanup fails naming the module it could not put back.
     """
     record: dict[str, Any] = {"visible_source_mounted": False, "module": module}
     if not enabled:
@@ -340,7 +343,21 @@ def _visible_source_mount(enabled: bool, *, module: str = TARGET_MODULE):
         _mount_visible_source(_resolve_module_file(module), record)
         yield record
     finally:
-        if record.get("backup_path") and Path(record["backup_path"]).exists():
+        # ``backup_path`` is published only once the backup holds the parent
+        # bytes, so its absence means the mount refused and this scope never
+        # owned the installation; it must not touch it. ``restore_verified`` is
+        # the only proof that the parent is already back, so a mount that undid
+        # itself is not restored twice.
+        if record.get("backup_path") and not record.get("restore_verified"):
+            path = Path(record["module_path"])
+            backup = Path(record["backup_path"])
+            if not backup.exists():
+                raise RuntimeError(
+                    f"visible-source cleanup failed: the parent backup {backup} is gone, so "
+                    f"the parent bytes of {module} at {path} cannot be put back; {path} is not "
+                    "proven to be the parent and may still carry the visible perturbation. "
+                    f"Restore {path} from a trusted copy of the package before running again."
+                )
             record.update(_restore_visible_source(record))
 
 
