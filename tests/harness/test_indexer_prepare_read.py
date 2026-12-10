@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.harness import indexer
+from inferrsi.harness.indexer import read as indexer_read
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.records import atomic_capture, knowledge_capture, service_io
 from inferrsi.knowledge import atomic_generation
@@ -152,7 +152,7 @@ def test_prepare_read_contract_unsealed_and_refusals():
         pinned_calls.append(kwargs)
         raise AssertionError("unsealed read must not invoke prepare_pinned")
 
-    prepared = indexer.prepare_read(
+    prepared = indexer_read.prepare_read(
         ticket,
         registered,
         _sample_selection(resource="references/detail.md", byte_range=[0, 12]),
@@ -162,7 +162,7 @@ def test_prepare_read_contract_unsealed_and_refusals():
         prepare_pinned=reject_pinned,
         retained_source_for=lambda snap, hit_id: f"{snap}/{hit_id}",
     )
-    assert isinstance(prepared, indexer.PreparedRead)
+    assert isinstance(prepared, indexer_read.PreparedRead)
     delivery, = prepared
     assert delivery == {"reference": {"path": "knowledge/read-1.json"}, "context": {"ok": True}}
     assert pinned_calls == []
@@ -198,7 +198,7 @@ def test_prepare_read_contract_unsealed_and_refusals():
         (_sample_selection(max_bytes=512), "pinned body or --resource"),
     ):
         with pytest.raises(ValueError, match=pattern):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, registered, bad_selection,
                 reader=_FakeReader(), plan=plan,
                 prepare_delivery=capture_delivery, prepare_pinned=reject_pinned,
@@ -209,14 +209,14 @@ def test_prepare_read_contract_unsealed_and_refusals():
             material_args=["read", "package:demo-skill", "--revision", "rev-1", flag],
         )
         with pytest.raises(ValueError, match="source arguments"):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, find_with_flag, _sample_selection(source_flags=[]),
                 reader=_FakeReader(), plan=plan,
                 prepare_delivery=capture_delivery, prepare_pinned=reject_pinned,
             )
 
     with pytest.raises(ValueError, match="run Find again before reading"):
-        indexer.prepare_read(
+        indexer_read.prepare_read(
             ticket, _sample_registered_find(source_snapshot=None), _sample_selection(),
             reader=_FakeReader(), plan=plan,
             prepare_delivery=capture_delivery, prepare_pinned=reject_pinned,
@@ -231,7 +231,7 @@ def test_prepare_read_contract_unsealed_and_refusals():
         {"content_bytes": 999},
     ):
         with pytest.raises(ValueError, match="pinned resource bytes"):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, registered, _sample_selection(),
                 reader=_FakeReader(context_override=ctx_bad), plan=plan,
                 prepare_delivery=capture_delivery, prepare_pinned=reject_pinned,
@@ -239,7 +239,7 @@ def test_prepare_read_contract_unsealed_and_refusals():
 
     drifted_plan = {"ranking_policy": {"id": "default", "version": 2, "weights": {"title": 2}}}
     with pytest.raises(ValueError, match="ranking policy"):
-        indexer.prepare_read(
+        indexer_read.prepare_read(
             ticket, registered, _sample_selection(),
             reader=_FakeReader(), plan=drifted_plan,
             prepare_delivery=capture_delivery, prepare_pinned=reject_pinned,
@@ -268,13 +268,13 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
         pinned_calls.append(kwargs)
         return {"reference": {"path": "knowledge/read-sealed.json"}, "context": {"sealed": True}}
 
-    default_l0 = indexer.prepare_read(
+    default_l0 = indexer_read.prepare_read(
         ticket, registered, _sample_selection(),
         reader=_UnusedReader(), plan={},
         prepare_delivery=reject_delivery, prepare_pinned=capture_pinned,
         sealed_source_for=lambda: _FakeSealed(),
     )
-    assert isinstance(default_l0, indexer.PreparedRead)
+    assert isinstance(default_l0, indexer_read.PreparedRead)
     assert default_l0.delivery["context"] == {"sealed": True}
     assert pinned_calls[-1] == {
         "reader": "sealed-reader-token",
@@ -289,7 +289,7 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
         "knowledge_generation": "gen-42",
     }
 
-    indexer.prepare_read(
+    indexer_read.prepare_read(
         ticket,
         registered,
         _sample_selection(resource="references/a.json", finding="id:target", max_bytes=1024),
@@ -314,7 +314,7 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
         (_sample_selection(source_flags=["--store"]), "source arguments"),
     ):
         with pytest.raises(ValueError, match=pattern):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, registered, bad_selection,
                 reader=_UnusedReader(), plan={},
                 prepare_delivery=reject_delivery, prepare_pinned=capture_pinned,
@@ -324,7 +324,7 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
 
     for bad_sealed_for in (None, lambda: None, lambda: SimpleNamespace(generation="gen-other")):
         with pytest.raises(ValueError, match="original Find generation"):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, registered, _sample_selection(),
                 reader=_UnusedReader(), plan={},
                 prepare_delivery=reject_delivery, prepare_pinned=capture_pinned,
@@ -337,7 +337,7 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
         _sample_selection(omit_resources=True),
     ):
         with pytest.raises(ValueError, match="Sealed session Read accepts"):
-            indexer.prepare_read(
+            indexer_read.prepare_read(
                 ticket, registered, bad_selection,
                 reader=_UnusedReader(), plan={},
                 prepare_delivery=reject_delivery, prepare_pinned=capture_pinned,

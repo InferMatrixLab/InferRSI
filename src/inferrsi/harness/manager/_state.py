@@ -14,12 +14,16 @@ from tempfile import TemporaryDirectory
 
 from inferrsi import __version__
 
-from .. import analyzer, evaluator, indexer
+from .. import analyzer, evaluator
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
 from ..executor._ordinary import validate_frozen_files
+from ..indexer import find as indexer_find
+from ..indexer import ranking as indexer_ranking
+from ..indexer import read as indexer_read
+from ..indexer import refs as indexer_refs
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -114,7 +118,7 @@ def _control(root):
         if plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA:
             service_io.require_frozen_ranking_configuration(plan, manifest)
         elif "ranking_policy" in manifest or "ranking_policy" in plan:
-            indexer.require_ranking_policy(
+            indexer_ranking.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
         if (
@@ -185,7 +189,7 @@ def _load(root, *, read_only=False):
         retained = knowledge_capture.read_retained(root, context)
         if context.get("kind") not in ("external_search", "external_read"):
             _check_context_diagnosis(plan, diagnoses, context, retained)
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
         contexts[context["path"]] = context
     finals = list(state.get("final_attempts", ()))
     if state["final"] is not None and state["final"] not in finals:
@@ -665,7 +669,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             step, context_id = (number, ticket.binding), ticket.context_id
             if not service and plan["runtime_identity"] != session_runtime_identity():
                 raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-            policy = indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             if action == "find" and (
                 reader.skill_root is not None or reader.store is not None
                 or options.get("revisions")
@@ -681,7 +685,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
         external = None
         if action == "find":
-            delivery, external = indexer.prepare_find(
+            delivery, external = indexer_find.prepare_find(
                 ticket, options, options["query"], reader=reader,
                 campaign_backend=campaign.get("backend"), plan=plan, policy=policy,
                 prepare_delivery=partial(
@@ -700,14 +704,14 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
                 if service else None
             )
-            delivery, = indexer.prepare_read(
+            delivery, = indexer_read.prepare_read(
                 ticket, registered_find, options, reader=reader, plan=plan,
                 prepare_delivery=partial(
                     _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
                     action="read", assemble_context=assemble_context, service=service,
                 ),
                 prepare_pinned=partial(
-                    indexer.pinned_delivery, root, plan, context_id=ticket.context_id,
+                    indexer_read.pinned_delivery, root, plan, context_id=ticket.context_id,
                     binding=ticket.binding, assemble_text=assemble_context,
                 ),
                 retained_source_for=retained_source_for, sealed_source_for=sealed_source_for,
@@ -839,7 +843,7 @@ def capture_selection(root: Path, reader, *, assemble_text, **request) -> dict:
         ticket = _knowledge_request(
             plan, state, action="select", round_number=_knowledge_round(plan, state),
         )
-        delivery = indexer.pinned_delivery(
+        delivery = indexer_read.pinned_delivery(
             root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
             assemble_text=assemble_text, **request,
         )
@@ -877,7 +881,7 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
         _active(state, reserve=plan["final_reserve_seconds"])
     if external_provider_for is not None:
         provider = external_provider_for(plan)
-    receipt, body = indexer.prepare_external_read(
+    receipt, body = indexer_read.prepare_external_read(
         provider, search, search_ref=search_ref, locator=locator, page=page,
         timeout=_knowledge_time(plan, state),
     )
@@ -905,7 +909,7 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
 
 
 def _validate_knowledge_refs(root, contexts, refs):
-    indexer.verify_knowledge_refs(
+    indexer_refs.verify_knowledge_refs(
         contexts, refs, read_retained=partial(knowledge_capture.read_retained, root),
     )
 
@@ -917,7 +921,7 @@ def _validate_service_round_refs(root, state, refs):
     session's receipt, an unknown path or a traversal attempt never resolves.
     """
     stage = {"stage_id": state["stage_id"]} if "stage_id" in state else {}
-    return indexer.verify_service_round_refs(
+    return indexer_refs.verify_service_round_refs(
         state["contexts"],
         refs,
         reference_epoch=state.get("reference_epoch"),
@@ -2286,7 +2290,7 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         path = context["path"]
         try:
             retained = service_io.read(service_io.safe_path(root, path))
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
             _check_context_diagnosis(plan, diagnoses, context, retained)
         except (OSError, ValueError):
             if observed_contexts is None:
@@ -3274,7 +3278,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         if _service_read_only_reason(plan) is not None:
             result["read_only"] = True
         else:
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
@@ -3303,10 +3307,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         if action == "profile":
             from . import _service_backfill as service_backfill
 
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             return service_backfill.run(root, request)
         plan, state = _service_load(root, plan, state)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         stage_action = getattr(request, "next_stage", False) or getattr(
             request, "stage_config", None
         )
