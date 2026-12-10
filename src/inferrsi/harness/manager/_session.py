@@ -50,8 +50,8 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
     managed = request.evaluation_config is not None
     if request.quality_order not in ("before_performance", "after_performance"):
         raise ValueError("Choose a supported quality order")
-    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
-        raise ValueError("Quality after performance currently requires one-shot AB/BA")
+    if request.quality_order == "after_performance" and managed:
+        raise ValueError("Quality after performance requires one-shot project commands")
     if managed and request.device_scope is not None:
         raise ValueError("Declare device scope in the evaluation config conditions")
     if comparison == "abba" and managed:

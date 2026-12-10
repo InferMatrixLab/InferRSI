@@ -326,7 +326,7 @@ def receipt_mismatches(directory, plan, pending, execution, launches):
 
 
 def execute_project_single_side(root, directory, plan, deadline, pending):
-    from inferrsi.harness.evaluator.project import inspect_project_step
+    from inferrsi.harness.evaluator.project import assess_project_sequential, inspect_project_step
     from inferrsi.harness.executor.candidates import identity, members, retain
     from inferrsi.harness.records.atomic_json import atomic_write_json
 
@@ -364,6 +364,18 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
         declared = {key: list(members(source)) for key, source in sources.items()}
         expected = {key: identity(source) for key, source in sources.items()}
         for step in steps:
+            if (step["phase"] == "quality" and kind in ("round", "final")
+                    and settings.get("quality_order") == "after_performance"):
+                performance = assess_project_sequential(
+                    directory, settings, record,
+                    parent_value=pending["parent"]["score"] if pending["parent"] else None,
+                    initial_value=pending["initial"]["score"],
+                    cumulative_regression_limit=settings["cumulative_regression_limit"],
+                    performance_only=True,
+                )
+                if performance["verdict"] != "PASS":
+                    record["quality_skipped"] = "performance_not_passed"
+                    break
             step_start = time.time()
             result = _project_step(root, output, plan, end, step, sources[step["side"]],
                                    baseline, sequential=True)

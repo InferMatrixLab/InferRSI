@@ -1,4 +1,4 @@
-"""Order AB/BA checks, interpret each receipt and judge the frozen project contract."""
+"""Order project checks, interpret each receipt and judge the frozen project contract."""
 
 import json
 import math
@@ -36,6 +36,8 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
                          ("measurement", settings["repetitions"])):
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
+    if settings.get("quality_order") == "after_performance":
+        return steps[1:] + steps[:1]
     return steps
 
 
@@ -166,13 +168,17 @@ def inspect_project_step(
 
 
 def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
-                            side: str = "baseline", prefix: str = "") -> dict:
+                            side: str = "baseline", prefix: str = "",
+                            performance_only: bool = False) -> dict:
     """Assess a single version without substituting samples from another attempt."""
     expected = project_side_steps(settings, side, prefix=prefix)
+    ignored = {step["id"] for step in expected if performance_only and step["phase"] == "quality"}
+    expected = [step for step in expected if step["id"] not in ignored]
     actual = [step for step in execution.get("steps", ())
-              if step["id"].startswith("parent-") == bool(prefix)]
+              if step["id"].startswith("parent-") == bool(prefix) and step["id"] not in ignored]
     checks = [check for check in execution.get("source_checks", ())
-              if check["step"].startswith("parent-") == bool(prefix)]
+              if check["step"].startswith("parent-") == bool(prefix)
+              and check["step"] not in ignored]
     result = {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
               "reason": "incomplete_execution", "score": None, "quality_passed": None,
               "evidence_files": {}}
@@ -215,9 +221,15 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
 def assess_project_sequential(directory: Path, settings: dict, execution: dict, *,
                               parent_value: float | None, initial_value: float,
                               cumulative_regression_limit: float,
-                              final_target: dict | None = None) -> dict:
+                              final_target: dict | None = None,
+                              performance_only: bool = False) -> dict:
     """Judge one candidate against the frozen parent and initial measurements."""
-    result = assess_project_baseline(directory, settings, execution, side="candidate")
+    skipped = (settings.get("quality_order") == "after_performance"
+               and execution.get("quality_skipped") == "performance_not_passed")
+    result = assess_project_baseline(directory, settings, execution, side="candidate",
+                                    performance_only=performance_only or skipped)
+    if performance_only or skipped:
+        result.update(quality_status="not_performed", quality_passed=None)
     if result["verdict"] != "PASS":
         return result
     value = result["score"]
@@ -233,7 +245,8 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
             or (parent_change is not None and not math.isfinite(parent_change))):
         return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
                 "reason": "nonfinite_derived_metric", "score": None,
-                "quality_passed": True, "evidence_files": result["evidence_files"]}
+                "quality_passed": result["quality_passed"],
+                "evidence_files": result["evidence_files"]}
     verdict, reason = "PASS", "fixed_checks_satisfied"
     if parent_change is not None and (
         parent_change <= 0 or parent_change < settings["min_improvement_pct"]
@@ -241,14 +254,17 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
         verdict, reason = "FAIL", "performance_gate_not_met"
     elif initial_change < -cumulative_regression_limit:
         verdict, reason = "FAIL", "cumulative_regression_limit_exceeded"
-    elif final_target is not None:
+    elif final_target is not None and not performance_only:
         passed = meets_target(final_target, baseline=initial_value, candidate=value,
                               direction=settings["direction"])
         if passed is None:
             verdict, reason = "INCONCLUSIVE", "final_target_evidence_unavailable"
         elif not passed:
             verdict, reason = "FAIL", "final_performance_target_not_met"
-    return {**result, "verdict": verdict, "reason": reason, "eligible": verdict == "PASS",
+    if skipped and verdict == "PASS":
+        verdict, reason = "INCONCLUSIVE", "quality_skipped_without_failed_performance"
+    return {**result, "verdict": verdict, "reason": reason,
+            "eligible": verdict == "PASS" and not performance_only,
             "baseline_score": initial_value, "improvement_pct": parent_change,
             "speedup": speedup, "metrics": {**result["metrics"], "baseline": initial_value},
             "performance": {**result["performance"], "parent_change": parent_change,
