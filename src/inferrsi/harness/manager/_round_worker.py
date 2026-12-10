@@ -121,7 +121,7 @@ def bound_service_pending(directory, pending, receipt=None):
 
 
 def _execute(root, directory, plan, state, pending, deadline):
-    from ..executor import execute_ordinary, execute_service_attempt
+    from ..executor import execute_ordinary
     from ..executor._ordinary import execute_project_single_side
 
     service = plan.get("evaluation_mode") == "service_reuse"
@@ -145,23 +145,11 @@ def _execute(root, directory, plan, state, pending, deadline):
         if time.time() >= deadline:
             return EXPIRED
         if service:
-            if pending["kind"] == "round":
-                from ..evaluator import reference_guard, service_assessment
+            from ._state import _service_execute
 
-                guard = plan.get("comparison", {}).get("reference_guard")
-                reason = reference_guard.evaluate_reference_guard_precheck(
-                    guard, pending.get("reference_guard_before"), now=pending["started_at"],
-                )
-                if reason:
-                    result = {
-                        "status": "completed", "steps": [], "reference_guard_precheck": reason,
-                        "assessment": service_assessment("INCONCLUSIVE", reason),
-                        "cleanup_verified": True, "elapsed_seconds": 0,
-                    }
-                    receipt.parent.mkdir(exist_ok=True)
-                    durable_write_json(receipt, result)
-                    return SUCCEEDED
-            result = execute_service_attempt(root, directory, plan, pending, deadline)
+            result = _service_execute(
+                root, directory, plan, {**state, "pending": pending}, deadline,
+            )
         elif sequential:
             result = execute_project_single_side(root, directory, plan, deadline, pending)
         else:
