@@ -2116,3 +2116,82 @@ def test_reconcile_without_owner_handle_does_not_steal_unrelated_child_wait_stat
     reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe, drain_seconds=0.2)
     # The unrelated child's real exit status (42) must still be intact for its own supervisor!
     assert other.wait(timeout=5) == 42
+
+
+def test_default_frozen_base_modules_excludes_worker_and_hot_zones():
+    from inferrsi.box.repos.vllm_ascend.zygote_protocol import (
+        DEFAULT_FROZEN_BASE_MODULES,
+        DEFAULT_HOT_ZONE_PREFIXES,
+    )
+
+    assert "vllm_ascend.worker.worker" not in DEFAULT_FROZEN_BASE_MODULES
+    policy = ZygotePreloadPolicy(
+        base_modules=DEFAULT_FROZEN_BASE_MODULES,
+        excluded_prefixes=DEFAULT_HOT_ZONE_PREFIXES,
+    )
+    policy.validate()
+    assert not any(policy.is_excluded(mod) for mod in DEFAULT_FROZEN_BASE_MODULES)
+
+
+def test_preload_reports_excluded_prefix_leaks_and_preserves_fail_closed_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from inferrsi.box.repos.vllm_ascend.zygote import AscendZygoteServer
+
+    pkg = tmp_path / "zleak_pkg"
+    (pkg / "ops").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "platform.py").write_text("PLATFORM = 'ascend'\n", encoding="utf-8")
+    (pkg / "ops" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "ops" / "kernel.py").write_text("KERNEL = 1\n", encoding="utf-8")
+    (pkg / "leaky_worker.py").write_text("import zleak_pkg.ops.kernel\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        clean_srv = AscendZygoteServer(
+            tmp_path / "clean.sock",
+            generation="gen-clean",
+            policy=ZygotePreloadPolicy(
+                base_modules=("zleak_pkg", "zleak_pkg.platform"),
+                excluded_prefixes=("zleak_pkg.ops.",),
+                enable_forksafe_npu=False,
+            ),
+        )
+        clean_summary = clean_srv.preload()
+        assert clean_summary["excluded_prefix_leaks"] == []
+        assert clean_summary["excluded_prefix_leak_count"] == 0
+        clean_route = decide_launch_route(
+            ["zleak_pkg/ops/kernel.py"],
+            clean_srv._preloaded_files,
+            preloaded_modules=clean_srv._preloaded_modules,
+            parent_root=tmp_path,
+            candidate_root=tmp_path,
+        )
+        assert clean_route.mode == "zygote"
+        assert clean_route.reason == "disjoint_from_preloaded"
+
+        leaky_srv = AscendZygoteServer(
+            tmp_path / "leaky.sock",
+            generation="gen-leaky",
+            policy=ZygotePreloadPolicy(
+                base_modules=("zleak_pkg", "zleak_pkg.platform", "zleak_pkg.leaky_worker"),
+                excluded_prefixes=("zleak_pkg.ops.",),
+                enable_forksafe_npu=False,
+            ),
+        )
+        leaky_summary = leaky_srv.preload()
+        assert "zleak_pkg.ops.kernel" in leaky_summary["excluded_prefix_leaks"]
+        assert leaky_summary["excluded_prefix_leak_count"] >= 2
+        leaky_route = decide_launch_route(
+            ["zleak_pkg/ops/kernel.py"],
+            leaky_srv._preloaded_files,
+            preloaded_modules=leaky_srv._preloaded_modules,
+            parent_root=tmp_path,
+            candidate_root=tmp_path,
+        )
+        assert leaky_route.mode == "cold"
+        assert leaky_route.reason in {"preloaded_file_overlap", "preloaded_module_overlap"}
+    finally:
+        for mod in list(sys.modules):
+            if mod == "zleak_pkg" or mod.startswith("zleak_pkg."):
+                sys.modules.pop(mod, None)

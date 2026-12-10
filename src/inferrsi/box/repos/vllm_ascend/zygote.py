@@ -294,6 +294,9 @@ class AscendZygoteServer:
 
         self._preloaded_files, self._preloaded_modules = snapshot_loaded_modules()
         assert_npu_uninitialized("after zygote preload")
+        excluded_prefix_leaks = sorted(
+            mod_name for mod_name in self._preloaded_modules if self.policy.is_excluded(mod_name)
+        )
 
         self._preload_summary = {
             "preload_s": round(time.perf_counter() - t0, 4),
@@ -305,6 +308,8 @@ class AscendZygoteServer:
             "preloaded_files_count": len(self._preloaded_files),
             "import_mutated_env": sorted(self._import_mutated_keys),
             "excluded_prefixes": list(self.policy.excluded_prefixes),
+            "excluded_prefix_leaks": excluded_prefix_leaks,
+            "excluded_prefix_leak_count": len(excluded_prefix_leaks),
             "parent_root": str(self.parent_root) if self.parent_root is not None else None,
             "timings": timings,
         }
