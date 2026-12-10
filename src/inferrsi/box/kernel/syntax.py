@@ -10,6 +10,8 @@ from types import ModuleType
 from ..protocol import BoxError
 from .witness import HIT_HOOK
 
+CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
+
 
 def reject(reason):
     raise BoxError("restart_required", reason)
@@ -106,6 +108,43 @@ def differences(before, after, *, methods=False):
         old, new = previous.get(key), current.get(key)
         if shape(old) != shape(new):
             yield key, old, new
+
+
+def check_existing_class(before, after):
+    if after is None:
+        reject("removing a class requires restart")
+    if any(
+        tuple(map(shape, getattr(before, field, ())))
+        != tuple(map(shape, getattr(after, field, ())))
+        for field in ("bases", "keywords", "decorator_list", "type_params")
+    ):
+        reject("existing class bases, metaclass and decorators are fixed")
+
+
+def check_existing_method(name):
+    if name in CONSTRUCTOR_NAMES:
+        reject("constructors of existing classes require restart")
+
+
+def check_unstarted_edit(before, after):
+    """Reject source changes provable without a live module or instance repair."""
+    try:
+        old, new = ast.parse(before), ast.parse(after)
+    except (SyntaxError, ValueError, RecursionError):
+        # The worker may use a different Python version.
+        return
+    if (
+        [shape(node) for node in old.body if isinstance(node, ast.If)]
+        != [shape(node) for node in new.body if isinstance(node, ast.If)]
+    ):
+        # Guarded definitions require the worker's active branch.
+        return
+    for key, previous, current in differences(old.body, new.body):
+        if key[0] == "class" and previous is not None:
+            check_existing_class(previous, current)
+            for member, _, _ in differences(previous.body, current.body, methods=True):
+                if member[0] == "function":
+                    check_existing_method(member[1])
 
 
 def names(node):

@@ -6,6 +6,7 @@ import shlex
 import shutil
 import stat
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 from ...harness.executor import service_revision
@@ -51,7 +52,7 @@ def _execution(plan, args, staged, conditions, *, legacy_service):
     if lifetime == "attempt":
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         stages = [settings, *(row["settings"] for row in plan.get("stage_transitions", []))]
-        profiles = any("profile" in stage["commands"] for stage in stages)
+        profiles = any("profile" in stage["commands"] or "profiler" in stage for stage in stages)
         quality = settings["quality"]
         comparator = "at_least" if quality["direction"] == "maximize" else "at_most"
         relative = quality["mode"] == "baseline_comparison"
@@ -182,6 +183,17 @@ def _stage_box_state(stage):
 def _box_conflicts(plan, conditions, *, lifetime):
     approved_box = conditions.get(intake.HOT_RELOAD_BOX, "off")
     stages = _plan_stages(plan)
+    if approved_box == "on":
+        if lifetime != "attempt":
+            return [{"field": intake.HOT_RELOAD_BOX, "approved": "on", "actual": "off"}]
+        return [
+            {"field": intake.BOX_ENROLLMENT_MODE, "approved": "registered_profile",
+             "actual": mode, "stage": stage_id}
+            for stage_id, settings in stages
+            if (mode := _stage_box_state(settings)) not in (
+                None, "registered_profile", "incomplete_box_configuration"
+            )
+        ]
     if approved_box != "screen_only":
         conflicts = []
         for stage_id, stage in stages:
@@ -278,8 +290,21 @@ def start(args, request, run_session):
                 return _legacy_launch_conflict()
             if missing_guard is not None:
                 raise missing_guard
+            if (
+                args.ask_box and args.prepare_intake and request.evaluation_config is not None
+                and intake.HOT_RELOAD_BOX not in record["fields"]
+                and not record.get("ask_managed_box")
+                and not intake.legacy_service_record(record)
+            ):
+                record["ask_managed_box"] = True
+                intake._bump(record, record["revision"] + 1)
             gate, record = task_intake.campaign_gate(path, record=record)
             if not gate["task_brief"] or (not args.prepare_intake and not gate["complete"]):
+                if record.get("ask_managed_box") and args.prepare_intake:
+                    task_intake._evaluate_and_save(
+                        path, record, task_intake.load_spec(record["task"]), None,
+                        selecting_reference=False,
+                    )
                 return gate
             if not args.prepare_intake and "campaign_launch" not in record:
                 return _blocked(
@@ -323,6 +348,35 @@ def _approval_handler(args, path, record, gate, destination):
                              " for the independent final retest against the baseline."),
                 )
             return _blocked("launch_conflict", conflicts=conflicts)
+        if conditions.get(intake.HOT_RELOAD_BOX) == "on":
+            from ...harness.executor.device_lease import resolve_box_lease_dir
+            from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
+            from ...harness.records.atomic_json import atomic_write_json
+            from . import _box_search_profile
+
+            if args.box_profile is None:
+                return _blocked("missing_box_profile", message="Supply a qualified --box-profile.")
+            profile = _box_search_profile(args.box_profile)
+            settings = plan["evaluation_settings"]
+            plan["box_round"] = {
+                "registration": profile.registration,
+                "lease_dir": str(resolve_box_lease_dir(None, require_env=True)),
+                **({"native_tensor_parallel_size": profile.native_serve["engine_args"].get(
+                    "tensor_parallel_size", 1,
+                )} if profile.native_serve is not None else {}),
+            }
+            anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
+            if plan.get("stage_transitions"):
+                anchor["stage_protocol"] = "frozen/evaluation.json"
+            if not profile.supports(staged, plan, anchor, (), formal=True):
+                return _blocked(
+                    "unqualified_box_profile",
+                    message="The registered profile must qualify the frozen managed protocol.",
+                )
+            launch["box_round"] = plan["box_round"]
+            profile_path = staged / ROUND_PROFILE_PATH
+            atomic_write_json(profile_path, asdict(profile))
+            profile_path.chmod(0o444)
         if lifetime == "task_protocol":
             plan["evaluation_settings"]["quality_bound"] = {
                 key: conditions["protocol.quality_" + key]

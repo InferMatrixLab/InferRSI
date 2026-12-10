@@ -262,6 +262,44 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
+## Native managed rounds
+
+With Box approved for formal rounds at `session start project`, a registered Box
+profile may include `native_serve`. Set its `backend` to `vllm` or `vllm_ascend`
+and provide the model and serving options. For one host and one tensor-parallel
+group, set `engine_args.tensor_parallel_size` to the group size and keep data and
+pipeline parallel sizes at 1. For TP greater than 1, use
+`workload_input.witness_policy: all_ranks` and an enrolled workload that exercises
+the changed code on each worker. The formal ready and activation records bind
+every rank to its PID and to the owned service.
+
+The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
+`env` can use retained path replacements such as `{protocol}` and `{candidate}`.
+The frozen project's `service` command handles independent starts. A Box-managed
+cold fallback starts the submitted revision directly. After evaluation and
+profiling, the manager keeps that service if the candidate becomes the new
+comparison parent and retires it otherwise. For a hot round, the manager keeps
+the service and retains or removes the patch according to the round selection.
+
+The next `session round` checks whether the resident matches its comparison
+parent and supports the new delta. When it does, Box patches the same service.
+When there is no resident, the manager checks the profile, changed files and
+source rules that can be decided before launch. An admitted candidate proceeds
+from Box startup directly to the patch transaction. A rejected candidate starts
+cold from its submitted revision. Box can still require a cold fallback when
+the patch transaction encounters a restriction in the live process.
+
+Use the same performance and quality collectors on both paths. Native hot
+rounds check the owned inference proxy's completed request counts for each
+evaluation stage, and check the server's success counter when vLLM reports it.
+
+HTTP profiling runs on the live candidate through the same request window. A
+`commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the
+`X-Inferrsi-Box-Profiler` header to `/start_profile` and `/stop_profile`.
+The proxy accepts these calls during the authorized capture window. The HTTP
+profiler driver supplies the header itself and uses the frozen diagnostic
+request counts from `profiler.window`.
+
 ## Failure and recovery
 
 Before inline capture, the harness saves the candidate's formal evidence, quality
