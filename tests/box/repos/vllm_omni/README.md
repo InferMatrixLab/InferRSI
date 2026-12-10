@@ -75,6 +75,57 @@ explicitly, because the offline auditor derives every rank's expected
 
 Non-HSDP arms and the Ascend defaults are unchanged.
 
+## Four-card U4 campaign (#1139 PR-1b)
+
+The U4 bundle runs the same six arms on four cards instead of one. The runner is
+unchanged; only the frozen topology differs.
+
+- **Topology**: one stage (`stage_id = 0`), `device_prefix = "npu"`,
+  `num_gpus = 4`, `ulysses_degree = 4`, `ring_degree = 1`, `use_hsdp = false`
+  (`hsdp_shard_size` and `hsdp_replicate_size` are both `null`), and
+  `offload_mode = "layer"`. Every arm records the same block, and the auditor
+  refuses a bundle whose arms disagree on it.
+- **`--expected-calls` is per rank.** The auditor validates every participant rank
+  against the frozen count first, and only then requires the merged witness
+  aggregate to equal that count times the number of participants. U4 runs with
+  `--expected-calls 8`: 8 on-path calls on each of the four ranks, 32 merged. A
+  merged total of 8 would be a single-rank bundle, not a four-card one.
+
+### Paired switch timing
+
+`audit_pilot_bundle` derives one paired measurement from receipt fields and
+refuses the bundle when either side is absent or is not a forward interval:
+
+| Artefact field | Receipt field it is derived from |
+| --- | --- |
+| `cold_restart_s` | `cold-candidate/evidence.json` -> `startup_s` |
+| `hot_switch_s` | `hot/evidence.json` -> `inflight_drain.drain_window`, `settled_monotonic - started_monotonic` |
+| `cold_over_hot_ratio` | `cold_restart_s / hot_switch_s` |
+
+The report carries the artefact under `paired_switch_timing`, next to the
+`cold_restart_source` and `hot_switch_source` strings naming the fields above,
+and `checks["paired_switch_timing"]` is the check. The same artefact is written
+into every row of `trials.jsonl` and into `summary.json`.
+
+The check asserts that `startup_s` is a positive finite number, that the drain
+window records finite `started_monotonic`, `leases_drained_monotonic` and
+`settled_monotonic` marks ordered `started <= leases_drained <= settled`, and
+that the resulting interval is positive. A side that fails is emitted as `null`
+and refused; no value is substituted from another arm or another measurement.
+
+Read the two numbers as what the receipts measured. `startup_s` is a fresh
+process from `Box(lab)` construction to a ready service, so it includes worker
+start and model load. The drain window runs from the admission gate closing to
+the new activation settling, and it includes waiting for the in-flight lease to
+drain, so it bounds the switch from above instead of isolating the switch
+itself. No arm stops and restarts a running service, so no cold restart of a live
+instance is recorded or claimed.
+
+### What PR-1b gates
+
+The U4 archive is a gate for PR-3 only. It does not block the single-card PR-2,
+which stays on the one-card topology described above.
+
 ## Usage
 
 Set the image identity before the arms so every receipt records it:

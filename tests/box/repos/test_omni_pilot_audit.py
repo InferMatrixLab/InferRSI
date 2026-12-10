@@ -29,6 +29,16 @@ PARENT_HASH = "a" * 64
 CANDIDATE_HASH = "b" * 64
 NOOP_HASH = "d" * 64
 
+# Every arm the runner boots records its own ``startup_s``. The paired timing
+# artefact reads only ``cold-candidate``, so the values stay distinct to prove it
+# does not fall back to another arm's measurement.
+ARM_STARTUP_S = {
+    "cold-parent-1": 400.0,
+    "cold-parent-2": 410.0,
+    "cold-candidate": 420.0,
+    "hot": 430.0,
+}
+
 FOUR_RANK_TOPOLOGY = {
     "num_gpus": 4,
     "ulysses_degree": 4,
@@ -245,6 +255,7 @@ def _write_bundle(
                 "target": TARGET,
                 "zero_target": ZERO,
                 "host_clock": clock,
+                "startup_s": ARM_STARTUP_S[arm],
                 "startup": _startup(
                     pid,
                     world_size=world_size,
@@ -316,6 +327,7 @@ def _write_bundle(
         "target": TARGET,
         "zero_target": ZERO,
         "host_clock": clock,
+        "startup_s": ARM_STARTUP_S["hot"],
         "startup": _startup(
             201, world_size=world_size, hsdp_shard=hsdp_shard, device_prefix=prefix
         ),
@@ -1266,4 +1278,106 @@ def test_replay_trials_refuse_every_arm_when_a_capture_cannot_be_bound(tmp_path:
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["verified"] is False
     assert summary["rollback_verdict"] == "unattributable"
+
+
+def test_audit_emits_paired_switch_timing_from_the_receipts(tmp_path: Path):
+    """The paired timing is derived from recorded fields, not from prose."""
+    media_map = _write_bundle(tmp_path)
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is True, report["failures"]
+    assert report["checks"]["paired_switch_timing"] is True
+
+    timing = report["paired_switch_timing"]
+    assert timing["cold_restart_source"] == "cold-candidate/evidence.json:startup_s"
+    assert "inflight_drain.drain_window" in timing["hot_switch_source"]
+    # Only the cold-candidate arm's own startup_s counts as the cold restart.
+    assert timing["cold_restart_s"] == ARM_STARTUP_S["cold-candidate"]
+    # The hot switch is the drain window itself: started -> settled.
+    assert timing["hot_switch_s"] == pytest.approx(120.2 - 105.0)
+    assert timing["cold_over_hot_ratio"] == pytest.approx(420.0 / (120.2 - 105.0))
+
+
+def test_replay_results_carry_paired_switch_timing(tmp_path: Path):
+    """Both the trial rows and the summary carry the same artefact."""
+    media_map = _write_bundle(tmp_path)
+    report = _audit(tmp_path, media_map)
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+
+    rows = [json.loads(line) for line in (out / "trials.jsonl").read_text().splitlines()]
+    assert len(rows) == 6
+    for row in rows:
+        assert row["paired_switch_timing"] == report["paired_switch_timing"], row["id"]
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["paired_switch_timing"] == report["paired_switch_timing"]
+    assert summary["checks"]["paired_switch_timing"] is True
+
+
+def test_audit_rejects_paired_switch_timing_when_cold_startup_is_absent(tmp_path: Path):
+    """No recorded cold restart means no paired timing, not a substituted one."""
+    media_map = _write_bundle(tmp_path)
+    path = tmp_path / "cold-candidate" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.pop("startup_s")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["paired_switch_timing"] is False
+    timing = report["paired_switch_timing"]
+    assert timing["cold_restart_s"] is None
+    assert timing["cold_over_hot_ratio"] is None
+    # The hot side is still measured; only the pairing is refused.
+    assert timing["hot_switch_s"] == pytest.approx(120.2 - 105.0)
+    assert any(
+        "paired_switch_timing" in failure and "cold-candidate" in failure
+        for failure in report["failures"]
+    )
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["cold-candidate"]["status"] == "fail"
+    assert "paired_switch_timing" in rows["cold-candidate"]["conclusion"]
+
+
+def test_audit_rejects_paired_switch_timing_when_cold_startup_is_not_positive(tmp_path: Path):
+    """A present but non-positive startup_s is not a measurement."""
+    media_map = _write_bundle(tmp_path)
+    path = tmp_path / "cold-candidate" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["startup_s"] = 0.0
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["paired_switch_timing"] is False
+    assert report["paired_switch_timing"]["cold_restart_s"] is None
+    assert any("paired_switch_timing" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_paired_switch_timing_when_the_drain_window_is_not_ordered(tmp_path: Path):
+    """A drain window that is not a forward interval yields no hot-switch time."""
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"]["drain_window"]["settled_monotonic"] = 119.0
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["paired_switch_timing"] is False
+    timing = report["paired_switch_timing"]
+    assert timing["hot_switch_s"] is None
+    assert timing["cold_over_hot_ratio"] is None
+    assert any(
+        "paired_switch_timing" in failure and "drain_window" in failure
+        for failure in report["failures"]
+    )
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert "paired_switch_timing" in rows["hot"]["conclusion"]
 
