@@ -1834,4 +1834,41 @@ def test_a_cold_parent_refusal_still_reports_the_paired_timing(tmp_path: Path):
     assert len(rows) == 6
     for row in rows:
         assert row["paired_switch_timing"] == report["paired_switch_timing"], row["id"]
+def test_audit_rejects_a_drain_window_whose_duration_overflows(tmp_path: Path):
+    """Finite marks do not make a finite interval: the subtraction can overflow.
+
+    ``-1e308`` and ``1e308`` are each finite and correctly ordered, but their
+    difference overflows to ``inf`` and ``inf > 0`` reads as a positive interval.
+    A corrupted archive must not be able to write ``inf`` into the artefact and
+    record ``paired_switch_timing`` as passing, so the derived total and both
+    halves are refused together and the hot arm carries the failure.
+    """
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    window = doc["inflight_drain"]["drain_window"]
+    window["started_monotonic"] = -1e308
+    window["leases_drained_monotonic"] = 0.0
+    window["settled_monotonic"] = 1e308
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["paired_switch_timing"] is False
+    timing = report["paired_switch_timing"]
+    assert timing["hot_switch_s"] is None
+    assert timing["hot_drain_wait_s"] is None
+    assert timing["hot_settle_s"] is None
+    # The cold side is still measured, so the refusal is the hot side alone.
+    assert timing["cold_restart_s"] == ARM_STARTUP_S["cold-candidate"]
+    assert any(
+        "paired_switch_timing" in failure and "drain_window" in failure
+        for failure in report["failures"]
+    )
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert "paired_switch_timing" in rows["hot"]["conclusion"]
 

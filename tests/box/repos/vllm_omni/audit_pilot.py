@@ -1085,14 +1085,31 @@ def _paired_switch_timing(
                 "started <= leases_drained <= settled",
             )
         )
-    elif settled - started <= 0:
-        issues.append(
-            ("hot", "paired_switch_timing: hot drain_window is not a positive interval")
-        )
     else:
-        artefact["hot_switch_s"] = settled - started
-        artefact["hot_drain_wait_s"] = drained - started
-        artefact["hot_settle_s"] = settled - drained
+        # Finite marks do not make a finite interval: two extreme floats subtract
+        # to ``inf``, and ``inf > 0`` would read as a positive interval. Derive the
+        # total and both halves first, then validate the derived values as well.
+        hot_switch_s = settled - started
+        hot_drain_wait_s = drained - started
+        hot_settle_s = settled - drained
+        if not all(
+            math.isfinite(duration)
+            for duration in (hot_switch_s, hot_drain_wait_s, hot_settle_s)
+        ):
+            issues.append(
+                (
+                    "hot",
+                    "paired_switch_timing: hot drain_window durations are not finite",
+                )
+            )
+        elif hot_switch_s <= 0:
+            issues.append(
+                ("hot", "paired_switch_timing: hot drain_window is not a positive interval")
+            )
+        else:
+            artefact["hot_switch_s"] = hot_switch_s
+            artefact["hot_drain_wait_s"] = hot_drain_wait_s
+            artefact["hot_settle_s"] = hot_settle_s
 
     return artefact, issues
 
