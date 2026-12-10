@@ -195,7 +195,11 @@ def execute_service_attempt(
         if managed_search:
             managed_search.client_cleanup_verified = False
 
+    screening_unsettled = False
+
     def stage(name, *, bound=True, argv=None):
+        nonlocal screening_unsettled
+        screening = name.startswith("screening-")
         definition = {
             "id": name,
             "status": "running",
@@ -209,6 +213,8 @@ def execute_service_attempt(
         record["steps"].append(definition)
         save()
         if bound and (process is None or process.poll() is not None):
+            if screening and managed_search:
+                screening_unsettled = True
             raise ValueError(f"Service unavailable before {name}")
         stage_end = time.monotonic() + sampling["stage_timeout_seconds"]
         if name != "stop":
@@ -217,13 +223,40 @@ def execute_service_attempt(
             else:
                 capture_end = capture_started + profile_timeout
                 stage_end = capture_end if name == "profile" else min(stage_end, capture_end)
-        scope = managed_search.begin_stage(name, stage_end) if managed_search and bound else None
+        if managed_search and bound:
+            try:
+                scope = managed_search.begin_stage(name, stage_end)
+            except BaseException:
+                if screening:
+                    screening_unsettled = True
+                raise
+        else:
+            scope = None
         stage_environment = environment
         if scope is not None:
             stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
             if name == "profile" and native_box:
                 stage_environment["INFERRSI_BOX_PROFILER_TOKEN"] = scope[0]
         trial_started = False
+        stage_finished = scope is None
+
+        def close_screening_stage(status):
+            nonlocal stage_finished, screening_unsettled
+            if stage_finished or not (screening and managed_search and bound):
+                return
+            if process is None or process.poll() is not None:
+                screening_unsettled = True
+                raise ValueError(f"Service exited during {name}")
+            cleanup_end = min(end, time.monotonic() + sampling["stage_timeout_seconds"])
+            try:
+                managed_search.finish_stage(scope, {"status": status}, cleanup_end, definition)
+                stage_finished = True
+                save()
+            except Exception as cleanup_error:
+                screening_unsettled = True
+                raise ValueError(service_io.error_excerpt(
+                    f"{name}: stage cleanup failed: {cleanup_error}"
+                )) from cleanup_error
 
         def before_spawn():
             nonlocal trial_started
@@ -246,12 +279,18 @@ def execute_service_attempt(
                 environment=stage_environment,
                 **options,
             )
-        except BaseException:
+        except BaseException as error:
             if trial_started:
                 unverified_client_cleanup()
+                if screening:
+                    screening_unsettled = True
+            elif isinstance(error, Exception):
+                close_screening_stage("failed")
             raise
         if (searching or managed_search) and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
+            if screening:
+                screening_unsettled = True
             raise ValueError(f"Client process cleanup is unverified for {name}")
         definition.update(executed, execution_status=executed["status"], ended_at=time.time())
         if isinstance(definition.get("error"), str):
@@ -263,14 +302,33 @@ def execute_service_attempt(
             detail = definition.get("error") or f"exit {executed.get('returncode')}"
             if executed["status"] == "cancelled":
                 raise KeyboardInterrupt(service_io.error_excerpt(f"{name}: {detail}"))
+            close_screening_stage(executed["status"])
             raise ValueError(service_io.error_excerpt(f"{name}: {executed['status']}: {detail}"))
-        document = service_io.read(output / name / "result.json")
+        try:
+            document = service_io.read(output / name / "result.json")
+            if bound:
+                binding(document)
+        except Exception:
+            close_screening_stage("failed")
+            raise
         if bound:
-            binding(document)
             if process.poll() is not None:
+                if screening and managed_search:
+                    screening_unsettled = True
                 raise ValueError(f"Service exited during {name}")
             if managed_search:
-                managed_search.finish_stage(scope, document, stage_end, definition)
+                finish_end = (
+                    min(end, time.monotonic() + sampling["stage_timeout_seconds"])
+                    if screening and document.get("status") != "completed"
+                    else stage_end
+                )
+                try:
+                    managed_search.finish_stage(scope, document, finish_end, definition)
+                    stage_finished = True
+                except BaseException:
+                    if screening:
+                        screening_unsettled = True
+                    raise
         candidate_failure = document.get("status") == "candidate_failure" and name.startswith(
             ("precheck", "quality")
         )
@@ -340,10 +398,11 @@ def execute_service_attempt(
     profile_ready_deadline = None
 
     def evaluate(role):
-        nonlocal measured, gate, score, quality_ok
+        nonlocal measured, gate, score, quality_ok, screening_unsettled
         parent, initial = pending.get("parent"), pending.get("initial")
         screen = settings.get("screening")
         if role == "candidate" and screen:
+            screening_unsettled = False
             try:
                 docs = [
                     stage(f"screening-{i + 1:03d}", argv=screen["command"])
@@ -361,9 +420,8 @@ def execute_service_attempt(
                     measurements=preview, estimated_gain=screen["estimated_gain"]
                 )
             except Exception as error:
-                if searching and managed_search:
+                if (searching and managed_search) or screening_unsettled:
                     raise
-                # A malformed screening receipt is diagnostic; formal measurements follow.
                 record["screening"] = {"error": str(error)}
                 record["steps"][-1].update(status="failed", reason=str(error))
                 save()

@@ -1422,11 +1422,33 @@ class ManagedBoxSearch:
             {"action": "finish", "stage_id": stage_id, "deadline": deadline}, deadline
         )
         trusted = reply.get("requests")
-        claimed = document.get("box_requests")
         definition["box_request_audit"] = {"stage_id": stage_id, "requests": trusted}
+        if reply.get("stage_id") != stage_id or not isinstance(trusted, list):
+            raise BoxSearchError("incomplete Box request evidence for the current stage")
+        if self.profile.worker_check_evidence and (
+            self.box.isolated or self.box.identity != self._worker_check_identity
+        ):
+            raise BoxSearchError("Box stage did not bind a verified worker check to the activation")
+        if self.box is not None and self.box.isolated:
+            raise BoxSearchError("Box control plane was isolated during stage")
+        doc_status = document.get("status") if isinstance(document, dict) else None
+        if definition.get("id", "").startswith("screening-") and doc_status != "completed":
+            for request in trusted:
+                request_id = request.get("request_id") if isinstance(request, dict) else None
+                if isinstance(request_id, str) and request_id:
+                    self._observed_requests.add(request_id)
+            if self._current_evidence is not None:
+                self._current_evidence["drain_window_verification"]["stages"].append({
+                    "stage": definition["id"],
+                    "stage_id": stage_id,
+                    "activation_id": self._provenance["identity"]["activation_id"],
+                    "stage_status": doc_status,
+                    "verified": False,
+                })
+            return
+        claimed = document.get("box_requests")
         if (
-            reply.get("stage_id") != stage_id or not isinstance(claimed, list)
-            or not isinstance(trusted, list) or len(claimed) != required
+            not isinstance(claimed, list) or len(claimed) != required
             or len(trusted) != required or not all(isinstance(row, dict) for row in claimed)
         ):
             raise BoxSearchError("incomplete Box request evidence for the current stage")
@@ -1434,10 +1456,6 @@ class ManagedBoxSearch:
                        if isinstance(request.get("request_id"), str)}
         if len(claimed_ids) != required:
             raise BoxSearchError("ambiguous Box request identities in stage result")
-        if self.profile.worker_check_evidence and (
-            self.box.isolated or self.box.identity != self._worker_check_identity
-        ):
-            raise BoxSearchError("Box stage did not bind a verified worker check to the activation")
         ids = set()
         for request in trusted:
             request_id = request.get("request_id")
@@ -2281,11 +2299,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         stage_finish = getattr(self._lab, "finish_inference_stage", None)
         doc_status = document.get("status") if isinstance(document, dict) else None
         if doc_status != "completed":
-            if stage_owned and callable(stage_finish):
+            if stage_owned:
+                if not callable(stage_finish):
+                    raise BoxSearchError("missing native HTTP Box stage cleanup handler")
                 try:
-                    stage_finish(stage_id, check_deadline)
-                except (BoxError, OSError, TimeoutError):
-                    pass
+                    settled = stage_finish(stage_id, check_deadline)
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box stage cleanup failed: {error}"
+                    ) from error
+                if settled is None:
+                    raise BoxSearchError(
+                        "native HTTP Box stage cleanup did not close the active stage"
+                    )
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,
