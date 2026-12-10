@@ -14,10 +14,10 @@
 
 - A service-reuse round can cite a local Read receipt with
   `session round --knowledge-ref` (Refs #893). Use a receipt from the same
-  session and the current set of references. An invalid citation is refused
+  session and the current reference epoch. An invalid citation is refused
   before the round reserves a slot or starts a candidate. Each attempt,
-  including each retry, stores its citations as provenance and lists them
-  in `session status`.
+  including a retry, stores its own citations. `session status` shows the
+  latest attempt's citations for each round.
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
   tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
   in an isolated run directory, retries unfinished arms on `--resume`, and
