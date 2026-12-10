@@ -569,3 +569,186 @@ def test_torch_npu_dir_tar_v1_rejects_sidecar_member_without_pattern(tmp_path):
     unfiltered = collect_traces(trace_root, 1 << 20, archive=True, pattern=None)
     with pytest.raises(ValueError):
         decode_bytes(unfiltered, DecoderVersion.TORCH_NPU_DIRECTORY)
+
+
+def _tar_member_bytes(members: dict[str, dict]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:") as tar:
+        for name, payload in members.items():
+            raw = json.dumps(payload).encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def test_torch_npu_v2_rank_attribution_and_v1_invariance():
+    raw0 = json.dumps(_RANK0_TRACE).encode("utf-8")
+    v1 = decode_bytes(raw0, DecoderVersion.TORCH_NPU)
+    v2 = decode_bytes(raw0, DecoderVersion.TORCH_NPU_V2)
+    assert v1 == _RANK0_GOLDEN_SUMMARY
+    assert v1["coverage"]["rank"] is None
+    assert v2["decoder_version"] == "torch-npu-trace-v2"
+    assert v2["coverage"]["rank"] == 0
+    assert project(v2, ["prefill"])["breakdown"] == {"prefill": 30}
+
+    no_rank = {k: v for k, v in _RANK0_TRACE.items() if k != "distributedInfo"}
+    v2_no_rank = decode_bytes(json.dumps(no_rank).encode("utf-8"), DecoderVersion.TORCH_NPU_V2)
+    assert v2_no_rank["coverage"]["rank"] is None
+
+
+@pytest.mark.parametrize("bad_rank", [True, False, -1, "0", 1.5, [0]])
+def test_torch_npu_v2_rejects_invalid_distributed_rank(bad_rank):
+    bad_trace = {**_RANK0_TRACE, "distributedInfo": {"rank": bad_rank}}
+    raw = json.dumps(bad_trace).encode("utf-8")
+    with pytest.raises(ValueError, match="invalid distributed trace rank"):
+        decode_bytes(raw, DecoderVersion.TORCH_NPU_V2)
+    archive_raw = _tar_member_bytes({"worker0/trace_view.json": bad_trace})
+    with pytest.raises(ValueError, match="invalid distributed trace rank"):
+        decode_bytes(archive_raw, DecoderVersion.TORCH_NPU_DIRECTORY_V2)
+
+
+def test_torch_npu_dir_tar_v2_plan_requires_http_and_trace_pattern():
+    spec_v2 = _plan_spec(decoder_version="torch-npu-dir-tar-v2")
+    plan = ProfilerPlan.parse(spec_v2, _settings())
+    assert plan.decoder == DecoderVersion.TORCH_NPU_DIRECTORY_V2
+    assert plan.trace_pattern == "trace_view.json"
+
+    missing_pattern = {k: v for k, v in spec_v2.items() if k != "trace_pattern"}
+    with pytest.raises(ValueError, match="explicit trace_pattern"):
+        ProfilerPlan.parse(missing_pattern, _settings())
+    with pytest.raises(ValueError):
+        ProfilerPlan.parse(_plan_spec(driver="script", decoder_version="torch-npu-dir-tar-v2"),
+                           _settings())
+
+
+def test_select_trace_rank_selection_and_rejections():
+    from inferrsi.harness.profiler import select_trace
+
+    archive_raw = _tar_member_bytes({
+        "ts100_w0/trace_view.json": _RANK0_TRACE,
+        "ts100_w1/trace_view.json": _RANK1_TRACE,
+    })
+    archive_summary = decode_bytes(archive_raw, DecoderVersion.TORCH_NPU_DIRECTORY_V2)
+    member, trace = select_trace(archive_summary, rank="1")
+    assert member == "ts100_w1/trace_view.json"
+    assert trace["coverage"]["rank"] == 1
+
+    with pytest.raises(ValueError, match="does not match"):
+        select_trace(archive_summary, member="ts100_w0/trace_view.json", rank="1")
+    with pytest.raises(ValueError, match="unambiguous"):
+        select_trace(archive_summary, rank="2")
+    with pytest.raises(ValueError, match="boolean"):
+        select_trace(archive_summary, rank=True)
+
+    dup_raw = _tar_member_bytes({
+        "a/trace_view.json": _RANK0_TRACE,
+        "b/trace_view.json": _RANK0_TRACE,
+    })
+    dup_summary = decode_bytes(dup_raw, DecoderVersion.TORCH_NPU_DIRECTORY_V2)
+    with pytest.raises(ValueError, match="unambiguous"):
+        select_trace(dup_summary, rank="0")
+
+    v1_summary = decode_bytes(archive_raw, DecoderVersion.TORCH_NPU_DIRECTORY)
+    with pytest.raises(ValueError, match="unambiguous"):
+        select_trace(v1_summary, rank="None")
+
+
+def test_torch_npu_dir_tar_v2_cross_prefix_compare_suggestions_and_panels(tmp_path):
+    from inferrsi.apps.views.profile_report import profile_panels
+    from inferrsi.harness.analyzer.attribution import suggestions
+    from inferrsi.harness.analyzer.profile_diagnostics import compare_manifest
+
+    cand_rank0 = json.loads(json.dumps(_RANK0_TRACE))
+    cand_rank0["traceEvents"][1]["dur"] = 18
+
+    root = tmp_path / "campaign"
+    root.mkdir()
+    bindings = {}
+    baseline_caps, candidate_caps = [], []
+
+    for arm, rev, prefix, trace0 in (
+        ("baseline", "rev-base", "runA_ts1000", _RANK0_TRACE),
+        ("candidate", "rev-cand", "runB_ts9999", cand_rank0),
+    ):
+        for rep in (1, 2):
+            raw = _tar_member_bytes({
+                f"{prefix}_r{rep}_w0/trace_view.json": trace0,
+                f"{prefix}_r{rep}_w1/trace_view.json": _RANK1_TRACE,
+            })
+            src = tmp_path / f"{arm}-{rep}.tar"
+            src.write_bytes(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            cap_id = f"cap-{arm}-{rep}"
+            att_id = f"att-{arm}-{rep}"
+            receipt = ProfileReceipt(
+                capture_id=cap_id,
+                attempt_id=att_id,
+                service_id="svc-1",
+                revision=rev,
+                metric="duration",
+                unit="us",
+                capture_started_at="2026-12-10T00:00:00Z",
+                capture_ended_at="2026-12-10T00:00:01Z",
+                artifact_ready_at="2026-12-10T00:00:02Z",
+                raw_sha256=digest,
+                decoder_version=DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+            )
+            retain_profile(root, src, receipt, decode=decode_profile)
+            entry = {
+                "capture_id": cap_id,
+                "repetition": rep,
+                "comparison": "cmp-rank0",
+                "workload": "diag-prefill",
+                "rank": "0",
+                "clock": "ascend_trace_us",
+                "window": "active=2",
+            }
+            bindings[att_id] = {**entry, "revision": rev}
+            (baseline_caps if arm == "baseline" else candidate_caps).append(entry)
+
+    bindings_path = root / "profile-evidence" / "diagnostic-bindings.json"
+    bindings_bytes = json.dumps(bindings, sort_keys=True).encode("utf-8")
+    bindings_path.write_bytes(bindings_bytes)
+    bindings_sha = hashlib.sha256(bindings_bytes).hexdigest()
+
+    manifest = {
+        "baseline_revision": "rev-base",
+        "candidate_revision": "rev-cand",
+        "repetitions": [1, 2],
+        "scopes": ["prefill"],
+        "reference_regions": [],
+        "baseline": baseline_caps,
+        "candidate": candidate_caps,
+    }
+    report = compare_manifest(
+        root, manifest, bindings_sha256=bindings_sha, include_analysis=True,
+    )
+    assert report["analysis_report"]["status"] == "available", report
+    refs = report["analysis_report"]["evidence_references"]
+    assert {r["member"] for r in refs} == {
+        "runA_ts1000_r1_w0/trace_view.json",
+        "runA_ts1000_r2_w0/trace_view.json",
+        "runB_ts9999_r1_w0/trace_view.json",
+        "runB_ts9999_r2_w0/trace_view.json",
+    }
+
+    cand_receipt = ProfileReceipt(
+        capture_id="cap-candidate-1",
+        attempt_id="att-candidate-1",
+        service_id="svc-1",
+        revision="rev-cand",
+        metric="duration",
+        unit="us",
+        capture_started_at="2026-12-10T00:00:00Z",
+        capture_ended_at="2026-12-10T00:00:01Z",
+        artifact_ready_at="2026-12-10T00:00:02Z",
+        raw_sha256=hashlib.sha256((tmp_path / "candidate-1.tar").read_bytes()).hexdigest(),
+        decoder_version=DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+    )
+    decoded = replay_profile(root, cand_receipt)
+    suggs = suggestions(decoded, "cap-candidate-1", cand_receipt.raw_sha256)
+    assert {s["evidence"]["rank"] for s in suggs} == {0, 1}
+    panels = profile_panels(root, [{"profiling": {"capture_id": "cap-candidate-1"}}])
+    assert {t["rank"] for t in panels["cap-candidate-1"]["traces"]} == {0, 1}
+

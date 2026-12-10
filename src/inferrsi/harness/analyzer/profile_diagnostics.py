@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from ..evaluator.measurement import explain, profile_evidence, validate_mechanism
-from ..profiler import project
+from ..profiler import project, select_trace
 from ..records import load_profile_receipt, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
@@ -175,21 +175,9 @@ def _compare_profiles(
                     raise ValueError("Diagnostic workload, rank, clock, window or metric mismatch")
                 contract = identity
                 summary = replay_profile(root, receipt)
-                member = c.member
-                if "traces" in summary:
-                    choices = [t for t in summary["traces"]
-                               if (c.member == t["member"] if c.member is not None else
-                                   str(t["summary"]["coverage"]["rank"]) == c.rank)]
-                    if len(choices) != 1:
-                        raise ValueError("Select one unambiguous archive member or trace rank")
-                    member, summary = choices[0]["member"], choices[0]["summary"]
-                elif c.member is not None:
-                    raise ValueError("Single trace cannot select an archive member")
+                member, summary = select_trace(summary, member=c.member, rank=c.rank)
                 if c.clock != summary["coverage"]["clock"]:
                     raise ValueError("Diagnostic clock does not match the trace")
-                trace_rank = summary["coverage"]["rank"]
-                if trace_rank is not None and c.rank != str(trace_rank):
-                    raise ValueError("Diagnostic rank does not match the trace")
                 binding = planned.get(receipt.attempt_id)
                 entry = {**asdict(c), "revision": receipt.revision}
                 if (

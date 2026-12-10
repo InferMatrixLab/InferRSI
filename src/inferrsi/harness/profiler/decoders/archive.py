@@ -22,15 +22,24 @@ def _is_pid(value):
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
-def torch_npu(raw):
-    """Read CANN Chrome timelines, including lanes identified by process metadata."""
+def _extract_distributed_rank(metadata: dict) -> int | None:
+    info = metadata.get("distributedInfo")
+    rank = info.get("rank") if isinstance(info, dict) else None
+    if rank is not None and (type(rank) is not int or rank < 0):
+        raise ValueError("invalid distributed trace rank")
+    return rank
 
-    def events():
-        return iter_compressed_profile_events(raw, metadata={})
+
+def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
+    """Read CANN Chrome timelines, including lanes identified by process metadata."""
+    first_metadata = {"distributedInfo": None} if extract_rank else {}
+
+    def events(metadata=None):
+        return iter_compressed_profile_events(raw, metadata={} if metadata is None else metadata)
 
     hardware = set()
     origin = None
-    for event in events():
+    for event in events(first_metadata):
         if not isinstance(event, dict):
             raise ValueError("invalid Ascend timeline event")
         ts = event.get("ts")
@@ -46,6 +55,8 @@ def torch_npu(raw):
                 and _is_pid(pid)
             ):
                 hardware.add(pid)
+
+    rank = _extract_distributed_rank(first_metadata) if extract_rank else None
 
     def normalized():
         for event in events():
@@ -75,11 +86,21 @@ def torch_npu(raw):
             yield {**event, "cat": category}
 
     summary = _read_events(normalized())
-    summary["decoder_version"] = DecoderVersion.TORCH_NPU.value
-    summary["coverage"].update(rank=None, clock="ascend_trace_us")
+    summary["decoder_version"] = version.value
+    summary["coverage"].update(rank=rank, clock="ascend_trace_us")
     if origin is not None:
         summary["coverage"]["timestamp_origin_us"] = origin
     return summary
+
+
+def torch_npu(raw):
+    """Frozen torch-npu-trace-v1 decoder (metadata ignored, rank=None)."""
+    return _decode_torch_npu(raw, version=DecoderVersion.TORCH_NPU, extract_rank=False)
+
+
+def torch_npu_v2(raw):
+    """torch-npu-trace-v2 decoder attributing explicit in-trace distributedInfo.rank."""
+    return _decode_torch_npu(raw, version=DecoderVersion.TORCH_NPU_V2, extract_rank=True)
 
 
 def _directory(raw, version, decoder):
@@ -126,3 +147,7 @@ def msprof(raw):
 
 def torch_npu_directory(raw):
     return _directory(raw, DecoderVersion.TORCH_NPU_DIRECTORY, torch_npu)
+
+
+def torch_npu_directory_v2(raw):
+    return _directory(raw, DecoderVersion.TORCH_NPU_DIRECTORY_V2, torch_npu_v2)

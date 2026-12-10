@@ -120,7 +120,11 @@ class HttpCapture:
                 self.directory,
                 self.plan.limit,
                 archive=self.plan.decoder
-                in (DecoderVersion.KINETO_DIRECTORY, DecoderVersion.TORCH_NPU_DIRECTORY),
+                in (
+                    DecoderVersion.KINETO_DIRECTORY,
+                    DecoderVersion.TORCH_NPU_DIRECTORY,
+                    DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+                ),
                 pattern=self.plan.trace_pattern,
             )
             return finish(raw)
