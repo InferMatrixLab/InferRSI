@@ -10,7 +10,50 @@ from pathlib import Path
 from ...resources.repository_packs import repository_pack
 from .commands import probe_command
 from .platforms import inspect_device
+from .platforms.ascend import probe_firmware_version
 from .targets import repository_identity
+
+_MISSING_VERSION_VALUES = frozenset({"na", "n/a", "none", "unknown", "-"})
+_CANN_VERSION_CODE = (
+    "import json\n"
+    "version=None\n"
+    "try:\n"
+    "    from torch_npu.npu.utils import get_cann_version\n"
+    "    value=get_cann_version()\n"
+    "    if isinstance(value,str):\n"
+    "        version=value.strip() or None\n"
+    "except Exception:\n"
+    "    version=None\n"
+    "print(json.dumps({'cann_version':version}))"
+)
+
+
+def _probe_cann_version(python: str, command: Callable[[list[str]], dict]) -> str | None:
+    probe = command([python, "-c", _CANN_VERSION_CODE])
+    if probe.get("returncode") != 0:
+        return None
+    stdout = probe.get("stdout", "")
+    if not isinstance(stdout, str) or not stdout.strip():
+        return None
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        if not lines:
+            return None
+        try:
+            payload = json.loads(lines[-1])
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("cann_version")
+    if not isinstance(version, str):
+        return None
+    cleaned = version.strip()
+    if not cleaned or cleaned.casefold() in _MISSING_VERSION_VALUES:
+        return None
+    return cleaned
 
 
 def inspect_environment(
@@ -28,8 +71,8 @@ def inspect_environment(
     python = python or sys.executable
     package_code = (
         "import json,sys,importlib.metadata as m\n"
-        "names=['torch','vllm','vllm-omni','vllm-afd-plugin','vllm-rlt','torch-npu',"
-        "'nvidia-nccl-cu12','nvidia-nccl-cu13','nvidia-cuda-runtime-cu12',"
+        "names=['torch','vllm','vllm-ascend','vllm-omni','vllm-afd-plugin','vllm-rlt',"
+        "'torch-npu','nvidia-nccl-cu12','nvidia-nccl-cu13','nvidia-cuda-runtime-cu12',"
         "'nvidia-cuda-runtime-cu13','mlx']\n"
         "packages={}\n"
         "for name in names:\n"
@@ -69,6 +112,14 @@ def inspect_environment(
         "device": device,
         "compatibility": "unverified",
     }
+    if backend == "ascend":
+        report["ascend"] = {
+            "cann_version": _probe_cann_version(python, command),
+            "firmware_version": probe_firmware_version(
+                device, device_ids=device_ids, command=command
+            ),
+            "driver_version": device.get("driver_version"),
+        }
     if repo_type is not None:
         report["repository_pack"] = repository_pack(repo_type)
     return report
