@@ -1316,6 +1316,12 @@ def test_an_extra_cold_parent_is_bound_instead_of_dropped(tmp_path: Path):
 
 
 def test_an_extra_cold_parent_must_agree_on_the_parent_code_hash(tmp_path: Path):
+    """A parent hash mismatch must reach the bundle verdict and that parent's own row.
+
+    ``checks["code_hash_restored"]`` names no arm, so the bundle-level refusal
+    alone left ``cold-parent-3`` written to ``trials.jsonl`` as ``pass`` /
+    ``verified`` while the bundle was refused.
+    """
     media_map = _write_bundle(tmp_path, cold_parents=3)
     path = tmp_path / "cold-parent-3" / "evidence.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1324,6 +1330,101 @@ def test_an_extra_cold_parent_must_agree_on_the_parent_code_hash(tmp_path: Path)
     report = _audit(tmp_path, media_map)
     assert report["verified"] is False
     assert report["checks"]["code_hash_restored"] is False
+    assert report["arm_checks"]["cold-parent-3"]["code_hash_restored"] is False
+    assert any(
+        "cold-parent-3" in failure and PARENT_HASH in failure
+        for failure in report["arm_failures"]["cold-parent-3"]
+    )
+
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-cuda-1138-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["cold-parent-3"]["status"] == "fail"
+    assert "code_hash" in rows["cold-parent-3"]["conclusion"]
+    assert rows["cold-parent-1"]["status"] == "pass"
+    assert rows["cold-parent-2"]["status"] == "pass"
+
+
+def test_cold_parents_served_by_one_boot_are_not_independent(tmp_path: Path):
+    """Four requests from two boots must not clear a four-parent floor.
+
+    Parents 1, 3 and 4 share one instance and one activation but carry distinct
+    inference request ids, so counting ``cold-parent-N`` directories admits six
+    pairs built from two boot identities and measures request-to-request
+    variation instead of cold-start variation. Independence is keyed on the
+    launch identity the cold receipts retain, never on the media: the parents
+    here decode to identical bytes, which independent cold starts may also do.
+    """
+    media_map = _write_bundle(tmp_path, cold_parents=4)
+    first = json.loads((tmp_path / "cold-parent-1" / "evidence.json").read_text(encoding="utf-8"))
+    instance = first["check_receipt"]["identity"]["instance_id"]
+    activation = first["check_receipt"]["identity"]["activation_id"]
+    for arm in ("cold-parent-3", "cold-parent-4"):
+        path = tmp_path / arm / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["check_receipt"]["identity"]["instance_id"] = instance
+        doc["check_receipt"]["identity"]["activation_id"] = activation
+        for participant in doc["check_receipt"]["details"]["participants"].values():
+            participant["activation_id"] = activation
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=4
+    )
+    assert report["verified"] is False
+    assert report["checks"]["cold_parent_independent"] is False
+    assert report["parity_rule"] == {}
+    for arm in ("cold-parent-3", "cold-parent-4"):
+        assert any(
+            arm in failure and instance in failure
+            for failure in report["arm_failures"][arm]
+        ), arm
+        assert report["arm_checks"][arm]["cold_parent_independent"] is False
+    assert report["arm_failures"]["cold-parent-1"] == [report["failures"][0]]
+    assert report["arm_failures"]["cold-parent-2"] == [report["failures"][0]]
+
+
+def test_a_cold_parent_generated_from_another_seed_is_refused(tmp_path: Path):
+    """A parent served a different generation request must not enter calibration.
+
+    Only the seed differs, and that other seed really does change the decoded
+    audio, so without the recorded-request comparison the bundle is accepted and
+    an audio tolerance of 0.3 is frozen from variation that is not cold-start
+    variation.
+    """
+    media_map = _write_bundle(tmp_path, cold_parents=3)
+    request = {
+        "width": 672,
+        "height": 384,
+        "aspect_ratio": "16:9",
+        "fps": 24,
+        "num_inference_steps": 4,
+        "flow_shift": 12.0,
+        "audio_flow_shift": 3.0,
+        "seed": 1101,
+        "extra_params": {"task": "t2va", "duration": 4.0},
+        "prompt": "In a snowy blue-purple forest, Ori walks past a sleeping giant.",
+    }
+    for index in (1, 2, 3):
+        path = tmp_path / f"cold-parent-{index}" / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["request_fields"] = dict(request)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    path = tmp_path / "cold-parent-3" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["request_fields"]["seed"] = 1200
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    media_map[tmp_path / "cold-parent-3" / "cold-parent-3.mp4"] = _media(20, 0.45)
+
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["cold_parent_request_fields"] is False
+    assert report["parity_rule"] == {}
+    assert any("cold-parent-3" in failure and "seed" in failure for failure in report["failures"])
+    assert "seed" in report["arm_failures"]["cold-parent-3"][-1]
+    assert report["arm_checks"]["cold-parent-3"]["cold_parent_request_fields"] is False
+    for arm in ("cold-parent-1", "cold-parent-2"):
+        assert report["arm_failures"][arm] == [report["failures"][0]], arm
 
 
 def test_bundle_below_the_required_cold_parent_minimum_is_refused(tmp_path: Path):

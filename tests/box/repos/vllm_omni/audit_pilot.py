@@ -10,6 +10,12 @@ acceptance contract:
   derived from six cold-to-cold pairs; the auditor's own minimum defaults to two
   so the Ascend #937 archive and every two-parent bundle replay unchanged, and
   ``--min-cold-parents`` raises that floor.
+- Independence is proven from the launch identity the cold receipts retain, not
+  counted from directory names: an arm that ran in the same Box instance as an
+  earlier cold parent is a second request on one boot, and is refused before any
+  rule is derived. The cold parents must also record one identical generation
+  request, because a parent generated under another seed would widen the frozen
+  tolerance with variation that is not cold-start variation.
 - Same-request positive witness (on-path DiT target) and zero witness (off-path
   registered target) bound to the same activation, stage, rank, and worker PID.
 - Multi-rank receipts are validated rank by rank first: every participant rank
@@ -708,6 +714,171 @@ def _multi_rank_topology_issues(arms: dict[str, dict[str, Any]]) -> list[tuple[s
     return issues
 
 
+def _cold_parent_launch_issues(
+    arms: dict[str, dict[str, Any]], cold_parents: tuple[str, ...]
+) -> list[tuple[str, str]]:
+    """Refuse cold parents that were served by one boot instead of separate cold starts.
+
+    Counting ``cold-parent-N`` directories proves nothing about independence: N
+    requests served by one boot clear any floor, and the pairs derived from them
+    then measure request-to-request variation instead of cold-start variation.
+    Every cold receipt retains the launch identity of the Box instance the arm
+    ran in, so two arms sharing one ``identity.instance_id`` are the same boot.
+    ``activation_id`` / ``generation`` are reported with it but do not prove a
+    fresh boot on their own, because one boot re-activates in place (the hot arm
+    does exactly that across its five phases), and ``host_clock.kernel_boot_id``
+    is a property of the machine, not of the arm. Independence is deliberately
+    not keyed on the media: two independent cold starts may legitimately decode
+    to identical bytes.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
+    """
+    issues: list[tuple[str, str]] = []
+    booted: dict[str, str] = {}
+    for arm in cold_parents:
+        receipt = arms[arm].get("check_receipt") or {}
+        instance = (receipt.get("identity") or {}).get("instance_id")
+        activation, generation = _activation(receipt)
+        if not isinstance(instance, str) or not instance:
+            issues.append(
+                (
+                    arm,
+                    f"launch: arm {arm} records no instance identity; its cold start cannot be "
+                    "shown independent of the other cold parents",
+                )
+            )
+            continue
+        first = booted.setdefault(instance, arm)
+        if first != arm:
+            issues.append(
+                (
+                    arm,
+                    f"launch: arm {arm} ran in the same instance {instance!r} as {first} "
+                    f"(activation {activation!r}, generation {generation!r}); a second request "
+                    "on one boot is not an independent cold parent",
+                )
+            )
+    return issues
+
+
+def _cold_parent_request_issues(
+    arms: dict[str, dict[str, Any]], cold_parents: tuple[str, ...]
+) -> list[tuple[str, str]]:
+    """Refuse a cold parent that was generated from a different recorded request.
+
+    ``run_cold_arm`` records the ``/v1/videos/sync`` fields each arm was served,
+    so a parent generated under another seed, prompt or step count would widen
+    the frozen rule with variation that is not cold-start variation. The
+    reference is the first cold parent, the arm every hot and candidate
+    comparison already uses. An archive that records no request at all states
+    nothing to compare and replays unchanged; an arm that records one while a
+    sibling does not is a gap rather than a match.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
+    """
+    recorded = {arm: arms[arm].get("request_fields") for arm in cold_parents}
+    present = [arm for arm in cold_parents if isinstance(recorded[arm], dict)]
+    if not present:
+        return []
+    issues: list[tuple[str, str]] = []
+    reference_arm = cold_parents[0]
+    reference = recorded[reference_arm]
+    for arm in cold_parents:
+        fields = recorded[arm]
+        if not isinstance(fields, dict):
+            issues.append(
+                (
+                    arm,
+                    f"request: arm {arm} records no generation request while {present} do; its "
+                    "input cannot be compared with the other cold parents",
+                )
+            )
+            continue
+        if not isinstance(reference, dict):
+            continue
+        differing = sorted(
+            key
+            for key in set(fields) | set(reference)
+            if key not in fields or key not in reference or fields[key] != reference[key]
+        )
+        if differing:
+            rendered = ", ".join(
+                f"{key}={fields.get(key)!r} != {reference.get(key)!r}" for key in differing
+            )
+            issues.append(
+                (
+                    arm,
+                    f"request: arm {arm} was generated from a different request than "
+                    f"{reference_arm}: {rendered}",
+                )
+            )
+    return issues
+
+
+def _cold_parent_code_hash_issues(
+    arms: dict[str, dict[str, Any]],
+    cold_parents: tuple[str, ...],
+    agreed_parent_hash: Any,
+) -> list[tuple[str, str]]:
+    """Attribute a parent code-hash mismatch to the parent that carries it.
+
+    ``checks["code_hash_restored"]`` compares every cold parent with
+    ``cold-parent-1`` and refuses the bundle without naming an arm, so the parent
+    that actually disagrees still replayed as ``pass`` / ``verified``. The
+    reference is the hot arm's ``parent_code_hash``, the parent code the rollback
+    restores, so a parent whose own receipt disagrees with it is the arm the
+    refusal belongs to.
+
+    Every issue is returned with the arm it refuses, so a per-arm trial row can
+    carry the failure of the arm it names instead of keying on the message.
+    """
+    return [
+        (
+            arm,
+            f"code_hash: arm {arm} records {arms[arm].get('code_hash')!r} != the agreed hot "
+            f"parent code_hash {agreed_parent_hash!r}",
+        )
+        for arm in cold_parents
+        if arms[arm].get("code_hash") != agreed_parent_hash
+    ]
+
+
+def _refuse_cold_parents(
+    arm_names: tuple[str, ...],
+    *,
+    check: str,
+    message: str,
+    issues: list[tuple[str, str]],
+    expected_calls: int,
+    expected_calls_source: str,
+) -> dict[str, Any]:
+    """Refuse the bundle before any parity rule is derived from its cold parents.
+
+    The floor, the launch identity and the recorded generation request all
+    qualify the cold parents themselves, so a bundle that fails one of them must
+    not freeze a rule at all. Every arm's row carries the bundle-level refusal
+    and the arms it names carry their own, so no trial row replays as ``pass``
+    while the bundle is refused.
+    """
+    return {
+        "verified": False,
+        "expected_on_path_calls": expected_calls,
+        "expected_calls_source": expected_calls_source,
+        "parity_rule": {},
+        "rollback_verdict": "unattributable",
+        "checks": {check: False},
+        "arm_checks": {arm: {check: False} for arm in arm_names},
+        "arm_failures": {
+            arm: [message, *(issue for named, issue in issues if named == arm)]
+            for arm in arm_names
+        },
+        "comparisons": {},
+        "failures": [message, *(issue for _, issue in issues)],
+    }
+
+
 def _attribute_bundle_issues(
     cross_arm_issues: list[str],
     per_arm_issues: dict[str, list[tuple[str, str]]],
@@ -802,6 +973,38 @@ def audit_pilot_bundle(
             "comparisons": {},
             "failures": [message],
         }
+
+    launch_issues = _cold_parent_launch_issues(arms, cold_parents)
+    if launch_issues:
+        # A repeated boot is refused before the rule is derived, so the pairs the
+        # bundle would otherwise freeze never measure request-to-request variation.
+        return _refuse_cold_parents(
+            arm_names,
+            check="cold_parent_independent",
+            message=(
+                "cold parents are not independent cold starts: "
+                + "; ".join(issue for _, issue in launch_issues)
+            ),
+            issues=launch_issues,
+            expected_calls=expected_calls,
+            expected_calls_source=expected_calls_source,
+        )
+
+    request_issues = _cold_parent_request_issues(arms, cold_parents)
+    if request_issues:
+        # A parent generated from another request is refused before calibration, so
+        # its variation is never frozen as a cold-start tolerance.
+        return _refuse_cold_parents(
+            arm_names,
+            check="cold_parent_request_fields",
+            message=(
+                "cold parents were not generated from one request: "
+                + "; ".join(issue for _, issue in request_issues)
+            ),
+            issues=request_issues,
+            expected_calls=expected_calls,
+            expected_calls_source=expected_calls_source,
+        )
 
     failures: list[str] = []
     checks: dict[str, Any] = {}
@@ -1207,6 +1410,15 @@ def audit_pilot_bundle(
         failures.append("code_hash receipts missing or not sha256 digests")
     if not code_restored:
         failures.append("code_hash restoration or candidate code_hash divergence failed")
+    code_hash_issues = _cold_parent_code_hash_issues(
+        arms, cold_parents, hot.get("parent_code_hash")
+    )
+    for arm, issue in code_hash_issues:
+        # The bundle-level refusal above names no arm, so the parent that actually
+        # disagrees must be attributed here or its trial row replays as ``pass``.
+        arm_failures[arm].append(issue)
+        arm_checks[arm]["code_hash_restored"] = False
+        failures.append(issue)
 
     # Rollback is "pass" only when the media control and the restored code hash
     # both hold; a failed no-op control stays "unattributable".

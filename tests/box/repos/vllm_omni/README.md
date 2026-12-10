@@ -34,6 +34,11 @@ qualification pilot for `inferrsi.box.repos.vllm_omni`.
    (`N*(N-1)/2` cold-to-cold pairs). The auditor's own minimum defaults to **two**
    (`--min-cold-parents`), so the Ascend `#937` archive and every two-parent bundle
    replay unchanged; a CUDA bundle is audited with `--min-cold-parents 4`.
+   The floor counts arms, so independence is proven separately from the launch
+   identity each cold receipt retains: two arms that ran in the same Box instance
+   are one boot serving several requests, and are refused before any rule is
+   derived. Independence is never keyed on the media, because independent cold
+   starts may legitimately decode to identical bytes.
 2. `hot`: Single resident instance executing:
    - unqualified async `POST /v1/videos` refusal (`404`);
    - baseline `/v1/videos/sync` with same-request positive/zero witnesses and
@@ -110,6 +115,14 @@ python tests/box/repos/vllm_omni/audit_pilot.py \
 the bundle must carry; the CUDA contract of #1138 audits with
 `--min-cold-parents 4`, and a bundle below the floor is refused with a message
 naming how many cold parents it has and how many are required.
+
+Two further cold-parent qualifications run before any rule is derived, so a
+bundle that fails one of them never freezes a tolerance. Every cold parent must
+record its own Box `instance_id` and no two may share one, and every cold parent
+that records a generation request must record the same one as `cold-parent-1`;
+each refusal names the arm and the differing input. A parent whose recorded
+`code_hash` is not the hot arm's `parent_code_hash` is refused on its own row in
+`trials.jsonl`, not only in the bundle verdict.
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each
 arm's target, code hash, media digest, and environment, using paths relative to
