@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -1657,38 +1658,167 @@ def test_relative_campaign_and_socket_paths_with_separate_parent_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Relative campaign_dir/socket_dir must resolve before spawning Zygote in parent_root."""
-    caller_cwd = tmp_path / "caller_cwd"
-    caller_cwd.mkdir()
     checkout_root = tmp_path / "separate_checkout"
     p_base, _, _ = _write_synthetic_package(checkout_root, "rel-base", "rel-hot")
 
-    monkeypatch.chdir(caller_cwd)
+    # Use a short temporary cwd so explicit relative socket_dir stays below macOS's
+    # 104-byte AF_UNIX sun_path limit as well as Linux's 108-byte limit.
+    tmp_base = "/tmp" if Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="irz-", dir=tmp_base) as short_dir:
+        caller_cwd = Path(short_dir)
+        monkeypatch.chdir(caller_cwd)
+        cfg = ZygoteCampaignConfig(
+            campaign_dir=Path("runs/example"),
+            socket_dir=Path("socks/s1"),
+            device_id="npu-0",
+            policy=ZygotePreloadPolicy(
+                base_modules=("zyfixture.base_mod",),
+                excluded_prefixes=("zyfixture.hot_mod",),
+                enable_forksafe_npu=False,
+            ),
+            parent_root=checkout_root,
+            startup_timeout_seconds=30.0,
+        )
+        with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
+            assert camp.campaign_dir == (caller_cwd / "runs" / "example").resolve()
+            assert camp.socket_path is not None and camp.socket_path.is_absolute()
+            assert str(p_base.resolve()) in camp.preloaded_files
+
+            out = tmp_path / "rel_out.json"
+            launcher = camp.launcher(
+                cold_launch=_make_cold_launch(tmp_path, dict(os.environ)),
+                changed_files=(),
+            )
+            with launcher([sys.executable, "-m", "zyfixture.runner_cli", str(out)], 1) as (
+                proc,
+                owner,
+            ):
+                assert proc.wait(timeout=15) == 0
+                assert owner["zygote_route"]["mode"] == "zygote"
+            assert json.loads(out.read_text(encoding="utf-8"))["base_tag"] == "rel-base"
+
+        assert camp.cleanup_receipt is not None and camp.cleanup_receipt.cleanup_complete is True
+        receipt_file = caller_cwd / "runs" / "example" / zygote_campaign_mod.CLEANUP_RECEIPT_FILE
+        assert receipt_file.is_file()
+
+
+@POSIX_ONLY
+def test_stale_campaign_close_does_not_affect_replacement_in_reused_dir(tmp_path: Path):
+    """Repeated or stale A.close() after B reuses campaign_dir must leave B active and untouched."""
+    camp_dir = tmp_path / "reuse_owner_bound"
     cfg = ZygoteCampaignConfig(
-        campaign_dir=Path("runs/example"),
-        socket_dir=Path("socks/s1"),
+        campaign_dir=camp_dir,
+        campaign_id="shared-campaign-id",
         device_id="npu-0",
-        policy=ZygotePreloadPolicy(
-            base_modules=("zyfixture.base_mod",),
-            excluded_prefixes=("zyfixture.hot_mod",),
-            enable_forksafe_npu=False,
-        ),
-        parent_root=checkout_root,
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
         startup_timeout_seconds=30.0,
     )
-    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
-        assert camp.campaign_dir == (caller_cwd / "runs" / "example").resolve()
-        assert camp.socket_path is not None and camp.socket_path.is_absolute()
-        assert str(p_base.resolve()) in camp.preloaded_files
 
-        out = tmp_path / "rel_out.json"
-        launcher = camp.launcher(
-            cold_launch=_make_cold_launch(tmp_path, dict(os.environ)),
-            changed_files=(),
-        )
-        with launcher([sys.executable, "-m", "zyfixture.runner_cli", str(out)], 1) as (proc, owner):
-            assert proc.wait(timeout=15) == 0
-            assert owner["zygote_route"]["mode"] == "zygote"
-        assert json.loads(out.read_text(encoding="utf-8"))["base_tag"] == "rel-base"
+    # Case 1: A completes close(), B reuses camp_dir, A.close() is called again.
+    camp_a = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp_a.start()
+    receipt_a = camp_a.close()
+    assert receipt_a.cleanup_complete is True
 
-    assert camp.cleanup_receipt is not None and camp.cleanup_receipt.cleanup_complete is True
-    assert (caller_cwd / "runs" / "example" / zygote_campaign_mod.CLEANUP_RECEIPT_FILE).is_file()
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp_b:
+        assert camp_b.is_healthy()
+        b_pid = camp_b._proc.pid
+        b_owner_before = json.loads(camp_b.owner_path.read_text(encoding="utf-8"))
+        assert b_owner_before["state"] == "active"
+
+        repeated = camp_a.close()
+        assert repeated == receipt_a
+        assert camp_b.is_healthy()
+        assert camp_b._proc.pid == b_pid
+        assert json.loads(camp_b.owner_path.read_text(encoding="utf-8")) == b_owner_before
+        ping_b = zygote_rpc(camp_b.socket_path, {"cmd": "ping"}, timeout_s=5.0)
+        assert ping_b["ok"] is True and ping_b["pid"] == b_pid
+
+    # Case 2: C was reconciled externally (no cached receipt on C), D reuses camp_dir,
+    # then stale C.close() is invoked -> must refuse to touch D!
+    camp_c = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp_c.start()
+    ext_rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+    assert ext_rec.cleanup_complete is True
+    assert camp_c.cleanup_receipt is None
+
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp_d:
+        assert camp_d.is_healthy()
+        d_owner_before = json.loads(camp_d.owner_path.read_text(encoding="utf-8"))
+        with pytest.raises(RuntimeError, match="different campaign instance"):
+            camp_c.close()
+        assert camp_d.is_healthy()
+        assert json.loads(camp_d.owner_path.read_text(encoding="utf-8")) == d_owner_before
+
+
+@POSIX_ONLY
+def test_overlapping_promote_rejected_and_preserves_first_pending_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A second promote() while pending_generation is live must fail without overwriting it."""
+    camp_dir = tmp_path / "overlap_promote"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp.start()
+    seen: dict[str, object] = {}
+
+    def _pause_and_overlap(proc, _socket_path, _ready_file, generation):
+        doc_before = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        assert doc_before["pending_generation"]["generation"] == generation
+        assert doc_before["pending_generation"]["zygote_pgid"] == proc.pid
+        seen["first_pending"] = dict(doc_before["pending_generation"])
+
+        # Overlapping second promote() MUST be rejected without replacing pending_generation!
+        with pytest.raises(RuntimeError, match="Another promotion is already in progress"):
+            camp.promote()
+
+        doc_after = json.loads(camp.owner_path.read_text(encoding="utf-8"))
+        assert doc_after["pending_generation"] == seen["first_pending"]
+
+        # Simulate crash/recovery while first promotion is paused: reconciler still sees it!
+        rec = reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe)
+        seen["reconcile_receipt"] = rec
+        raise RuntimeError("paused promotion reconciled")
+
+    monkeypatch.setattr(camp, "_wait_zygote_ready", _pause_and_overlap)
+    with pytest.raises(RuntimeError, match="paused promotion reconciled"):
+        camp.promote()
+
+    rec = seen["reconcile_receipt"]
+    assert rec.cleanup_complete is True
+    assert rec.zygote_empty is True
+    assert rec.sockets_removed is True
+    first_pgid = seen["first_pending"]["zygote_pgid"]
+    with pytest.raises(ProcessLookupError):
+        os.killpg(first_pgid, 0)
+
+
+@POSIX_ONLY
+def test_close_reaps_owned_zygote_during_killpg_drain_without_linux_proc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """On POSIX hosts without /proc (e.g. macOS), drain must reap owned child before certifying."""
+    camp_dir = tmp_path / "posix_reap_drain"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=camp_dir,
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+        startup_timeout_seconds=30.0,
+    )
+    camp = ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe)
+    camp.start()
+    assert camp._proc is not None
+
+    # Force _pgid_is_empty onto the POSIX os.killpg(pgid, 0) probe path (same as macOS).
+    monkeypatch.setattr(zygote_campaign_mod, "_live_pgid_members_linux", lambda *_a, **_k: None)
+
+    receipt = camp.close()
+    assert receipt.cleanup_complete is True
+    assert receipt.zygote_empty is True
+    assert receipt.remaining_zygote_pgids == ()
+    assert camp._proc.returncode is not None

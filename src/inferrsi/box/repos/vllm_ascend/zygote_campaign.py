@@ -62,6 +62,10 @@ _POLL_INTERVAL_S = 0.05
 HbmProbe = Callable[[tuple[int, ...]], Mapping[str, float] | None]
 
 
+class _OwnerMismatchError(RuntimeError):
+    """Raised when a stale campaign handle targets a directory owned by a newer campaign."""
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -197,6 +201,15 @@ def _signal_pgid(pgid: int, sig: int) -> None:
             os.kill(pgid, sig)
 
 
+def _reap_pgid_leader(pgid: int, reap_hook: Callable[[], None] | None) -> None:
+    if reap_hook is not None:
+        with contextlib.suppress(Exception):
+            reap_hook()
+    if pgid > 0:
+        with contextlib.suppress(ChildProcessError, OSError):
+            os.waitpid(pgid, os.WNOHANG)
+
+
 def _terminate_and_drain_pgid(
     pgid: int,
     *,
@@ -210,6 +223,7 @@ def _terminate_and_drain_pgid(
         return True
     if pgid == os.getpgrp():
         raise RuntimeError(f"Refusing to terminate caller's own process group {pgid}")
+    _reap_pgid_leader(pgid, reap_hook)
     if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
         return True
 
@@ -217,26 +231,24 @@ def _terminate_and_drain_pgid(
 
     grace_deadline = time.monotonic() + max(0.05, min(grace_seconds, drain_seconds))
     while time.monotonic() < grace_deadline:
-        if reap_hook is not None:
-            with contextlib.suppress(Exception):
-                reap_hook()
+        _reap_pgid_leader(pgid, reap_hook)
         if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
             return True
         time.sleep(_POLL_INTERVAL_S)
 
+    _reap_pgid_leader(pgid, reap_hook)
     if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
         return True
     _signal_pgid(pgid, signal.SIGKILL)
 
     kill_deadline = time.monotonic() + max(0.2, drain_seconds)
     while time.monotonic() < kill_deadline:
-        if reap_hook is not None:
-            with contextlib.suppress(Exception):
-                reap_hook()
+        _reap_pgid_leader(pgid, reap_hook)
         if _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True:
             return True
         time.sleep(_POLL_INTERVAL_S)
 
+    _reap_pgid_leader(pgid, reap_hook)
     return _pgid_is_empty(pgid, expected_start_ticks=expected_start_ticks) is True
 
 
@@ -638,6 +650,8 @@ def reconcile_campaign(
     hbm_tolerance_mb: float | None = None,
     hbm_timeout_seconds: float | None = None,
     drain_seconds: float = 10.0,
+    expected_owner_token: str | None = None,
+    reap_hook: Callable[[], None] | None = None,
 ) -> CampaignCleanupReceipt:
     """Idempotently fence, drain, reap, and verify cleanup of a campaign directory.
 
@@ -668,6 +682,12 @@ def reconcile_campaign(
         record = json.loads(owner_path.read_text(encoding="utf-8"))
         if not isinstance(record, dict):
             raise ValueError("Campaign owner record must be a JSON object")
+
+        if expected_owner_token is not None and record.get("owner_token") != expected_owner_token:
+            raise _OwnerMismatchError(
+                f"Campaign directory {campaign_dir} is owned by a different campaign instance "
+                f"(found owner_token={record.get('owner_token')!r})"
+            )
 
         # Short-circuit idempotent replay after verified completion: never re-signal
         # historical numeric PGIDs that the OS may have reused for another process,
@@ -755,6 +775,7 @@ def reconcile_campaign(
                 pgid,
                 expected_start_ticks=expected_ticks,
                 drain_seconds=drain_seconds,
+                reap_hook=reap_hook,
             ):
                 remaining_consumers.append(pgid)
             else:
@@ -782,6 +803,7 @@ def reconcile_campaign(
                     zpgid,
                     expected_start_ticks=expected_zticks,
                     drain_seconds=drain_seconds,
+                    reap_hook=reap_hook,
                 ):
                     remaining_zygotes.append(zpgid)
                 else:
@@ -900,6 +922,7 @@ class ZygoteCampaign:
         self.config = config
         self.hbm_probe = hbm_probe
         self.campaign_id = config.campaign_id or f"zc-{uuid4().hex[:12]}"
+        self._owner_token = uuid4().hex
         self.campaign_dir = Path(config.campaign_dir).resolve()
         self.owner_path = self.campaign_dir / OWNER_RECORD_FILE
         self.lock_path = self.campaign_dir / RECOVERY_LOCK_FILE
@@ -908,6 +931,8 @@ class ZygoteCampaign:
         self._generation: str | None = None
         self._socket_path: Path | None = None
         self._proc: subprocess.Popen[bytes] | None = None
+        self._proc_start_ticks: int | None = None
+        self._owned_procs: list[subprocess.Popen[bytes]] = []
         self._watchdog_w: int | None = None
         self._preloaded_files: tuple[str, ...] = ()
         self._preloaded_modules: tuple[str, ...] = ()
@@ -922,6 +947,14 @@ class ZygoteCampaign:
         self._fenced = False
         self._closed = False
         self.cleanup_receipt: CampaignCleanupReceipt | None = None
+
+    def _reap_owned_procs(self) -> None:
+        still_running: list[subprocess.Popen[bytes]] = []
+        for proc in self._owned_procs:
+            with contextlib.suppress(OSError):
+                if proc.poll() is None:
+                    still_running.append(proc)
+        self._owned_procs = still_running
 
     def next_spawn_seq(self) -> int:
         self._next_spawn_seq += 1
@@ -1167,6 +1200,7 @@ class ZygoteCampaign:
             owner_record: dict[str, Any] = {
                 "schema_version": 2,
                 "campaign_id": self.campaign_id,
+                "owner_token": self._owner_token,
                 "purpose": self.config.purpose,
                 "tensor_parallel_size": self.config.tensor_parallel_size,
                 "device_id": self.config.device_id,
@@ -1209,6 +1243,8 @@ class ZygoteCampaign:
 
             start_ticks = _read_start_ticks(proc.pid)
             self._proc = proc
+            self._proc_start_ticks = start_ticks
+            self._owned_procs.append(proc)
             self._watchdog_w = watchdog_w
             self._generation = generation
             self._socket_path = socket_path
@@ -1222,7 +1258,8 @@ class ZygoteCampaign:
         try:
             ping = self._wait_zygote_ready(proc, socket_path, ready_file, generation)
         except BaseException:
-            self.close()
+            with contextlib.suppress(_OwnerMismatchError):
+                self.close()
             raise
 
         self._preloaded_files = tuple(ping.get("preloaded_files") or ())
@@ -1239,6 +1276,7 @@ class ZygoteCampaign:
             still_starting = (
                 isinstance(rec, dict)
                 and rec.get("campaign_id") == self.campaign_id
+                and rec.get("owner_token") == self._owner_token
                 and rec.get("generation") == generation
                 and rec.get("zygote_pid") == proc.pid
                 and rec.get("state") == "starting"
@@ -1254,6 +1292,7 @@ class ZygoteCampaign:
                     proc.pid,
                     expected_start_ticks=start_ticks,
                     drain_seconds=self.config.drain_seconds,
+                    reap_hook=self._reap_owned_procs,
                 )
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=0.5)
@@ -1315,11 +1354,22 @@ class ZygoteCampaign:
             if (
                 not isinstance(rec, dict)
                 or rec.get("campaign_id") != self.campaign_id
+                or rec.get("owner_token") != self._owner_token
                 or rec.get("generation") != old_gen
                 or rec.get("state") != "active"
             ):
                 self._fenced = True
                 raise RuntimeError("Cannot promote a fenced, reconciled, or non-active campaign")
+            if rec.get("pending_generation") is not None:
+                pending_id = (
+                    rec["pending_generation"].get("generation")
+                    if isinstance(rec["pending_generation"], Mapping)
+                    else rec["pending_generation"]
+                )
+                raise RuntimeError(
+                    "Another promotion is already in progress for this campaign "
+                    f"(pending_generation={pending_id!r})"
+                )
 
             rec["pending_generation"] = {
                 "generation": new_gen,
@@ -1344,6 +1394,7 @@ class ZygoteCampaign:
                 _atomic_write_json(self.owner_path, rec)
                 raise
 
+            self._owned_procs.append(new_proc)
             new_ticks = _read_start_ticks(new_proc.pid)
             rec["pending_generation"]["zygote_pid"] = new_proc.pid
             rec["pending_generation"]["zygote_pgid"] = new_proc.pid
@@ -1358,6 +1409,7 @@ class ZygoteCampaign:
                 new_proc.pid,
                 expected_start_ticks=new_ticks,
                 drain_seconds=self.config.drain_seconds,
+                reap_hook=self._reap_owned_procs,
             )
             sock_gone = False
             if new_empty:
@@ -1368,7 +1420,11 @@ class ZygoteCampaign:
                         new_sock.unlink()
                 sock_gone = not (new_sock.exists() or new_sock.is_symlink())
             with _exclusive_file_lock(self.lock_path):
+                if not self.owner_path.is_file():
+                    return
                 rec_rb = json.loads(self.owner_path.read_text(encoding="utf-8"))
+                if not isinstance(rec_rb, dict) or rec_rb.get("owner_token") != self._owner_token:
+                    return
                 if new_empty and sock_gone:
                     if (
                         isinstance(rec_rb.get("pending_generation"), Mapping)
@@ -1415,6 +1471,7 @@ class ZygoteCampaign:
             still_promotable = (
                 isinstance(rec, dict)
                 and rec.get("campaign_id") == self.campaign_id
+                and rec.get("owner_token") == self._owner_token
                 and rec.get("generation") == old_gen
                 and rec.get("state") == "active"
                 and isinstance(rec.get("pending_generation"), Mapping)
@@ -1429,6 +1486,7 @@ class ZygoteCampaign:
                     new_proc.pid,
                     expected_start_ticks=new_ticks,
                     drain_seconds=self.config.drain_seconds,
+                    reap_hook=self._reap_owned_procs,
                 )
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     new_proc.wait(timeout=0.5)
@@ -1456,6 +1514,7 @@ class ZygoteCampaign:
         self._generation = new_gen
         self._socket_path = new_sock
         self._proc = new_proc
+        self._proc_start_ticks = new_ticks
         self._watchdog_w = new_watchdog_w
         self._parent_root = resolved_root
         self._next_spawn_seq = 0
@@ -1474,6 +1533,7 @@ class ZygoteCampaign:
             old_proc.pid,
             expected_start_ticks=old_ticks,
             drain_seconds=self.config.drain_seconds,
+            reap_hook=self._reap_owned_procs,
         )
         with contextlib.suppress(subprocess.TimeoutExpired):
             old_proc.wait(timeout=0.5)
@@ -1482,12 +1542,13 @@ class ZygoteCampaign:
         if old_empty and not old_sock.exists():
             with _exclusive_file_lock(self.lock_path):
                 rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
-                rec["retired_generations"] = [
-                    item
-                    for item in (rec.get("retired_generations") or [])
-                    if item.get("generation") != old_gen
-                ]
-                _atomic_write_json(self.owner_path, rec)
+                if isinstance(rec, dict) and rec.get("owner_token") == self._owner_token:
+                    rec["retired_generations"] = [
+                        item
+                        for item in (rec.get("retired_generations") or [])
+                        if item.get("generation") != old_gen
+                    ]
+                    _atomic_write_json(self.owner_path, rec)
 
         return ping
 
@@ -1495,6 +1556,9 @@ class ZygoteCampaign:
         ticks = _read_start_ticks(pgid) if start_ticks is None else start_ticks
         with _exclusive_file_lock(self.lock_path):
             rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            if not isinstance(rec, dict) or rec.get("owner_token") != self._owner_token:
+                self._fenced = True
+                return
             pgids = list(rec.get("consumer_pgids") or [])
             if pgid not in pgids:
                 pgids.append(pgid)
@@ -1507,6 +1571,9 @@ class ZygoteCampaign:
     def clear_consumer_pgid(self, pgid: int) -> None:
         with _exclusive_file_lock(self.lock_path):
             rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
+            if not isinstance(rec, dict) or rec.get("owner_token") != self._owner_token:
+                self._fenced = True
+                return
             rec["consumer_pgids"] = [p for p in (rec.get("consumer_pgids") or []) if p != pgid]
             identities = dict(rec.get("consumer_identities") or {})
             identities.pop(str(pgid), None)
@@ -1519,7 +1586,11 @@ class ZygoteCampaign:
         if self.owner_path.is_file():
             try:
                 rec = json.loads(self.owner_path.read_text(encoding="utf-8"))
-                if isinstance(rec, dict) and rec.get("state") in {
+                if not isinstance(rec, dict):
+                    return True
+                if rec.get("owner_token") != self._owner_token:
+                    return True
+                if rec.get("state") in {
                     "fenced",
                     "cleaned",
                     "quarantined",
@@ -1602,20 +1673,47 @@ class ZygoteCampaign:
         )
 
     def close(self) -> CampaignCleanupReceipt:
-        """Fence, drain, reap, verify HBM, and return a durable ``CampaignCleanupReceipt``."""
+        """Fence, drain, reap, verify HBM, and return a durable ``CampaignCleanupReceipt``.
+
+        Bound to this handle's ``owner_token``: repeating ``close()`` after verified
+        cleanup returns this handle's cached receipt without touching any replacement
+        campaign that later reused ``campaign_dir``.
+        """
         self._fenced = True
         self._closed = True
         if self._watchdog_w is not None:
             with contextlib.suppress(OSError):
                 os.close(self._watchdog_w)
             self._watchdog_w = None
-        receipt = reconcile_campaign(
-            self.campaign_dir,
-            hbm_probe=self.hbm_probe,
-            hbm_tolerance_mb=self.config.hbm_tolerance_mb,
-            hbm_timeout_seconds=self.config.hbm_timeout_seconds,
-            drain_seconds=self.config.drain_seconds,
-        )
+
+        if self.cleanup_receipt is not None and self.cleanup_receipt.cleanup_complete is True:
+            self._reap_owned_procs()
+            return self.cleanup_receipt
+
+        try:
+            receipt = reconcile_campaign(
+                self.campaign_dir,
+                hbm_probe=self.hbm_probe,
+                hbm_tolerance_mb=self.config.hbm_tolerance_mb,
+                hbm_timeout_seconds=self.config.hbm_timeout_seconds,
+                drain_seconds=self.config.drain_seconds,
+                expected_owner_token=self._owner_token,
+                reap_hook=self._reap_owned_procs,
+            )
+        except _OwnerMismatchError:
+            # Directory now belongs to a different campaign handle; drain only this
+            # handle's own process (never touching the replacement's record/sockets).
+            if self._proc is not None:
+                _terminate_and_drain_pgid(
+                    self._proc.pid,
+                    expected_start_ticks=self._proc_start_ticks,
+                    drain_seconds=self.config.drain_seconds,
+                    reap_hook=self._reap_owned_procs,
+                )
+            self._reap_owned_procs()
+            raise
+
+        self._reap_owned_procs()
         if self._proc is not None:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self._proc.wait(timeout=1.0)
