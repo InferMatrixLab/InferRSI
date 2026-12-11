@@ -293,7 +293,7 @@ class AnalyzerEvolutionController:
             "h0_control": {
                 "target_repeats": int(config.get("h0_control_repeats", 1)),
                 "repeats_completed": 0,
-                "all_consistent": True,
+                "all_consistent": False,
                 "repeat_records": [],
             },
             "budget": {
@@ -305,7 +305,7 @@ class AnalyzerEvolutionController:
                 "evolver_calls_submitted": 0,
                 "evolver_calls_reconciled": 0,
                 "evolver_calls_not_created": 0,
-                "usage_tokens_known": evolver_mode == "deterministic",
+                "usage_tokens_known": True,
                 "total_input_tokens": 0,
                 "total_output_tokens": 0,
             },
@@ -351,6 +351,75 @@ class AnalyzerEvolutionController:
             - self._reserved_total(budget)
         )
 
+    def _reconcile_durable_provider_job(self, plan: dict, state: dict) -> None:
+        """Reconstruct a pending provider job and reservation if interrupted around dispatch."""
+        if plan.get("evolver_mode") != "provider":
+            return
+        next_round = int(state["current_round"]) + 1
+        round_dir = self.root / "rounds" / f"round-{next_round:04d}"
+        job_dir = round_dir / "agent_job"
+        if not (
+            job_dir.is_dir()
+            and (job_dir / "request.json").is_file()
+            and (job_dir / "state.json").is_file()
+        ):
+            return
+        job_view = agent_session_status(job_dir, read_only=True)
+        job_id = job_view["job_id"]
+        budget = state["budget"]
+        reserve_units = float(plan["config"]["call_reservation_units"])
+        changed = False
+
+        settlement_path = round_dir / "settlement.json"
+        if settlement_path.is_file():
+            settlement = json.loads(settlement_path.read_text(encoding="utf-8"))
+            if job_id not in budget["settled_job_ids"] or job_id in budget["active_reservations"]:
+                self._apply_settlement(budget, job_id, settlement)
+                changed = True
+            pending = state.get("pending_provider_job")
+            if isinstance(pending, Mapping) and pending.get("job_id") == job_id:
+                state["pending_provider_job"] = None
+                changed = True
+            if changed:
+                self._save_state(state)
+            return
+
+        if job_id in budget["settled_job_ids"]:
+            return
+
+        if job_id not in budget["active_reservations"]:
+            budget["active_reservations"][job_id] = {
+                "round": next_round,
+                "units": reserve_units,
+                "reserved_at": time.time(),
+            }
+            changed = True
+        expected_pending = {
+            "round": next_round,
+            "job_id": job_id,
+            "job_dir": f"rounds/round-{next_round:04d}/agent_job",
+            "delivery_receipt_path": f"rounds/round-{next_round:04d}/delivery_receipt.json",
+            "reserved_units": reserve_units,
+        }
+        if state.get("pending_provider_job") != expected_pending:
+            state["pending_provider_job"] = expected_pending
+            changed = True
+        if job_view.get("state") != "prepared":
+            min_submitted = len(budget["settled_job_ids"]) + len(budget["active_reservations"])
+            if budget["evolver_calls_submitted"] < min_submitted:
+                budget["evolver_calls_submitted"] = min_submitted
+                changed = True
+            if not any(item.get("job_id") == job_id for item in budget["uncertain_calls"]):
+                budget["uncertain_calls"].append({
+                    "job_id": job_id,
+                    "round": next_round,
+                    "reserved_units": reserve_units,
+                    "error": "Interrupted after agent job dispatch before state persistence",
+                })
+                changed = True
+        if changed:
+            self._save_state(state)
+
     def _reconcile_durable_frozen_candidate(self, plan: dict, state: dict) -> None:
         if not self._frozen_candidate_path.is_file():
             return
@@ -367,13 +436,44 @@ class AnalyzerEvolutionController:
         if not self._holdout_claim_path.is_file():
             return None
         claim = json.loads(self._holdout_claim_path.read_text(encoding="utf-8"))
-        if claim.get("plan_digest") != state["plan_digest"]:
+        if not isinstance(claim, Mapping) or claim.get("plan_digest") != state["plan_digest"]:
             raise ValueError("Durable holdout_claim.json disagrees with frozen plan")
+        if not self._holdout_result_path.is_file():
+            # Held-out evaluation was interrupted after writing the durable single-use claim.
+            # Finalize durably with H0 retained without ever re-invoking held-out evaluation.
+            gate = {
+                "decision": "retain_h0",
+                "reason": "holdout_interrupted_after_claim",
+                "scope": "offline_cpu_paired_profile_only",
+                "inference": "descriptive_only",
+                "is_formal_pass": False,
+                "limitation": (
+                    "Offline CPU paired-Profile held-out evaluation was interrupted after "
+                    "consuming the single-use held-out claim; H0 is retained without re-running "
+                    "the held-out suite."
+                ),
+            }
+            selected = dict(plan["h0_receipt"])
+            result_doc = {
+                "schema_version": SCHEMA_VERSION,
+                "claim": dict(claim),
+                "gate": gate,
+                "selected_rule": selected,
+                "holdout_report": None,
+            }
+            durable_write_json(self._holdout_result_path, result_doc, exclusive=True)
+            if not self._selected_policy_path.is_file():
+                durable_write_json(self._selected_policy_path, selected, exclusive=True)
+            state["holdout_claimed"] = True
+            state["holdout_decision"] = dict(gate)
+            state["selected_rule"] = selected
+            state["status"] = "completed_h0_retained"
+            state["stop_reason"] = "holdout_interrupted_after_claim"
+            self._save_state(state)
+            return result_doc
         if not state["holdout_claimed"]:
             state["holdout_claimed"] = True
             self._save_state(state)
-        if not self._holdout_result_path.is_file():
-            return None
         result_doc = json.loads(self._holdout_result_path.read_text(encoding="utf-8"))
         if not isinstance(result_doc, Mapping):
             raise ValueError("Durable holdout_result.json must be a JSON object")
@@ -415,6 +515,11 @@ class AnalyzerEvolutionController:
     def _view(self, plan: dict, state: dict) -> dict:
         budget = state["budget"]
         reserved = self._reserved_total(budget)
+        effective_tokens_known = (
+            bool(budget.get("usage_tokens_known"))
+            and not budget["active_reservations"]
+            and not budget["uncertain_calls"]
+        )
         return {
             "root": str(self.root),
             "status": state["status"],
@@ -431,6 +536,7 @@ class AnalyzerEvolutionController:
             "h0_control": state["h0_control"],
             "budget": {
                 **budget,
+                "usage_tokens_known": effective_tokens_known,
                 "reserved_units": reserved,
                 "effective_remaining_units": self._effective_remaining(budget),
             },
@@ -443,10 +549,26 @@ class AnalyzerEvolutionController:
             plan, _ = self._load()
             return dict(plan["config"])
 
+    def frozen_provider_metadata(self) -> dict | None:
+        """Return a copy of the immutable provider metadata frozen in plan.json."""
+        with self._lock():
+            plan, _ = self._load()
+            meta = plan.get("provider_metadata")
+            return dict(meta) if isinstance(meta, Mapping) else None
+
+    def has_orphaned_holdout_claim(self) -> bool:
+        """Return True if a durable holdout claim survived without a durable result."""
+        with self._lock():
+            return (
+                self._holdout_claim_path.is_file()
+                and not self._holdout_result_path.is_file()
+            )
+
     def status(self) -> dict:
         """Read current durable controller state and remaining budget."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
             return self._view(plan, state)
@@ -519,15 +641,26 @@ class AnalyzerEvolutionController:
         self,
         *,
         evaluate_h0_control: Callable[[int], Mapping],
+        min_repeats: int | None = None,
     ) -> dict:
         """Run equal-budget repeated H0-vs-H0 control comparisons on development suite."""
         with self._lock():
             plan, state = self._load()
             ctrl = state["h0_control"]
             target = int(ctrl["target_repeats"])
+            if min_repeats is not None and int(min_repeats) > target:
+                target = int(min_repeats)
+                ctrl["target_repeats"] = target
+            expected_dev_sha = plan["dev_suite_sha256"]
             while ctrl["repeats_completed"] < target:
                 repeat_idx = ctrl["repeats_completed"] + 1
                 report = dict(evaluate_h0_control(repeat_idx))
+                meta = report.get("metadata")
+                if isinstance(meta, Mapping) and "suite_sha256" in meta:
+                    if meta.get("suite_sha256") != expected_dev_sha:
+                        raise ValueError(
+                            "H0 control development suite SHA-256 disagrees with frozen plan"
+                        )
                 cand = report.get("summary", {}).get("candidate", {})
                 status = report.get("conclusion", {}).get("status")
                 consistent = (
@@ -547,8 +680,9 @@ class AnalyzerEvolutionController:
                     "report_path": f"h0_control/repeat-{repeat_idx:04d}.json",
                 })
                 ctrl["repeats_completed"] = repeat_idx
-                if not consistent:
-                    ctrl["all_consistent"] = False
+                ctrl["all_consistent"] = ctrl["repeats_completed"] >= 1 and all(
+                    rec.get("consistent") is True for rec in ctrl["repeat_records"]
+                )
                 self._save_state(state)
             return dict(ctrl)
 
@@ -613,6 +747,12 @@ class AnalyzerEvolutionController:
 
         state["tried_weight_keys"].append(wkey)
         dev_report = evaluate_development(candidate_receipt)
+        dev_meta = dev_report.get("metadata")
+        if isinstance(dev_meta, Mapping) and "suite_sha256" in dev_meta:
+            if dev_meta.get("suite_sha256") != plan["dev_suite_sha256"]:
+                raise ValueError(
+                    "Evaluated development suite SHA-256 disagrees with frozen evolution plan"
+                )
         atomic_write_json(round_dir / "dev_report.json", dev_report)
         dev_sel = select_development(dev_report)
         record.update({
@@ -637,6 +777,12 @@ class AnalyzerEvolutionController:
             return record
 
         rerun_report = evaluate_development(candidate_receipt)
+        rerun_meta = rerun_report.get("metadata")
+        if isinstance(rerun_meta, Mapping) and "suite_sha256" in rerun_meta:
+            if rerun_meta.get("suite_sha256") != plan["dev_suite_sha256"]:
+                raise ValueError(
+                    "Rerun development suite SHA-256 disagrees with frozen evolution plan"
+                )
         atomic_write_json(round_dir / "rerun_report.json", rerun_report)
         rerun_decision = check_rerun(dev_report, rerun_report)
         record["rerun_decision"] = rerun_decision
@@ -692,6 +838,7 @@ class AnalyzerEvolutionController:
         """Execute one bounded evolution round (deterministic control or LLM provider)."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
@@ -791,11 +938,8 @@ class AnalyzerEvolutionController:
                 frozen_inputs=(round_dir / "delivery_receipt.json",),
             )
             job_id = prepared["job_id"]
-            dispatched = dispatch_agent_session(job_dir)
-            if not dispatched.get("may_create"):
-                raise ValueError("Agent session refused single-create dispatch")
-
-            budget["evolver_calls_submitted"] += 1
+            # Persist budget reservation and pending job BEFORE single-create dispatch
+            # so any interruption at or after dispatch retains the reservation durably.
             budget["active_reservations"][job_id] = {
                 "round": round_index,
                 "units": reserve_units,
@@ -808,6 +952,13 @@ class AnalyzerEvolutionController:
                 "delivery_receipt_path": f"rounds/round-{round_index:04d}/delivery_receipt.json",
                 "reserved_units": reserve_units,
             }
+            self._save_state(state)
+
+            dispatched = dispatch_agent_session(job_dir)
+            if not dispatched.get("may_create"):
+                raise ValueError("Agent session refused single-create dispatch")
+
+            budget["evolver_calls_submitted"] += 1
             self._save_state(state)
 
             try:
@@ -975,6 +1126,7 @@ class AnalyzerEvolutionController:
             raise ValueError(f"Unsupported reconciliation outcome: {outcome!r}")
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_provider_job(plan, state)
             pending = state.get("pending_provider_job")
             if pending is None:
                 raise ValueError("No pending interrupted provider call to reconcile")
@@ -1073,6 +1225,7 @@ class AnalyzerEvolutionController:
         """Consume the single-use held-out gate once for the frozen candidate."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
@@ -1082,6 +1235,20 @@ class AnalyzerEvolutionController:
                 raise ValueError(
                     f"Held-out evaluation requires status='ready_for_holdout' "
                     f"(got {state['status']!r})"
+                )
+
+            dev_eval_count = sum(1 for rec in state["rounds"] if rec.get("dev_evaluated"))
+            required_h0_repeats = max(1, dev_eval_count)
+            ctrl = state["h0_control"]
+            if (
+                int(ctrl.get("repeats_completed", 0)) < required_h0_repeats
+                or ctrl.get("all_consistent") is not True
+            ):
+                raise ValueError(
+                    f"Equal-budget repeated H0 control requires at least {required_h0_repeats} "
+                    f"consistent H0 repeat(s) before held-out acceptance "
+                    f"(completed={ctrl.get('repeats_completed')}, "
+                    f"all_consistent={ctrl.get('all_consistent')})"
                 )
 
             frozen = state["frozen_candidate"]
@@ -1098,6 +1265,21 @@ class AnalyzerEvolutionController:
 
             try:
                 holdout_report = evaluate_heldout(frozen["candidate_receipt"])
+                expected_hold_sha = plan.get("heldout_suite_sha256")
+                if expected_hold_sha is not None:
+                    hold_meta = (
+                        holdout_report.get("metadata")
+                        if isinstance(holdout_report, Mapping)
+                        else None
+                    )
+                    actual_hold_sha = (
+                        hold_meta.get("suite_sha256") if isinstance(hold_meta, Mapping) else None
+                    )
+                    if actual_hold_sha != expected_hold_sha:
+                        raise ValueError(
+                            f"Evaluated held-out suite SHA-256 ({actual_hold_sha!r}) "
+                            f"disagrees with frozen plan ({expected_hold_sha!r})"
+                        )
                 gate = evaluate_gate(holdout_report)
             except Exception as exc:
                 gate = {

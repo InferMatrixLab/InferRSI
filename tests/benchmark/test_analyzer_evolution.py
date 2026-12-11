@@ -224,6 +224,8 @@ def test_validate_evolution_config_accepts_valid_and_rejects_invalid():
         ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 1,
           "context_bytes": 100, "development_split": "heldout"}, "cannot be heldout"),
         ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 1,
+          "context_bytes": 100, "h0_control_repeats": 0}, "h0_control_repeats"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 1,
           "context_bytes": 100, "h0_control_repeats": -1}, "h0_control_repeats"),
         ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 1,
           "context_bytes": 100, "tolerance": -0.1}, "tolerance"),

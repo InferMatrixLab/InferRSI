@@ -340,12 +340,29 @@ def test_interrupted_provider_reservation_recovery_and_single_use_holdout(tmp_pa
     assert view["status"] == "ready_for_holdout"
     assert view["budget"]["reserved_units"] == 0.0
     assert view["budget"]["spent_units"] == 1.0
+    assert view["budget"]["usage_tokens_known"] is True
     assert view["budget"]["total_input_tokens"] == 500
     assert view["budget"]["total_output_tokens"] == 120
 
+    # Equal-budget repeated H0 control must complete before held-out acceptance.
+    with pytest.raises(ValueError, match="Equal-budget repeated H0 control"):
+        ctrl.evaluate_holdout(
+            evaluate_heldout=lambda _c: _fake_report(
+                "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+            ),
+            evaluate_gate=evaluate_holdout_gate,
+        )
+    ctrl.run_h0_control(
+        evaluate_h0_control=lambda _i: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+        )
+    )
+
     # Single-use held-out gate accepts H1 once and refuses any second evaluation.
     hold_res = ctrl.evaluate_holdout(
-        evaluate_heldout=lambda _c: _fake_report("heldout", "improved", hit_rate=1.0, hits=2),
+        evaluate_heldout=lambda _c: _fake_report(
+            "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+        ),
         evaluate_gate=evaluate_holdout_gate,
     )
     assert hold_res["gate"]["decision"] == "accept_h1"
@@ -354,7 +371,7 @@ def test_interrupted_provider_reservation_recovery_and_single_use_holdout(tmp_pa
 
     with pytest.raises(ValueError, match="already been claimed"):
         ctrl.evaluate_holdout(
-            evaluate_heldout=lambda _c: _fake_report("heldout", "improved"),
+            evaluate_heldout=lambda _c: _fake_report("heldout", "improved", suite_sha="h" * 64),
             evaluate_gate=evaluate_holdout_gate,
         )
 
@@ -368,6 +385,11 @@ def test_interrupted_provider_reservation_recovery_and_single_use_holdout(tmp_pa
         h0_receipt=H0_RECEIPT,
         dev_suite_sha256="d" * 64,
         heldout_suite_sha256="h" * 64,
+    )
+    ctrl_err.run_h0_control(
+        evaluate_h0_control=lambda _i: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+        )
     )
     ctrl_err.run_round(
         evidence_items=[ev1],
@@ -384,6 +406,8 @@ def test_interrupted_provider_reservation_recovery_and_single_use_holdout(tmp_pa
             "proposal": _proposal_for("cand-err", 1.0, "ev1", ev1["expected_sha256"]),
         },
     )
+    # Provider returned usage=None -> usage_tokens_known must be False.
+    assert ctrl_err.status()["budget"]["usage_tokens_known"] is False
     err_res = ctrl_err.evaluate_holdout(
         evaluate_heldout=lambda _c: (_ for _ in ()).throw(RuntimeError("boom")),
         evaluate_gate=evaluate_holdout_gate,
@@ -394,7 +418,7 @@ def test_interrupted_provider_reservation_recovery_and_single_use_holdout(tmp_pa
     assert ctrl_err.status()["selected_rule"] == H0_RECEIPT
     with pytest.raises(ValueError, match="already been claimed"):
         ctrl_err.evaluate_holdout(
-            evaluate_heldout=lambda _c: _fake_report("heldout", "improved"),
+            evaluate_heldout=lambda _c: _fake_report("heldout", "improved", suite_sha="h" * 64),
             evaluate_gate=evaluate_holdout_gate,
         )
 
@@ -535,6 +559,7 @@ def test_end_to_end_cpu_deterministic_provider_and_cli_on_shipped_fixtures(tmp_p
     )
     assert prov_report["status"] == "accepted_h1"
     assert prov_report["rounds_attempted"] == 1
+    assert prov_report["budget"]["usage_tokens_known"] is True
     assert prov_report["budget"]["total_input_tokens"] == 300
     assert prov_report["budget"]["total_output_tokens"] == 90
     assert prov_report["selected_rule"]["id"] == "llm-r1-reg-1"
@@ -703,3 +728,321 @@ def test_malformed_holdout_result_raises_value_error(tmp_path):
     )
     with pytest.raises(ValueError, match="missing a valid gate object"):
         ctrl.status()
+
+
+def test_mid_run_heldout_suite_mutation_and_zero_h0_control_are_rejected(tmp_path):
+    suite_copy = tmp_path / "fixtures"
+    shutil.copytree(FIXTURES_DIR, suite_copy)
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+
+    # 1. Zero H0 control repeats is rejected rather than allowing multi-candidate accepted_h1.
+    with pytest.raises(ValueError, match="h0_control_repeats must be a positive integer"):
+        run_analyzer_evolution(
+            output_dir=tmp_path / "zero-h0-ctrl",
+            dev_suite_path=suite_copy / "development.json",
+            heldout_suite_path=suite_copy / "heldout.json",
+            space_file=space_path,
+            mode="deterministic",
+            max_rounds=4,
+            h0_control_repeats=0,
+            evaluate_holdout=True,
+        )
+
+    # Multi-candidate deterministic run with h0_control_repeats=1 tops up equal-budget H0 control.
+    topup_report = run_analyzer_evolution(
+        output_dir=tmp_path / "topup-h0-ctrl",
+        dev_suite_path=suite_copy / "development.json",
+        heldout_suite_path=suite_copy / "heldout.json",
+        space_file=space_path,
+        mode="deterministic",
+        max_rounds=6,
+        h0_control_repeats=1,
+        evaluate_holdout=True,
+    )
+    assert topup_report["status"] == "accepted_h1"
+    dev_eval_count = sum(1 for r in topup_report["rounds"] if r.get("dev_evaluated"))
+    assert dev_eval_count >= 2
+    assert topup_report["h0_control"]["repeats_completed"] >= dev_eval_count
+    assert topup_report["h0_control"]["all_consistent"] is True
+
+    # 2. Mutating heldout.json after init while provider runs must NEVER yield accepted_h1.
+    hold_path = suite_copy / "heldout.json"
+
+    def _mutating_provider(_jid, _prompt, delivery_receipt, round_index):
+        hold_doc = json.loads(hold_path.read_text(encoding="utf-8"))
+        hold_doc["cases"][0]["id"] = "tampered-heldout-case-id"
+        hold_path.write_text(json.dumps(hold_doc, indent=2), encoding="utf-8")
+        ev = delivery_receipt["delivered_evidence"][0]
+        return {
+            "session_id": f"mut-r{round_index}",
+            "usage": {"input_tokens": 100, "output_tokens": 50},
+            "charged_units": 1.0,
+            "proposal": {
+                "parent_rule_id": H0_RECEIPT["id"],
+                "parent_config_sha256": H0_RECEIPT["config_sha256"],
+                "candidate_id": f"mut-cand-{round_index}",
+                "weight_overrides": {"paired_confirmed_regression": 1.0},
+                "hypothesis": "Boost regression weight.",
+                "cited_evidence": [{"evidence_id": ev["evidence_id"], "sha256": ev["sha256"]}],
+                "applicability": "Offline CPU fixtures.",
+            },
+        }
+
+    tamper_report = run_analyzer_evolution(
+        output_dir=tmp_path / "evo-tampered-holdout",
+        dev_suite_path=suite_copy / "development.json",
+        heldout_suite_path=hold_path,
+        space_file=space_path,
+        mode="provider",
+        max_rounds=2,
+        evaluate_holdout=True,
+        provider=_mutating_provider,
+    )
+    assert tamper_report["status"] == "completed_h0_retained"
+    assert tamper_report["holdout_decision"]["decision"] == "retain_h0"
+    assert tamper_report["holdout_decision"]["reason"] == "holdout_evaluation_error"
+    assert "SHA-256" in tamper_report["holdout_decision"]["error"]
+    assert tamper_report["selected_rule"] == H0_RECEIPT
+
+
+def test_crash_between_dispatch_and_state_save_and_orphaned_holdout_claim_recovery(
+    tmp_path, monkeypatch
+):
+    import inferrsi.apps.workflows.analyzer_evolution as evo_wf
+    import inferrsi.harness.manager.search.analyzer_evolution as ctrl_mod
+
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+
+    # 1. Simulate interruption right after dispatch_agent_session BEFORE state.json saves.
+    out_dispatch = tmp_path / "evo-dispatch-crash"
+    orig_dispatch = ctrl_mod.dispatch_agent_session
+    orig_save = AnalyzerEvolutionController._save_state
+    pre_dispatch_state = {}
+
+    def _crash_after_dispatch(job_dir):
+        orig_dispatch(job_dir)
+        # Roll state.json back to pre-reservation state to reproduce an unpersisted dispatch.
+        (out_dispatch / "state.json").write_text(pre_dispatch_state["raw"], encoding="utf-8")
+        raise RuntimeError("simulated crash right after dispatch_agent_session")
+
+    def _capture_first_save(self, state):
+        if "raw" not in pre_dispatch_state and state.get("pending_provider_job") is None:
+            pre_dispatch_state["raw"] = json.dumps(state, indent=2)
+        orig_save(self, state)
+
+    monkeypatch.setattr(ctrl_mod, "dispatch_agent_session", _crash_after_dispatch)
+    monkeypatch.setattr(AnalyzerEvolutionController, "_save_state", _capture_first_save)
+
+    provider_calls = {"n": 0}
+
+    def _counting_provider(*_args):
+        provider_calls["n"] += 1
+        return {"session_id": "should-not-run", "proposal": {}}
+
+    with pytest.raises(RuntimeError, match="simulated crash right after dispatch"):
+        run_analyzer_evolution(
+            output_dir=out_dispatch,
+            dev_suite_path=DEV_SUITE,
+            heldout_suite_path=HELDOUT_SUITE,
+            space_file=space_path,
+            mode="provider",
+            max_rounds=2,
+            total_budget_units=2.0,
+            call_reservation_units=1.0,
+            provider=_counting_provider,
+        )
+    monkeypatch.undo()
+    assert provider_calls["n"] == 0
+
+    # Restarting/resuming reconstructs the dispatched job + reservation without FileExistsError
+    # and WITHOUT issuing another provider call.
+    resumed = run_analyzer_evolution(
+        output_dir=out_dispatch,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="provider",
+        resume=True,
+        provider=_counting_provider,
+    )
+    assert provider_calls["n"] == 0
+    assert resumed["pending_provider_job"] is not None
+    assert resumed["budget"]["reserved_units"] == 1.0
+    assert resumed["budget"]["usage_tokens_known"] is False
+
+    # 2. Simulate interruption right after writing holdout_claim.json (no holdout_result.json).
+    out_orphan = tmp_path / "evo-orphan-claim"
+    run_analyzer_evolution(
+        output_dir=out_orphan,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="deterministic",
+        max_rounds=6,
+        h0_control_repeats=2,
+        evaluate_holdout=False,
+    )
+    st_orphan = json.loads((out_orphan / "state.json").read_text(encoding="utf-8"))
+    assert st_orphan["status"] == "ready_for_holdout"
+    (out_orphan / "holdout_claim.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "plan_digest": st_orphan["plan_digest"],
+            "claimed_at": 1.0,
+            "candidate_receipt": st_orphan["frozen_candidate"]["candidate_receipt"],
+        }),
+        encoding="utf-8",
+    )
+
+    holdout_eval_calls = {"n": 0}
+    orig_compare = evo_wf.compare_analyzer_policies
+
+    def _spy_compare(suite_path, *args, **kwargs):
+        if Path(suite_path).resolve() == HELDOUT_SUITE.resolve():
+            holdout_eval_calls["n"] += 1
+        return orig_compare(suite_path, *args, **kwargs)
+
+    monkeypatch.setattr(evo_wf, "compare_analyzer_policies", _spy_compare)
+    recovered_hold = run_analyzer_evolution(
+        output_dir=out_orphan,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="deterministic",
+        evaluate_holdout=True,
+        resume=True,
+    )
+    assert holdout_eval_calls["n"] == 0
+    assert recovered_hold["status"] == "completed_h0_retained"
+    assert recovered_hold["stop_reason"] == "holdout_interrupted_after_claim"
+    assert recovered_hold["holdout_decision"]["decision"] == "retain_h0"
+    assert recovered_hold["holdout_claimed"] is True
+    assert recovered_hold["selected_rule"] == H0_RECEIPT
+    assert (out_orphan / "holdout_result.json").is_file()
+
+    # Second resume with --evaluate-holdout still enforces single-use refusal.
+    with pytest.raises(ValueError, match="already been claimed"):
+        run_analyzer_evolution(
+            output_dir=out_orphan,
+            dev_suite_path=DEV_SUITE,
+            heldout_suite_path=HELDOUT_SUITE,
+            space_file=space_path,
+            mode="deterministic",
+            evaluate_holdout=True,
+            resume=True,
+        )
+
+
+def test_resumed_http_provider_uses_frozen_model_and_reservation(tmp_path, monkeypatch):
+    import io
+
+    import inferrsi.apps.workflows.analyzer_evolution as evo_wf
+
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+    out_dir = tmp_path / "evo-frozen-provider"
+
+    seen_models: list[str] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def _fake_open(request, *, timeout=60.0, direct_only=False):
+        payload = json.loads(request.data.decode("utf-8"))
+        seen_models.append(payload["model"])
+        # Extract delivered evidence sha from prompt context JSON header/blocks.
+        prompt_text = payload["messages"][1]["content"]
+        # First round fails before creating a valid proposal (returns no-op improvement),
+        # or we can stop at round 1 via a neutral weight and resume for round 2!
+        round_num = len(seen_models)
+        reg = 0.0 if round_num == 1 else 1.0
+        min_s = 0.1 if round_num == 1 else 0.0
+        # Grab evidence sha256 from "--- EVIDENCE h0-dev-baseline sha256=<64hex> ---"
+        marker = "h0-dev-baseline sha256="
+        idx = prompt_text.index(marker) + len(marker)
+        ev_sha = prompt_text[idx:idx + 64]
+        proposal = {
+            "parent_rule_id": H0_RECEIPT["id"],
+            "parent_config_sha256": H0_RECEIPT["config_sha256"],
+            "candidate_id": f"http-cand-r{round_num}",
+            "weight_overrides": (
+                {"min_share": min_s} if round_num == 1 else {"paired_confirmed_regression": reg}
+            ),
+            "hypothesis": f"Round {round_num} hypothesis.",
+            "cited_evidence": [{"evidence_id": "h0-dev-baseline", "sha256": ev_sha}],
+            "applicability": "Offline CPU fixtures.",
+        }
+        body = json.dumps({
+            "id": f"chatcmpl-r{round_num}",
+            "choices": [{"message": {"content": json.dumps(proposal)}}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+        }).encode("utf-8")
+        return _FakeResp(body)
+
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _fake_open)
+
+    # Initialize and run with model-A and call_reservation_units=0.5, interrupting round 1
+    # by injecting a single round budget or pausing via max_rounds=2 after round 1 fails.
+    def _first_open(request, *, timeout=60.0, direct_only=False):
+        if not seen_models:
+            seen_models.append(json.loads(request.data.decode("utf-8"))["model"])
+            raise ConnectionResetError("dropped round 1")
+        return _fake_open(request, timeout=timeout, direct_only=direct_only)
+
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _first_open)
+    r1 = run_analyzer_evolution(
+        output_dir=out_dir,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="provider",
+        max_rounds=2,
+        total_budget_units=1.5,
+        call_reservation_units=0.5,
+        provider_base_url="http://127.0.0.1:8000/v1",
+        provider_model="model-a",
+    )
+    assert r1["pending_provider_job"] is not None
+    assert seen_models == ["model-a"]
+
+    # Reconcile round 1 as not_created so round 2 can run on resume.
+    AnalyzerEvolutionController(out_dir).reconcile_provider_call(outcome="not_created")
+
+    # Resuming with a conflicting model-b must fail fast.
+    with pytest.raises(ValueError, match="disagrees with frozen plan model"):
+        run_analyzer_evolution(
+            output_dir=out_dir,
+            dev_suite_path=DEV_SUITE,
+            heldout_suite_path=HELDOUT_SUITE,
+            space_file=space_path,
+            mode="provider",
+            resume=True,
+            provider_base_url="http://127.0.0.1:8000/v1",
+            provider_model="model-b",
+        )
+
+    # Resuming with omitted provider args (and default call_reservation_units=1.0) must build
+    # the callback using frozen model-a and frozen 0.5-unit reservation charge!
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _fake_open)
+    seen_models.clear()
+    # Make _fake_open pick reg=1.0 on the first resumed call by pre-populating or checking round.
+    r2 = run_analyzer_evolution(
+        output_dir=out_dir,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="provider",
+        resume=True,
+        call_reservation_units=1.0,  # caller default > frozen 0.5; frozen 0.5 must be used!
+    )
+    assert seen_models == ["model-a"]
+    assert r2["budget"]["spent_units"] == pytest.approx(0.5)
+    assert r2["budget"]["usage_tokens_known"] is True
+    assert r2["budget"]["total_input_tokens"] == 120
+    assert r2["budget"]["total_output_tokens"] == 40

@@ -213,6 +213,27 @@ def make_analyzer_openai_provider(
     return _submit
 
 
+def _assert_suite_sha(report: Mapping, expected_sha: str, label: str) -> dict:
+    actual = (report.get("metadata") or {}).get("suite_sha256")
+    if actual != expected_sha:
+        raise ValueError(
+            f"{label} suite SHA-256 changed after plan freeze: "
+            f"expected {expected_sha}, got {actual!r}"
+        )
+    return dict(report)
+
+
+def _normalize_provider_base_url(base_url: str) -> str:
+    return base_url.strip().rstrip("/")
+
+
+def _resolved_provider_api_key_env(base_url: str, api_key_env: str | None) -> str | None:
+    parsed = urllib.parse.urlsplit(base_url.strip())
+    if parsed.scheme == "http":
+        return None
+    return "OPENAI_API_KEY" if api_key_env is None else api_key_env.strip()
+
+
 def run_analyzer_evolution(
     *,
     output_dir: Path,
@@ -279,47 +300,11 @@ def run_analyzer_evolution(
         space.check(h0_policy)
     h0_receipt = h0_policy.receipt()
 
-    config = validate_evolution_config({
-        "schema_version": SCHEMA_VERSION,
-        "max_rounds": max_rounds,
-        "total_budget_units": total_budget_units,
-        "call_reservation_units": call_reservation_units,
-        "context_bytes": evolver_context_bytes,
-        "development_split": development_split,
-        "heldout_split": heldout_split,
-        "require_zero_regressions": require_zero_regressions,
-        "tolerance": tolerance,
-        "h0_control_repeats": h0_control_repeats,
-    })
-
-    provider_fn = provider
-    provider_meta = None
-    if mode == "provider":
-        if provider_fn is None:
-            if not provider_base_url or not provider_model:
-                raise ValueError(
-                    "Provider mode requires an injected provider or both "
-                    "--provider-base-url and --model"
-                )
-            provider_fn = make_analyzer_openai_provider(
-                base_url=provider_base_url,
-                model=provider_model,
-                api_key_env=api_key_env,
-                call_budget_units=config["call_reservation_units"],
-            )
-            provider_meta = {
-                "base_url": provider_base_url,
-                "model": provider_model,
-                "effort": provider_effort,
-            }
-        else:
-            provider_meta = {
-                "model": provider_model or "injected-provider",
-                "effort": provider_effort,
-            }
-
     out_root = Path(output_dir).resolve()
     controller = AnalyzerEvolutionController(out_root)
+    provider_fn = provider
+    provider_meta = None
+
     if resume:
         controller.verify_frozen_inputs(
             evolver_mode=mode,
@@ -328,11 +313,106 @@ def run_analyzer_evolution(
             dev_suite_sha256=dev_sha256,
             heldout_suite_sha256=hold_sha256,
         )
-        # Always honor the frozen plan config on resume; callers cannot loosen gates.
+        # Always honor the frozen plan config and provider metadata on resume.
         config = controller.frozen_config()
         development_split = config["development_split"]
         heldout_split = config["heldout_split"]
+        frozen_provider = controller.frozen_provider_metadata() or {}
+        if mode == "provider":
+            if provider_fn is None:
+                frozen_url = frozen_provider.get("base_url")
+                frozen_model = frozen_provider.get("model")
+                frozen_effort = frozen_provider.get("effort")
+                frozen_env = frozen_provider.get("api_key_env")
+                if not frozen_url or not frozen_model:
+                    raise ValueError(
+                        "Cannot resume an injected-provider run without an injected provider "
+                        "(frozen plan has no base_url/model)"
+                    )
+                if (
+                    provider_base_url is not None
+                    and _normalize_provider_base_url(provider_base_url) != frozen_url
+                ):
+                    raise ValueError(
+                        f"Resumed provider_base_url {provider_base_url!r} disagrees with "
+                        f"frozen plan base_url {frozen_url!r}"
+                    )
+                if provider_model is not None and provider_model.strip() != frozen_model:
+                    raise ValueError(
+                        f"Resumed provider_model {provider_model!r} disagrees with "
+                        f"frozen plan model {frozen_model!r}"
+                    )
+                if provider_effort is not None and provider_effort != frozen_effort:
+                    raise ValueError(
+                        f"Resumed provider_effort {provider_effort!r} disagrees with "
+                        f"frozen plan effort {frozen_effort!r}"
+                    )
+                if api_key_env is not None and api_key_env.strip() != frozen_env:
+                    raise ValueError(
+                        f"Resumed api_key_env {api_key_env!r} disagrees with "
+                        f"frozen plan api_key_env {frozen_env!r}"
+                    )
+                provider_fn = make_analyzer_openai_provider(
+                    base_url=frozen_url,
+                    model=frozen_model,
+                    api_key_env=frozen_env,
+                    call_budget_units=config["call_reservation_units"],
+                )
+            else:
+                if (
+                    provider_model is not None
+                    and frozen_provider.get("model") is not None
+                    and provider_model.strip() != frozen_provider["model"]
+                ):
+                    raise ValueError(
+                        f"Resumed provider_model {provider_model!r} disagrees with "
+                        f"frozen plan model {frozen_provider['model']!r}"
+                    )
+                if (
+                    provider_effort is not None
+                    and provider_effort != frozen_provider.get("effort")
+                ):
+                    raise ValueError(
+                        f"Resumed provider_effort {provider_effort!r} disagrees with "
+                        f"frozen plan effort {frozen_provider.get('effort')!r}"
+                    )
     else:
+        config = validate_evolution_config({
+            "schema_version": SCHEMA_VERSION,
+            "max_rounds": max_rounds,
+            "total_budget_units": total_budget_units,
+            "call_reservation_units": call_reservation_units,
+            "context_bytes": evolver_context_bytes,
+            "development_split": development_split,
+            "heldout_split": heldout_split,
+            "require_zero_regressions": require_zero_regressions,
+            "tolerance": tolerance,
+            "h0_control_repeats": h0_control_repeats,
+        })
+        if mode == "provider":
+            if provider_fn is None:
+                if not provider_base_url or not provider_model:
+                    raise ValueError(
+                        "Provider mode requires an injected provider or both "
+                        "--provider-base-url and --model"
+                    )
+                provider_fn = make_analyzer_openai_provider(
+                    base_url=provider_base_url,
+                    model=provider_model,
+                    api_key_env=api_key_env,
+                    call_budget_units=config["call_reservation_units"],
+                )
+                provider_meta = {
+                    "base_url": _normalize_provider_base_url(provider_base_url),
+                    "model": provider_model.strip(),
+                    "effort": provider_effort,
+                    "api_key_env": _resolved_provider_api_key_env(provider_base_url, api_key_env),
+                }
+            else:
+                provider_meta = {
+                    "model": (provider_model.strip() if provider_model else "injected-provider"),
+                    "effort": provider_effort,
+                }
         controller.initialize(
             evolver_mode=mode,
             config=config,
@@ -345,22 +425,30 @@ def run_analyzer_evolution(
         )
 
     def _eval_h0_control(_repeat_idx: int) -> dict:
-        return compare_analyzer_policies(
+        return _assert_suite_sha(
+            compare_analyzer_policies(
+                dev_path,
+                baseline=h0_policy,
+                candidate=h0_policy,
+                allowed_splits=(development_split,),
+                tolerance=config["tolerance"],
+            ),
+            dev_sha256,
+            "H0 control development",
+        )
+
+    controller.run_h0_control(evaluate_h0_control=_eval_h0_control)
+
+    h0_baseline_report = _assert_suite_sha(
+        compare_analyzer_policies(
             dev_path,
             baseline=h0_policy,
             candidate=h0_policy,
             allowed_splits=(development_split,),
             tolerance=config["tolerance"],
-        )
-
-    controller.run_h0_control(evaluate_h0_control=_eval_h0_control)
-
-    h0_baseline_report = compare_analyzer_policies(
-        dev_path,
-        baseline=h0_policy,
-        candidate=h0_policy,
-        allowed_splits=(development_split,),
-        tolerance=config["tolerance"],
+        ),
+        dev_sha256,
+        "Development baseline",
     )
     baseline_summary = _summarize_dev_baseline(h0_baseline_report)
     evidence_items = [
@@ -390,13 +478,17 @@ def run_analyzer_evolution(
     def _eval_dev(cand_receipt: Mapping) -> dict:
         cand_policy = AnalysisPolicy.from_configuration(cand_receipt)
         space.check(cand_policy)
-        return compare_analyzer_policies(
-            dev_path,
-            baseline=h0_policy,
-            candidate=cand_policy,
-            space_file=Path(space_file),
-            allowed_splits=(development_split,),
-            tolerance=config["tolerance"],
+        return _assert_suite_sha(
+            compare_analyzer_policies(
+                dev_path,
+                baseline=h0_policy,
+                candidate=cand_policy,
+                space_file=Path(space_file),
+                allowed_splits=(development_split,),
+                tolerance=config["tolerance"],
+            ),
+            dev_sha256,
+            "Development",
         )
 
     def _select_dev(dev_report: Mapping) -> dict:
@@ -435,6 +527,7 @@ def run_analyzer_evolution(
             round_index=round_idx,
         )
 
+    recovered_orphaned_holdout = controller.has_orphaned_holdout_claim()
     while True:
         view = controller.status()
         if view["status"] != "running" or view["pending_provider_job"] is not None:
@@ -457,21 +550,34 @@ def run_analyzer_evolution(
     holdout_result = None
     view = controller.status()
     if evaluate_holdout:
-        if view["holdout_claimed"]:
+        if recovered_orphaned_holdout:
+            # Interrupted immediately after writing holdout_claim.json; controller.status()
+            # finalized H0 retention without ever re-invoking held-out evaluation.
+            holdout_result = None
+        elif view["holdout_claimed"]:
             raise ValueError("Held-out suite has already been claimed (single-use gate)")
-        if view["status"] == "ready_for_holdout":
-            assert hold_path is not None
+        elif view["status"] == "ready_for_holdout":
+            assert hold_path is not None and hold_sha256 is not None
+            dev_eval_count = sum(1 for r in view["rounds"] if r.get("dev_evaluated"))
+            controller.run_h0_control(
+                evaluate_h0_control=_eval_h0_control,
+                min_repeats=max(1, dev_eval_count),
+            )
 
             def _eval_hold(cand_receipt: Mapping) -> dict:
                 cand_policy = AnalysisPolicy.from_configuration(cand_receipt)
                 space.check(cand_policy)
-                return compare_analyzer_policies(
-                    hold_path,
-                    baseline=h0_policy,
-                    candidate=cand_policy,
-                    space_file=Path(space_file),
-                    allowed_splits=(heldout_split,),
-                    tolerance=config["tolerance"],
+                return _assert_suite_sha(
+                    compare_analyzer_policies(
+                        hold_path,
+                        baseline=h0_policy,
+                        candidate=cand_policy,
+                        space_file=Path(space_file),
+                        allowed_splits=(heldout_split,),
+                        tolerance=config["tolerance"],
+                    ),
+                    hold_sha256,
+                    "Held-out",
                 )
 
             def _eval_gate(hold_report: Mapping) -> dict:
