@@ -656,37 +656,51 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     plan = _load_plan(campaign_dir)
     head = _load_head(campaign_dir)
     lane = _lane(plan, lane_id)
-    if _lane_busy(campaign_dir, lane_id):
-        return _refusal(reason="lane busy", lane_id=lane_id)
-    with _campaign_lock(campaign_dir):
-        budget = _load_budget(campaign_dir)
-        if budget["attempt_count"] >= plan["budget_total"]:
-            return _refusal(reason="budget exhausted", lane_id=lane_id)
-
     ticket_id = f"{lane_id}-{uuid.uuid4().hex[:8]}"
     work = campaign_dir / "work" / ticket_id
     base = campaign_dir / "work" / f"{ticket_id}.base"
-    head_tree = Path(head["tree"])
-    shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
-    shutil.copytree(head_tree, base, ignore=_tree_copy_ignore)
-    base_digest = _tree_digest(base)
-    ticket = {
-        "ticket_id": ticket_id,
-        "lane_id": lane_id,
-        "globs": list(lane["globs"]),
-        # Bind to the forked snapshot digest (same ignore rules as HEAD digest).
-        "base_digest": base_digest,
-        "baseline_metric": head["metric"],
-        "work_tree": str(work.resolve()),
-        "base_tree": str(base.resolve()),
-        "status": "claimed",
-        "measure_budget_started": False,
-        "metric": None,
-        "result": None,
-        "batch_id": None,
-        "claimed_at": time.time(),
-    }
-    write_json(_ticket_path(campaign_dir, ticket_id), ticket)
+    ticket_path = _ticket_path(campaign_dir, ticket_id)
+
+    # Idle check + durable occupancy under one lock (one claim per lane).
+    with _campaign_lock(campaign_dir):
+        if _lane_busy(campaign_dir, lane_id):
+            return _refusal(reason="lane busy", lane_id=lane_id)
+        budget = _load_budget(campaign_dir)
+        if budget["attempt_count"] >= plan["budget_total"]:
+            return _refusal(reason="budget exhausted", lane_id=lane_id)
+        ticket = {
+            "ticket_id": ticket_id,
+            "lane_id": lane_id,
+            "globs": list(lane["globs"]),
+            "base_digest": None,
+            "baseline_metric": head["metric"],
+            "work_tree": str(work.resolve()),
+            "base_tree": str(base.resolve()),
+            "status": "claimed",
+            "measure_budget_started": False,
+            "metric": None,
+            "result": None,
+            "batch_id": None,
+            "claimed_at": time.time(),
+        }
+        write_json(ticket_path, ticket)
+
+    try:
+        head_tree = Path(head["tree"])
+        shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
+        shutil.copytree(head_tree, base, ignore=_tree_copy_ignore)
+        base_digest = _tree_digest(base)
+    except Exception:
+        with _campaign_lock(campaign_dir):
+            if ticket_path.is_file():
+                ticket_path.unlink()
+        for path in (work, base):
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+        raise
+
+    ticket["base_digest"] = base_digest
+    write_json(ticket_path, ticket)
     return {"ok": True, "ticket": ticket, "head": head}
 
 

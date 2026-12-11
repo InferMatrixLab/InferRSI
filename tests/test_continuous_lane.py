@@ -923,6 +923,37 @@ class ContinuousLaneAPITests(unittest.TestCase):
             finally:
                 prim.read_tree_metric = original
 
+    def test_concurrent_claim_same_lane_one_wins(self) -> None:
+        """Two claims on one lane → exactly one ok; the other is lane busy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            barrier = threading.Barrier(2, timeout=10)
+            results: list[dict] = []
+
+            def run_claim() -> None:
+                barrier.wait()
+                results.append(claim_continuous_lane_ticket(camp, "L_a"))
+
+            threads = [threading.Thread(target=run_claim) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+
+            oks = [r for r in results if r.get("ok")]
+            busy = [r for r in results if r.get("reason") == "lane busy"]
+            self.assertEqual(len(results), 2, results)
+            self.assertEqual(len(oks), 1, results)
+            self.assertEqual(len(busy), 1, results)
+            tickets = list((camp / "tickets").glob("*.json"))
+            self.assertEqual(len(tickets), 1)
+            self.assertEqual(
+                json.loads(tickets[0].read_text())["status"], "claimed"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
