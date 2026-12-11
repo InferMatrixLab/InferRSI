@@ -1829,6 +1829,44 @@ class NativeHttpVllmLab(OwnedLab):
         self._resume(deadline, cancellation)
         return reply
 
+    def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
+        if (
+            type(enabled) is not bool or not self.config.auto_bind_modules
+            or self.isolated or self._identity != identity
+        ):
+            raise BoxError("in_doubt", "instrumentation switch does not match the active service")
+        workers = self.startup["workers"]
+        expected = {worker["rank"]: worker["pid"] for worker in workers}
+        activation = asdict(identity)
+        try:
+            self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=False)
+            if self.config.prefix_caching_enabled:
+                _require(self._reset_prefix_cache(deadline, cancellation) is True,
+                         "instrumentation switch could not reset prefix cache")
+            replies = self._collective_rpc(
+                "box_set_instrumentation_json",
+                [json.dumps({"identity": activation, "enabled": enabled})],
+                deadline=deadline, cancellation=cancellation,
+            )
+            _require(
+                len(replies) == len(expected)
+                and all(isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == activation
+                        and type(reply["identity"]["generation"]) is int
+                        and reply.get("enabled") is enabled
+                        and reply.get("reset_items") == list(self.config.reset_items)
+                        for reply in replies)
+                and {reply.get("rank"): reply.get("pid") for reply in replies} == expected,
+                "instrumentation switch did not verify every worker",
+            )
+            self._resume(deadline, cancellation)
+        except Exception:
+            self.isolate()
+            raise
+        return sorted(replies, key=lambda reply: reply["rank"])
+
     def _run_check(
         self, command: Command, deadline: float, cancellation: Event | None
     ) -> bytes:

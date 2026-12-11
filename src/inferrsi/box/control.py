@@ -311,8 +311,12 @@ class Box:
                     name = module_key(
                         role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
                     )
-                    previous[name] = self._modules.get(name, (edit.base_hash, None))
-                    targets[name] = edit.targets
+                    if name in details.get("first_bindings", ()):
+                        previous[name] = (None, None)
+                        targets[name] = ()
+                    else:
+                        previous[name] = self._modules.get(name, (edit.base_hash, None))
+                        targets[name] = edit.targets
             self._patches[patch_id] = PatchHistory(previous, targets)
         if result["code"] == "ok":
             if command.operation == "source":
