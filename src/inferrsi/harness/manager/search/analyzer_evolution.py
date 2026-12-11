@@ -351,9 +351,24 @@ class AnalyzerEvolutionController:
             - self._reserved_total(budget)
         )
 
+    @staticmethod
+    def _validate_dev_report_binding(
+        plan: Mapping, doc: object, *, label: str,
+    ) -> None:
+        if not isinstance(doc, Mapping):
+            raise ValueError(f"{label} must be a JSON object")
+        if doc.get("kind") != "analyzer_comparison":
+            raise ValueError(f"{label} must be an analyzer_comparison report")
+        expected_sha = plan["dev_suite_sha256"]
+        meta = doc.get("metadata")
+        actual_sha = meta.get("suite_sha256") if isinstance(meta, Mapping) else None
+        if actual_sha != expected_sha:
+            raise ValueError(
+                f"{label} requires metadata.suite_sha256 matching frozen plan ({expected_sha})"
+            )
+
     def _durable_dev_report_evaluated(self, plan: Mapping, round_dir: Path) -> bool:
         """Check whether a round persisted a development evaluation report matching the plan."""
-        expected_sha = plan["dev_suite_sha256"]
         found = False
         for name in ("dev_report.json", "rerun_report.json"):
             report_path = round_dir / name
@@ -365,19 +380,7 @@ class AnalyzerEvolutionController:
                 raise ValueError(
                     f"Durable {round_dir.name}/{name} is unreadable or corrupt"
                 ) from exc
-            if not isinstance(doc, Mapping):
-                raise ValueError(f"Durable {round_dir.name}/{name} must be a JSON object")
-            if doc.get("kind") != "analyzer_comparison":
-                raise ValueError(
-                    f"Durable {round_dir.name}/{name} must be an analyzer_comparison report"
-                )
-            meta = doc.get("metadata")
-            actual_sha = meta.get("suite_sha256") if isinstance(meta, Mapping) else None
-            if actual_sha != expected_sha:
-                raise ValueError(
-                    f"Durable {round_dir.name}/{name} requires metadata.suite_sha256 matching "
-                    f"frozen plan ({expected_sha})"
-                )
+            self._validate_dev_report_binding(plan, doc, label=f"Durable {round_dir.name}/{name}")
             found = True
         return found
 
@@ -756,16 +759,10 @@ class AnalyzerEvolutionController:
             if min_repeats is not None and int(min_repeats) > target:
                 target = int(min_repeats)
                 ctrl["target_repeats"] = target
-            expected_dev_sha = plan["dev_suite_sha256"]
             while ctrl["repeats_completed"] < target:
                 repeat_idx = ctrl["repeats_completed"] + 1
                 report = dict(evaluate_h0_control(repeat_idx))
-                meta = report.get("metadata")
-                if isinstance(meta, Mapping) and "suite_sha256" in meta:
-                    if meta.get("suite_sha256") != expected_dev_sha:
-                        raise ValueError(
-                            "H0 control development suite SHA-256 disagrees with frozen plan"
-                        )
+                self._validate_dev_report_binding(plan, report, label="H0 control report")
                 cand = report.get("summary", {}).get("candidate", {})
                 status = report.get("conclusion", {}).get("status")
                 consistent = (
@@ -852,12 +849,7 @@ class AnalyzerEvolutionController:
 
         state["tried_weight_keys"].append(wkey)
         dev_report = evaluate_development(candidate_receipt)
-        dev_meta = dev_report.get("metadata")
-        if isinstance(dev_meta, Mapping) and "suite_sha256" in dev_meta:
-            if dev_meta.get("suite_sha256") != plan["dev_suite_sha256"]:
-                raise ValueError(
-                    "Evaluated development suite SHA-256 disagrees with frozen evolution plan"
-                )
+        self._validate_dev_report_binding(plan, dev_report, label="Evaluated development report")
         atomic_write_json(round_dir / "dev_report.json", dev_report)
         dev_sel = select_development(dev_report)
         record.update({
@@ -882,12 +874,7 @@ class AnalyzerEvolutionController:
             return record
 
         rerun_report = evaluate_development(candidate_receipt)
-        rerun_meta = rerun_report.get("metadata")
-        if isinstance(rerun_meta, Mapping) and "suite_sha256" in rerun_meta:
-            if rerun_meta.get("suite_sha256") != plan["dev_suite_sha256"]:
-                raise ValueError(
-                    "Rerun development suite SHA-256 disagrees with frozen evolution plan"
-                )
+        self._validate_dev_report_binding(plan, rerun_report, label="Rerun development report")
         atomic_write_json(round_dir / "rerun_report.json", rerun_report)
         rerun_decision = check_rerun(dev_report, rerun_report)
         record["rerun_decision"] = rerun_decision
