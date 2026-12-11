@@ -253,6 +253,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
                     or type(switch.get("pid")) is not int
                     or switch.get("enabled") is not False
                     or switch.get("identity") != identity
+                    or type(switch["identity"]["generation"]) is not int
                     or switch.get("rank") != worker["rank"]
                     or switch.get("pid") != worker["pid"]
                     or switch.get("reset_items") != reset_items

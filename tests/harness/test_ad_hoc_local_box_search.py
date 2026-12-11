@@ -537,6 +537,9 @@ class RuntimeExtension(CudaExtension):
                 reply["rank"] = True
             elif fault == "float_hook_pid":
                 reply["pid"] = float(reply["pid"])
+            elif fault == "float_hook_generation":
+                identity = reply["identity"]
+                identity["generation"] = float(identity["generation"])
         return reply
 
     def box_boot(self, *args):
@@ -2004,13 +2007,16 @@ def test_native_formal_cold_round_handoff(
 @pytest.mark.parametrize(
     "fault", [
         "", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
-        "boolean_hook_rank", "float_hook_pid", "bad_probe", "qualification_drift",
+        "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
+        "bad_probe", "qualification_drift",
     ],
 )
 def test_formal_round_binds_previously_unregistered_modules(
     tmp_path, monkeypatch, capsys, fault,
 ):
-    hook_removal_fault = fault in ("unproved_hook_removal", "boolean_hook_rank", "float_hook_pid")
+    hook_removal_fault = fault in (
+        "unproved_hook_removal", "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
+    )
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
@@ -2088,7 +2094,13 @@ def test_formal_round_binds_previously_unregistered_modules(
             plan = service_io.read(root / "plan.json")
             assert evaluation_reason(root, plan, record) is None
             receipt = initial["measurement_instrumentation"][1]
-            for field, value in (("rank", True), ("pid", float(receipt["pid"]))):
+            identity = receipt["identity"]
+            invalid_fields = (
+                ("rank", True),
+                ("pid", float(receipt["pid"])),
+                ("identity", {**identity, "generation": float(identity["generation"])}),
+            )
+            for field, value in invalid_fields:
                 with monkeypatch.context() as patch:
                     patch.setitem(receipt, field, value)
                     assert evaluation_reason(root, plan, record) == "unverifiable_box_activation"

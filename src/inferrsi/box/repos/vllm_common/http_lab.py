@@ -1854,6 +1854,7 @@ class NativeHttpVllmLab(OwnedLab):
                         and type(reply.get("rank")) is int
                         and type(reply.get("pid")) is int
                         and reply.get("identity") == activation
+                        and type(reply["identity"]["generation"]) is int
                         and reply.get("enabled") is enabled
                         and reply.get("reset_items") == list(self.config.reset_items)
                         for reply in replies)
