@@ -954,6 +954,55 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 json.loads(tickets[0].read_text())["status"], "claimed"
             )
 
+    def test_cancel_during_claim_fork_not_resurrected(self) -> None:
+        """Cancel while claim forks → discard sticks; claim does not overwrite."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            saw_ticket = threading.Event()
+            release_fork = threading.Event()
+            original_copytree = shutil.copytree
+            claim_result: dict = {}
+
+            def _gated_copytree(*args, **kwargs):
+                tickets = list((camp / "tickets").glob("*.json"))
+                if tickets:
+                    saw_ticket.set()
+                    release_fork.wait(timeout=5)
+                return original_copytree(*args, **kwargs)
+
+            def run_claim() -> None:
+                claim_result.update(claim_continuous_lane_ticket(camp, "L_a"))
+
+            shutil.copytree = _gated_copytree  # type: ignore[assignment]
+            try:
+                t = threading.Thread(target=run_claim)
+                t.start()
+                self.assertTrue(saw_ticket.wait(timeout=5))
+                tickets = list((camp / "tickets").glob("*.json"))
+                self.assertEqual(len(tickets), 1)
+                tid = json.loads(tickets[0].read_text())["ticket_id"]
+                cancelled = cancel_continuous_lane_ticket(camp, tid)
+                self.assertTrue(cancelled["ok"], cancelled)
+                self.assertEqual(cancelled["ticket"]["status"], "discarded")
+                release_fork.set()
+                t.join(timeout=10)
+            finally:
+                shutil.copytree = original_copytree
+
+            self.assertFalse(claim_result.get("ok"), claim_result)
+            self.assertIn("not claimable", claim_result.get("reason", ""))
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "discarded")
+            self.assertEqual(st.get("result"), "cancelled")
+            # Lane reclaimable after discard.
+            again = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(again["ok"], again)
+
 
 if __name__ == "__main__":
     unittest.main()

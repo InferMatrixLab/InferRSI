@@ -685,6 +685,11 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
         }
         write_json(ticket_path, ticket)
 
+    def _cleanup_fork_trees() -> None:
+        for path in (work, base):
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+
     try:
         head_tree = Path(head["tree"])
         shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
@@ -692,16 +697,27 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
         base_digest = _tree_digest(base)
     except Exception:
         with _campaign_lock(campaign_dir):
-            if ticket_path.is_file():
+            if ticket_path.is_file() and _read_json(ticket_path).get("status") == "claimed":
                 ticket_path.unlink()
-        for path in (work, base):
-            if path.exists():
-                shutil.rmtree(path, ignore_errors=True)
+        _cleanup_fork_trees()
         raise
 
-    ticket["base_digest"] = base_digest
-    write_json(ticket_path, ticket)
-    return {"ok": True, "ticket": ticket, "head": head}
+    # Re-check under lock: a concurrent cancel must not be overwritten.
+    with _campaign_lock(campaign_dir):
+        if not ticket_path.is_file():
+            _cleanup_fork_trees()
+            return _refusal(reason="ticket missing after fork", lane_id=lane_id)
+        current = _read_json(ticket_path)
+        if current.get("status") != "claimed":
+            _cleanup_fork_trees()
+            return _refusal(
+                reason=f"ticket not claimable: {current.get('status')}",
+                ticket=current,
+                lane_id=lane_id,
+            )
+        current["base_digest"] = base_digest
+        write_json(ticket_path, current)
+        return {"ok": True, "ticket": current, "head": head}
 
 
 def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
