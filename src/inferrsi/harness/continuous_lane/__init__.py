@@ -9,6 +9,8 @@ from .primitives import (
     mark_measure_budget_started,
     open_continuous_lane,
     read_tree_metric,
+    recover_continuous_lane_head,
+    replay_continuous_lane_merge_evidence,
     serve_continuous_lane_ticket,
 )
 
@@ -21,5 +23,7 @@ __all__ = [
     "mark_measure_budget_started",
     "open_continuous_lane",
     "read_tree_metric",
+    "recover_continuous_lane_head",
+    "replay_continuous_lane_merge_evidence",
     "serve_continuous_lane_ticket",
 ]

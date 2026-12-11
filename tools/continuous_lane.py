@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         result = cancel_ticket(args.campaign_dir, args.ticket)
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
-    return 0 if result.get("ok", True) or result.get("submitted") is not False else 1
+    return 0 if result.get("ok") else 1
 
 
 if __name__ == "__main__":
