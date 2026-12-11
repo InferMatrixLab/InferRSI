@@ -28,7 +28,8 @@
     "repository": "vllm-project/vllm-omni",
     "base": "main",
     "title": "Optimize Qwen-Image 2.1 Turbo on Ascend A2",
-    "summary": "Improve Qwen-Image 2.1 Turbo. The retest covers 1024x1024 text-to-image and single-image editing at concurrency 1."
+    "summary": "Improve Qwen-Image 2.1 Turbo. The retest covers 1024x1024 text-to-image and single-image editing at concurrency 1.",
+    "contributor_intent": "- **Outcome** — Reduce HTTP end-to-end latency for Qwen-Image 2.1 Turbo on Ascend A2.\n- **Highest-leverage variable** — Time spent executing diffusion and VAE decode.\n- **Mechanism** — Reduce diffusion and VAE execution overhead while preserving weights, inference steps, output resolution, and output quality.\n- **Users and needs** — Ascend A2 deployment users who need faster image generation."
   },
   "reference_guard": {
     "max_age_seconds": 43200

@@ -250,6 +250,13 @@ def test_agent_optimization(tmp_path):
     ).strip()
     task_prompt = config["prompt"]
     assert isinstance(task_prompt, str) and task_prompt.strip()
+    upstream_pr = config.get("upstream_pr")
+    contributor_intent = (upstream_pr or {}).get("contributor_intent")
+    if upstream_pr:
+        assert isinstance(contributor_intent, str) and contributor_intent.strip(), (
+            "Set upstream_pr.contributor_intent to the human contributor's explicit answers "
+            "before starting this upstream optimization"
+        )
     agent_command = config["agent_command"]
     session = config["session"]
     options = _managed_session_options(config)
@@ -288,6 +295,10 @@ def test_agent_optimization(tmp_path):
     guard = tmp_path / "reference-guard.json"
     guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
     staged.mkdir(exist_ok=True)
+    if contributor_intent:
+        (staged / "contributor-intent.md").write_text(
+            contributor_intent.strip() + "\n", encoding="utf-8",
+        )
     start_args.extend([
         "--protocol", str(staged), "--reference-guard", str(guard),
         "--quality-benchmark", omni_config["dataset_id"],
@@ -379,6 +390,11 @@ def test_agent_optimization(tmp_path):
         "Request independent final retesting. Keep the frozen "
         "protocol, request inputs and gates intact. Report evidence even if the goal is missed.\n"
     )
+    if contributor_intent:
+        prompt += (
+            "\nHuman contributor intent for the upstream gate (frozen for this campaign):\n"
+            f"{contributor_intent.strip()}\n"
+        )
     agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
                                           if key in os.environ}}
     if Path(agent_command[0]).stem == "codex":

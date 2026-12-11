@@ -99,6 +99,11 @@ Retry the publication job to reuse the same accepted patch. The job receives
 `GH_TOKEN`, `INFERRSI_PR_GIT_NAME` and `INFERRSI_PR_GIT_EMAIL` as Buildkite Secrets.
 Without a fork, Buildkite still retains the experiment artifacts.
 
+Record the human contributor's explicit intent in `upstream_pr.contributor_intent`.
+Include the outcome, highest-leverage variable, mechanism, and users served.
+The experiment freezes these answers and gives them to the agent. The publisher
+includes them in the draft PR. Review the launch digest when the intent changes.
+
 ## Ascend A2 test container
 
 Build the [E2E Dockerfile](../Dockerfile) from the repository root. The image

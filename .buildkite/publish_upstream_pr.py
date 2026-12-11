@@ -76,6 +76,9 @@ def _ensure_publication_branch(git, ref, baseline):
 
 def publish(settings, fork, baseline, patch, export):
     upstream = settings["repository"]
+    contributor_intent = settings.get("contributor_intent")
+    if not isinstance(contributor_intent, str) or not contributor_intent.strip():
+        raise ValueError("Publication requires the human contributor's explicit intent")
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", upstream):
         raise ValueError("Invalid upstream GitHub repository")
     owner, _, name = fork.partition("/")
@@ -93,7 +96,8 @@ def publish(settings, fork, baseline, patch, export):
         f"{settings['summary']}\n\n"
         f"Baseline: `{baseline}`\n\n"
         "InferRSI independently retested the candidate against the frozen local baseline. "
-        "The performance and request-completion gates passed.\n"
+        "The performance and request-completion gates passed.\n\n"
+        f"## Contributor intent\n\n{contributor_intent.strip()}\n"
     )
     with TemporaryDirectory(prefix="pr-checkout-", dir=export.parent) as checkout:
         git = ["git", "-C", checkout, "-c", "http.version=HTTP/1.1"]
