@@ -11,18 +11,21 @@ This document is the **acceptance contract** for that goal (Issue
 maintainer review questions and freezes M0 / M1 slices. It does **not** change
 existing sync `parallel_round` prepare / submit / serve / close semantics.
 
-This PR lands both the acceptance contract **and** the offline Continuous Lane
-primitive (same posture as #268 for `parallel_round`):
+This PR lands the acceptance contract **and** a **#268-shaped** offline
+Continuous Lane primitive (caller-driven `open` / `claim` / `serve` /
+`status` / `drain` — not a monolithic toy `run()`):
 
 | Piece | Path |
 | --- | --- |
-| Harness runtime | `src/inferrsi/harness/continuous_lane/` |
+| Primitives | `src/inferrsi/harness/continuous_lane/primitives.py` |
+| Manager re-export | `src/inferrsi/harness/manager/_continuous_lane.py` |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
-| Offline CLI | `tools/continuous_lane.py` |
-| Tests | `tests/test_continuous_lane.py` (CPU no-barrier + M0 stale re-measure) |
+| Offline CLI | `tools/continuous_lane.py` (`open|claim|serve|status|drain|cancel`) |
+| Tests | `tests/test_continuous_lane.py` |
 
-Device-lease / Ascend gate wiring can deepen later; the CPU substrate and
-flowchart control flow are runnable now.
+CPU / directory-digest substrate proves no-barrier interleaving, claim-bound
+measure, `measure_budget_started` attempt charge, and receipt-before-HEAD
+drain. Device-lease / confinement / Ascend qualify bind in a follow-up.
 
 Intent diagram (author-maintained):
 https://numberwan.github.io/campaign-continuous-lane-flow.html
@@ -353,24 +356,25 @@ so a promote that is only faster by noise can be audited offline.
 
 | Piece | Home |
 | --- | --- |
-| Ledger + tickets + merge drain + runtime | `src/inferrsi/harness/continuous_lane/` |
+| open / claim / serve / drain | `src/inferrsi/harness/continuous_lane/primitives.py` |
+| Manager surface (like `_parallel_round`) | `src/inferrsi/harness/manager/_continuous_lane.py` |
 | Offline CLI | `tools/continuous_lane.py` |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
 | Tests | `tests/test_continuous_lane.py` |
 
-Flowchart default is **merge batch** (`max_batch_size≥1`). Contract **M0** is
-`max_batch_size=1` + mandatory stale re-measure.
+`drain` default is **M0** (`max_batch_size=1`); callers may pass a larger
+batch size for flowchart M1. Promote writes `merges/<merge_seq>.json` **before**
+projecting `head.json`.
 
 ```bash
-python tools/continuous_lane.py smoke --campaign-dir /tmp/cl-smoke --budget 6
-python -m unittest tests.test_continuous_lane -v
+PYTHONPATH=src python -m unittest tests.test_continuous_lane -v
+PYTHONPATH=src python tools/continuous_lane.py open --spec camp.json --seed ./seed --campaign-dir /tmp/cl
 ```
 
 ## Open items for maintainer stamp
 
 1. Accept **separate offline primitive** placement (this doc + code).
-2. Accept **M0 = single-ticket merge + mandatory stale re-measure** as the
-   first accepted slice (`max_batch_size=1`).
+2. Accept **M0 = single-ticket merge + mandatory stale re-measure**.
 3. Confirm **directory digest substrate** for v1.
 4. Confirm budget table (`measure_budget_started` charge point).
-5. After M0, treat M1 batch stack as the default caller configuration.
+5. Follow-up: device lease / confinement / Ascend qualify on `serve`/`drain`.

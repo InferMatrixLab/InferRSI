@@ -15,6 +15,15 @@ from ._parallel_round import (
     serve_parallel_ticket,
     submit_parallel_ticket,
 )
+from ._continuous_lane import (
+    cancel_continuous_lane_ticket,
+    claim_continuous_lane_ticket,
+    continuous_lane_ticket_status,
+    drain_continuous_lane_merge,
+    mark_measure_budget_started,
+    open_continuous_lane,
+    serve_continuous_lane_ticket,
+)
 from ._requests import (
     BaselineSession,
     DiagnoseSession,
@@ -57,4 +66,8 @@ __all__ = [
     "EngineSearchPlan", "read_engine_search", "run_engine_search", "run_experiment",
     "session_runtime_identity", "close_parallel_round", "parallel_ticket_status",
     "prepare_parallel_round", "serve_parallel_ticket", "submit_parallel_ticket",
+    "open_continuous_lane", "claim_continuous_lane_ticket",
+    "serve_continuous_lane_ticket", "continuous_lane_ticket_status",
+    "drain_continuous_lane_merge", "mark_measure_budget_started",
+    "cancel_continuous_lane_ticket",
 ]

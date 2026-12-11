@@ -1,34 +1,57 @@
-"""Caller-facing Continuous Lane helpers (offline; not managed session)."""
+"""Compose offline Continuous Lane for callers (not managed session).
+
+Mirrors ``parallel_round`` workflow binding: thin wrappers over Continuous Lane
+primitives open / claim / serve / status / drain.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from inferrsi.harness.continuous_lane import (
-    CampaignConfig,
-    ContinuousLaneCampaign,
-    LaneSpec,
-    run_smoke,
+    cancel_continuous_lane_ticket,
+    claim_continuous_lane_ticket,
+    continuous_lane_ticket_status,
+    drain_continuous_lane_merge,
+    mark_measure_budget_started,
+    open_continuous_lane,
+    serve_continuous_lane_ticket,
 )
 
 __all__ = [
-    "CampaignConfig",
-    "ContinuousLaneCampaign",
-    "LaneSpec",
     "open_campaign",
-    "run_campaign",
-    "run_smoke",
+    "claim_ticket",
+    "serve_ticket",
+    "ticket_status",
+    "drain_merge",
+    "cancel_ticket",
+    "mark_budget_started",
 ]
 
 
-def open_campaign(config: CampaignConfig) -> ContinuousLaneCampaign:
-    """Bootstrap HEAD / ledger; does not start workers until run_campaign."""
-    camp = ContinuousLaneCampaign(config)
-    camp.bootstrap()
-    return camp
+def open_campaign(spec: dict, seed: Path, campaign_dir: Path) -> dict:
+    return open_continuous_lane(spec, seed, campaign_dir)
 
 
-def run_campaign(config: CampaignConfig) -> dict[str, Any]:
-    """Run a full Continuous Lane campaign to budget stop."""
-    return ContinuousLaneCampaign(config).run()
+def claim_ticket(campaign_dir: Path, lane_id: str) -> dict:
+    return claim_continuous_lane_ticket(campaign_dir, lane_id)
+
+
+def serve_ticket(campaign_dir: Path, ticket_id: str) -> dict:
+    return serve_continuous_lane_ticket(campaign_dir, ticket_id)
+
+
+def ticket_status(campaign_dir: Path, ticket_id: str) -> dict:
+    return continuous_lane_ticket_status(campaign_dir, ticket_id)
+
+
+def drain_merge(campaign_dir: Path, *, max_batch_size: int | None = None) -> dict:
+    return drain_continuous_lane_merge(campaign_dir, max_batch_size=max_batch_size)
+
+
+def cancel_ticket(campaign_dir: Path, ticket_id: str) -> dict:
+    return cancel_continuous_lane_ticket(campaign_dir, ticket_id)
+
+
+def mark_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
+    return mark_measure_budget_started(campaign_dir, ticket_id)

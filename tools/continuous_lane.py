@@ -1,4 +1,4 @@
-"""Offline Continuous Lane CLI (sibling of tools/parallel_round.py)."""
+"""Offline Continuous Lane coordinator (sibling of tools/parallel_round.py)."""
 
 from __future__ import annotations
 
@@ -7,38 +7,65 @@ import json
 import sys
 from pathlib import Path
 
+from inferrsi.apps.workflows.continuous_lane import (
+    cancel_ticket,
+    claim_ticket,
+    drain_merge,
+    open_campaign,
+    serve_ticket,
+    ticket_status,
+)
+
+
+def _load(path: str) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
 
-    smoke = sub.add_parser("smoke", help="CPU toy campaign proving no-barrier + batch")
-    smoke.add_argument("--campaign-dir", type=Path, required=True)
-    smoke.add_argument("--budget", type=int, default=6)
-    smoke.add_argument("--max-batch-size", type=int, default=8)
+    open_cmd = commands.add_parser("open", help="Open campaign from seed tree")
+    open_cmd.add_argument("--spec", required=True)
+    open_cmd.add_argument("--seed", required=True, type=Path)
+    open_cmd.add_argument("--campaign-dir", required=True, type=Path)
 
-    status = sub.add_parser("status", help="Print head/summary for a campaign dir")
-    status.add_argument("--campaign-dir", type=Path, required=True)
+    claim_cmd = commands.add_parser("claim", help="Claim a ticket for an idle lane")
+    claim_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    claim_cmd.add_argument("--lane", required=True)
+
+    serve_cmd = commands.add_parser("serve", help="Measure ticket vs claim-bound baseline")
+    serve_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    serve_cmd.add_argument("--ticket", required=True)
+
+    status_cmd = commands.add_parser("status", help="Ticket status")
+    status_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    status_cmd.add_argument("--ticket", required=True)
+
+    drain_cmd = commands.add_parser("drain", help="Drain merge queue (receipt then HEAD)")
+    drain_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    drain_cmd.add_argument("--max-batch-size", type=int, default=None)
+
+    cancel_cmd = commands.add_parser("cancel", help="Cancel before measure_budget_started")
+    cancel_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    cancel_cmd.add_argument("--ticket", required=True)
 
     args = parser.parse_args(argv)
-    if args.command == "smoke":
-        from inferrsi.harness.continuous_lane import run_smoke
-
-        summary = run_smoke(args.campaign_dir, budget=args.budget)
-        if args.max_batch_size == 1:
-            summary.setdefault("smoke_proof", {})["max_batch_size_requested"] = 1
-        print(json.dumps(summary, indent=2, sort_keys=True))
-        return 0
-    if args.command == "status":
-        camp = args.campaign_dir
-        out = {}
-        for name in ("head.json", "summary.json", "smoke_proof.json"):
-            path = camp / name
-            if path.exists():
-                out[name] = json.loads(path.read_text())
-        print(json.dumps(out, indent=2, sort_keys=True))
-        return 0
-    return 2
+    if args.command == "open":
+        result = open_campaign(_load(args.spec), args.seed, args.campaign_dir)
+    elif args.command == "claim":
+        result = claim_ticket(args.campaign_dir, args.lane)
+    elif args.command == "serve":
+        result = serve_ticket(args.campaign_dir, args.ticket)
+    elif args.command == "status":
+        result = ticket_status(args.campaign_dir, args.ticket)
+    elif args.command == "drain":
+        result = drain_merge(args.campaign_dir, max_batch_size=args.max_batch_size)
+    else:
+        result = cancel_ticket(args.campaign_dir, args.ticket)
+    json.dump(result, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    return 0 if result.get("ok", True) or result.get("submitted") is not False else 1
 
 
 if __name__ == "__main__":

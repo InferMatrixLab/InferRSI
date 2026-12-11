@@ -1,15 +1,25 @@
-"""Offline Continuous Lane primitive (sibling of sync parallel_round).
+"""Offline Continuous Lane package (#1197)."""
 
-Implements campaign-continuous-lane-flow.html steps 01–12 for #1197:
-no round barrier, claim-bound measure, merge drain with stack-once measure.
-"""
-
-from .runtime import CampaignConfig, ContinuousLaneCampaign, LaneSpec
-from .smoke import run_smoke
+from .primitives import (
+    CampaignPlanError,
+    cancel_continuous_lane_ticket,
+    claim_continuous_lane_ticket,
+    continuous_lane_ticket_status,
+    drain_continuous_lane_merge,
+    mark_measure_budget_started,
+    open_continuous_lane,
+    read_tree_metric,
+    serve_continuous_lane_ticket,
+)
 
 __all__ = [
-    "CampaignConfig",
-    "ContinuousLaneCampaign",
-    "LaneSpec",
-    "run_smoke",
+    "CampaignPlanError",
+    "cancel_continuous_lane_ticket",
+    "claim_continuous_lane_ticket",
+    "continuous_lane_ticket_status",
+    "drain_continuous_lane_merge",
+    "mark_measure_budget_started",
+    "open_continuous_lane",
+    "read_tree_metric",
+    "serve_continuous_lane_ticket",
 ]
