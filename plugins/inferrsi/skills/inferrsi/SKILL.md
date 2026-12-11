@@ -127,15 +127,27 @@ knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
 use their own commands.
 
 When the deliverable includes a measured performance target on a working
-baseline, keep the initial preflight read-only.
-Complete the intake below and get the brief approved before changing or building
-project code. For an existing performance problem, take the native development
-path only when replayable evidence identifies an Ascend device operator on the
-critical path and the approved brief permits native edits. Once both are
-confirmed and retrieval is enabled, apply the same
-[native operator preflight](#preflight-a-new-native-ascend-operator) before
-editing native sources, including when source edits are deferred. Report any
-failed lookup in the handoff and keep the task at preflight.
+baseline, keep the initial preflight read-only. Complete the intake below and
+get the brief approved before changing or building project code.
+
+### Hand off an existing performance task to native development
+
+Use this handoff when replayable evidence identifies an Ascend device operator
+on the critical path and the approved brief permits native edits.
+
+1. When retrieval is enabled, run
+   `find "kernel-writing-guide <backend, recorded target version, SoC, operator>" --backend ascend --no-external --json`
+   through the installed launcher. Use the target version from the approved
+   task. Complete its returned `read_args` and the backend guide's pinned L3
+   Read as described in the [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides).
+   Do these reads in a preparation-only turn too, including when the target
+   checkout or tag is unavailable locally. In a managed or frozen turn, follow
+   the assigned Knowledge condition and scope.
+2. Record the guide source and revision, any retrieval failure and any checkout
+   mismatch in the handoff. Keep source files unchanged while the task is in
+   preparation. Before authorized native source edits, apply the checkout and
+   readiness checks in [native operator preflight](#preflight-a-new-native-ascend-operator)
+   for the approved target revision.
 
 ## Confirm task-performance intake
 

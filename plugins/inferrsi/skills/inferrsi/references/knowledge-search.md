@@ -59,15 +59,18 @@ the returned revision. In a campaign, scope each question with `--session DIR`.
 
 ## Ascend native operator guides
 
-With retrieval allowed, complete these steps before editing native sources
-in a new operator task or an authorized handoff from a measured performance
-Task. Bundled lookup uses `--no-external` and works offline. The task's frozen
-Knowledge condition applies throughout.
+With retrieval allowed, complete these steps for a new operator task before
+editing native sources, or for an authorized handoff from a measured
+performance Task during read-only preparation. Bundled lookup uses
+`--no-external` and works offline. The task's frozen Knowledge condition
+applies throughout.
 
 For an ordinary local development turn, the native options of `skills enter
 task-performance` verify the checkout and run the Find and Read steps below
 in one command. Read `native_preflight.guide` after it returns `guide_ready`.
-Use the standalone steps for a scoped session where retrieval is allowed.
+Use the standalone steps for a scoped session where retrieval is allowed and
+for a read-only performance handoff. For the latter, use the recorded target
+release even if the matching checkout is unavailable locally.
 
 1. Through the installed launcher, run
    `find "kernel-writing-guide <CANN or vLLM-Ascend, version, SoC, operator>" --backend ascend --no-external --json`
@@ -80,9 +83,10 @@ Use the standalone steps for a scoped session where retrieval is allowed.
    - CANN: `playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md`
    - vLLM-Ascend: `playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md`
 3. Read the target implementation and verification material, and record its
-   source and revision. Confirm the toolchain, SoC and caller contract against
-   the target checkout. If the required guide or a pinned Read is unavailable,
-   report the command and any returned failure and stay in preflight.
+   source and revision. If the required guide or a pinned Read is unavailable,
+   report the command and any returned failure and stay in preflight. Before
+   editing sources, confirm the toolchain, SoC and caller contract against the
+   matching target checkout.
 
 ## Information-gap trigger and non-search boundaries
 
