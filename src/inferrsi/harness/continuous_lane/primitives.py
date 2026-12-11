@@ -287,13 +287,20 @@ def _ticket_ids_in_receipts(campaign_dir: Path) -> set[str]:
     return settled
 
 
-def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
+def _rebuild_merge_queue(
+    campaign_dir: Path,
+    *,
+    reclaim_merging: bool = False,
+) -> list[str]:
     """Rebuild merge-queue.json from durable ticket status (receipt-deduped).
 
-    Tickets already named in a merge receipt are skipped. Orphan ``merging``
-    tickets without a receipt return to ``queued_merge``. The queue is always
-    rewritten from tickets so a crash between ticket and queue writes cannot
-    strand a ticket.
+    Tickets already named in a merge receipt are skipped. The queue is always
+    rewritten from ``queued_merge`` tickets so a crash between ticket and queue
+    writes cannot strand a ticket.
+
+    In-flight ``merging`` tickets are left alone unless ``reclaim_merging`` is
+    set (explicit crash recovery). Concurrent drains call recover without
+    reclaim so they cannot steal another drain's batch.
     """
     settled = _ticket_ids_in_receipts(campaign_dir)
     queue: list[str] = []
@@ -306,6 +313,8 @@ def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
                 continue
             status = ticket.get("status")
             if status == "merging":
+                if not reclaim_merging:
+                    continue
                 seq = ticket.get("batch_id")
                 receipt = None
                 if seq is not None:
@@ -322,16 +331,23 @@ def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
     return queue
 
 
-def recover_continuous_lane_head(campaign_dir: Path) -> dict:
+def recover_continuous_lane_head(
+    campaign_dir: Path,
+    *,
+    reclaim_merging: bool = False,
+) -> dict:
     """Project head.json from genesis + latest durable promote receipt.
 
     Post-receipt crash before head.json refresh restores HEAD with zero
     re-measure. Idempotent across repeated calls.
+
+    Pass ``reclaim_merging=True`` only for explicit crash recovery; routine
+    drain/claim paths leave in-flight ``merging`` batches alone.
     """
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
     with _campaign_lock(campaign_dir):
-        _rebuild_merge_queue(campaign_dir)
+        _rebuild_merge_queue(campaign_dir, reclaim_merging=reclaim_merging)
         receipts = _list_merge_receipts(campaign_dir)
         promotes = [r for r in receipts if r.get("verdict") == "promote"]
         if not promotes:
