@@ -6,7 +6,7 @@ import uuid
 from dataclasses import asdict
 
 from .artifacts import atomic_write_json, sha256
-from .validators import vbench, vbench_context, video_rules
+from .validators import vbench, vbench_context, vbench_device, video_rules
 from .video_quality import check_assets, execute, generate_request, probe_context, run_stage
 
 MODE = "video-output-gates-v1"
@@ -72,6 +72,7 @@ def _generated(plan, directory, binding, ids):
             _receipt(directory, stage)
         payload = vbench.read(directory / (stage + ".json"))
         result = vbench.read(directory / "steps" / stage / "result.json")
+        vbench_device.validate_generation(plan, result)
         if (payload != {**request, "identity": binding, "generation": plan["generation"],
                         "output": payload.get("output")}
                 or not isinstance(payload["output"], str)

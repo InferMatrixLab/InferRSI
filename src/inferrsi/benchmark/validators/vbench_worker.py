@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from inferrsi.benchmark.artifacts import write_json
-from inferrsi.benchmark.validators import vbench, vbench_color, vbench_context
+from inferrsi.benchmark.validators import vbench, vbench_color, vbench_context, vbench_device
 from inferrsi.benchmark.validators.video import MediaContract, _contract_errors, load_clip
 
 
@@ -18,25 +18,77 @@ def setup(protocol, plan):
         import skimage.metrics  # noqa: F401
     bindings, artifacts = vbench_context.fixed_bindings(plan, protocol)
     sys.path.insert(0, str(protocol / "scorer"))
-    from vbench import (
-        aesthetic_quality,
-        appearance_style,
-        background_consistency,
-        color,
-        dynamic_degree,
-        human_action,
-        imaging_quality,
-        motion_smoothness,
-        multiple_objects,
-        object_class,
-        overall_consistency,
-        scene,
-        spatial_relationship,
-        subject_consistency,
-        temporal_flickering,
-        temporal_style,
-        utils,
-    )
+    device_context = (vbench_device.qualify(plan)
+                      if plan.get("scoring_device_policy") == vbench_device.POLICY else None)
+    selected = {name for name in vbench.DIMENSIONS
+                if plan.get("missing_dimension_policy") != "baseline_available"
+                or vbench.expected_dimension_requests(plan, name)}
+    loaded = {}
+    if "subject_consistency" in selected:
+        from vbench import subject_consistency
+
+        loaded["subject_consistency"] = subject_consistency
+    if "background_consistency" in selected:
+        from vbench import background_consistency
+
+        loaded["background_consistency"] = background_consistency
+    if "temporal_flickering" in selected:
+        from vbench import temporal_flickering
+
+        loaded["temporal_flickering"] = temporal_flickering
+    if "motion_smoothness" in selected:
+        from vbench import motion_smoothness
+
+        loaded["motion_smoothness"] = motion_smoothness
+    if "dynamic_degree" in selected:
+        from vbench import dynamic_degree
+
+        loaded["dynamic_degree"] = dynamic_degree
+    if "aesthetic_quality" in selected:
+        from vbench import aesthetic_quality
+
+        loaded["aesthetic_quality"] = aesthetic_quality
+    if "imaging_quality" in selected:
+        from vbench import imaging_quality
+
+        loaded["imaging_quality"] = imaging_quality
+    if "object_class" in selected:
+        from vbench import object_class
+
+        loaded["object_class"] = object_class
+    if "multiple_objects" in selected:
+        from vbench import multiple_objects
+
+        loaded["multiple_objects"] = multiple_objects
+    if "human_action" in selected:
+        from vbench import human_action
+
+        loaded["human_action"] = human_action
+    if "color" in selected:
+        from vbench import color
+
+        loaded["color"] = color
+    if "spatial_relationship" in selected:
+        from vbench import spatial_relationship
+
+        loaded["spatial_relationship"] = spatial_relationship
+    if "scene" in selected:
+        from vbench import scene
+
+        loaded["scene"] = scene
+    if "appearance_style" in selected:
+        from vbench import appearance_style
+
+        loaded["appearance_style"] = appearance_style
+    if "temporal_style" in selected:
+        from vbench import temporal_style
+
+        loaded["temporal_style"] = temporal_style
+    if "overall_consistency" in selected:
+        from vbench import overall_consistency
+
+        loaded["overall_consistency"] = overall_consistency
+    from vbench import utils
     from vbench.distributed import get_world_size
 
     if (not Path(utils.__file__).resolve().is_relative_to((protocol / "scorer").resolve())
@@ -45,13 +97,12 @@ def setup(protocol, plan):
 
     if get_world_size() != 1:
         raise ValueError("This fixed-target scorer supports one scoring process only")
-    modules = (subject_consistency, background_consistency, temporal_flickering,
-               motion_smoothness, dynamic_degree, aesthetic_quality, imaging_quality,
-               object_class, multiple_objects, human_action, color, spatial_relationship,
-               scene, appearance_style, temporal_style, overall_consistency)
+    modules = tuple(loaded.get(name) for name in vbench.DIMENSIONS)
     context = {"runtime": vbench_context.runtime_identity(
         protocol, Path(plan["scorer_cache"]["path"]),
         extra_roots=plan["scorer_runtime_roots"]), "artifacts": artifacts}
+    if device_context is not None:
+        context["runtime"]["scoring_device"] = device_context
     expected = plan.get("scoring_context")
     if expected is not None and context != expected:
         raise ValueError("Actual scoring runtime/artifacts differ from the frozen context")
@@ -79,9 +130,9 @@ def score(protocol, directory, scope_path=None):
             results[name] = [None, []]
             statuses[name] = "not_in_target"
             continue
-        compute = getattr(module, "compute_" + name)
         # Each upstream reducer sees the complete selected metadata at once.
         # This retains frame-count weighting and metadata-specific annotations.
+        compute = getattr(module, "compute_" + name)
         metadata = directory / "metadata.json" if scope is None else scope_path.with_suffix(
             ".metadata.json")
         if partial and name == "color":

@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from .artifacts import atomic_write_json, sha256, write_json
-from .validators import vbench, vbench_context
+from .validators import vbench, vbench_context, vbench_device
 
 
 def probe_context(plan, protocol, step, *, launch, deadline):
@@ -81,6 +81,9 @@ def generate_request(plan, protocol, source, directory, binding, request, *, lau
               protocol=protocol, launch=launch, deadline=deadline,
               environment={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
+    vbench_device.validate_generation(
+        plan, vbench.read(directory / "steps" / ("generate-" + request["id"]) / "result.json"))
+
 
 def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None,
             completion_fields=None):
@@ -138,6 +141,9 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
                   launch=launch, deadline=deadline,
                   environment=(vbench_context.worker_environment(plan, score_scratch)
                                if stage == "score" else environment))
+        if stage.startswith("generate-"):
+            vbench_device.validate_generation(
+                plan, vbench.read(directory / "steps" / stage / "result.json"))
     write_json(directory / "observations.json",
                vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)

@@ -40,7 +40,8 @@ def open_generator(source):
             value=dict(config)
             if config.get('defect_at')==request['ordinal']:value['style']=1
             Path(request['output']).write_text(json.dumps(value))
-            return {'identity':request['identity'],'output_observation':{
+            return {'identity':request['identity'],
+                'inference_device':config.get('inference_device','cpu'),'output_observation':{
                 'version':'video-output-gates-v1','shape':[8,8,8,3],
                 'dtype':'uint8','nonfinite_count':0}}
         yield generate
@@ -283,3 +284,13 @@ def test_new_cli_requires_lifecycle_declaration_before_qualification(tmp_path, m
     monkeypatch.setattr("subprocess.Popen", lambda *a, **k: pytest.fail("qualification launched"))
     with pytest.raises(ValueError, match="generation-session.json"):
         prepare(args)
+
+
+def test_shared_generator_wrong_device_stops_before_pixel_or_vbench_acceptance(shared_fixture):
+    write_json(shared_fixture[2] / "config.json",
+               {"quality": 1, "latency": 5, "inference_device": "npu:0"})
+    with pytest.raises(ValueError, match="Quality worker did not complete"):
+        run_fixture(shared_fixture)
+    recorded = events(shared_fixture[2])
+    assert [r["event"] for r in recorded] == ["open", "generate", "close"]
+    assert not list(shared_fixture[4].rglob("steps/score"))

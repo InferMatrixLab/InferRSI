@@ -87,7 +87,8 @@ def open_generator(candidate):
             frames = model.generate(request)
             observation = observe_output(frames)  # Before encoding or dtype casts.
             encode_if_valid(frames, request["output"])
-            return {"identity": request["identity"], "output_observation": observation}
+            return {"identity": request["identity"], "output_observation": observation,
+                    "inference_device": str(model.device)}
         yield generate
     finally:
         model.close()
@@ -163,14 +164,15 @@ and normalization are copied and hashed. Source and executable-resource identiti
 include POSIX execute bits as well as content hashes. Sealing's write-bit changes
 do not alter that execution identity. The complete worker/resource identity is
 also part of the frozen protocol, so an executable-bit or scorer change cannot
-reuse the previous baseline cache. The profile must contain exactly:
+reuse the previous baseline cache. A new profile requires `generation.device` and
+contains:
 
 ```json
 {
-  "generation": {"model": "<model-id>", "steps": "<task-value>", "layout": "batch1"},
+  "generation": {"model": "<model-id>", "steps": "<task-value>", "layout": "batch1",
+                 "device": "npu:0"},
   "media_contract": {"width": 512, "height": 512, "frames": 81, "fps": "16/1"},
   "provenance": {"model_revision": "<revision>", "scorer_environment": "<environment-id>"},
-  "device": "cuda",
   "worker_timeout_seconds": 3600,
   "assets": ["<absolute-model-weight-path>"],
   "scorer_cache": "<absolute-prepared-vbench-cache-directory>"
@@ -181,6 +183,34 @@ These media/timeout values illustrate a task profile, not repository acceptance
 defaults. List external generator weights and configuration files in `assets`;
 their byte digests are checked before and after evaluation, including cache reuse.
 The generator remains responsible for loading those declared inputs.
+
+VBench uses the frozen inference device from `generation.device`: `cpu`,
+`cuda[:index]` or `npu[:index]`. Omitted indices mean logical device zero within
+the inherited device visibility environment; a multi-device generator declares
+the logical device used for single-process scoring. The optional legacy top-level
+`device` must be `inference` or match `generation.device`; a CPU override for an
+accelerator generator is rejected. The adapter must honor the declared device
+and return `inference_device` in **each** generation result, including the shared
+`generation_main` path. This is the adapter's runtime device report, checked
+against the frozen device during generation and offline evidence inspection.
+
+The scoring interpreter must have the matching PyTorch backend and scoring
+dependencies. NPU workers import `torch_npu` before importing VBench, select the
+requested logical device and run an allocation/execution probe. GPU/NPU absence,
+invalid indices, missing bridge packages or scoring errors stop qualification or
+produce incomplete evidence; there is no automatic CPU fallback. The runtime
+identity records the selected device, accelerator name, PyTorch/bridge versions
+and CUDA/Ascend visibility fields, so a changed scoring context cannot reuse a
+CPU baseline cache. Protocols frozen before this policy keep their original
+device and receipt semantics; replay them with their original evaluator.
+
+Only dimensions covered by the frozen target are imported; full targets still
+require every dimension. Upstream models and compiled extensions must support
+the selected backend; this device routing does not translate CUDA-only kernels.
+Video decoding, pixel gates and some upstream preprocessing/reductions use CPU.
+Backend routing alone does not establish score equivalence between CPU, GPU and
+NPU. Qualify numerical behavior for the task in a new protocol before making
+quality claims; historical CPU scores are not retroactively NPU results.
 
 `scorer_cache` must be a fully prepared classic VBench cache, including DINO's
 local code checkout, all scoring weights and any dependency model caches. Its
@@ -194,8 +224,8 @@ derived caches, and blocks implicit downloads/fetch subprocesses. Missing files
 fail qualification; prepare dependencies and weights before freezing the protocol.
 An explicitly different `VBENCH_CACHE_DIR` is rejected before cache lookup.
 
-`prepare` runs a managed CPU qualification probe using `--scorer-python` (default:
-the current interpreter). The probe imports all scoring dimensions without
+`prepare` runs a managed qualification probe on the declared scoring device,
+using `--scorer-python` (default: the current interpreter). The probe imports the selected scoring dimensions without
 generating media or loading their scoring models. It binds the actual interpreter,
 import search order, standard-library/dependency file trees, ffmpeg/ffprobe
 binaries and execution environment fields. Editable source roots come from the

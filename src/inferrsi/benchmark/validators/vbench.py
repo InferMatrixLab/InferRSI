@@ -28,7 +28,8 @@ VERSION = "vbench-fixed-target-v1"
 def evaluator_identity():
     root = Path(__file__).parents[1]
     return {name: sha256(root / name) for name in (
-        "validators/vbench.py", "validators/vbench_context.py", "validators/video.py",
+        "validators/vbench.py", "validators/vbench_context.py", "validators/vbench_device.py",
+        "validators/video.py",
         "video_quality.py",
         "confidence_sequence.py", "validators/vbench_sequential.py", "video_quality_sequential.py",
         "video_quality_qualification.py",
@@ -316,7 +317,11 @@ def inspect_run(plan, directory, identity):
         if (path.is_symlink() or not path.resolve().is_relative_to(directory.resolve())
                 or sha256(path) != expected):
             raise ValueError("Quality evidence changed")
+    from .vbench_device import validate_generation
+
     for request in plan["requests"]:
+        validate_generation(plan, read(directory / "steps" /
+                                       ("generate-" + request["id"]) / "result.json"))
         media = request["media"]
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):
