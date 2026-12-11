@@ -39,6 +39,18 @@ def prepare(args):
         raise ValueError("Use a new output directory outside the input resources")
     if not (adapter / "generate.py").is_file() or not (adapter / "measure.py").is_file():
         raise ValueError("Adapter must supply generate.py and measure.py")
+    generation_mode = getattr(args, "generation_mode", "per_request")
+    if generation_mode not in ("per_side", "per_request"):
+        raise ValueError("Unknown generation lifecycle")
+    if generation_mode == "per_side":
+        from ...benchmark.video_quality_generation import CONTRACT
+
+        marker = adapter / "generation-session.json"
+        if not marker.is_file() or vbench.read(marker) != CONTRACT:
+            raise ValueError("per_side requires adapter/generation-session.json "
+                             "and generation_main")
+        if getattr(args, "risk_pct", None) is not None:
+            raise ValueError("Sequential scoring requires explicit --generation-mode per_request")
     profile = vbench.read(args.profile)
     expected = {"generation", "media_contract", "provenance", "device", "worker_timeout_seconds",
                 "assets", "scorer_cache"}
@@ -58,6 +70,8 @@ def prepare(args):
         provenance=profile["provenance"],
         allow_missing_dimensions=mode == "gates",
     )
+    if generation_mode == "per_side":
+        plan["generation_mode"] = generation_mode
     if gates is not None:
         plan.update(quality_mode=mode, output_gates=gates,
                     assessment_basis=video_rules.VERSION, threshold_source=threshold_source)
@@ -120,7 +134,7 @@ def prepare(args):
             "evaluation_scope": plan["evaluation_scope"], "prompt_count": plan["prompt_count"],
             "seed_count": plan["seed_count"], "videos": len(plan["requests"]),
             "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
-            "quality_mode": mode, "output_gates": gates,
+            "quality_mode": mode, "output_gates": gates, "generation_mode": generation_mode,
             "quality_order": "after_performance", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
             "quality_command": ('"{python}" "{protocol}/quality.py" --candidate "{candidate}" '
@@ -195,6 +209,22 @@ def run(args, protocol):
     return result
 
 
+def generation_main(factory):
+    """Adapter entry: run one model context under the enclosing Harness trial."""
+    from ...benchmark.artifacts import write_json
+    from ...benchmark.video_quality_generation import run as generate_side
+    from ...harness.executor.trials.external import execute_trial
+
+    parser = argparse.ArgumentParser(description=generation_main.__doc__)
+    for name in ("candidate", "session", "result"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    args = parser.parse_args()
+    result = generate_side(args.session.resolve(), args.candidate.resolve(), factory,
+                           launch=execute_trial)
+    write_json(args.result, result)
+    return 0
+
+
 def script_main():
     parser = argparse.ArgumentParser(description=__doc__)
     _arguments(parser)
@@ -217,6 +247,9 @@ def register(commands):
     freeze.add_argument("--first-seed", type=int, default=0)
     freeze.add_argument("--selection-seed", type=int, required=True)
     freeze.add_argument("--quality-mode", choices=("gates", "full"), default="gates")
+    freeze.add_argument("--generation-mode", choices=("per_side", "per_request"),
+                        default="per_side",
+                        help="One generator context per source (default); per_request is legacy")
     freeze.add_argument("--max-loss-pct", type=float,
                         help="Relative VBench loss budget (gates default: 1 percent)")
     for name in ("min-psnr-db", "min-ssim", "min-sharpness-ratio", "max-style-distance"):

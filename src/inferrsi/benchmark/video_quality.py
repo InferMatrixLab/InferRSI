@@ -109,7 +109,15 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     stages = []
-    for request in plan["requests"]:
+    shared = plan.get("generation_mode") == "per_side"
+    if shared:
+        from .video_quality_generation import execute as generate_side
+
+        ids = generate_side(plan, protocol, source, directory, directory, binding,
+                            launch=launch, deadline=deadline, python=python)
+        if ids != [r["id"] for r in plan["requests"]]:
+            raise ValueError("Incomplete full-target generation")
+    for request in ([] if shared else plan["requests"]):
         stage = "generate-" + request["id"]
         request_path = directory / (stage + ".json")
         payload = {**request, "generation": plan["generation"], "identity": binding,

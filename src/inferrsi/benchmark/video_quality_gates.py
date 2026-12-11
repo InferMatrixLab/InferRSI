@@ -43,14 +43,17 @@ def _inspect_manifest(directory, name, binding, required=()):
 
 
 def _required(plan, ids, *, baseline=False):
-    names = []
+    shared = plan.get("generation_mode") == "per_side"
+    names = (["generation-session.json", "steps/generation/result.json",
+              "steps/generation/execution.json"] if shared else [])
     for request in plan["requests"][:len(ids)]:
         generate = "generate-" + request["id"]
         screen = ("screen-baseline-" if baseline else "screen-") + request["id"]
         names.extend((generate + ".json", "steps/" + generate + "/result.json",
-                      "steps/" + generate + "/execution.json",
                       "steps/" + screen + "/result.json",
                       "steps/" + screen + "/execution.json"))
+        if not shared:
+            names.append("steps/" + generate + "/execution.json")
     return names
 
 
@@ -58,9 +61,15 @@ def _generated(plan, directory, binding, ids):
     if (not isinstance(ids, list) or not ids
             or ids != [r["id"] for r in plan["requests"][:len(ids)]]):
         raise ValueError("Generated requests must be a unique target prefix")
+    shared = plan.get("generation_mode") == "per_side"
+    if shared:
+        from .video_quality_generation import inspect
+
+        inspect(plan, directory, binding, ids)
     for request in plan["requests"][:len(ids)]:
         stage = "generate-" + request["id"]
-        _receipt(directory, stage)
+        if not shared:
+            _receipt(directory, stage)
         payload = vbench.read(directory / (stage + ".json"))
         result = vbench.read(directory / "steps" / stage / "result.json")
         if (payload != {**request, "identity": binding, "generation": plan["generation"],
@@ -206,10 +215,18 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
     probe = directory / "context-probes" / uuid.uuid4().hex
     probe_context(plan, protocol, probe, launch=launch, deadline=deadline)
     reference = cache / vbench.digest(baseline_binding)
+    shared = plan.get("generation_mode") == "per_side"
     if (reference / "media-completed.json").is_file():
         inspect_baseline(plan, reference, baseline_binding)
     else:
-        for request in plan["requests"]:
+        if shared:
+            from .video_quality_generation import execute as generate_side
+
+            ids = generate_side(plan, protocol, baseline, reference, reference, baseline_binding,
+                                launch=launch, deadline=deadline, python=python, baseline=True)
+            if ids != [r["id"] for r in plan["requests"]]:
+                raise ValueError("Baseline output violates the frozen output gates")
+        for request in ([] if shared else plan["requests"]):
             generate_request(plan, protocol, baseline, reference, baseline_binding, request,
                              launch=launch, deadline=deadline, python=python)
             result = _screen(plan, protocol, baseline, reference, reference, baseline_binding,
@@ -229,11 +246,21 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
         if not (target / name).is_file():
             similar = True
             generated = []
-            for request in plan["requests"]:
-                generate_request(plan, protocol, candidate, target, candidate_binding, request,
-                                 launch=launch, deadline=deadline, python=python)
-                measured = _screen(plan, protocol, candidate, reference, target, candidate_binding,
-                                   request, launch=launch, deadline=deadline)
+            requests = plan["requests"]
+            if shared:
+                from .video_quality_generation import execute as generate_side
+
+                ids = generate_side(plan, protocol, candidate, reference, target, candidate_binding,
+                                    launch=launch, deadline=deadline, python=python)
+                requests = plan["requests"][:len(ids)]
+            for request in requests:
+                if not shared:
+                    generate_request(plan, protocol, candidate, target, candidate_binding, request,
+                                     launch=launch, deadline=deadline, python=python)
+                measured = (_pair(plan, reference, target, candidate_binding, request) if shared
+                            else _screen(plan, protocol, candidate, reference, target,
+                                         candidate_binding, request, launch=launch,
+                                         deadline=deadline))
                 generated.append(request["id"])
                 if measured["verdict"] == "FAIL":
                     _manifest(target, name, candidate_binding, mode=MODE, route="reject",
