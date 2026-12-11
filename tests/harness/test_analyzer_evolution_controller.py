@@ -1359,3 +1359,40 @@ def test_crash_after_dev_report_before_round_state_preserves_h0_control_budget(
         (r1_dir / "dev_report.json").write_text(json.dumps(bad_payload), encoding="utf-8")
         with pytest.raises(ValueError, match=match):
             bad_ctrl.required_h0_control_repeats()
+
+    # Write-side symmetry: evaluate_development returning a report missing metadata.suite_sha256
+    # is rejected BEFORE persisting dev_report.json so unreachable corrupt state cannot be written.
+    write_ctrl = AnalyzerEvolutionController(tmp_path / "evo-bad-write-dev-report")
+    write_ctrl.initialize(
+        evolver_mode="provider",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    missing_sha_report = _fake_report("development", "improved")
+    missing_sha_report["metadata"].pop("suite_sha256")
+    with pytest.raises(ValueError, match="requires metadata.suite_sha256 matching frozen plan"):
+        write_ctrl.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: missing_sha_report,
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            provider=lambda *_a: {
+                "session_id": "sid-missing-sha",
+                "charged_units": 0.5,
+                "usage": {"input_tokens": 50, "output_tokens": 10},
+                "proposal": _proposal_for("cand-bad-write", 1.0, "ev1", ev1["expected_sha256"]),
+            },
+        )
+    assert not (
+        tmp_path / "evo-bad-write-dev-report" / "rounds" / "round-0001" / "dev_report.json"
+    ).exists()
