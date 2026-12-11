@@ -335,6 +335,82 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual(budget_after["attempt_count"], 1)
             self.assertIn(tid, budget_after["attempts"])
 
+    def test_cancel_wins_over_serve_before_charge(self) -> None:
+        """Cancel after serve's unlocked read → no resurrect, attempt_count 0."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            saw_claimed = threading.Event()
+            release_serve = threading.Event()
+            original_read = prim._read_json
+            reads = {"n": 0}
+
+            def _gated_read(path: Path) -> dict:
+                data = original_read(path)
+                if path.name == f"{tid}.json" and data.get("status") == "claimed":
+                    reads["n"] += 1
+                    if reads["n"] == 1:
+                        saw_claimed.set()
+                        release_serve.wait(timeout=5)
+                return data
+
+            results: dict[str, dict] = {}
+            prim._read_json = _gated_read  # type: ignore[assignment]
+            try:
+
+                def run_serve() -> None:
+                    results["serve"] = serve_continuous_lane_ticket(camp, tid)
+
+                def run_cancel() -> None:
+                    self.assertTrue(saw_claimed.wait(timeout=5))
+                    results["cancel"] = cancel_continuous_lane_ticket(camp, tid)
+                    release_serve.set()
+
+                threads = [
+                    threading.Thread(target=run_serve),
+                    threading.Thread(target=run_cancel),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=10)
+            finally:
+                prim._read_json = original_read
+
+            self.assertTrue(results["cancel"]["ok"], results)
+            self.assertFalse(results["cancel"].get("attempt_charged"))
+            self.assertFalse(results["serve"]["ok"], results)
+            self.assertIn("not chargeable", results["serve"].get("reason", ""))
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "discarded")
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 0)
+            self.assertNotIn(tid, budget.get("attempts", {}))
+
+    def test_cancel_after_charge_refuses(self) -> None:
+        """Charge then cancel → cancel refuses; reverse of cancel-first race."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            started = mark_measure_budget_started(camp, tid)
+            self.assertTrue(started["ok"] and started["charged"], started)
+            cancelled = cancel_continuous_lane_ticket(camp, tid)
+            self.assertFalse(cancelled["ok"], cancelled)
+            self.assertEqual(cancelled.get("reason"), "already charged")
+            self.assertTrue(cancelled.get("attempt_charged"))
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+
     def test_concurrent_drain_promotes_once(self) -> None:
         """Two drains on one queued ticket → exactly one promote receipt."""
         with tempfile.TemporaryDirectory() as tmp:

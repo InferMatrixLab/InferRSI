@@ -10,7 +10,6 @@ binding is deferred; synthetic file metrics are not campaign evidence.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +20,11 @@ from contextlib import contextmanager
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 DIRECTIONS = {"lower", "higher"}
 # Finite sentinel for zero-baseline deltas (JSON-safe; never ±inf/NaN).
@@ -108,6 +112,31 @@ def _drain_lease_path(campaign_dir: Path, merge_seq: int) -> Path:
     return campaign_dir / "work" / f"drain_m{int(merge_seq):04d}.lease"
 
 
+def _fd_lock_exclusive(fd: int, *, non_blocking: bool = False) -> None:
+    """Platform flock / msvcrt exclusive lock (raises OSError if NB + contended)."""
+    if os.name == "nt":
+        os.lseek(fd, 0, os.SEEK_SET)
+        if non_blocking:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.01)
+    flags = fcntl.LOCK_EX | fcntl.LOCK_NB if non_blocking else fcntl.LOCK_EX
+    fcntl.flock(fd, flags)
+
+
+def _fd_unlock(fd: int) -> None:
+    if os.name == "nt":
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 def _drain_lease_live(campaign_dir: Path, merge_seq: int) -> bool:
     """True if another process holds the exclusive drain lease for merge_seq."""
     path = _drain_lease_path(campaign_dir, merge_seq)
@@ -115,10 +144,10 @@ def _drain_lease_live(campaign_dir: Path, merge_seq: int) -> bool:
         return False
     with path.open("a+", encoding="utf-8") as handle:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            _fd_lock_exclusive(handle.fileno(), non_blocking=True)
+        except (BlockingIOError, OSError):
             return True
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        _fd_unlock(handle.fileno())
         return False
 
 
@@ -136,11 +165,11 @@ def _campaign_lock(campaign_dir: Path) -> Iterator[None]:
     path = _lock_path(campaign_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _fd_lock_exclusive(handle.fileno())
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _fd_unlock(handle.fileno())
 
 
 def _load_plan(campaign_dir: Path) -> dict:
@@ -614,13 +643,25 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
 
 
 def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
-    """Durable attempt charge point (lease held / about to measure)."""
+    """Durable attempt charge point (lease held / about to measure).
+
+    Under the campaign lock, only ``claimed`` / ``measuring`` tickets may
+    charge or resume — a concurrent cancel that already wrote a terminal
+    status must not be resurrected into ``measuring``.
+    """
     campaign_dir = campaign_dir.resolve()
     path = _ticket_path(campaign_dir, ticket_id)
     if not path.is_file():
         return _refusal(reason="unknown ticket", ticket_id=ticket_id)
     with _campaign_lock(campaign_dir):
         ticket = _read_json(path)
+        status = ticket.get("status")
+        if status not in {"claimed", "measuring"}:
+            return _refusal(
+                reason=f"ticket not chargeable: {status}",
+                ticket=ticket,
+                attempt_charged=ticket_id in _load_budget(campaign_dir).get("attempts", {}),
+            )
         if ticket.get("measure_budget_started"):
             return {"ok": True, "ticket": ticket, "charged": False}
         plan = _load_plan(campaign_dir)
@@ -828,7 +869,7 @@ def drain_continuous_lane_merge(
             lease_path = _drain_lease_path(campaign_dir, merge_seq)
             lease_path.parent.mkdir(parents=True, exist_ok=True)
             lease_handle = lease_path.open("a+", encoding="utf-8")
-            fcntl.flock(lease_handle.fileno(), fcntl.LOCK_EX)
+            _fd_lock_exclusive(lease_handle.fileno())
             lease_handle.seek(0)
             lease_handle.truncate()
             lease_handle.write(str(os.getpid()))
@@ -1047,6 +1088,6 @@ def drain_continuous_lane_merge(
     finally:
         if lease_handle is not None:
             try:
-                fcntl.flock(lease_handle.fileno(), fcntl.LOCK_UN)
+                _fd_unlock(lease_handle.fileno())
             finally:
                 lease_handle.close()
