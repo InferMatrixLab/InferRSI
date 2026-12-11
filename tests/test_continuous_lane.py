@@ -20,7 +20,11 @@ from inferrsi.harness.continuous_lane import (
     recover_continuous_lane_head,
     serve_continuous_lane_ticket,
 )
-from inferrsi.harness.continuous_lane.primitives import _tree_digest, write_json
+from inferrsi.harness.continuous_lane.primitives import (
+    _rebuild_merge_queue,
+    _tree_digest,
+    write_json,
+)
 
 
 def _tree_digest_safe(path: Path) -> str:
@@ -344,6 +348,152 @@ class ContinuousLaneAPITests(unittest.TestCase):
             # Explicit retry still drains once.
             drained = drain_continuous_lane_merge(camp, max_batch_size=1)
             self.assertTrue(drained["promoted"])
+
+    def test_queue_rebuild_after_partial_requeue(self) -> None:
+        """Crash between ticket→queued_merge and queue write; recover enqueues once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("70\n")
+            serve_continuous_lane_ticket(camp, tid)
+            # Simulate mid-recovery: ticket already queued_merge, queue empty.
+            write_json(camp / "merge-queue.json", {"tickets": []})
+            ticket = json.loads((camp / "tickets" / f"{tid}.json").read_text())
+            self.assertEqual(ticket["status"], "queued_merge")
+            first = _rebuild_merge_queue(camp)
+            second = _rebuild_merge_queue(camp)
+            self.assertEqual(first, [tid])
+            self.assertEqual(second, [tid])
+            recover_continuous_lane_head(camp)
+            queue = json.loads((camp / "merge-queue.json").read_text())["tickets"]
+            self.assertEqual(queue, [tid])
+
+    def test_stale_head_reapplies_before_receipt(self) -> None:
+        """Concurrent drains: loser re-applies on winner's HEAD; A's edits kept."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(max_batch_size=1), seed, camp)
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            Path(a["ticket"]["work_tree"], "score.txt").write_text("60\n")
+            Path(a["ticket"]["work_tree"], "lane_a", "x.txt").write_text("a-promoted\n")
+            Path(b["ticket"]["work_tree"], "score.txt").write_text("90\n")
+            Path(b["ticket"]["work_tree"], "lane_b", "y.txt").write_text("b-edit\n")
+            serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            original = prim.read_tree_metric
+
+            def _slow_metric(tree: Path, metric_file: str) -> float:
+                time.sleep(0.12)
+                return original(tree, metric_file)
+
+            prim.read_tree_metric = _slow_metric  # type: ignore[assignment]
+            results: list[dict] = []
+            try:
+
+                def run_drain() -> None:
+                    results.append(drain_continuous_lane_merge(camp, max_batch_size=1))
+
+                threads = [threading.Thread(target=run_drain) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=5)
+            finally:
+                prim.read_tree_metric = original
+            promoted = [r for r in results if r.get("promoted")]
+            self.assertEqual(len(promoted), 1, results)
+            self.assertTrue(
+                any(r.get("receipt", {}).get("stale_remeasure") for r in results),
+                results,
+            )
+            head_tree = Path(json.loads((camp / "head.json").read_text())["tree"])
+            self.assertEqual(head_tree.joinpath("lane_a", "x.txt").read_text(), "a-promoted\n")
+            self.assertEqual(head_tree.joinpath("score.txt").read_text().strip(), "60")
+
+    def test_sequential_promotes_keep_both_edits(self) -> None:
+        """Concurrent drains on disjoint edits; final HEAD keeps both overlays."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        def _sum_metric(tree: Path, metric_file: str) -> float:
+            del metric_file
+            return float((tree / "lane_a" / "x.txt").read_text().strip()) + float(
+                (tree / "lane_b" / "y.txt").read_text().strip()
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "lane_a" / "x.txt").write_text("10\n")
+            (seed / "lane_b" / "y.txt").write_text("10\n")
+            camp = base / "camp"
+            original = prim.read_tree_metric
+
+            def _fast_sum(tree: Path, metric_file: str) -> float:
+                return _sum_metric(tree, metric_file)
+
+            def _slow_sum(tree: Path, metric_file: str) -> float:
+                time.sleep(0.12)
+                return _sum_metric(tree, metric_file)
+
+            prim.read_tree_metric = _fast_sum  # type: ignore[assignment]
+            try:
+                open_continuous_lane(
+                    _spec(
+                        max_batch_size=1,
+                        metric={
+                            "name": "sum",
+                            "better": "lower",
+                            "file": "score.txt",
+                            "min_improvement_pct": 0.0,
+                        },
+                        lanes=[
+                            {"id": "L_a", "globs": ["lane_a/*"]},
+                            {"id": "L_b", "globs": ["lane_b/*"]},
+                        ],
+                    ),
+                    seed,
+                    camp,
+                )
+                a = claim_continuous_lane_ticket(camp, "L_a")
+                b = claim_continuous_lane_ticket(camp, "L_b")
+                Path(a["ticket"]["work_tree"], "lane_a", "x.txt").write_text("3\n")
+                Path(b["ticket"]["work_tree"], "lane_b", "y.txt").write_text("4\n")
+                serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+                serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+                prim.read_tree_metric = _slow_sum  # type: ignore[assignment]
+                results: list[dict] = []
+
+                def run_drain() -> None:
+                    results.append(drain_continuous_lane_merge(camp, max_batch_size=1))
+
+                threads = [threading.Thread(target=run_drain) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=5)
+                promoted = [r for r in results if r.get("promoted")]
+                self.assertEqual(len(promoted), 2, results)
+                self.assertTrue(
+                    any(r.get("receipt", {}).get("stale_remeasure") for r in results),
+                    results,
+                )
+                head_tree = Path(json.loads((camp / "head.json").read_text())["tree"])
+                self.assertEqual(head_tree.joinpath("lane_a", "x.txt").read_text(), "3\n")
+                self.assertEqual(head_tree.joinpath("lane_b", "y.txt").read_text(), "4\n")
+                self.assertEqual(
+                    json.loads((camp / "head.json").read_text())["metric"], 7.0
+                )
+            finally:
+                prim.read_tree_metric = original
 
 
 if __name__ == "__main__":

@@ -276,30 +276,50 @@ def _allocate_merge_seq(campaign_dir: Path) -> int:
     return seq
 
 
-def _requeue_orphaned_merging(campaign_dir: Path) -> None:
-    """Pre-receipt crash: merging tickets without a durable receipt → queued_merge."""
+def _ticket_ids_in_receipts(campaign_dir: Path) -> set[str]:
+    settled: set[str] = set()
+    for receipt in _list_merge_receipts(campaign_dir):
+        for member in receipt.get("members") or []:
+            if isinstance(member, dict):
+                settled.add(str(member.get("ticket_id") or member.get("attempt_id")))
+            else:
+                settled.add(str(member))
+    return settled
+
+
+def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
+    """Rebuild merge-queue.json from durable ticket status (receipt-deduped).
+
+    Tickets already named in a merge receipt are skipped. Orphan ``merging``
+    tickets without a receipt return to ``queued_merge``. The queue is always
+    rewritten from tickets so a crash between ticket and queue writes cannot
+    strand a ticket.
+    """
+    settled = _ticket_ids_in_receipts(campaign_dir)
+    queue: list[str] = []
     tickets_dir = campaign_dir / "tickets"
-    if not tickets_dir.is_dir():
-        return
-    queue = _load_queue(campaign_dir)
-    changed = False
-    for path in tickets_dir.glob("*.json"):
-        ticket = _read_json(path)
-        if ticket.get("status") != "merging":
-            continue
-        seq = ticket.get("batch_id")
-        receipt = campaign_dir / "merges" / f"m{int(seq):04d}.json" if seq is not None else None
-        if receipt is not None and receipt.is_file():
-            continue
-        ticket["status"] = "queued_merge"
-        ticket["batch_id"] = None
-        write_json(path, ticket)
-        tid = ticket["ticket_id"]
-        if tid not in queue:
-            queue.append(tid)
-            changed = True
-    if changed:
-        _save_queue(campaign_dir, queue)
+    if tickets_dir.is_dir():
+        for path in sorted(tickets_dir.glob("*.json")):
+            ticket = _read_json(path)
+            tid = str(ticket.get("ticket_id") or "")
+            if not tid or tid in settled:
+                continue
+            status = ticket.get("status")
+            if status == "merging":
+                seq = ticket.get("batch_id")
+                receipt = None
+                if seq is not None:
+                    receipt = campaign_dir / "merges" / f"m{int(seq):04d}.json"
+                if receipt is not None and receipt.is_file():
+                    continue
+                ticket["status"] = "queued_merge"
+                ticket["batch_id"] = None
+                write_json(path, ticket)
+                status = "queued_merge"
+            if status == "queued_merge" and tid not in queue:
+                queue.append(tid)
+    _save_queue(campaign_dir, queue)
+    return queue
 
 
 def recover_continuous_lane_head(campaign_dir: Path) -> dict:
@@ -311,7 +331,7 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
     with _campaign_lock(campaign_dir):
-        _requeue_orphaned_merging(campaign_dir)
+        _rebuild_merge_queue(campaign_dir)
         receipts = _list_merge_receipts(campaign_dir)
         promotes = [r for r in receipts if r.get("verdict") == "promote"]
         if not promotes:
@@ -698,32 +718,6 @@ def drain_continuous_lane_merge(
         head_digest_at_claim = head["digest"]
         head_tree = Path(head["tree"])
 
-    # Apply / measure outside the lock (CPU-bound).
-    work_root = campaign_dir / "work"
-    stacked = work_root / f"stack_m{merge_seq:04d}"
-    if stacked.exists():
-        shutil.rmtree(stacked)
-    shutil.copytree(head_tree, stacked, ignore=shutil.ignore_patterns("__pycache__", ".git"))
-    conflicts: list[str] = []
-    for ticket in chosen:
-        changes = _changed_relpaths(
-            Path(ticket["work_tree"]), Path(ticket["base_tree"]), list(ticket["globs"])
-        )
-        for rel, src in changes.items():
-            head_file = head_tree / rel
-            base_file = Path(ticket["base_tree"]) / rel
-            if head_file.is_file() and base_file.is_file():
-                if (
-                    head_file.read_bytes() != base_file.read_bytes()
-                    and head_file.read_bytes() != src.read_bytes()
-                ):
-                    conflicts.append(rel)
-                    continue
-            target = stacked / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target)
-    conflicts = sorted(set(conflicts))
-
     members = [
         {
             "ticket_id": t["ticket_id"],
@@ -735,6 +729,10 @@ def drain_continuous_lane_merge(
     ]
     gate_digest = plan.get("campaign_digest")
     pre_metrics = {t["ticket_id"]: t.get("metric") for t in chosen}
+    metric_file = plan["metric"]["file"]
+    better = plan["metric"]["better"]
+    threshold = float(plan["metric"]["min_improvement_pct"])
+    stale_remeasure = False
 
     def _still_own_batch() -> list[dict]:
         live: list[dict] = []
@@ -747,21 +745,91 @@ def drain_continuous_lane_merge(
                 live.append(current)
         return live
 
-    if conflicts:
-        receipt = {
-            "merge_seq": merge_seq,
-            "target_head_digest": head_digest_at_claim,
-            "members": members,
-            "pre_metrics": pre_metrics,
-            "gate_digest": gate_digest,
-            "verdict": "discard_members",
-            "close_metric_source": None,
-            "new_head_digest": None,
-            "stack_digest": None,
-            "snapshot": None,
-            "conflicts": conflicts,
-            "reason": f"apply_failed:{','.join(conflicts)}",
-        }
+    def _apply_and_measure(current_head_tree: Path) -> tuple[Path, list[str], float, str]:
+        work_root = campaign_dir / "work"
+        stacked_path = work_root / f"stack_m{merge_seq:04d}"
+        if stacked_path.exists():
+            shutil.rmtree(stacked_path)
+        shutil.copytree(
+            current_head_tree,
+            stacked_path,
+            ignore=shutil.ignore_patterns("__pycache__", ".git"),
+        )
+        conflict_paths: list[str] = []
+        for ticket in chosen:
+            changes = _changed_relpaths(
+                Path(ticket["work_tree"]),
+                Path(ticket["base_tree"]),
+                list(ticket["globs"]),
+            )
+            for rel, src in changes.items():
+                head_file = current_head_tree / rel
+                base_file = Path(ticket["base_tree"]) / rel
+                if head_file.is_file() and base_file.is_file():
+                    if (
+                        head_file.read_bytes() != base_file.read_bytes()
+                        and head_file.read_bytes() != src.read_bytes()
+                    ):
+                        conflict_paths.append(rel)
+                        continue
+                target = stacked_path / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+        conflict_paths = sorted(set(conflict_paths))
+        if conflict_paths:
+            return stacked_path, conflict_paths, float("nan"), ""
+        metric_value = read_tree_metric(stacked_path, metric_file)
+        return stacked_path, conflict_paths, metric_value, _tree_digest(stacked_path)
+
+    # Apply/measure may repeat if HEAD advanced after the batch was claimed.
+    while True:
+        stacked, conflicts, close_metric, stack_digest = _apply_and_measure(head_tree)
+
+        if conflicts:
+            receipt = {
+                "merge_seq": merge_seq,
+                "target_head_digest": head_digest_at_claim,
+                "members": members,
+                "pre_metrics": pre_metrics,
+                "gate_digest": gate_digest,
+                "verdict": "discard_members",
+                "close_metric_source": None,
+                "new_head_digest": None,
+                "stack_digest": None,
+                "snapshot": None,
+                "conflicts": conflicts,
+                "stale_remeasure": stale_remeasure,
+                "reason": f"apply_failed:{','.join(conflicts)}",
+            }
+            with _campaign_lock(campaign_dir):
+                live = _still_own_batch()
+                if not live:
+                    return {
+                        "ok": True,
+                        "drained": False,
+                        "reason": "lost_race",
+                        "head": _load_head(campaign_dir),
+                    }
+                head = _load_head(campaign_dir)
+                if head["digest"] != head_digest_at_claim:
+                    head_digest_at_claim = head["digest"]
+                    head_tree = Path(head["tree"])
+                    stale_remeasure = True
+                    continue
+                write_json(campaign_dir / "merges" / f"m{merge_seq:04d}.json", receipt)
+                for ticket in live:
+                    ticket["status"] = "apply_failed"
+                    ticket["result"] = "apply_failed"
+                    ticket["batch_id"] = merge_seq
+                    write_json(_ticket_path(campaign_dir, ticket["ticket_id"]), ticket)
+            return {
+                "ok": True,
+                "drained": True,
+                "promoted": False,
+                "receipt": receipt,
+                "head": _load_head(campaign_dir),
+            }
+
         with _campaign_lock(campaign_dir):
             live = _still_own_batch()
             if not live:
@@ -771,39 +839,51 @@ def drain_continuous_lane_merge(
                     "reason": "lost_race",
                     "head": _load_head(campaign_dir),
                 }
-            write_json(campaign_dir / "merges" / f"m{merge_seq:04d}.json", receipt)
-            for ticket in live:
-                ticket["status"] = "apply_failed"
-                ticket["result"] = "apply_failed"
-                ticket["batch_id"] = merge_seq
-                write_json(_ticket_path(campaign_dir, ticket["ticket_id"]), ticket)
-        return {
-            "ok": True,
-            "drained": True,
-            "promoted": False,
-            "receipt": receipt,
-            "head": _load_head(campaign_dir),
-        }
+            head = _load_head(campaign_dir)
+            if head["digest"] != head_digest_at_claim:
+                # HEAD moved: discard this stack; re-apply + measure on current HEAD.
+                head_digest_at_claim = head["digest"]
+                head_tree = Path(head["tree"])
+                stale_remeasure = True
+                continue
 
-    metric_file = plan["metric"]["file"]
-    better = plan["metric"]["better"]
-    threshold = float(plan["metric"]["min_improvement_pct"])
-    close_metric = read_tree_metric(stacked, metric_file)
-    stack_digest = _tree_digest(stacked)
+            promoted = _beats(close_metric, float(head["metric"]), better, threshold)
+            if not promoted:
+                receipt = {
+                    "merge_seq": merge_seq,
+                    "target_head_digest": head["digest"],
+                    "members": members,
+                    "pre_metrics": pre_metrics,
+                    "gate_digest": gate_digest,
+                    "close_metric": close_metric,
+                    "close_metric_source": "stack_measure",
+                    "stack_digest": stack_digest,
+                    "snapshot": None,
+                    "verdict": "retain",
+                    "new_head_digest": None,
+                    "conflicts": [],
+                    "stale_remeasure": stale_remeasure,
+                    "reason": "stack_not_better",
+                }
+                write_json(campaign_dir / "merges" / f"m{merge_seq:04d}.json", receipt)
+                for ticket in live:
+                    ticket["status"] = "discarded"
+                    ticket["result"] = "discarded"
+                    ticket["batch_id"] = merge_seq
+                    write_json(_ticket_path(campaign_dir, ticket["ticket_id"]), ticket)
+                return {
+                    "ok": True,
+                    "drained": True,
+                    "promoted": False,
+                    "receipt": receipt,
+                    "head": head,
+                    "deferred": deferred,
+                }
 
-    with _campaign_lock(campaign_dir):
-        live = _still_own_batch()
-        if not live:
-            return {
-                "ok": True,
-                "drained": False,
-                "reason": "lost_race",
-                "head": _load_head(campaign_dir),
-            }
-        head = _load_head(campaign_dir)
-        # If HEAD moved since we claimed the batch, re-evaluate vs current HEAD.
-        promoted = _beats(close_metric, float(head["metric"]), better, threshold)
-        if not promoted:
+            # Contract order: (1) immutable snapshot (2) receipt (3) project HEAD.
+            gen, dest = _next_free_head_gen(campaign_dir, int(head["gen"]) + 1)
+            shutil.copytree(stacked, dest, ignore=shutil.ignore_patterns("__pycache__"))
+            new_digest = _tree_digest(dest)
             receipt = {
                 "merge_seq": merge_seq,
                 "target_head_digest": head["digest"],
@@ -813,72 +893,38 @@ def drain_continuous_lane_merge(
                 "close_metric": close_metric,
                 "close_metric_source": "stack_measure",
                 "stack_digest": stack_digest,
-                "snapshot": None,
-                "verdict": "retain",
-                "new_head_digest": None,
+                "snapshot": str(dest.resolve()),
+                "head_gen": gen,
+                "verdict": "promote",
+                "new_head_digest": new_digest,
                 "conflicts": [],
-                "reason": "stack_not_better",
+                "stale_remeasure": stale_remeasure,
+                "reason": "promoted",
             }
             write_json(campaign_dir / "merges" / f"m{merge_seq:04d}.json", receipt)
+            head = {
+                "digest": new_digest,
+                "tree": str(dest.resolve()),
+                "gen": gen,
+                "metric": close_metric,
+                "note": f"merge:{merge_seq}",
+                "merge_seq": merge_seq,
+                "gate_digest": gate_digest,
+            }
+            write_json(_head_path(campaign_dir), head)
+            budget = _load_budget(campaign_dir)
+            budget["merge_count"] = int(budget.get("merge_count", 0)) + 1
+            _save_budget(campaign_dir, budget)
             for ticket in live:
-                ticket["status"] = "discarded"
-                ticket["result"] = "discarded"
+                ticket["status"] = "merged"
+                ticket["result"] = "merged"
                 ticket["batch_id"] = merge_seq
                 write_json(_ticket_path(campaign_dir, ticket["ticket_id"]), ticket)
             return {
                 "ok": True,
                 "drained": True,
-                "promoted": False,
+                "promoted": True,
                 "receipt": receipt,
                 "head": head,
                 "deferred": deferred,
             }
-
-        # Contract order: (1) immutable snapshot (2) receipt (3) project HEAD.
-        # Never rmtree an existing heads/ path — allocate the next free gen.
-        gen, dest = _next_free_head_gen(campaign_dir, int(head["gen"]) + 1)
-        shutil.copytree(stacked, dest, ignore=shutil.ignore_patterns("__pycache__"))
-        new_digest = _tree_digest(dest)
-        receipt = {
-            "merge_seq": merge_seq,
-            "target_head_digest": head["digest"],
-            "members": members,
-            "pre_metrics": pre_metrics,
-            "gate_digest": gate_digest,
-            "close_metric": close_metric,
-            "close_metric_source": "stack_measure",
-            "stack_digest": stack_digest,
-            "snapshot": str(dest.resolve()),
-            "head_gen": gen,
-            "verdict": "promote",
-            "new_head_digest": new_digest,
-            "conflicts": [],
-            "reason": "promoted",
-        }
-        write_json(campaign_dir / "merges" / f"m{merge_seq:04d}.json", receipt)
-        head = {
-            "digest": new_digest,
-            "tree": str(dest.resolve()),
-            "gen": gen,
-            "metric": close_metric,
-            "note": f"merge:{merge_seq}",
-            "merge_seq": merge_seq,
-            "gate_digest": gate_digest,
-        }
-        write_json(_head_path(campaign_dir), head)
-        budget = _load_budget(campaign_dir)
-        budget["merge_count"] = int(budget.get("merge_count", 0)) + 1
-        _save_budget(campaign_dir, budget)
-        for ticket in live:
-            ticket["status"] = "merged"
-            ticket["result"] = "merged"
-            ticket["batch_id"] = merge_seq
-            write_json(_ticket_path(campaign_dir, ticket["ticket_id"]), ticket)
-        return {
-            "ok": True,
-            "drained": True,
-            "promoted": True,
-            "receipt": receipt,
-            "head": head,
-            "deferred": deferred,
-        }
