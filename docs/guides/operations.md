@@ -241,15 +241,18 @@ once and identify both questions in the research notes.
 - **Example:** `inferrsi skills show weight-loading-optimization`
 
 For an ordinary local Ascend operator task with retrieval enabled, use
-`inferrsi skills enter task-performance --native <cann|vllm-ascend> --target-revision <tag-or-full-commit>`.
+`inferrsi skills enter task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit>`.
+Run it from the intended Git checkout. Confirm the checkout independently of
+the revision, for example from the task's recorded checkout or local package
+metadata. A local fork or offline checkout can use the same command.
 Use `--target-context` to include the operator, SoC and toolchain versions in
-the Find query. The read-only preflight verifies the checkout against the
-requested revision, searches installed Knowledge locally and returns the
-pinned implementation and verification guide. It exits nonzero when the
-checkout or guide cannot be verified and returns `next_action` for read-only
-preparation. Continue when `native_preflight.status` is `guide_ready` for the
-requested revision, the guide applies and the requested work is authorized.
-For a missing or mismatched revision, report the request and the observed
+the Find query. The read-only preflight verifies the checkout root and requested
+revision, searches installed Knowledge locally and returns the pinned
+implementation and verification guide. It exits nonzero when the checkout or
+guide cannot be verified and returns `next_action` for read-only preparation.
+Continue when `native_preflight.status` is `guide_ready` for the requested
+revision, the guide applies and the requested work is authorized. If the
+checkout or revision cannot be confirmed, report the request and the observed
 checkout and wait for the matching checkout or a confirmed target change.
 
 Reading instructions does not authorize their commands. The catalog links full
