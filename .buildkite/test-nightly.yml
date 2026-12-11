@@ -26,7 +26,7 @@ steps:
         mirror_hardwares: 910B4_1
         concurrency: 1
         concurrency_group: inferrsi/qwen-image-agent-a2
-        timeout_in_minutes: 780
+        timeout_in_minutes: 720
         command: >-
           INFERRSI_TEST_AGENT_TASK=tests/e2e/task/qwen-image-21-turbo-agent.json
           INFERRSI_E2E_ARTIFACT_DIRECTORY=buildkite-artifacts

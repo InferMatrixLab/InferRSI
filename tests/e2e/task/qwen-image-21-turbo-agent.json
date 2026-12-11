@@ -1,6 +1,6 @@
 {
   "platform": "linux",
-  "prompt": "Keep the model weights, output resolution, native Turbo schedule and request settings fixed. Limit edits to the vLLM-Omni engine scope.",
+  "prompt": "Keep the model weights, output resolution, native Turbo schedule and request settings fixed. Limit edits to the vLLM-Omni engine scope. Use the measured feedback to try a different hypothesis if a round misses the objective. If an unchanged submission is rejected, edit within the frozen scope and resubmit while the budget permits.",
   "device": {
     "model": "Ascend 910B4",
     "count": 1
@@ -14,7 +14,7 @@
     "instructions": "README.md",
     "workload": "Qwen-Image 2.1 Turbo 1024x1024 text-to-image and single-image editing",
     "repetitions": 1,
-    "rounds": 1,
+    "rounds": 4,
     "max_minutes": 720,
     "evaluation_timeout_seconds": 14400,
     "final_reserve_seconds": 14400
