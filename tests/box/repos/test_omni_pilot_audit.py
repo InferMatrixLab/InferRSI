@@ -1872,3 +1872,56 @@ def test_audit_rejects_a_drain_window_whose_duration_overflows(tmp_path: Path):
     assert rows["hot"]["status"] == "fail"
     assert "paired_switch_timing" in rows["hot"]["conclusion"]
 
+
+@pytest.mark.parametrize("malformed", ["inflight_drain", "drain_window"])
+def test_a_malformed_timing_structure_still_reports_the_cold_parent_floor(
+    tmp_path: Path, malformed: str
+):
+    """A timing structure that is not an object must not lose the floor refusal.
+
+    The timing is derived before the cold-parent gates, so an old archive whose
+    ``inflight_drain`` or ``drain_window`` is not an object used to raise at the
+    ``.get()`` and no report came out at all: the bundle that must be refused on
+    its cold-parent count produced nothing. The malformed structure is now a
+    refusal on the hot arm with every duration left empty, and the floor refusal
+    is written next to it.
+    """
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    if malformed == "inflight_drain":
+        doc["inflight_drain"] = "corrupted"
+    else:
+        doc["inflight_drain"]["drain_window"] = ["corrupted"]
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = audit_pilot_bundle(
+        tmp_path, decoder=lambda p: media_map[Path(p)], min_cold_parents=4
+    )
+    assert report["verified"] is False
+    # Both reasons reach the report: the floor and the malformed timing structure.
+    assert report["checks"]["cold_parent_minimum"] is False
+    assert report["checks"]["paired_switch_timing"] is False
+    assert any(
+        "carries 2 cold-parent" in failure and "requires at least 4" in failure
+        for failure in report["failures"]
+    )
+    assert any(
+        "paired_switch_timing" in failure and "drain_window" in failure
+        for failure in report["failures"]
+    )
+    # The hot arm carries the timing refusal, and no duration is read from it.
+    assert report["arm_checks"]["hot"]["paired_switch_timing"] is False
+    assert any(
+        "paired_switch_timing" in failure for failure in report["arm_failures"]["hot"]
+    )
+    timing = report["paired_switch_timing"]
+    assert timing["hot_switch_s"] is None
+    assert timing["hot_drain_wait_s"] is None
+    assert timing["hot_settle_s"] is None
+    assert "cold_over_hot_ratio" not in timing
+    # The cold side is still measured, so the refusal is the hot side alone.
+    assert timing["cold_restart_s"] == ARM_STARTUP_S["cold-candidate"]
+    # No rule is frozen from a bundle refused on its cold parents.
+    assert report["parity_rule"] == {}
+

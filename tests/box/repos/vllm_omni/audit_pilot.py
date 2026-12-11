@@ -1001,6 +1001,9 @@ def _paired_switch_timing(
     Returns the artefact plus the ``(arm, refusal)`` pairs that keep it from being
     a complete, self-consistent measurement. A side the bundle does not record is
     emitted as ``None`` and refused, never substituted from another measurement.
+    A timing structure that is not an object is one of those refusals and never an
+    exception: the caller derives the timing before the cold-parent gates, so a
+    raise here would lose the refusal those gates must still write.
 
     ``arm_names`` is every arm this bundle carries, not the frozen six: a bundle
     with more than two cold parents boots a service for each of them, so those
@@ -1062,7 +1065,20 @@ def _paired_switch_timing(
             "max": max(startup_by_arm.values()),
         }
 
-    window = ((arms.get("hot") or {}).get("inflight_drain") or {}).get("drain_window") or {}
+    drain = (arms.get("hot") or {}).get("inflight_drain") or {}
+    window = (drain.get("drain_window") if isinstance(drain, dict) else drain) or {}
+    if not isinstance(window, dict):
+        # An archive whose timing structure is not an object cannot be read at
+        # all, and this helper runs before the cold-parent gates: raising here
+        # would lose the refusal those gates must still write. Refuse the hot arm
+        # and leave every duration empty instead.
+        issues.append(
+            (
+                "hot",
+                "paired_switch_timing: hot inflight_drain.drain_window is not an object",
+            )
+        )
+        return artefact, issues
     started = window.get("started_monotonic")
     drained = window.get("leases_drained_monotonic")
     settled = window.get("settled_monotonic")
