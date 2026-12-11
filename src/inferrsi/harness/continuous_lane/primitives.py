@@ -52,11 +52,28 @@ def digest(value: object) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _tree_noise(path: Path, root: Path) -> bool:
+    """Skip ephemeral / VCS paths consistently across digest, scan, and copy."""
+    if "__pycache__" in path.parts or path.name.endswith(".pyc"):
+        return True
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        parts = path.parts
+    return ".git" in parts or path.name == ".git"
+
+
+def _tree_copy_ignore(directory: str, names: list[str]) -> set[str]:
+    """shutil.copytree ignore: match ``_tree_noise`` (``__pycache__`` / ``.git``)."""
+    ignored = set(shutil.ignore_patterns("__pycache__", ".git", "*.pyc")(directory, names))
+    return ignored
+
+
 def _tree_digest(root: Path) -> str:
-    """Stable sha256 over relative paths + file bytes (skips __pycache__)."""
+    """Stable sha256 over relative paths + file bytes (skips ``_tree_noise``)."""
     files: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or "__pycache__" in path.parts or path.name.endswith(".pyc"):
+        if not path.is_file() or _tree_noise(path, root):
             continue
         rel = path.relative_to(root).as_posix()
         hasher = hashlib.sha256()
@@ -278,7 +295,7 @@ def _changed_relpaths(work: Path, base: Path, globs: list[str]) -> dict[str, Pat
     """Map relative path -> work file for in-glob files that differ from base."""
     out: dict[str, Path] = {}
     for path in work.rglob("*"):
-        if not path.is_file() or "__pycache__" in path.parts:
+        if not path.is_file() or _tree_noise(path, work):
             continue
         rel = path.relative_to(work).as_posix()
         if not _match(rel, globs):
@@ -294,7 +311,7 @@ def _managed_deletes(work: Path, base: Path, globs: list[str]) -> list[str]:
     """In-glob files present on base but missing on work (M0 refuses these)."""
     deleted: list[str] = []
     for path in base.rglob("*"):
-        if not path.is_file() or "__pycache__" in path.parts:
+        if not path.is_file() or _tree_noise(path, base):
             continue
         rel = path.relative_to(base).as_posix()
         if not _match(rel, globs):
@@ -302,6 +319,19 @@ def _managed_deletes(work: Path, base: Path, globs: list[str]) -> list[str]:
         if not (work / rel).is_file():
             deleted.append(rel)
     return sorted(deleted)
+
+
+def _overlay_parent_clash(stacked: Path, rel: str) -> str | None:
+    """Return conflict id when a parent of ``rel`` exists as a file on stacked."""
+    cur = stacked
+    parts = Path(rel).parts
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_file():
+            return f"typeclash:{rel}"
+        if not cur.exists():
+            return None
+    return None
 
 
 def _globs_overlap(left: list[str], right: list[str]) -> bool:
@@ -581,7 +611,7 @@ def open_continuous_lane(
     heads = campaign_dir / "heads"
     heads.mkdir()
     head0 = heads / "head_0000"
-    shutil.copytree(seed, head0, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+    shutil.copytree(seed, head0, ignore=_tree_copy_ignore)
     head_digest = _tree_digest(head0)
     head_metric = read_tree_metric(head0, metric["file"])
 
@@ -637,13 +667,15 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     work = campaign_dir / "work" / ticket_id
     base = campaign_dir / "work" / f"{ticket_id}.base"
     head_tree = Path(head["tree"])
-    shutil.copytree(head_tree, work, ignore=shutil.ignore_patterns("__pycache__", ".git"))
-    shutil.copytree(head_tree, base, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+    shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
+    shutil.copytree(head_tree, base, ignore=_tree_copy_ignore)
+    base_digest = _tree_digest(base)
     ticket = {
         "ticket_id": ticket_id,
         "lane_id": lane_id,
         "globs": list(lane["globs"]),
-        "base_digest": head["digest"],
+        # Bind to the forked snapshot digest (same ignore rules as HEAD digest).
+        "base_digest": base_digest,
         "baseline_metric": head["metric"],
         "work_tree": str(work.resolve()),
         "base_tree": str(base.resolve()),
@@ -934,11 +966,7 @@ def drain_continuous_lane_merge(
             stacked_path = work_root / f"stack_m{merge_seq:04d}"
             if stacked_path.exists():
                 shutil.rmtree(stacked_path)
-            shutil.copytree(
-                current_head_tree,
-                stacked_path,
-                ignore=shutil.ignore_patterns("__pycache__", ".git"),
-            )
+            shutil.copytree(current_head_tree, stacked_path, ignore=_tree_copy_ignore)
             conflict_paths: list[str] = []
             for ticket in chosen:
                 work_tree = Path(ticket["work_tree"])
@@ -961,7 +989,14 @@ def drain_continuous_lane_merge(
                         ):
                             conflict_paths.append(rel)
                             continue
+                    clash = _overlay_parent_clash(stacked_path, rel)
+                    if clash:
+                        conflict_paths.append(clash)
+                        continue
                     target = stacked_path / rel
+                    if target.exists() and target.is_dir() and src.is_file():
+                        conflict_paths.append(f"typeclash:{rel}")
+                        continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, target)
             conflict_paths = sorted(set(conflict_paths))
@@ -972,7 +1007,16 @@ def drain_continuous_lane_merge(
 
         # Apply/measure may repeat if HEAD advanced after the batch was claimed.
         while True:
-            stacked, conflicts, close_metric, stack_digest = _apply_and_measure(head_tree)
+            try:
+                stacked, conflicts, close_metric, stack_digest = _apply_and_measure(
+                    head_tree
+                )
+            except OSError as exc:
+                # Never leave merging without a durable non-promote receipt.
+                stacked = campaign_dir / "work" / f"stack_m{merge_seq:04d}"
+                conflicts = [f"apply_error:{type(exc).__name__}"]
+                close_metric = float("nan")
+                stack_digest = ""
 
             if conflicts:
                 receipt = {
@@ -1070,7 +1114,7 @@ def drain_continuous_lane_merge(
 
                 # Contract order: (1) immutable snapshot (2) receipt (3) project HEAD.
                 gen, dest = _next_free_head_gen(campaign_dir, int(head["gen"]) + 1)
-                shutil.copytree(stacked, dest, ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copytree(stacked, dest, ignore=_tree_copy_ignore)
                 new_digest = _tree_digest(dest)
                 receipt = {
                     "merge_seq": merge_seq,

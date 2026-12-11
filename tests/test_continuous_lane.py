@@ -145,6 +145,91 @@ class ContinuousLaneAPITests(unittest.TestCase):
             st_b = continuous_lane_ticket_status(camp, b["ticket"]["ticket_id"])
             self.assertEqual(st_b["ticket"]["status"], "queued_merge")
 
+    def test_drain_typeclash_writes_apply_failed_receipt(self) -> None:
+        """File parent vs dir overlay → discard receipt; queue not wedged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = base / "seed"
+            seed.mkdir()
+            (seed / "score.txt").write_text("100\n")
+            (seed / "utils").write_text("was-file\n")
+            (seed / "lane_b").mkdir()
+            (seed / "lane_b" / "y.txt").write_text("b\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["utils/*", "score.txt"]},
+                        {"id": "L_b", "globs": ["lane_b/*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            work = Path(a["ticket"]["work_tree"])
+            (work / "utils").unlink()
+            (work / "utils").mkdir()
+            (work / "utils" / "h.txt").write_text("helper\n")
+            (work / "score.txt").write_text("40\n")
+            serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, a["ticket"]["ticket_id"])["ticket"][
+                    "status"
+                ],
+                "queued_merge",
+            )
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("drained"), drained)
+            self.assertFalse(drained.get("promoted"), drained)
+            self.assertEqual(drained["receipt"]["verdict"], "discard_members")
+            self.assertTrue(
+                any(str(c).startswith("typeclash:") for c in drained["receipt"]["conflicts"]),
+                drained["receipt"],
+            )
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, a["ticket"]["ticket_id"])["ticket"][
+                    "status"
+                ],
+                "apply_failed",
+            )
+            # Lane is free after apply_failed; a clean score-only edit can promote.
+            a2 = claim_continuous_lane_ticket(camp, "L_a")
+            (Path(a2["ticket"]["work_tree"]) / "score.txt").write_text("40\n")
+            serve_continuous_lane_ticket(camp, a2["ticket"]["ticket_id"])
+            second = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(second.get("promoted"), second)
+            self.assertEqual(second["head"]["metric"], 40.0)
+
+    def test_claim_base_digest_matches_forked_tree(self) -> None:
+        """.git noise ignored consistently; claim digest equals forked base."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "lane_a" / ".git").write_text("gitdir: /tmp/x\n")
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket = claimed["ticket"]
+            base_tree = Path(ticket["base_tree"])
+            self.assertFalse((base_tree / "lane_a" / ".git").exists())
+            self.assertEqual(ticket["base_digest"], _tree_digest_safe(base_tree))
+            work = Path(ticket["work_tree"])
+            (work / "score.txt").write_text("60\n")
+            (work / "lane_a" / ".git").write_text("should-not-enter-diff\n")
+            serve_continuous_lane_ticket(camp, ticket["ticket_id"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head_tree = Path(drained["head"]["tree"])
+            self.assertFalse((head_tree / "lane_a" / ".git").exists())
+            # Second claim still binds digest to the forked snapshot.
+            claimed2 = claim_continuous_lane_ticket(camp, "L_a")
+            base2 = Path(claimed2["ticket"]["base_tree"])
+            self.assertEqual(
+                claimed2["ticket"]["base_digest"], _tree_digest_safe(base2)
+            )
+            self.assertEqual(claimed2["ticket"]["base_digest"], drained["head"]["digest"])
+
     def test_m0_refuses_managed_path_delete(self) -> None:
         """Edit+delete under globs must not silently settle a different tree."""
         with tempfile.TemporaryDirectory() as tmp:
