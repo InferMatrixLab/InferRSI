@@ -10,7 +10,6 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 import pytest
@@ -227,85 +226,14 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
     return intake
 
 
-def _publish_upstream_pr(settings, fork, project, baseline, patch, export):
-    upstream = settings["repository"]
-    owner, _, name = fork.partition("/")
-    assert owner and name == upstream.split("/")[1] and fork != upstream, (
-        "INFERRSI_E2E_PR_FORK must name a writable fork as OWNER/REPO"
-    )
-    branch = f"inferrsi/{baseline[:12]}-{hashlib.sha256(patch).hexdigest()[:12]}"
-    head = f"{owner}:{branch}"
-    existing = subprocess.check_output(
-        ["gh", "pr", "list", "--repo", upstream, "--head", branch, "--state", "all",
-         "--json", "url,headRepositoryOwner"], text=True,
-    )
-    for pr in json.loads(existing):
-        pr_owner = (pr.get("headRepositoryOwner") or {}).get("login", "")
-        if pr_owner.lower() == owner.lower():
-            return pr["url"]
-
-    body = export / "upstream-pr.md"
-    body.write_text(
-        f"{settings['summary']}\n\n"
-        f"Baseline: `{baseline}`\n\n"
-        "InferRSI independently retested the candidate against the frozen local baseline. "
-        "The performance and request-completion gates passed.\n",
-        encoding="utf-8",
-    )
-    with TemporaryDirectory(prefix="pr-checkout-", dir=export.parent) as checkout:
-        git = ["git", "-C", checkout, "-c", "http.version=HTTP/1.1"]
-        subprocess.run([*git, "init", "--quiet"], check=True)
-        subprocess.run([*git, "remote", "add", "origin", f"https://github.com/{upstream}.git"],
-                       check=True)
-        subprocess.run([*git, "remote", "add", "fork", f"https://github.com/{fork}.git"],
-                       check=True)
-        # Use Git transport to copy only the complete baseline tree, not the
-        # image checkout's partial ancestor history.
-        subprocess.run(
-            [*git, "fetch", "--no-tags", "--depth=1", project.resolve().as_uri(), baseline],
-            check=True,
-        )
-        subprocess.run([*git, "fsck", "--connectivity-only", "--no-dangling", "FETCH_HEAD"],
-                       check=True)
-        subprocess.run([*git, "switch", "-c", branch, "FETCH_HEAD"], check=True)
-        subprocess.run([*git, "apply", "--index", "-p2", "-"], input=patch, check=True)
-        git_name = os.environ["INFERRSI_PR_GIT_NAME"]
-        git_email = os.environ["INFERRSI_PR_GIT_EMAIL"]
-        commit_environment = {
-            **os.environ,
-            "GIT_AUTHOR_NAME": git_name,
-            "GIT_AUTHOR_EMAIL": git_email,
-            "GIT_COMMITTER_NAME": git_name,
-            "GIT_COMMITTER_EMAIL": git_email,
-        }
-        subprocess.run(
-            [*git, "commit", "-s", "-m", settings["title"],
-             "-m", "Agent-assisted-by: Codex (implementation)"],
-            env=commit_environment, check=True,
-        )
-        ref = f"refs/heads/{branch}"
-        if os.environ.get("GH_TOKEN"):
-            git += ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
-        if subprocess.check_output([*git, "ls-remote", "--heads", "fork", ref]):
-            subprocess.run([*git, "fetch", "fork", ref], check=True)
-            expected = subprocess.check_output([*git, "rev-parse", "HEAD^{tree}"])
-            actual = subprocess.check_output([*git, "rev-parse", "FETCH_HEAD^{tree}"])
-            assert actual == expected, "The existing publication branch contains different changes"
-        else:
-            subprocess.run([*git, "push", "fork", f"HEAD:{ref}"], check=True)
-        return subprocess.check_output(
-            ["gh", "pr", "create", "--repo", upstream, "--base", settings["base"],
-             "--head", head, "--draft", "--title", settings["title"], "--body-file", str(body)],
-            text=True, cwd=checkout,
-        ).strip()
-
-
 def test_agent_optimization(tmp_path):
     config_path = os.environ.get("INFERRSI_TEST_AGENT_TASK")
     if not config_path:
         pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
     config_path = Path(config_path).resolve(strict=True)
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    artifacts = ("buildkite-artifacts" if os.environ.get("BUILDKITE_BUILD_ID")
+                 else os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY"))
     if platform := config.get("platform"):
         assert sys.platform == platform, f"this task requires platform {platform}"
     prepare = os.environ.get("INFERRSI_E2E_PREPARE_INTAKE") == "1"
@@ -317,16 +245,9 @@ def test_agent_optimization(tmp_path):
         "For preparation only, set INFERRSI_E2E_PREPARE_INTAKE=1."
     )
     project = _find_omni_checkout()
-    fork = os.environ.get("INFERRSI_E2E_PR_FORK")
-    if fork:
-        assert config.get("upstream_pr"), "The task must declare an upstream PR destination"
-        if not prepare:
-            assert all(os.environ.get(key, "").strip() for key in (
-                "INFERRSI_PR_GIT_NAME", "INFERRSI_PR_GIT_EMAIL",
-            )), "Set INFERRSI_PR_GIT_NAME and INFERRSI_PR_GIT_EMAIL to publish the upstream PR"
-        source_revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=project, text=True,
-        ).strip()
+    source_revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=project, text=True,
+    ).strip()
     task_prompt = config["prompt"]
     assert isinstance(task_prompt, str) and task_prompt.strip()
     agent_command = config["agent_command"]
@@ -438,7 +359,6 @@ def test_agent_optimization(tmp_path):
         if policy_file is not None:
             policy_file.unlink(missing_ok=True)
     if prepare:
-        artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
         if artifacts:
             artifact_directory = Path(artifacts)
             artifact_directory.mkdir(parents=True, exist_ok=True)
@@ -497,7 +417,6 @@ def test_agent_optimization(tmp_path):
     )
     (tmp_path / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
     agent_log = tmp_path / "agent.log"
-    artifacts = os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY")
     try:
         with _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
@@ -567,11 +486,12 @@ def test_agent_optimization(tmp_path):
         artifact_directory = Path(artifacts)
         artifact_directory.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(patch_file, artifact_directory / patch_file.name)
-    if fork:
-        url = _publish_upstream_pr(
-            config["upstream_pr"], fork, project, source_revision, patch.stdout, export,
-        )
-        url_file = export / "upstream-pr-url.txt"
-        url_file.write_text(url + "\n", encoding="utf-8")
-        if artifacts:
-            shutil.copyfile(url_file, artifact_directory / url_file.name)
+        if config.get("upstream_pr"):
+            (artifact_directory / "publication.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "baseline_revision": source_revision,
+                    "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )

@@ -40,11 +40,9 @@ cpu:
           - YIBU_API_KEY
           - INFERRSI_CODEX_BASE_URL
           - INFERRSI_CODEX_MODEL
-          - GH_TOKEN
-          - INFERRSI_E2E_PR_FORK
-          - INFERRSI_PR_GIT_NAME
-          - INFERRSI_PR_GIT_EMAIL
           - INFERRSI_E2E_PREPARE_INTAKE
           - INFERRSI_E2E_CI_POLICY_JSON
           - INFERRSI_E2E_CI_RULE
+          - INFERRSI_TEST_AGENT_TASK
+          - BUILDKITE_BUILD_ID
           - BUILDKITE_COMMIT

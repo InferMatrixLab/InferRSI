@@ -80,13 +80,24 @@ After the independent retest passes, the test writes
 revision. Include the hardware, runtime, both scenarios and final evidence
 in any upstream PR.
 
-To publish automatically, set `INFERRSI_E2E_PR_FORK` to a writable
-`OWNER/vllm-omni` fork and provide `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL`,
-authenticated `gh`, and Git HTTPS
-credentials on the runner. After the independent retest and patch check pass,
-pytest pushes a signed-off commit from the measured baseline to the fork and
-opens a draft PR against `vllm-project/vllm-omni:main`. The delivery directory
-retains the PR URL. Runs without `INFERRSI_E2E_PR_FORK` export the patch locally.
+To publish from Buildkite, set `INFERRSI_E2E_PR_FORK` to a writable
+`OWNER/vllm-omni` fork. After the independent retest and patch check pass, the
+experiment job uploads the patch and a publication manifest with the baseline
+revision and patch SHA-256. The dependent job on the `cpu` queue downloads
+both files from that experiment step, verifies the patch, fetches the pinned
+baseline and runs the publication script on the CPU runner using Python 3,
+Git and the GitHub API. It uploads
+`upstream-pr-url.txt` after opening or finding the draft PR.
+Concurrent jobs publishing the same patch reuse the verified fork branch and
+the PR for that head and base.
+The job downloads the patch and manifest into `buildkite-artifacts/` in
+the checkout and writes the URL file there. Buildkite uploads only the URL
+from the publication job. Downloaded files are removed by the next cleanup
+of that checkout. The script removes its temporary Git checkout when it exits.
+
+Retry the publication job to reuse the same accepted patch. The job receives
+`GH_TOKEN`, `INFERRSI_PR_GIT_NAME` and `INFERRSI_PR_GIT_EMAIL` as Buildkite Secrets.
+Without a fork, Buildkite still retains the experiment artifacts.
 
 ## Ascend A2 test container
 
@@ -165,9 +176,9 @@ The build also publishes an inline layer cache under the shared
 `build-cache-arm64` tag in the same repository. Subsequent CPU runners can
 reuse matching layers from that tag. Keep it available for future builds.
 Configure registry authentication on the agents. For Huawei Cloud SWR, inject
-`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. Both the `cpu` and
-`910B4_1` hardware presets use the repository's SWR login plugin before the
-build or test command runs. Set these secrets
+`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu` and
+`910B4_1` presets run the repository's SWR login plugin before their commands,
+including the CPU publication step. Set these secrets
 with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
 environment so it is available when the pipeline is uploaded. Device and mount paths must match
