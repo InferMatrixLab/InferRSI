@@ -1,3 +1,4 @@
+import agent_measurement
 import pytest
 from agent_measurement import _measurement_args
 
@@ -32,3 +33,23 @@ def test_final_passes_the_search_stop_reason(tmp_path):
 def test_relay_rejects_missing_measurement_declarations(tmp_path, request_data):
     with pytest.raises(ValueError, match="missing declaration"):
         _measurement_args(request_data, tmp_path)
+
+
+def test_round_budget_exhaustion_logs_retained_baseline(tmp_path, monkeypatch, capsys):
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Optimize the project", encoding="utf-8")
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", lambda *args: 0)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
+        "state": "active", "blocked_action": None, "remaining_seconds": 60,
+        "can_finalize": True, "no_candidate_selected": True,
+        "round_limit": 4, "allocated_rounds": 4, "completed_rounds": 4,
+        "best": {"kind": "baseline"},
+    })
+    summary = agent_measurement.run_agent(
+        ["agent"], prompt, tmp_path / "agent.log", tmp_path,
+        {}, {}, 60, ["inferrsi"], tmp_path / "campaign",
+    )
+    assert "round budget exhausted" in summary
+    assert "4 completed, 4/4 allocated" in summary
+    assert "Selected code: baseline" in summary
+    assert summary in capsys.readouterr().out

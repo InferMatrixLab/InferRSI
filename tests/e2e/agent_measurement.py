@@ -42,7 +42,11 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 return
 
             remaining = status["round_limit"] - status["allocated_rounds"]
-            if status["blocked_action"] or status["remaining_seconds"] <= 0:
+            if status["blocked_action"]:
+                stop_reason = f"session blocked ({status['blocked_action']})"
+                break
+            if status["remaining_seconds"] <= 0:
+                stop_reason = "session time budget exhausted"
                 break
             if status["can_finalize"] and not status["no_candidate_selected"]:
                 subprocess.run(
@@ -52,12 +56,17 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                     check=True,
                 )
                 return
-            if remaining <= 0 or status["remaining_search_seconds"] <= 0:
+            if remaining <= 0:
+                stop_reason = "round budget exhausted"
+                break
+            if status["remaining_search_seconds"] <= 0:
+                stop_reason = "search time budget exhausted"
                 break
 
             completed = status["completed_rounds"]
             if completed == last_round_count:
                 if retried_without_progress:
+                    stop_reason = "agent retries made no progress"
                     break
                 retried_without_progress = True
             else:
@@ -77,8 +86,21 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 )}, indent=2),
                 encoding="utf-8",
             )
+    completed = status["completed_rounds"]
+    allocated = status["allocated_rounds"]
+    limit = status["round_limit"]
+    best = status.get("best")
+    selection = best["kind"] if best else "none"
+    summary = (
+        f"Optimization search stopped: {stop_reason}. "
+        f"Rounds: {completed} completed, {allocated}/{limit} allocated. "
+        f"Selected code: {selection}. Independent retest not completed. "
+        f"Agent exit code: {returncode}."
+    )
+    print(summary, flush=True)
     if returncode:
         raise subprocess.CalledProcessError(returncode, command)
+    return summary
 
 
 def _remaining(deadline, command, timeout):

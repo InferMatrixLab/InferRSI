@@ -437,10 +437,13 @@ def test_agent_optimization(tmp_path):
         with _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
         ):
-            run_agent(
+            search_summary = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
             )
+    except subprocess.TimeoutExpired:
+        print("Optimization search stopped: agent or measurement command timed out.", flush=True)
+        raise
     finally:
         if artifacts:
             _save_agent_log(agent_log, Path(artifacts))
@@ -453,7 +456,9 @@ def test_agent_optimization(tmp_path):
     )
     report = json.loads((export / "campaign-result.json").read_text(encoding="utf-8"))
     selected = report["selected_candidate"]
-    assert selected and selected.get("kind") == "candidate", report["acceptance"]
+    assert selected and selected.get("kind") == "candidate", (
+        search_summary or "No optimized candidate was selected.", report["acceptance"],
+    )
     assert report["final"] and report["final"]["binding"]["verified"], report["acceptance"]
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(

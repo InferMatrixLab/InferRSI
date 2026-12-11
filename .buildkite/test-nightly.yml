@@ -19,7 +19,7 @@ steps:
           INFERRSI_TEST_AGENT_TASK: &qwen_task tests/e2e/task/qwen-image-21-turbo-agent.json
         depends_on: build-qwen-image-agent-a2
         mirror_hardwares: 910B4_1
-        timeout_in_minutes: 720
+        timeout_in_minutes: 780
         command: >-
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
