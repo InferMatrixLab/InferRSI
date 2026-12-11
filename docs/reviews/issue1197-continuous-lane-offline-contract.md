@@ -11,9 +11,18 @@ This document is the **acceptance contract** for that goal (Issue
 maintainer review questions and freezes M0 / M1 slices. It does **not** change
 existing sync `parallel_round` prepare / submit / serve / close semantics.
 
-Harness code lands in a **follow-up PR shaped like #268** after this contract is
-stamped. Until then, callers may prototype on side branches without mutating
-trunk RSI. This PR itself carries the contract only.
+This PR lands both the acceptance contract **and** the offline Continuous Lane
+primitive (same posture as #268 for `parallel_round`):
+
+| Piece | Path |
+| --- | --- |
+| Harness runtime | `src/inferrsi/harness/continuous_lane/` |
+| Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
+| Offline CLI | `tools/continuous_lane.py` |
+| Tests | `tests/test_continuous_lane.py` (CPU no-barrier + M0 stale re-measure) |
+
+Device-lease / Ascend gate wiring can deepen later; the CPU substrate and
+flowchart control flow are runnable now.
 
 Intent diagram (author-maintained):
 https://numberwan.github.io/campaign-continuous-lane-flow.html
@@ -340,33 +349,28 @@ so a promote that is only faster by noise can be audited offline.
 - Pixel-exact quality as the sole promote gate
 - Changing sync `parallel_round` round accounting
 
-## Suggested implementation map (after acceptance)
+## Implementation map (this PR)
 
-Land Continuous Lane the same way #268 landed offline `parallel_round`: a
-**dedicated follow-up PR** (harness + tools + tests), not this contract PR.
-Until then, callers may prototype the flowchart on a side branch / external
-orchestrator without mutating trunk RSI.
-
-| Piece | Likely home (follow-up PR, #268-shaped) |
+| Piece | Home |
 | --- | --- |
-| Ledger + ticket/merge receipts | `src/inferrsi/harness/` sibling of `parallel_round.py` |
-| Offline CLI | `tools/continuous_lane.py` (mirroring `tools/parallel_round.py`) |
-| Apps bind / platform qualify | `src/inferrsi/apps/` bind; Ascend qualification where CUDA-only qualify is insufficient |
-| Replay helper | next to existing joint close replay |
-| Tests | interleaved two-lane CPU fixture for M0; then batch M1 |
+| Ledger + tickets + merge drain + runtime | `src/inferrsi/harness/continuous_lane/` |
+| Offline CLI | `tools/continuous_lane.py` |
+| Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
+| Tests | `tests/test_continuous_lane.py` |
 
-Flowchart default (author intent) is **merge batch** (steps 09–11). Contract
-**M0** remains single-ticket merge + mandatory stale re-measure so attribution
-stays simple for the first accepted slice.
+Flowchart default is **merge batch** (`max_batch_size≥1`). Contract **M0** is
+`max_batch_size=1` + mandatory stale re-measure.
+
+```bash
+python tools/continuous_lane.py smoke --campaign-dir /tmp/cl-smoke --budget 6
+python -m unittest tests.test_continuous_lane -v
+```
 
 ## Open items for maintainer stamp
 
-1. Accept **separate offline primitive** placement (this doc).
+1. Accept **separate offline primitive** placement (this doc + code).
 2. Accept **M0 = single-ticket merge + mandatory stale re-measure** as the
-   first `status:accepted` slice.
-3. Confirm **directory digest substrate** for v1 (this doc).
-4. Confirm budget table (this doc).
-5. After M0, schedule M1 batch stack with binary shrink (flowchart default).
-
-Until those are stamped, no harness change should land under #1197. This PR
-stays **docs-only**.
+   first accepted slice (`max_batch_size=1`).
+3. Confirm **directory digest substrate** for v1.
+4. Confirm budget table (`measure_budget_started` charge point).
+5. After M0, treat M1 batch stack as the default caller configuration.
