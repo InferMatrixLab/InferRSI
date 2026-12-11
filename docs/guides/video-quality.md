@@ -47,6 +47,67 @@ Evaluator source files are part of the frozen protocol identity. Protocols
 prepared before this implementation must be prepared again, with a new baseline;
 existing recordings are not silently migrated to the new evaluator.
 
+## One generator initialization per source
+
+New CLI preparations default to `--generation-mode per_side`. Baseline and
+candidate code stay isolated: each source opens one model context, generates its
+selected requests in order, and closes before VBench scoring. The immutable
+baseline can subsequently be reused from its verified cache. This is one cold
+start per source, not one shared model across different candidate revisions.
+
+In gates mode each output is screened before the next request is generated.
+The first hard defect stops remaining generation; pixel acceptance still needs
+every selected request. VBench fallback reuses these exact outputs and never
+reopens the generator. The complete generator lifetime is one Harness trial;
+screens have their own real trial receipts. Per-request output records bind to
+that shared receipt, without fabricated per-request process/cleanup receipts.
+Timeout, missing results or unconfirmed cleanup cannot establish acceptance.
+
+The adapter supplies `generation-session.json`:
+
+```json
+{"schema_version": 1, "lifecycle": "per_side"}
+```
+
+Its `generate.py` uses the Apps entry below. `load_declared_model` and
+`encode_if_valid` are task-owned functions, illustrated here rather than supplied
+by InferRSI:
+
+```python
+from contextlib import contextmanager
+from inferrsi.apps.workflows.video_quality import generation_main
+from inferrsi.benchmark.validators.video_rules import observe_output
+
+@contextmanager
+def open_generator(candidate):
+    model = load_declared_model(candidate)
+    try:
+        def generate(request):
+            # Reset request-local state and honor the exact frozen seed/settings.
+            frames = model.generate(request)
+            observation = observe_output(frames)  # Before encoding or dtype casts.
+            encode_if_valid(frames, request["output"])
+            return {"identity": request["identity"], "output_observation": observation}
+        yield generate
+    finally:
+        model.close()
+
+if __name__ == "__main__":
+    raise SystemExit(generation_main(open_generator))
+```
+
+The callback returns each raw-output observation and writes its video to the
+supplied output path. It must reset random generators and request-local caches
+so reuse preserves the declared model/output contract. Model reuse does not
+relax quality gates. The enclosing Harness trial owns descendant cleanup even
+when a timeout prevents normal context teardown.
+
+Missing lifecycle declarations fail during preparation. Existing frozen
+protocols without `generation_mode` retain their old per-request behavior; use a
+new protocol to adopt reuse. Explicit `--generation-mode per_request` supports
+legacy CLI adapters and the existing sequential-scoring entry. Programmatic
+preparation callers without the new option retain legacy behavior as well.
+
 ## Prepare the task inputs
 
 Use a prepared classic VBench checkout and its compatible scoring environment.
@@ -62,7 +123,8 @@ particularly [dimension loading](https://github.com/Vchitect/VBench/blob/fd18b3d
 and [final scoring](https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/scripts/cal_final_score.py).
 VBench 2.0 and distributed scorer layouts are outside this adapter's scope.
 
-Provide an adapter directory with these trusted, task-specific scripts:
+Provide an adapter directory with these trusted, task-specific scripts
+(the single-request form below applies to explicit legacy mode):
 
 - `measure.py <candidate_directory> <result_path>` measures a complete request
   under the approved performance protocol and writes its numeric metric. The
@@ -171,7 +233,7 @@ inferrsi video-quality prepare \
   --profile <profile.json> --output <quality-protocol-directory> \
   --prompt-count <x> --selection-seed <selection-seed> \
   --seed-count <s> --first-seed <first-seed> --max-loss-pct 1 \
-  --quality-mode gates --output-dtype <output-dtype> \
+  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype> \
   --min-psnr-db <task-psnr> --min-ssim <task-ssim> \
   --min-sharpness-ratio <task-blur-ratio> --max-style-distance <task-appearance-distance>
 ```

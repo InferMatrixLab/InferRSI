@@ -1,7 +1,6 @@
 """Managed, single-process full-target scorer; optional VBench dependencies load here."""
 
 import argparse
-import importlib
 import shutil
 import sys
 from pathlib import Path
@@ -15,8 +14,8 @@ def setup(protocol, plan):
     if plan.get("quality_mode") == "gates":
         if any(shutil.which(name) is None for name in ("ffmpeg", "ffprobe")):
             raise ValueError("Output gates require ffmpeg and ffprobe before preparation")
-        importlib.import_module("numpy")
-        importlib.import_module("skimage.metrics")
+        import numpy  # noqa: F401
+        import skimage.metrics  # noqa: F401
     bindings, artifacts = vbench_context.fixed_bindings(plan, protocol)
     sys.path.insert(0, str(protocol / "scorer"))
     from vbench import (

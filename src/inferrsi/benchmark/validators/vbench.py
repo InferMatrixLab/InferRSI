@@ -33,6 +33,7 @@ def evaluator_identity():
         "confidence_sequence.py", "validators/vbench_sequential.py", "video_quality_sequential.py",
         "video_quality_qualification.py",
         "validators/video_rules.py", "validators/vbench_color.py", "video_quality_gates.py",
+        "video_quality_generation.py",
     )}
 
 
@@ -320,7 +321,18 @@ def inspect_run(plan, directory, identity):
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):
             raise ValueError("Missing target media or generation request")
-    stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
+    if plan.get("generation_mode") == "per_side":
+        from ..video_quality_generation import inspect
+
+        required_generation = {"generation-session.json", "steps/generation/result.json"}
+        required_generation.update("steps/generate-" + r["id"] + "/result.json"
+                                   for r in plan["requests"])
+        if not required_generation <= expected_files.keys():
+            raise ValueError("Missing shared-generation evidence")
+        inspect(plan, directory, identity, [r["id"] for r in plan["requests"]])
+        stages = ["generation", "score"]
+    else:
+        stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
     for stage in stages:
         relative = "steps/" + stage + "/execution.json"
         execution = read(directory / relative)
