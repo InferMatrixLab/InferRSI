@@ -1073,6 +1073,46 @@ class ContinuousLaneAPITests(unittest.TestCase):
 
             self.assertTrue(claim_result.get("ok"), claim_result)
 
+    def test_reclaim_refuses_foreign_tree_paths(self) -> None:
+        """Orphan reclaim must not rmtree paths outside managed work/<tid>."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            foreign = base / "foreign_keep"
+            foreign.mkdir()
+            (foreign / "marker.txt").write_text("keep\n")
+            tid = "L_a-orphan02"
+            write_json(
+                camp / "tickets" / f"{tid}.json",
+                {
+                    "ticket_id": tid,
+                    "lane_id": "L_a",
+                    "globs": ["lane_a/*", "score.txt"],
+                    "base_digest": None,
+                    "baseline_metric": 100.0,
+                    "work_tree": str(foreign),
+                    "base_tree": str(camp / "work" / f"{tid}.base"),
+                    "status": "claimed",
+                    "measure_budget_started": False,
+                    "metric": None,
+                    "result": None,
+                    "batch_id": None,
+                    "claimed_at": time.time(),
+                },
+            )
+            recovered = recover_continuous_lane_head(camp)
+            self.assertTrue(recovered["ok"], recovered)
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "discarded")
+            self.assertEqual(st.get("result"), "reclaim_path_mismatch")
+            self.assertTrue(foreign.is_dir())
+            self.assertEqual((foreign / "marker.txt").read_text(), "keep\n")
+            again = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(again["ok"], again)
+
 
 if __name__ == "__main__":
     unittest.main()
+

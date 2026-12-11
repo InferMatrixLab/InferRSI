@@ -186,6 +186,18 @@ def _claim_lease_live(campaign_dir: Path, ticket_id: str) -> bool:
         return False
 
 
+def _managed_claim_trees(campaign_dir: Path, ticket_id: str) -> tuple[Path, Path] | None:
+    """Derive work/base paths from ticket_id; None if id escapes work/."""
+    if not ticket_id or ticket_id != Path(ticket_id).name or "/" in ticket_id or "\\" in ticket_id:
+        return None
+    work_root = (campaign_dir / "work").resolve()
+    work = (campaign_dir / "work" / ticket_id).resolve()
+    base = (campaign_dir / "work" / f"{ticket_id}.base").resolve()
+    if work_root not in work.parents or work_root not in base.parents:
+        return None
+    return work, base
+
+
 def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
     """Drop claimed tickets that never bound base_digest and have no live lease."""
     tickets_dir = campaign_dir / "tickets"
@@ -199,17 +211,43 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
         tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
+        managed = _managed_claim_trees(campaign_dir, tid)
+        if managed is None:
+            ticket["status"] = "discarded"
+            ticket["result"] = "reclaim_bad_ticket_id"
+            write_json(path, ticket)
+            reclaimed += 1
+            continue
+        work, base = managed
+        mismatch = False
+        for key, expected in (("work_tree", work), ("base_tree", base)):
+            raw = ticket.get(key)
+            if not raw:
+                continue
+            try:
+                recorded_path = Path(raw).resolve()
+            except OSError:
+                mismatch = True
+                break
+            if recorded_path != expected:
+                mismatch = True
+                break
+        if mismatch:
+            # Free the lane but do not delete foreign paths.
+            ticket["status"] = "discarded"
+            ticket["result"] = "reclaim_path_mismatch"
+            write_json(path, ticket)
+            reclaimed += 1
+            continue
         path.unlink(missing_ok=True)
         lease = _claim_lease_path(campaign_dir, tid)
         if lease.is_file():
             lease.unlink(missing_ok=True)
-        for key in ("work_tree", "base_tree"):
-            tree = ticket.get(key)
-            if tree and Path(tree).exists():
+        for tree in (work, base):
+            if tree.exists():
                 shutil.rmtree(tree, ignore_errors=True)
         reclaimed += 1
     return reclaimed
-
 
 def _ticket_path(campaign_dir: Path, ticket_id: str) -> Path:
     return campaign_dir / "tickets" / f"{ticket_id}.json"
