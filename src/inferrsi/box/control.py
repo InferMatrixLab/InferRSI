@@ -24,6 +24,8 @@ from .protocol import (
     validate_receipt,
 )
 
+_MAX_IN_DOUBT_REASON_CHARS = 4096
+
 
 class Lab(Protocol):
     """Own a fixed parent, its process domain and deadline-aware command transport.
@@ -294,9 +296,16 @@ class Box:
             )
             return self._in_doubt(command, reason)
         except (OSError, BoxError) as exc:
-            return self._in_doubt(
-                command, exc.code if isinstance(exc, BoxError) else "transport lost"
-            )
+            if isinstance(exc, BoxError):
+                message = str(exc).strip()
+                reason = (
+                    message
+                    if message and (exc.code == "in_doubt" or message.startswith(f"{exc.code}:"))
+                    else f"{exc.code}: {message}" if message else exc.code
+                )
+            else:
+                reason = "transport lost"
+            return self._in_doubt(command, reason)
         except Exception:
             return self._in_doubt(command, "control transport failed")
         details = result["details"]
@@ -339,6 +348,8 @@ class Box:
 
     def _in_doubt(self, command: Command, reason: str) -> dict:
         self._isolated = True
+        if len(reason) > _MAX_IN_DOUBT_REASON_CHARS:
+            reason = f"{reason[: _MAX_IN_DOUBT_REASON_CHARS - 3]}..."
         isolate = getattr(self._lab, "isolate", None)
         if isolate is not None:
             try:

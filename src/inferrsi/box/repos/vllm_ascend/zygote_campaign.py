@@ -356,7 +356,10 @@ def _validate_finite_float(
 ) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a finite number, got {value!r}")
-    fval = float(value)
+    try:
+        fval = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be finite, got {value!r}") from exc
     if not math.isfinite(fval):
         raise ValueError(f"{label} must be finite, got {value!r}")
     if allow_zero:
