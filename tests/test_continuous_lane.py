@@ -956,8 +956,6 @@ class ContinuousLaneAPITests(unittest.TestCase):
 
     def test_cancel_during_claim_fork_not_resurrected(self) -> None:
         """Cancel while claim forks → discard sticks; claim does not overwrite."""
-        import inferrsi.harness.continuous_lane.primitives as prim
-
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             seed = _seed(base / "seed", 100.0)
