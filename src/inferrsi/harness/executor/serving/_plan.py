@@ -1,6 +1,7 @@
 """Freeze service protocol settings and the declared candidate Git files."""
 
 import io
+import math
 import os
 import re
 import subprocess
@@ -12,6 +13,113 @@ from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
+
+DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
+DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS = 600.0
+_BOX_ZYGOTE_DEFAULTS = {
+    "enabled": True,
+    "explicit": False,
+    "physical_devices": None,
+    "enable_forksafe_npu": True,
+    "base_modules": None,
+    "excluded_prefixes": None,
+    "hbm_tolerance_mb": DEFAULT_ZYGOTE_HBM_TOLERANCE_MB,
+    "hbm_timeout_seconds": 10.0,
+    "startup_timeout_seconds": 120.0,
+    "drain_seconds": None,
+    "spawn_timeout_seconds": 30.0,
+    "idle_timeout_seconds": DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    "executable_module_map": None,
+    "python_executable": None,
+}
+_BOX_ZYGOTE_KEYS = frozenset(_BOX_ZYGOTE_DEFAULTS) - {"explicit"}
+
+
+def _zygote_finite_float(value: object, label: str, *, allow_zero: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite")
+    if (fval < 0.0) if allow_zero else (fval <= 0.0):
+        raise ValueError(f"{label} must be {'non-negative' if allow_zero else 'positive'}")
+    return fval
+
+
+def parse_box_zygote_settings(settings: dict | None) -> dict:
+    """Parse ``evaluation_settings["box_zygote"]`` (pure stdlib, default ``enabled=True``)."""
+    parsed = dict(_BOX_ZYGOTE_DEFAULTS)
+    if not isinstance(settings, dict) or "box_zygote" not in settings:
+        return parsed
+    raw = settings["box_zygote"]
+    if not isinstance(raw, dict):
+        raise ValueError("box_zygote must be a JSON object")
+    unknown = sorted(set(raw) - _BOX_ZYGOTE_KEYS)
+    if unknown:
+        raise ValueError(f"box_zygote contains unknown keys: {', '.join(unknown)}")
+    parsed["explicit"] = True
+
+    for key in ("enabled", "enable_forksafe_npu"):
+        val = raw.get(key, parsed[key])
+        if type(val) is not bool:
+            raise ValueError(f"box_zygote.{key} must be a bool")
+        parsed[key] = val
+
+    if raw.get("physical_devices") is not None:
+        raw_devs = raw["physical_devices"]
+        if not isinstance(raw_devs, (list, tuple)) or not raw_devs:
+            raise ValueError("box_zygote.physical_devices must be a non-empty list of ints")
+        if any(type(d) is not int or d < 0 for d in raw_devs):
+            raise ValueError("box_zygote.physical_devices must contain non-negative ints")
+        parsed["physical_devices"] = tuple(dict.fromkeys(raw_devs))
+
+    for key in ("base_modules", "excluded_prefixes"):
+        items = raw.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(f"box_zygote.{key} must be a list of dotted module names")
+        if any(
+            not isinstance(item, str)
+            or not item
+            or not all(p.isidentifier() for p in item.split("."))
+            for item in items
+        ):
+            raise ValueError(f"box_zygote.{key} entries must be valid dotted module identifiers")
+        parsed[key] = tuple(items)
+
+    parsed["hbm_tolerance_mb"] = _zygote_finite_float(
+        raw.get("hbm_tolerance_mb", parsed["hbm_tolerance_mb"]),
+        "box_zygote.hbm_tolerance_mb",
+        allow_zero=True,
+    )
+    for key in ("hbm_timeout_seconds", "startup_timeout_seconds", "spawn_timeout_seconds"):
+        parsed[key] = _zygote_finite_float(raw.get(key, parsed[key]), f"box_zygote.{key}")
+    for key, fallback in (
+        ("idle_timeout_seconds", DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS),
+        ("drain_seconds", None),
+    ):
+        val = raw.get(key)
+        parsed[key] = fallback if val is None else _zygote_finite_float(val, f"box_zygote.{key}")
+
+    raw_map = raw.get("executable_module_map")
+    if raw_map is not None:
+        if not isinstance(raw_map, dict) or any(
+            not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+            for k, v in raw_map.items()
+        ):
+            raise ValueError(
+                "box_zygote.executable_module_map must map non-empty executables to modules"
+            )
+        parsed["executable_module_map"] = dict(raw_map)
+
+    raw_py = raw.get("python_executable")
+    if raw_py is not None:
+        if not isinstance(raw_py, str) or not raw_py.strip():
+            raise ValueError("box_zygote.python_executable must be a non-empty string")
+        parsed["python_executable"] = raw_py
+
+    return parsed
 
 
 def validate_service_conditions(conditions):
@@ -194,6 +302,8 @@ def validate_service_settings(
             "{protocol}" in arg for arg in screen["command"]
         ):
             raise ValueError("Screening must use retained protocol and result")
+    if "box_zygote" in settings:
+        parse_box_zygote_settings(settings)
 
 
 def is_private_service_snapshot(root, source):

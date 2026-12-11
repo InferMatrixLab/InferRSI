@@ -327,6 +327,31 @@ def test_legacy_registration_digests():
     )
 
 
+def test_runtime_box_source_scope_cannot_be_declared_as_companion_tests():
+    policy = dict(
+        id="fixture", qualification="cpu", round_qualification="cpu", device="cpu",
+        conditions_digest="conditions", protocol_digest="protocol",
+        workload="generate", workload_input={"prompt": "sample"},
+        reset_items=["requests"], warmup_requests=1,
+        participant="worker", native_serve={"model": "test", "source_roots": {
+            "operators": "{candidate}/src/operators",
+            "standalone": "{candidate}",
+        }},
+    )
+    adapter = box_search.runtime_box_round_adapter({**policy, "companion_test_paths": ["tests/"]})
+    def nominated(path, is_package=True):
+        return adapter.module_for_path(path, package_exists=lambda _: is_package)
+
+    assert nominated("src/operators/layer.py").module == "operators.layer"
+    assert nominated("src/operators/operators.py").module == "operators.operators"
+    assert nominated("src/operators/operators.py", is_package=False).module == "operators"
+    assert nominated("standalone.py").module == "standalone"
+    assert nominated("operators_extra.py") is None
+    for overlap in ("src", "src/operators/layer.py", "standalone.py"):
+        with pytest.raises(ValueError, match="Companion tests overlap"):
+            box_search.runtime_box_round_adapter({**policy, "companion_test_paths": [overlap]})
+
+
 def test_compound_profile_cli_enrollment(tmp_path):
     from inferrsi.apps.cli import _box_search_profile
 
@@ -1419,3 +1444,276 @@ def test_box_lease_dir_rejects_relative_env_and_shares_lock_across_cwds(
     assert ok["status"] == "completed", ok
     assert ok["source"] == "box_hot_search"
     assert ok["cleanup_verified"] is True
+
+
+def test_warmup_requests_zero_skips_stage_admission_and_settles_box_ready(tmp_path):
+    from dataclasses import replace
+
+    from inferrsi.box.protocol import BoxError, Identity
+    from inferrsi.box.serving import ServingAdmission
+    from inferrsi.harness.evaluator.service_evidence import _box_ready
+    from inferrsi.harness.executor.serving.box_search import (
+        BoxSearchProfile,
+        ManagedBoxSearch,
+        NativeVllmBoxSearch,
+    )
+
+    adm = ServingAdmission(
+        endpoint=None,
+        profile="sha256:" + "a" * 64,
+        loaded_root=str(tmp_path),
+        loaded_revision="rev0",
+        parent_hash="sha256:" + "0" * 64,
+    )
+    adm._provenance = {
+        "profile": "sha256:" + "a" * 64,
+        "loaded_root": str(tmp_path),
+        "loaded_revision": "rev0",
+        "revision": "rev1",
+        "artifact_id": "sha256:" + "b" * 64,
+        "identity": asdict(Identity("i1", "l1", "w0", 1, "act1")),
+    }
+    with pytest.raises(BoxError) as exc:
+        adm._begin({
+            "stage": {
+                "stage_id": "s-zero",
+                "provenance": adm._provenance,
+                "limit": 0,
+                "deadline": time.monotonic() + 30.0,
+            }
+        })
+    assert exc.value.code == "invalid_request"
+
+    prof_zero = BoxSearchProfile(
+        id="p-zero",
+        qualification="q1",
+        device="cuda:0",
+        conditions_digest="sha256:" + "1" * 64,
+        protocol_digest="sha256:" + "2" * 64,
+        module="m",
+        module_path="m.py",
+        targets=("fn",),
+        workload="w",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="p1",
+        round_qualification="rq1",
+    )
+    settings = {
+        "sampling": {"stage_timeout_seconds": 10},
+        "scenarios": [{"requests": 2}],
+        "quality": {"samples": 1},
+    }
+    attached = ManagedBoxSearch(tmp_path, prof_zero, settings, None)
+    attached.control = lambda *a, **kw: pytest.fail("warmup_requests=0 must skip admission")
+    assert attached.begin_stage("warmup-001", time.monotonic() + 10.0) is None
+
+    native = NativeVllmBoxSearch(tmp_path, prof_zero, settings, None)
+    native.require_owner = lambda: None
+    native._assert_admission_open = lambda: None
+    ident = Identity("i1", "l1", "w0", 1, "act1")
+    native.box = type("FakeBox", (), {"identity": ident, "isolated": False})()
+    native._stage_identity = ident
+    native._lab = type("FakeLab", (), {
+        "is_paused": lambda *a, **kw: pytest.fail("warmup_requests=0 must skip native warmup"),
+    })()
+    assert native.begin_stage("warmup-001", time.monotonic() + 10.0) is None
+
+    root = tmp_path / "campaign"
+    (root / "search" / "res1" / "service").mkdir(parents=True)
+    (root / "frozen").mkdir(parents=True)
+    owner = {
+        "pid": 4321,
+        "cwd": str(tmp_path / "loaded"),
+        "revision": "rev0",
+        "service_id": "svc1",
+        "conditions": {"model": "m"},
+    }
+    (root / "search" / "res1" / "service" / "owner.json").write_text(json.dumps(owner))
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_zero)))
+
+    reg = prof_zero.registration
+    plan = {"box_round": {"registration": reg, "native_tensor_parallel_size": 1}}
+    ident_dict = asdict(ident)
+    activation = {
+        "revision": "rev1",
+        "profile": reg,
+        "loaded_revision": "rev0",
+        "loaded_root": owner["cwd"],
+        "identity": ident_dict,
+    }
+    ready = {
+        "ready": True,
+        "ownership": "local_process_domain",
+        "owner_pid": 4321,
+        "loaded_root": owner["cwd"],
+        "loaded_revision": "rev0",
+    }
+    record = {"revision": "rev1", "role": "candidate", "kind": "round"}
+    good_measure = {
+        "stage": "measure-001",
+        "stage_id": "s-m1",
+        "activation_id": "act1",
+        "mode": "native_vllm_pause",
+        "control_plane": "native_http",
+        "counter_source": "proxy_stage",
+        "requests_required": 4,
+        "completed_requests_delta": 4,
+        "metrics_delta": None,
+        "verified": True,
+    }
+
+    def make_exec(stages, extra_steps):
+        return {
+            "binding": {"service_id": "svc1", "conditions": {"model": "m"}},
+            "steps": [
+                {
+                    "id": "service",
+                    "pid": 4321,
+                    "owner_path": "search/res1/service/owner.json",
+                    "status": "completed",
+                },
+                *extra_steps,
+            ],
+            "box": {
+                "activation": activation,
+                "workers": [{"rank": 0, "pid": 9999, "device": "cuda:0"}],
+                "check": {
+                    "code": "ok",
+                    "identity": ident_dict,
+                    "transaction_id": "tx1",
+                    "details": {"participants": {"workers/rank0": {"pid": 9999}}},
+                },
+                "evaluation_reset": {"code": "ok", "identity": ident_dict},
+                "install": {"code": "ok"},
+                "drain_window_verification": {
+                    "mode": "native_vllm_pause",
+                    "control_plane": "native_http",
+                    "check_transaction_id": "tx1",
+                    "activation_id": "act1",
+                    "verified": True,
+                    "stages": stages,
+                },
+            },
+        }
+
+    ex_zero_warmup = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    assert _box_ready(root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"})
+
+    prof_compound_zero = CompoundBoxSearchProfile(
+        id="p-compound-zero",
+        qualification="q1",
+        device="cuda:0",
+        conditions_digest="sha256:" + "1" * 64,
+        protocol_digest="sha256:" + "2" * 64,
+        modules=(EnrolledModule("m", "m.py", ("fn",)),),
+        workload="w",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="p1",
+        round_qualification="rq1",
+    )
+    plan_compound = {
+        "box_round": {
+            "registration": prof_compound_zero.registration,
+            "native_tensor_parallel_size": 1,
+        }
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(
+        json.dumps(asdict(prof_compound_zero))
+    )
+    ex_compound = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_compound["box"]["activation"] = {**activation, "profile": prof_compound_zero.registration}
+    assert _box_ready(
+        root, plan_compound, record, ex_compound, ready, lambda s: {"status": "completed"}
+    )
+
+    (root / "frozen" / "box-round-profile.json").unlink()
+    assert not _box_ready(
+        root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"}
+    )
+
+    prof_mismatched_zero = replace(prof_zero, id="p-other-zero")
+    assert prof_mismatched_zero.registration != reg
+    (root / "frozen" / "box-round-profile.json").write_text(
+        json.dumps(asdict(prof_mismatched_zero))
+    )
+    assert not _box_ready(
+        root, plan, record, ex_zero_warmup, ready, lambda s: {"status": "completed"}
+    )
+
+    prof_one = replace(prof_zero, warmup_requests=1)
+    plan_one = {
+        "box_round": {"registration": prof_one.registration, "native_tensor_parallel_size": 1}
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_one)))
+    ex_one = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_one["box"]["activation"] = {**activation, "profile": prof_one.registration}
+    assert not _box_ready(
+        root, plan_one, record, ex_one, ready, lambda s: {"status": "completed"}
+    )
+
+    prof_bool = replace(prof_zero, warmup_requests=False)
+    plan_bool = {
+        "box_round": {"registration": prof_bool.registration, "native_tensor_parallel_size": 1}
+    }
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_bool)))
+    ex_bool = make_exec(
+        [good_measure],
+        [
+            {"id": "warmup-001", "status": "completed"},
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+        ],
+    )
+    ex_bool["box"]["activation"] = {**activation, "profile": prof_bool.registration}
+    assert not _box_ready(
+        root, plan_bool, record, ex_bool, ready, lambda s: {"status": "completed"}
+    )
+
+    (root / "frozen" / "box-round-profile.json").write_text(json.dumps(asdict(prof_zero)))
+    zero_measure = {**good_measure, "requests_required": 0, "completed_requests_delta": 0}
+    ex_zero_measure = make_exec(
+        [zero_measure],
+        [{"id": "measure-001", "status": "completed", "box_request_audit": zero_measure}],
+    )
+    assert not _box_ready(
+        root, plan, record, ex_zero_measure, ready, lambda s: {"status": "completed"}
+    )
+    zero_quality = {
+        **good_measure,
+        "stage": "quality",
+        "stage_id": "s-q1",
+        "requests_required": 0,
+        "completed_requests_delta": 0,
+    }
+    ex_zero_quality = make_exec(
+        [good_measure, zero_quality],
+        [
+            {"id": "measure-001", "status": "completed", "box_request_audit": good_measure},
+            {"id": "quality", "status": "completed", "box_request_audit": zero_quality},
+        ],
+    )
+    assert not _box_ready(
+        root, plan, record, ex_zero_quality, ready, lambda s: {"status": "completed"}
+    )
+

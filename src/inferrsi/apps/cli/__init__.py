@@ -604,6 +604,11 @@ def _print_decision_link(entry: dict) -> None:
         print(f"     L1 unavailable: {card['reason']}")
 
 
+def _print_hints(result: dict) -> None:
+    for hint in result.get("retrieval_hints") or ():
+        print(f"  hint [{hint['code']}]: {_clip(hint['message'], 160)}")
+
+
 def _print_find(result: dict) -> None:
     """Lead with what was tried and how far the evidence goes, then the path."""
     if coordinate := result.get("searchspace_filter"):
@@ -616,6 +621,7 @@ def _print_find(result: dict) -> None:
         scope = "local_no_match" if result.get("external") else "no_match"
         print(f"{scope}\t{result['corpus_size']} entries searched; try another query or scope")
         _print_external(result)
+        _print_hints(result)
         return
     for item in result["items"]:
         labels = [_FIND_KIND.get(item["kind"], item["kind"]), _tsv(item["state"])]
@@ -679,6 +685,7 @@ def _print_find(result: dict) -> None:
         for token, gain in item.get("matched", {}).items():
             print(f"     [{token}] {gain}")
     _print_external(result)
+    _print_hints(result)
 
 
 def _context(records: list[dict]) -> str:
@@ -1097,6 +1104,7 @@ def main(
             return 0
         if args.command == "find":
             from .arguments import DEFAULT_FIND_LIMIT
+            from .retrieval_hints import with_retrieval_hints
 
             if args.delegate_indexer and not args.session:
                 raise ValueError("--delegate-indexer requires --session")
@@ -1111,6 +1119,7 @@ def main(
                 result = _session_find(args)
             else:
                 result = run_find(args, bundled_seal=bundled_seal)
+            result = with_retrieval_hints(result, no_external=args.no_external)
             if args.json or args.session or args.input:
                 _print(
                     result,

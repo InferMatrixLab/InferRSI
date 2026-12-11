@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import socket
 from collections.abc import Iterator, Mapping
@@ -248,6 +249,18 @@ class ServingAdmission:
                 raise BoxError("base_mismatch", "edit base does not match the active manifest")
         return edits
 
+    @staticmethod
+    def _validate_deadline(value: object) -> float:
+        if type(value) not in (int, float):
+            raise BoxError("invalid_request", "invalid deadline")
+        try:
+            deadline = float(value)
+        except OverflowError as error:
+            raise BoxError("invalid_request", "invalid deadline") from error
+        if not math.isfinite(deadline) or deadline <= 0:
+            raise BoxError("invalid_request", "invalid deadline")
+        return deadline
+
     def _fail_in_doubt(self, reason: str) -> None:
         self._isolated = self._blocked = True
         raise BoxError("in_doubt", reason)
@@ -370,26 +383,28 @@ class ServingAdmission:
                     self._stack = list(stack)
                     self._candidates = {pid: self._candidates[pid] for pid in self._stack}
                     self._candidate = restored
-            if not self._isolated and monotonic() < command.deadline:
-                self._blocked = False
-            else:
-                self._isolated = True
+            if self._isolated:
+                self._fail_in_doubt("serving admission has been isolated")
+            if monotonic() >= command.deadline:
+                self._fail_in_doubt("Box transaction did not settle before deadline")
+            self._blocked = False
             return result
 
     def _begin(self, message):
         fields(message, {"stage_id", "provenance", "limit", "deadline"})
         stage_id = identifier(message["stage_id"])
+        deadline = self._validate_deadline(message["deadline"])
         limit = message["limit"]
+        if type(limit) is not int or limit <= 0:
+            raise BoxError("invalid_request", "stage request limit is invalid")
         with self._condition:
             if (
                 self._blocked or self._stage is not None
                 or self._provenance() != message["provenance"]
             ):
                 raise BoxError("stale_instance", "stage does not match the live engine activation")
-            if type(limit) is not int or limit <= 0:
-                raise BoxError("invalid_request", "stage request limit is invalid")
             self._blocked = True
-            self._wait(lambda: self._active, message["deadline"])
+            self._wait(lambda: self._active, deadline)
             self._stage = stage_id
             self._stage_phase = "accepting"
             self._blocked = False
@@ -397,6 +412,8 @@ class ServingAdmission:
         return {"stage_id": stage_id}
 
     def _finish(self, stage_id, deadline) -> bytes:
+        stage_id = identifier(stage_id)
+        deadline = self._validate_deadline(deadline)
         with self._condition:
             if (
                 self._blocked or self._stage != stage_id
@@ -419,17 +436,23 @@ class ServingAdmission:
     def handle(self, data: bytes) -> bytes:
         try:
             message = decode(data)
-            action = message["action"]
+            action = message.get("action")
             if action == "startup":
+                fields(message, {"schema_version", "action"})
                 with self._condition:
                     if self._blocked:
                         raise BoxError("in_doubt", "serving admission is closed")
                     result = {"pid": os.getpid(), **self._provenance()}
             elif action == "transaction":
+                fields(message, {"schema_version", "action", "command"})
+                if not isinstance(message["command"], dict):
+                    raise BoxError("invalid_request", "transaction command must be an object")
                 result = self._transaction(encode(message["command"]))
             elif action == "begin":
+                fields(message, {"schema_version", "action", "stage"})
                 result = self._begin(message["stage"])
             elif action == "finish":
+                fields(message, {"schema_version", "action", "stage_id", "deadline"})
                 return self._finish(message["stage_id"], message["deadline"])
             else:
                 raise BoxError("invalid_request", "unrecognized managed Box control action")

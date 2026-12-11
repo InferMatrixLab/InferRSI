@@ -250,3 +250,62 @@ The round and final use their own services. A formal gain-gate failure stays
 a failure, and measured outputs remain available for the functional comparison.
 Managed device qualification for the delivered revision is `INCONCLUSIVE`
 until the independent on-device run records the comparisons and cleanup.
+
+## Ascend Zygote warm respawn (`session round` and `screening`, `vllm_ascend`)
+
+For `vllm_ascend` Box workflows (single-card and multi-rank `TP/PP/DP`
+topologies; vLLM-Omni is excluded from this path), `ZygoteCampaign` and
+`ZygoteProcessDomain` provide a Tier 2 warm launcher for `NativeHttpVllmLab`.
+Harness Box sessions (`NativeVllmBoxSearch`, `_ResidentSupervisor`, and
+`_service_box`) maintain a session-scoped Zygote under `<session>/zygote/` with
+`evaluation_settings["box_zygote"]["enabled"]` defaulting to `true` whenever
+runtime capability detection (`zygote_platform_capabilities()`) confirms
+fork/UDS/flock support and the built-in `npu-smi` HBM probe
+(`probe_ascend_hbm_mb` / `resolve_ascend_physical_devices`) covers every
+physical device in the topology (`len(physical_devices) >= TP * PP * DP`),
+falling back safely to cold launch on unsupported hosts or incompatible
+external launch prefixes when omitted, failing closed when explicitly enabled
+without full capability/HBM coverage, and supporting
+`"box_zygote": {"enabled": false}` opt-out. `session final` always retires and
+HBM-verifies every reserved NPU against the pre-campaign baseline
+(`hbm_baseline_kind == "pre_campaign"`) first and runs on an independent cold
+service:
+
+- **Forksafe layered pre-import (`forksafe_npu.py`, `zygote.py`):** Probes NPU
+  properties once in a short helper subprocess and installs guards under
+  `PYTORCH_HAL_BASED_NPU_CHECK=1` so pre-importing the frozen foundation
+  (`DEFAULT_FROZEN_BASE_MODULES`) keeps `torch.npu.is_initialized() == False`
+  while excluding candidate hot zones (`DEFAULT_HOT_ZONE_PREFIXES`) and
+  preserving import-time environment mutations (such as `ASCEND_CUSTOM_OPP_PATH`).
+  Each forked child uninstalls the forksafe guards in its CoW address space
+  before executing engine code so real `torch.npu` calls run natively while the
+  resident parent stays guarded.
+- **Fail-closed routing (no `importlib.reload`):** `ZygoteCampaign.launcher()`
+  and `ZygoteProcessDomain` default `changed_files=None`, failing closed to cold
+  spawn unless the caller explicitly passes `()` or disjoint paths; any
+  unresolvable path or overlap with live `preloaded_files` / `preloaded_modules`
+  (including worktree-mapped relative paths) routes to `cold`. Lost spawn ACKs
+  are reconciled by `request_id` (`spawn_status`) so a forked child is drained
+  or the generation is fenced before any fallback launch.
+- **Round/screening-only & all-rank HBM guard (`TP/PP/DP >= 1`):**
+  `ZygoteCampaignConfig` permits `purpose in {"screening", "round"}` across any
+  positive `tensor_parallel_size`, `pipeline_parallel_size`, and
+  `data_parallel_size` while requiring `len(physical_devices) >= TP * PP * DP`
+  with unique device IDs so every rank is HBM-monitored against both
+  pre-campaign (`baseline_hbm_mb`) and post-ready (`resident_baseline_hbm_mb`)
+  baselines, and continuing to reject `purpose="final"`. `session final` always
+  retires the session Zygote (`hbm_baseline_kind == "pre_campaign"`) and runs
+  on an independent cold spawn.
+- **Campaign cleanup receipt & crash reconciliation (`zygote_campaign.py`):**
+  Requires an `hbm_probe` returning finite readings for every reserved physical
+  device, persists `campaign-owner.json` (generation, device, socket namespace,
+  durable Linux process start-ticks, consumer PGIDs, pending/retired generations,
+  and pre-campaign HBM baseline) before spawning any resident process, and
+  refuses to overwrite an existing uncleaned record. `reconcile_campaign()` runs
+  under an exclusive recovery lock, fences active generations, verifies durable
+  process identity before signaling remaining PGIDs, short-circuits replay after
+  verified cleanup, removes campaign sockets/SHM paths, requires positive finite
+  post-cleanup HBM evidence within tolerance, and emits `CampaignCleanupReceipt`.
+  Callers paired with `DeviceLease.guard()` confirm cleanup only when
+  `receipt.cleanup_complete` is `True`; incomplete evidence keeps the device
+  quarantined without disturbing unrelated campaigns.

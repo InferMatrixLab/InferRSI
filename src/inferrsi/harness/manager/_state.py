@@ -14,12 +14,16 @@ from tempfile import TemporaryDirectory
 
 from inferrsi import __version__
 
-from .. import analyzer, evaluator, indexer
+from .. import analyzer, evaluator
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
 from ..executor._ordinary import validate_frozen_files
+from ..indexer import find as indexer_find
+from ..indexer import ranking as indexer_ranking
+from ..indexer import read as indexer_read
+from ..indexer import refs as indexer_refs
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -31,6 +35,7 @@ from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
 from . import _static_round as static_round
+from ._retrieval_guidance import SettledRound, build_retrieval_guidance
 
 _PRECHECK_INTEGRITY_ERRORS = {
     "input_changed": "Retained pre-check inputs changed",
@@ -114,7 +119,7 @@ def _control(root):
         if plan.get("schema_version") == service_io.ATTEMPT_PLAN_SCHEMA:
             service_io.require_frozen_ranking_configuration(plan, manifest)
         elif "ranking_policy" in manifest or "ranking_policy" in plan:
-            indexer.require_ranking_policy(
+            indexer_ranking.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
         if (
@@ -185,7 +190,7 @@ def _load(root, *, read_only=False):
         retained = knowledge_capture.read_retained(root, context)
         if context.get("kind") not in ("external_search", "external_read"):
             _check_context_diagnosis(plan, diagnoses, context, retained)
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
         contexts[context["path"]] = context
     finals = list(state.get("final_attempts", ()))
     if state["final"] is not None and state["final"] not in finals:
@@ -301,7 +306,41 @@ def inspect_session_status(root: Path) -> dict:
         if plan["runtime_identity"] == session_runtime_identity():
             return result
     result.pop("recovery_command", None)
+    result.pop("retrieval_guidance", None)
     return {**result, "read_only": True, "can_finalize": False, "next_action": recovery}
+
+
+def _ordinary_settled_rounds(state):
+    settled = []
+    for index, record in enumerate(state["rounds"], 1):
+        execution = record.get("execution")
+        assessment = record.get("assessment") or {}
+        selection = record.get("selection") or {}
+        search_only = (
+            (isinstance(execution, dict) and execution.get("qualification") == "search_only")
+            or record.get("kind") == "search"
+        )
+        promoted = selection.get("outcome") == "adopted" or bool(record.get("selected"))
+        # Ordinary assessments omit performance dicts and enforce score > 0 on completion.
+        comparable = (
+            not search_only
+            and isinstance(execution, dict)
+            and execution.get("status") == "completed"
+            and assessment.get("status") == "completed"
+            and assessment.get("quality_passed") is not False
+            and service_io.positive_number(assessment.get("score"))
+        )
+        settled.append(
+            SettledRound(
+                round_number=record.get("round_number") or index,
+                diagnosis_id=record.get("diagnosis_id"),
+                reference_epoch=record.get("reference_epoch"),
+                comparable=comparable,
+                promoted=promoted,
+                search_only=search_only,
+            )
+        )
+    return settled
 
 
 def _integrity_status(root, control):
@@ -354,6 +393,18 @@ def _ordinary_status(root, plan, state):
     history = _ordinary_final_history(state) if plan.get("allow_final_continuation") else (
         {"final_attempts": state["final_attempts"]} if state.get("final_attempts") else {}
     )
+    diagnosis = _diagnosis(state)
+    guidance = build_retrieval_guidance(
+        _ordinary_settled_rounds(state),
+        knowledge_allowed=plan.get("knowledge_allowed") is not False,
+        state=state["state"],
+        pending=state["pending"],
+        blocked=gate is not None or remaining <= 0,
+        diagnosis_required=bool(plan.get("diagnosis_required")),
+        active_diagnosis_id=diagnosis["id"] if diagnosis else None,
+        reference_epoch=state.get("reference_epoch"),
+        has_external_knowledge="external_knowledge" in plan,
+    )
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
         **service_io.execution_plan_view(plan),
@@ -372,7 +423,8 @@ def _ordinary_status(root, plan, state):
         **({"external_knowledge": plan["external_knowledge"]} if "external_knowledge" in plan
            else {}),
         "latest_observation": static_round.latest(state, "rounds"),
-        "diagnosis": _diagnosis(state),
+        "diagnosis": diagnosis,
+        **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "summary": str(root / "summary.json") if state["final"] is not None else None,
     }
 
@@ -665,7 +717,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             step, context_id = (number, ticket.binding), ticket.context_id
             if not service and plan["runtime_identity"] != session_runtime_identity():
                 raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-            policy = indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             if action == "find" and (
                 reader.skill_root is not None or reader.store is not None
                 or options.get("revisions")
@@ -681,7 +733,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
         external = None
         if action == "find":
-            delivery, external = indexer.prepare_find(
+            delivery, external = indexer_find.prepare_find(
                 ticket, options, options["query"], reader=reader,
                 campaign_backend=campaign.get("backend"), plan=plan, policy=policy,
                 prepare_delivery=partial(
@@ -700,14 +752,14 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
                 if service else None
             )
-            delivery, = indexer.prepare_read(
+            delivery, = indexer_read.prepare_read(
                 ticket, registered_find, options, reader=reader, plan=plan,
                 prepare_delivery=partial(
                     _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
                     action="read", assemble_context=assemble_context, service=service,
                 ),
                 prepare_pinned=partial(
-                    indexer.pinned_delivery, root, plan, context_id=ticket.context_id,
+                    indexer_read.pinned_delivery, root, plan, context_id=ticket.context_id,
                     binding=ticket.binding, assemble_text=assemble_context,
                 ),
                 retained_source_for=retained_source_for, sealed_source_for=sealed_source_for,
@@ -839,7 +891,7 @@ def capture_selection(root: Path, reader, *, assemble_text, **request) -> dict:
         ticket = _knowledge_request(
             plan, state, action="select", round_number=_knowledge_round(plan, state),
         )
-        delivery = indexer.pinned_delivery(
+        delivery = indexer_read.pinned_delivery(
             root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
             assemble_text=assemble_text, **request,
         )
@@ -877,7 +929,7 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
         _active(state, reserve=plan["final_reserve_seconds"])
     if external_provider_for is not None:
         provider = external_provider_for(plan)
-    receipt, body = indexer.prepare_external_read(
+    receipt, body = indexer_read.prepare_external_read(
         provider, search, search_ref=search_ref, locator=locator, page=page,
         timeout=_knowledge_time(plan, state),
     )
@@ -905,7 +957,7 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
 
 
 def _validate_knowledge_refs(root, contexts, refs):
-    indexer.verify_knowledge_refs(
+    indexer_refs.verify_knowledge_refs(
         contexts, refs, read_retained=partial(knowledge_capture.read_retained, root),
     )
 
@@ -917,7 +969,7 @@ def _validate_service_round_refs(root, state, refs):
     session's receipt, an unknown path or a traversal attempt never resolves.
     """
     stage = {"stage_id": state["stage_id"]} if "stage_id" in state else {}
-    return indexer.verify_service_round_refs(
+    return indexer_refs.verify_service_round_refs(
         state["contexts"],
         refs,
         reference_epoch=state.get("reference_epoch"),
@@ -2286,7 +2338,7 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         path = context["path"]
         try:
             retained = service_io.read(service_io.safe_path(root, path))
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
             _check_context_diagnosis(plan, diagnoses, context, retained)
         except (OSError, ValueError):
             if observed_contexts is None:
@@ -2510,6 +2562,72 @@ def _blocked_service_action(state: dict) -> str:
     return "investigate_then_explicit_retry_or_resume"
 
 
+def _service_attempt_comparable(attempt: dict) -> bool:
+    execution = attempt.get("execution")
+    assessment = attempt.get("assessment") or {}
+    if (
+        not isinstance(execution, dict)
+        or execution.get("qualification") == "search_only"
+        or attempt.get("kind") == "search"
+        or execution.get("status") != "completed"
+    ):
+        return False
+    # Service assessments carry no top-level score; gate via performance + non-empty measurements.
+    measurements = execution.get("measurements")
+    return (
+        assessment.get("status") == "completed"
+        and assessment.get("verdict") in ("PASS", "FAIL")
+        and assessment.get("quality_passed") is not False
+        and isinstance(measurements, dict)
+        and bool(measurements.get("values"))
+        and isinstance(assessment.get("performance"), dict)
+    )
+
+
+def _service_settled_rounds(state: dict) -> list[SettledRound]:
+    attempts_by_id = {
+        item["attempt_id"]: item
+        for item in state.get("attempts", ())
+        if item.get("kind") == "round"
+    }
+    settled = []
+    for slot in state.get("rounds", ()):
+        if not slot.get("terminal"):
+            continue
+        number = slot["number"]
+        round_attempts = [
+            attempts_by_id[aid] for aid in slot.get("attempt_ids", ()) if aid in attempts_by_id
+        ]
+        if not round_attempts:
+            round_attempts = [
+                item
+                for item in state.get("attempts", ())
+                if item.get("kind") == "round" and item.get("round_number") == number
+            ]
+        if not round_attempts:
+            continue
+        last = round_attempts[-1]
+        search_only = all(
+            (
+                isinstance(item.get("execution"), dict)
+                and item["execution"].get("qualification") == "search_only"
+            )
+            or item.get("kind") == "search"
+            for item in round_attempts
+        )
+        settled.append(
+            SettledRound(
+                round_number=number,
+                diagnosis_id=last.get("diagnosis_id"),
+                reference_epoch=slot.get("reference_epoch", last.get("reference_epoch")),
+                comparable=any(_service_attempt_comparable(item) for item in round_attempts),
+                promoted=any(bool(item.get("selected")) for item in round_attempts),
+                search_only=search_only,
+            )
+        )
+    return settled
+
+
 def _service_status(root, plan, state):
     from ..records import service_observations
 
@@ -2551,6 +2669,28 @@ def _service_status(root, plan, state):
         next_action = "independently_retest_selected_candidate_with_final"
     else:
         next_action = "edit_candidate_and_submit_round"
+    diagnosis = _diagnosis(state)
+    read_only_service = (
+        reference_reason == _LEGACY_PARENT_ONLY
+        or reason in _SERVICE_RUNTIME_ERRORS
+        or _service_read_only_reason(plan) is not None
+    )
+    guidance = build_retrieval_guidance(
+        _service_settled_rounds(state),
+        knowledge_allowed=plan.get("knowledge_allowed") is not False,
+        state=state["state"],
+        pending=state["pending"],
+        blocked=(
+            blocked_action is not None
+            or read_only_service
+            or remaining <= 0
+            or stages.due(state) is not None
+        ),
+        diagnosis_required=bool(plan.get("diagnosis_required")),
+        active_diagnosis_id=diagnosis["id"] if diagnosis else None,
+        reference_epoch=state.get("reference_epoch"),
+        has_external_knowledge="external_knowledge" in plan,
+    )
     finals = _service_final_attempts(state)
     latest = [_service_round_view(root, attempt) for attempt in state["attempts"][-1:]]
     state = service_observations.selection_view(state, latest)
@@ -2592,7 +2732,8 @@ def _service_status(root, plan, state):
         "final": state["final"],
         "final_attempts": finals,
         "latest_observation": static_round.latest(state, "attempts"),
-        "diagnosis": _diagnosis(state),
+        "diagnosis": diagnosis,
+        **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "summary": str(root / "summary.json"),
     }
 
@@ -3274,7 +3415,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         if _service_read_only_reason(plan) is not None:
             result["read_only"] = True
         else:
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
@@ -3303,10 +3444,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         if action == "profile":
             from . import _service_backfill as service_backfill
 
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             return service_backfill.run(root, request)
         plan, state = _service_load(root, plan, state)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         stage_action = getattr(request, "next_stage", False) or getattr(
             request, "stage_config", None
         )

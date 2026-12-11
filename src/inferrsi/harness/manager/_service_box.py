@@ -1,7 +1,5 @@
 """Use Box to prepare the service for an otherwise ordinary formal round."""
 
-import json
-from dataclasses import asdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
@@ -16,9 +14,14 @@ from ..executor.serving.box_resident import (
     read_owner_record,
     read_round_profile,
     retire_resident_box,
+    retire_session_zygote,
     verify_and_acquire_resident,
 )
-from ..executor.serving.box_search import BoxSearchError, _classify_candidate_delta
+from ..executor.serving.box_search import (
+    BoxSearchError,
+    _classify_candidate_delta,
+    qualified_runtime_box_adapter,
+)
 from ..records.atomic_json import atomic_write_json
 
 
@@ -27,8 +30,15 @@ def execute(root, directory, plan, state, pending, deadline):
 
     parent = pending["parent"]
     config = plan["box_round"]
+    dynamic = "adapter" in config
     try:
-        profile = read_round_profile(root, config["registration"])
+        if dynamic:
+            raw = config["adapter"]
+            profile = (
+                qualified_runtime_box_adapter(root, plan, parent, raw) if raw is not None else None
+            )
+        else:
+            profile = read_round_profile(root, config["registration"])
     except (OSError, ValueError):
         profile = None
     supported = profile is not None and profile.supports(
@@ -117,6 +127,14 @@ def execute(root, directory, plan, state, pending, deadline):
                 ):
                     return {**result, "box_fallback": fallback}
                 fallback["enrollment_receipt"] = archive(result, "box-cold-enrollment")
+        if not retire_session_zygote(root, lease=lease):
+            return {
+                "assessment": evaluator.service_assessment(
+                    "INCONCLUSIVE", "session_zygote_retirement_unverified",
+                ),
+                "cleanup_verified": False,
+                "box_fallback": fallback,
+            }
         result = execute_service_attempt(root, directory, plan, pending, deadline)
         return {**result, "box_fallback": fallback}
 
@@ -136,7 +154,8 @@ def execute(root, directory, plan, state, pending, deadline):
         except BoxError as error:
             reason, source_rejection = error.code, str(error)
     elif profile is None:
-        reason = "invalid_frozen_box_round_profile"
+        reason = (config.get("reason", "missing_box_adapter") if dynamic
+                  else "invalid_frozen_box_round_profile")
     else:
         reason = "box_profile_incompatible_with_current_conditions"
     if reason:
@@ -153,7 +172,7 @@ def execute(root, directory, plan, state, pending, deadline):
             result["box_fallback"]["source_rejection"] = source_rejection
         return result
     if profile.is_compound:
-        pending = {**pending, "box_delta": json.loads(json.dumps(asdict(delta)))}
+        pending = {**pending, "box_delta": delta.payload()}
     proxy, owner = acquire(parent, replace_drifted=False)
     if proxy is None:
         return cold("resident_binding_changed", retired(owner))
@@ -163,6 +182,7 @@ def execute(root, directory, plan, state, pending, deadline):
         startup_unsupported or result["box"].get("restart_required")
     ):
         admission = archive(result, "box-admission")
-        result = cold("restart_required", retired(summary), enroll=not startup_unsupported)
+        reason = result["box"].get("fallback_reason", "restart_required")
+        result = cold(reason, retired(summary), enroll=not startup_unsupported and not dynamic)
         result["box_fallback"]["admission_receipt"] = admission
     return result

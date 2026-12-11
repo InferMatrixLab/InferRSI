@@ -389,6 +389,27 @@ def _validate_proof(
             _require(
                 all(details.get(key) == value for key, value in install_summary(payload).items())
             )
+            if "first_bindings" in details or "runtime_targets" in details:
+                first = details.get("first_bindings")
+                runtime_targets = details.get("runtime_targets")
+                editable = {module_key(edit.role, edit.module) for edit in edits
+                            if edit.action == "edit"}
+                _require(
+                    isinstance(first, list)
+                    and all(isinstance(name, str) for name in first)
+                    and first == sorted(set(first))
+                    and set(first) <= editable - known_modules.keys()
+                    and isinstance(runtime_targets, dict)
+                    and runtime_targets.keys() == changed
+                    and all(
+                        isinstance(targets, list)
+                        and targets
+                        and all(isinstance(target, str) for target in targets)
+                        and targets == sorted(set(targets))
+                        and set(targets) <= bindings[module].keys()
+                        for module, targets in runtime_targets.items()
+                    )
+                )
             stack.append(patch_id)
     elif operation == "uninstall":
         patch_id = payload["patch_id"]

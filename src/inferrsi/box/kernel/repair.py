@@ -441,10 +441,16 @@ class InstanceFieldHistory:
         else:
             journal.mapping(state, self.hook_name, history)
 
+        # Instance tracking must not keep a rolled-back repair alive.
+        repair_ref = ref(self)
+
         def expired(weak):
-            current = self.owners.get(key)
+            repair = repair_ref()
+            if repair is None:
+                return
+            current = repair.owners.get(key)
             if current is not None and current[0] is weak:
-                del self.owners[key]
+                del repair.owners[key]
 
         self.owners[key] = (ref(obj, expired), ref(history))
         return history

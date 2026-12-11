@@ -23,10 +23,11 @@ from ..executor._ordinary import (
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
-from ..records.service_io import execution_plan_view, safe_path
+from ..records.service_io import execution_plan_view, positive_number, safe_path
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _static_round as static_round
+from ._retrieval_guidance import SettledRound, build_retrieval_guidance
 
 
 def initialize(root: Path, plan: dict) -> dict:
@@ -86,7 +87,7 @@ def _verify_snapshot(root, plan, attempt, identity):
 
 
 def load(root, *, read_only=False, records=None):
-    from .. import indexer
+    from ..indexer import ranking as indexer_ranking
     from . import _state
 
     plan, state = _state._control(root) if records is None else records
@@ -100,7 +101,7 @@ def load(root, *, read_only=False, records=None):
         retained = knowledge_capture.read_retained(root, context)
         if context.get("kind") not in ("external_search", "external_read"):
             _state._check_context_diagnosis(plan, diagnoses, context, retained)
-            indexer.check_context_ranking(plan, retained)
+            indexer_ranking.check_context_ranking(plan, retained)
         contexts[context["path"]] = context
     for attempt in state["attempts"]:
         directory = attempt["path"]
@@ -196,6 +197,75 @@ def _final_attempts(state):
             for item in state["attempts"] if item["kind"] == "final"]
 
 
+def _attempt_comparable(attempt):
+    execution = attempt.get("execution")
+    assessment = attempt.get("assessment") or {}
+    if (
+        not isinstance(execution, dict)
+        or execution.get("qualification") == "search_only"
+        or attempt.get("kind") == "search"
+    ):
+        return False
+    # Sequential assessments pair a positive score with a structured performance comparison dict.
+    return (
+        execution.get("status") == "completed"
+        and assessment.get("status") == "completed"
+        and assessment.get("verdict") in ("PASS", "FAIL")
+        and assessment.get("quality_passed") is not False
+        and positive_number(assessment.get("score"))
+        and isinstance(assessment.get("performance"), dict)
+    )
+
+
+def _settled_rounds(state):
+    attempts_by_id = {
+        item["attempt_id"]: item
+        for item in state.get("attempts", ())
+        if item.get("kind") == "round"
+    }
+    settled = []
+    for slot in state.get("rounds", ()):
+        if not slot.get("terminal"):
+            continue
+        number = slot.get("round_number", slot["number"])
+        round_attempts = [
+            attempts_by_id[aid] for aid in slot.get("attempt_ids", ()) if aid in attempts_by_id
+        ]
+        if not round_attempts:
+            round_attempts = [
+                item
+                for item in state.get("attempts", ())
+                if item.get("kind") == "round" and item.get("round_number") == number
+            ]
+        if not round_attempts:
+            continue
+        last = round_attempts[-1]
+        search_only = all(
+            (
+                isinstance(item.get("execution"), dict)
+                and item["execution"].get("qualification") == "search_only"
+            )
+            or item.get("kind") == "search"
+            for item in round_attempts
+        )
+        promoted = any(
+            bool(item.get("selected"))
+            or (item.get("selection") or {}).get("outcome") == "adopted"
+            for item in round_attempts
+        )
+        settled.append(
+            SettledRound(
+                round_number=number,
+                diagnosis_id=last.get("diagnosis_id"),
+                reference_epoch=last.get("reference_epoch"),
+                comparable=any(_attempt_comparable(item) for item in round_attempts),
+                promoted=promoted,
+                search_only=search_only,
+            )
+        )
+    return settled
+
+
 def _status(root, plan, state):
     from ._state import _diagnosis
 
@@ -217,6 +287,17 @@ def _status(root, plan, state):
         else:
             blocked = "investigate_then_explicit_retry_or_resume"
     diagnosis = _diagnosis(state)
+    guidance = build_retrieval_guidance(
+        _settled_rounds(state),
+        knowledge_allowed=plan.get("knowledge_allowed") is not False,
+        state=state["state"],
+        pending=state["pending"],
+        blocked=blocked is not None or not remaining,
+        diagnosis_required=bool(plan.get("diagnosis_required")),
+        active_diagnosis_id=diagnosis["id"] if diagnosis else None,
+        reference_epoch=state.get("reference_epoch"),
+        has_external_knowledge="external_knowledge" in plan,
+    )
     result = {
         "session": str(root), "state": state["state"], **execution_plan_view(plan),
         "can_finalize": reason is None and state["state"] == "active",
@@ -226,6 +307,7 @@ def _status(root, plan, state):
         "remaining_seconds": remaining, "remaining_search_seconds": search,
         "task_instructions": str(root / "frozen/TASK.md"),
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
+        **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "no_candidate_selected": bool(state["best"] and state["best"]["kind"] == "baseline"),
         "latest_observation": static_round.latest(state, "attempts"),
         "summary": str(root / "summary.json") if state["attempts"]
@@ -281,6 +363,7 @@ def inspect_session_status(root, *, records=None):
     result = status(root, records=(plan, state))
     if plan["runtime_identity"] != session_runtime_identity():
         result.pop("recovery_command", None)
+        result.pop("retrieval_guidance", None)
         result.update(read_only=True, can_finalize=False, next_action="restore_frozen_runtime")
     return result
 
@@ -850,7 +933,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
 
 
 def run_command(root, request, *, ranking_policy_for=None):
-    from .. import indexer
+    from ..indexer import ranking as indexer_ranking
     from . import _state
     from ._runtime import session_runtime_identity
 
@@ -859,13 +942,13 @@ def run_command(root, request, *, ranking_policy_for=None):
     if action == "status":
         result = inspect_session_status(root, records=(plan, state))
         if not result.get("read_only"):
-            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
         return result
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
     with _state._locked(root):
         plan, state = _state._control(root)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if action == "recover":
             if request.cleanup_receipt is not None:
                 raise ValueError("One-shot cleanup uses --confirm-domain-empty")

@@ -19,6 +19,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from importlib.machinery import ModuleSpec
+from importlib.util import resolve_name
 from itertools import chain, pairwise
 from pathlib import Path
 from types import (
@@ -732,6 +733,9 @@ class SourcePlan:
     removed_annotations: set = field(default_factory=set)
     removals: tuple = ()
     imports: dict = field(default_factory=dict)
+    retained_imports: dict[syntax.ImportBinding, tuple[ModuleType, object]] = field(
+        default_factory=dict
+    )
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
     repairs: dict = field(default_factory=dict)
@@ -740,6 +744,10 @@ class SourcePlan:
     captures: dict = field(default_factory=dict)
     guarded: dict = field(default_factory=dict)
     branch: ActiveBranch | None = None
+
+    @property
+    def runtime_targets(self):
+        return self.codes.keys() | self.additions.keys()
 
 
 @dataclass(frozen=True)
@@ -834,6 +842,36 @@ def _import_bindings(nodes, package):
         elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
             ((module, names),) = syntax.import_sources(node, package)
             yield from zip(syntax.names(node), ((module, name) for name in names), strict=True)
+
+
+def _import_identity(binding, namespace, package):
+    try:
+        name = resolve_name(binding.source, package)
+    except ImportError:
+        return None
+    source = sys.modules.get(name)
+    if type(source) is not ModuleType:
+        return None
+    value = source
+    if binding.member is not None:
+        space = syntax.raw_namespace(source)
+        if "__getattr__" in space:
+            return None
+        value = space.get(binding.member, MISSING)
+
+    # Dotted imports also rely on the live parent package attributes.
+    module = source
+    while "." in name:
+        name, _, leaf = name.rpartition(".")
+        parent = sys.modules.get(name)
+        if type(parent) is not ModuleType or syntax.raw_namespace(parent).get(leaf) is not module:
+            return None
+        module = parent
+    if binding.binds_root:
+        value = module
+    if value is not MISSING and namespace.get(binding.local, MISSING) is value:
+        return source, value
+    return None
 
 
 def inactive_typing(tree, namespace, package):
@@ -1174,6 +1212,7 @@ class ManagedModule:
         self._imports = {}
         self._removed = set()
         self._instrumented = False
+        self._witness_targets: frozenset[str] | None = None
 
     @classmethod
     def inspect(
@@ -1221,14 +1260,21 @@ class ManagedModule:
     def instrumented(self) -> bool:
         return self._instrumented
 
+    @property
+    def registered_bindings(self):
+        if self._witness_targets is None:
+            return self.bindings
+        return {name: binding for name, binding in self.bindings.items()
+                if name in self._witness_targets}
+
     def activate(self) -> None:
-        """Install AST-instrumented live code onto all managed target functions."""
+        """Install AST-instrumented live code onto registered target functions."""
         if self._instrumented:
             return
         ensure_hook()
         journal = Journal()
         try:
-            for binding in self.bindings.values():
+            for binding in self.registered_bindings.values():
                 if binding.kernel is None:
                     journal.attr(binding.function, "__code__", binding.live_code)
         except BaseException:
@@ -1237,8 +1283,8 @@ class ManagedModule:
         self._instrumented = True
 
     def deactivate(self) -> None:
-        """Restore uninstrumented canonical code onto all targets of an unregistered module."""
-        for binding in reversed(self.bindings.values()):
+        """Restore uninstrumented canonical code onto registered targets."""
+        for binding in reversed(self.registered_bindings.values()):
             if binding.kernel is None:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
@@ -1246,7 +1292,7 @@ class ManagedModule:
                 binding.jit_scope = None
         self._instrumented = False
 
-    def verify(self, *, quiescent: bool = False) -> None:
+    def verify(self, *, quiescent: bool = False, quiescent_targets=None) -> None:
         if self.ephemeral:
             parent, _, leaf = self.module.__name__.rpartition(".")
             if (
@@ -1274,8 +1320,11 @@ class ManagedModule:
         if self._instrumented and getattr(builtins, HIT_HOOK, None) is not record_hit:
             raise BoxError("binding_mismatch", "witness hook binding changed")
         for name, binding in self.bindings.items():
+            instrumented = self._instrumented and (
+                self._witness_targets is None or name in self._witness_targets
+            )
             if (
-                not binding.live_matches(_resolve(self.module, name), self._instrumented)
+                not binding.live_matches(_resolve(self.module, name), instrumented)
                 or any(getter() is not value for getter, value in binding.aliases)
                 or any(
                     _global_value(binding.function, key) is not value
@@ -1284,8 +1333,12 @@ class ManagedModule:
             ):
                 raise BoxError("binding_mismatch", "live target, alias, or dependency changed")
         if quiescent:
+            targets = self.registered_bindings if quiescent_targets is None else (
+                self.bindings.keys() & quiescent_targets
+            )
             codes = set()
-            for binding in self.bindings.values():
+            for name in targets:
+                binding = self.bindings[name]
                 for code in (binding.live_code, binding.canonical_code):
                     codes.add(id(code))
                     codes.update(map(id, _nested_codes(code)))
@@ -1356,8 +1409,18 @@ class ManagedModule:
             "source": self.source,
             "source_hash": source_hash(self.source),
             "structure_hash": self.fingerprint(),
-            "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
+            "bindings": {
+                name: binding.describe() for name, binding in self.registered_bindings.items()
+            },
         }
+
+    def verify_retained_imports(self, imports):
+        namespace = syntax.raw_namespace(self.module)
+        package = self.module.__package__
+        for binding, (source, value) in imports.items():
+            identity = _import_identity(binding, namespace, package)
+            if identity is None or identity[0] is not source or identity[1] is not value:
+                raise BoxError("binding_mismatch", "prepared equivalent import binding changed")
 
     def prepare(
         self, patch: PatchSpec, *, enrolled=(), repair_root=None, pristine_field=None
@@ -1371,25 +1434,46 @@ class ManagedModule:
         old, new = (_parse(source, filename) for source in (self.source, patch.source))
         compiled = _compile(new, filename)
         flags = compiled.co_flags & _FUTURES
-        guarded = ()
-        if self.branch and not creating:
-            changes, guarded = self.branch.differences(old, new, self.bindings)
-            if guarded:
-                self.branch.verify(self.module)
-        else:
-            changes = [] if creating else list(syntax.differences(old.body, new.body))
-        if not creating and not changes:
-            raise BoxError("no_change", "candidate has no declarative change")
+
+        def differences(before, after):
+            if self.branch:
+                return self.branch.differences(old, new, self.bindings, before.body, after.body)
+            return list(syntax.differences(before.body, after.body)), ()
+
         package = self.module.__package__
         namespace = syntax.raw_namespace(self.module)
+        retained = {}
+        if creating:
+            comparison_old, comparison_new = old, new
+            changes, guarded = [], ()
+        else:
+            comparison_old, comparison_new, equivalent = syntax.equivalent_imports(old, new)
+            changes, guarded = differences(comparison_old, comparison_new)
+            for binding in equivalent:
+                identity = _import_identity(binding, namespace, package)
+                if identity is None:
+                    # An unproved rewrite still goes through normal import admission.
+                    comparison_old, comparison_new = old, new
+                    changes, guarded = differences(old, new)
+                    retained.clear()
+                    break
+                retained[binding] = identity
+            if guarded:
+                self.branch.verify(self.module)
+        if not creating and not changes:
+            raise BoxError("no_change", "candidate has no declarative change")
         typing = inactive_typing(new, namespace, package)
         plan = SourcePlan(
             branch=self.branch if guarded else None,
             created_code=compiled if creating else None,
+            retained_imports=retained,
             requested_imports=tuple(
                 source
                 for node in syntax.additions(
-                    old, new, old_typing=inactive_typing(old, namespace, package), new_typing=typing
+                    comparison_old,
+                    comparison_new,
+                    old_typing=inactive_typing(old, namespace, package),
+                    new_typing=typing,
                 )
                 for source in syntax.import_sources(node, package)
             ),
@@ -1709,6 +1793,16 @@ class ManagedModule:
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
+                if self._witness_targets is not None and any(
+                    isinstance(value, CodeType) for value in canonical.co_consts
+                ):
+                    # Scoring toggles must preserve the code identities of escaped closures.
+                    nested_codes = (value for value in canonical.co_consts
+                                    if isinstance(value, CodeType))
+                    replacement = replacement.replace(co_consts=tuple(
+                        next(nested_codes) if isinstance(value, CodeType) else value
+                        for value in replacement.co_consts
+                    ))
                 previous = self.bindings.get(target)
                 if target in plan.repairs:
                     repair, previous = plan.repairs[target]
@@ -1730,7 +1824,7 @@ class ManagedModule:
                             )
                         repair.bind_numbers(parent, replacement)
                     repair.resolve()
-                original = previous.live_code if before is not None else None
+                original = previous.function.__code__ if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}
                 new_signatures = _nested_signatures(path[-1])
                 capture_edit = original is not None and (

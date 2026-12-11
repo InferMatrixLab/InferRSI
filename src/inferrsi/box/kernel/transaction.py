@@ -219,7 +219,9 @@ class TransactionLog:
         allowed_import=None,
         repair_root=None,
         pristine_field=None,
+        auto_bind_modules: bool = False,
     ):
+        self.auto_bind_modules = auto_bind_modules
         self.repair_root = repair_root
         self.pristine_field = pristine_field
         self.modules = modules
@@ -254,6 +256,8 @@ class TransactionLog:
                 )
             if self.allowed_target is not None:
                 resolved.allow_target = lambda target: self.allowed_target(name, target)
+            if self.auto_bind_modules:
+                resolved._witness_targets = frozenset()
             return self._assign_binding_ids(resolved)
         raise BoxError("restart_required", "module is outside the registered profile")
 
@@ -310,6 +314,8 @@ class TransactionLog:
                     else lambda target, name=name: self.allowed_created_target(name, target)
                 ),
             )
+            if self.auto_bind_modules:
+                created[name]._witness_targets = frozenset()
         return created
 
     def _order_changes(self, changes, created):
@@ -443,6 +449,24 @@ class TransactionLog:
                         own = plan.repairs.get(target, (None,))[0]
                         if any(r is not own and r.protects(cls, member) for r in repairs):
                             syntax.reject("overlapping edits to a repaired constructor path")
+        if self.auto_bind_modules:
+            if any(binding.jit_scope is not None for module in enrolled
+                   for binding in module.bindings.values()) or any(
+                code.native is not None for change in changes
+                for code in chain(change.plan.codes.values(), change.plan.additions.values())
+            ):
+                raise BoxError("restart_required", "native JIT instrumentation cannot be paired")
+            targets = {
+                change.module.module.__name__: sorted(change.plan.runtime_targets)
+                for change in changes
+            }
+            if not all(targets.values()):
+                raise BoxError("restart_required", "the edit has no provable execution target")
+            details = {
+                **details,
+                "runtime_targets": targets,
+                "first_bindings": sorted(modules.keys() - self.modules.keys() - created.keys()),
+            }
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
 
@@ -466,11 +490,38 @@ class TransactionLog:
         *,
         quiescent: bool = False,
         extra: Iterable[ManagedModule] = (),
+        quiescent_targets=None,
     ) -> None:
         modules = {id(module): module for module in (*self.modules.values(), *extra)}
         for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
-                module.verify(quiescent=quiescent)
+                module.verify(
+                    quiescent=quiescent,
+                    quiescent_targets=(None if quiescent_targets is None
+                                       else quiescent_targets.get(module, frozenset())),
+                )
+
+    def _verify_transaction(self, changes):
+        if not self.auto_bind_modules:
+            self.verify(quiescent=True, extra=(change.module for change in changes))
+            return
+        targets = {}
+        for change in changes:
+            plan = change.plan
+            changed_globals = plan.deleted | plan.classes.keys() | plan.imports.keys()
+            changed_globals.update(
+                name for key, _ in plan.units if key[0] in ("constant", "import") for name in key[1]
+            )
+            changed_globals.update(
+                name for name in (*plan.additions, *plan.removals) if "." not in name
+            )
+            names = targets.setdefault(change.module, set())
+            names.update(plan.runtime_targets, plan.removals, plan.repairs)
+            names.update(
+                name for name, binding in change.module.bindings.items()
+                if changed_globals & binding.globals.keys()
+            )
+        self.verify(quiescent=True, extra=targets, quiescent_targets=targets)
 
     def _verify_branches(self, changes):
         for change in changes:
@@ -482,7 +533,7 @@ class TransactionLog:
 
     def verify_plan(self, changes, stack):
         try:
-            self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_transaction(changes)
             self._verify_branches(changes)
             undo = len(stack) < len(self.stack)
             for change in changes:
@@ -494,6 +545,8 @@ class TransactionLog:
                 for capture in change.plan.captures.values():
                     capture.verify(undo=undo)
                 if not undo:
+                    if change.plan.retained_imports:
+                        change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
                         binding = change.module.bindings[target]
                         if binding.source_identity() != expected:
@@ -606,7 +659,7 @@ class TransactionLog:
             self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
-        self.verify(quiescent=True)
+        self._verify_transaction(checkpoint.changes)
         checkpoint.journal.verify_mappings(checkpoint.mappings)
         checkpoint.journal.verify_mappings(checkpoint.container_mappings, ordered=True)
         if (
@@ -622,7 +675,9 @@ class TransactionLog:
         modules = {**{module.module.__name__: module for module in extra}, **self.modules}
         return {
             "bindings": {
-                name: {target: item.describe() for target, item in module.bindings.items()}
+                name: {
+                    target: item.describe() for target, item in module.registered_bindings.items()
+                }
                 for name, module in modules.items()
             },
             "source_hashes": {name: source_hash(module.source) for name, module in modules.items()},
@@ -633,7 +688,7 @@ class TransactionLog:
     def _reverse_proof(self, checkpoint, reason):
         # Older clients expect the base proof of dynamically resolved edits after rejection.
         extra = [change.module for change in checkpoint.changes if not change.creates]
-        self.verify(quiescent=True, extra=extra)
+        self._verify_transaction(checkpoint.changes)
         return {**self._proof(extra), "reason": reason, "restored_request_state": True}
 
     def reverse(self, checkpoint) -> dict:
@@ -740,6 +795,7 @@ class TransactionLog:
                 checkpoint.installed_repairs = tuple(
                     repair for change in changes for repair, _ in change.plan.repairs.values()
                 )
+                mark = journal.mark()
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -751,7 +807,9 @@ class TransactionLog:
                 )
                 for closure in checkpoint.closures:
                     closure.arm()
-                mark = journal.mark()
+                if not self.auto_bind_modules:
+                    # Legacy lazy registrations outlive the installed patch.
+                    mark = journal.mark()
                 for change in changes:
                     module = change.module
                     if change.creates:
@@ -775,6 +833,16 @@ class TransactionLog:
                             checkpoint=checkpoint,
                         ),
                     )
+                    if module._witness_targets is not None:
+                        targets = (module._witness_targets | change.plan.runtime_targets) - set(
+                            change.plan.removals
+                        )
+                        journal.attr(module, "_witness_targets", frozenset(targets))
+                        if any(binding.kernel is not None
+                               for binding in module.registered_bindings.values()):
+                            raise BoxError(
+                                "restart_required", "native JIT instrumentation cannot be paired"
+                            )
                     journal.attr(module, "source", change.source)
                 counts = {
                     f"{change.module.module.__name__}:{target}": repair.counts
@@ -820,7 +888,7 @@ class TransactionLog:
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
-            self.verify(quiescent=True)
+            self._verify_transaction(changes)
             self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)

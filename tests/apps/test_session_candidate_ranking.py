@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.harness import indexer
+from inferrsi.harness.indexer import find as indexer_find
 from inferrsi.knowledge import ranking_policy
 from tests.apps import test_optimization_session as benchmark
 from tests.apps import test_project_optimization as project_cli
@@ -96,7 +96,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
     capsys.readouterr()
 
     # Delivery receipt mismatch is rejected without writing or registering a context.
-    check = indexer.check_find_return
+    check = indexer_find.check_find_return
 
     def drifted_find(plan, result, **request):
         result["ranking_policy"] = {
@@ -107,7 +107,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
 
     before_find = files(root)
     with monkeypatch.context() as reader:
-        reader.setattr(indexer, "check_find_return", drifted_find)
+        reader.setattr(indexer_find, "check_find_return", drifted_find)
         with pytest.raises(SystemExit) as find_error:
             main(["find", "cgroupv2", "--session", str(root), "--limit", "1"])
     assert find_error.value.code == 2

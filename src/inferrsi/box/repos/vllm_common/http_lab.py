@@ -66,6 +66,7 @@ _SINGLE_GROUP_PARALLEL_KEYS = (
 _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
 _PROFILER_HEADER = "X-Inferrsi-Box-Profiler"
 _PROFILE_PATHS = frozenset({"/start_profile", "/stop_profile"})
+_PROFILE_ACK_LIMIT = 65536
 _METRIC_SUCCESS_NAME = "vllm:request_success_total"
 _SUCCESSFUL_METRIC_FINISH_REASONS = frozenset({"stop", "length"})
 _SUCCESSFUL_SSE_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
@@ -814,9 +815,9 @@ def _require(proof: bool, reason: str) -> None:
         raise BoxError("in_doubt", reason)
 
 
-def _read_bounded(response: http.client.HTTPResponse) -> bytes:
-    raw = response.read(MAX_MESSAGE_BYTES + 1)
-    if len(raw) > MAX_MESSAGE_BYTES:
+def _read_bounded(response: http.client.HTTPResponse, *, limit: int = MAX_MESSAGE_BYTES) -> bytes:
+    raw = response.read(limit + 1)
+    if len(raw) > limit:
         raise BoxError("in_doubt", "native vLLM HTTP response exceeded frame limit")
     return raw
 
@@ -1051,6 +1052,7 @@ class NativeHttpVllmLab(OwnedLab):
         self._identity: Identity | None = None
         self._participants: Participants | None = None
         self._isolated = False
+        self._profiler_active = False
         self._pause_supports_clear_cache = True
         self._last_drain_audit: dict[str, Any] | None = None
         self._active_cancellation: Event | None = None
@@ -1058,6 +1060,10 @@ class NativeHttpVllmLab(OwnedLab):
     @property
     def isolated(self) -> bool:
         return self._isolated
+
+    @property
+    def profiler_active(self) -> bool:
+        return self._profiler_active
 
     @property
     def last_drain_audit(self) -> dict[str, Any] | None:
@@ -1139,12 +1145,13 @@ class NativeHttpVllmLab(OwnedLab):
         headers: dict[str, str] | None = None,
         deadline: float,
         cancellation: Event | None = None,
+        limit: int = MAX_MESSAGE_BYTES,
     ) -> tuple[int, bytes]:
         assert self._uds_path is not None
         with _uds_http_connection(self._uds_path, deadline, cancellation) as channel:
             channel.request(method, path, body=body, headers=headers or {})
             with channel.getresponse() as response:
-                return response.status, _read_bounded(response)
+                return response.status, _read_bounded(response, limit=limit)
 
     def _request_json(
         self,
@@ -1307,6 +1314,77 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", f"native /metrics returned HTTP {status}")
         return _parse_request_success_total(raw.decode("utf-8", errors="replace"))
 
+    def start_profile(self, deadline: float, cancellation: Event | None = None) -> None:
+        """Start vLLM profiling over the owner-only controller UDS."""
+        if self._isolated or self._uds_path is None or self._identity is None:
+            raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if self._profiler_active:
+            raise BoxError("invalid_request", "native HTTP profiler session is already active")
+        _remaining(deadline, cancellation)
+        try:
+            status, _ = self._request_raw(
+                "POST",
+                "/start_profile",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+                deadline=deadline,
+                cancellation=cancellation,
+                limit=_PROFILE_ACK_LIMIT,
+            )
+        except TimeoutError:
+            self.isolate()
+            raise
+        except BoxError as exc:
+            self.isolate()
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("in_doubt", f"native /start_profile failed: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /start_profile failed: {exc}") from exc
+        if status in (404, 405):
+            raise BoxError(
+                "restart_required",
+                f"vLLM server missing /start_profile endpoint (HTTP {status})",
+            )
+        if not 200 <= status < 300:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /start_profile returned HTTP {status}")
+        self._profiler_active = True
+
+    def stop_profile(self, deadline: float, cancellation: Event | None = None) -> None:
+        """Stop vLLM profiling over the owner-only controller UDS."""
+        if self._isolated or self._uds_path is None or self._identity is None:
+            raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if not self._profiler_active:
+            raise BoxError("invalid_request", "native HTTP profiler session is not active")
+        try:
+            _remaining(deadline, cancellation)
+            status, _ = self._request_raw(
+                "POST",
+                "/stop_profile",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+                deadline=deadline,
+                cancellation=cancellation,
+                limit=_PROFILE_ACK_LIMIT,
+            )
+        except TimeoutError:
+            self.isolate()
+            raise
+        except BoxError as exc:
+            self.isolate()
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("in_doubt", f"native /stop_profile failed: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /stop_profile failed: {exc}") from exc
+        if not 200 <= status < 300:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /stop_profile returned HTTP {status}")
+        self._profiler_active = False
+
     def begin_inference_stage(self, stage_id: str, *, allow_profiler: bool = False) -> bool:
         """Start stage-scoped completion attribution on the loopback inference proxy."""
         if self._isolated or self._proxy is None:
@@ -1376,6 +1454,8 @@ class NativeHttpVllmLab(OwnedLab):
             ("POST", "/resume", None),
             ("POST", "/abort_requests", b"{}"),
             ("POST", "/reset_prefix_cache", None),
+            ("POST", "/start_profile", b"{}"),
+            ("POST", "/stop_profile", b"{}"),
             ("POST", "/v1/../pause?mode=wait", None),
         ):
             headers = {"Content-Type": "application/json"} if body is not None else {}
@@ -1534,6 +1614,7 @@ class NativeHttpVllmLab(OwnedLab):
         self._stop_proxy()
         self._port = None
         self._uds_path = None
+        self._profiler_active = False
         return super().cleanup(deadline)
 
     def isolate(self) -> None:
@@ -1560,6 +1641,10 @@ class NativeHttpVllmLab(OwnedLab):
         _remaining(deadline, cancellation)
         if self._isolated:
             raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if self._profiler_active:
+            raise BoxError(
+                "invalid_request", "cannot pause native HTTP engine while profiling is active"
+            )
         now = monotonic()
         total_remaining = _remaining(deadline, cancellation)
         if allow_abort_escalation and total_remaining > 0.2:
@@ -1677,6 +1762,12 @@ class NativeHttpVllmLab(OwnedLab):
         _remaining(deadline, cancellation)
         if command.expected != self._identity:
             return self._error_receipt(command, "stale_instance", "activation changed")
+        if self._profiler_active:
+            return self._error_receipt(
+                command,
+                "invalid_request",
+                f"cannot run Box {command.operation} while profiling is active",
+            )
         rejected = self._reject_unsupported_role(command)
         if rejected is not None:
             return rejected
@@ -1737,6 +1828,44 @@ class NativeHttpVllmLab(OwnedLab):
         self._identity = next_identity
         self._resume(deadline, cancellation)
         return reply
+
+    def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
+        if (
+            type(enabled) is not bool or not self.config.auto_bind_modules
+            or self.isolated or self._identity != identity
+        ):
+            raise BoxError("in_doubt", "instrumentation switch does not match the active service")
+        workers = self.startup["workers"]
+        expected = {worker["rank"]: worker["pid"] for worker in workers}
+        activation = asdict(identity)
+        try:
+            self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=False)
+            if self.config.prefix_caching_enabled:
+                _require(self._reset_prefix_cache(deadline, cancellation) is True,
+                         "instrumentation switch could not reset prefix cache")
+            replies = self._collective_rpc(
+                "box_set_instrumentation_json",
+                [json.dumps({"identity": activation, "enabled": enabled})],
+                deadline=deadline, cancellation=cancellation,
+            )
+            _require(
+                len(replies) == len(expected)
+                and all(isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == activation
+                        and type(reply["identity"]["generation"]) is int
+                        and reply.get("enabled") is enabled
+                        and reply.get("reset_items") == list(self.config.reset_items)
+                        for reply in replies)
+                and {reply.get("rank"): reply.get("pid") for reply in replies} == expected,
+                "instrumentation switch did not verify every worker",
+            )
+            self._resume(deadline, cancellation)
+        except Exception:
+            self.isolate()
+            raise
+        return sorted(replies, key=lambda reply: reply["rank"])
 
     def _run_check(
         self, command: Command, deadline: float, cancellation: Event | None

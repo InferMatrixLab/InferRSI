@@ -3,7 +3,7 @@
 import multiprocessing as mp
 import os
 import signal
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -40,11 +40,20 @@ def stop_on_term():
 
 
 class FakeNPU:
+    def __init__(self):
+        self._current = 0
+
+    @contextmanager
     def device(self, device):
-        return nullcontext()
+        previous = self._current
+        self._current = getattr(device, "index", device)
+        try:
+            yield
+        finally:
+            self._current = previous
 
     def current_device(self):
-        return 0
+        return self._current
 
 
 class FakeCudaBackend:

@@ -427,6 +427,7 @@
       "tests/apps/test_cannbot_boundaries.py",
       "tests/apps/test_mindie_runtime.py",
       "tests/apps/test_optimization_session.py",
+      "tests/apps/test_retrieval_routing_replay.py",
       "tests/apps/test_session_external_continuation.py",
       "tests/apps/test_project_optimization.py"
     ],
@@ -590,6 +591,7 @@
     ],
     "consumers": [
       "tests/apps/test_ascend_qualification.py",
+      "tests/apps/test_ascend_topology_groups.py",
       "tests/harness/test_parallel_round.py",
       "tools/parallel_round.py"
     ],
