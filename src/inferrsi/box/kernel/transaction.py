@@ -545,6 +545,8 @@ class TransactionLog:
                 for capture in change.plan.captures.values():
                     capture.verify(undo=undo)
                 if not undo:
+                    if change.plan.retained_imports:
+                        change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
                         binding = change.module.bindings[target]
                         if binding.source_identity() != expected:
