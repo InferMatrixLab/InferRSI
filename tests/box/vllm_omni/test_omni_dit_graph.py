@@ -1401,3 +1401,146 @@ def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_pat
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def _z_image_call_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+    """Exact shape of the Z-Image GraphedForward.__call__ key observed on device.
+
+    ``kwargs_signature`` renders the denoise kwargs as ``('dict', ((name, sig), ...))``
+    with no height/width/num_frames/steps field: the only bucket-size evidence inside
+    the key is the ``latents`` tensor shape.
+    """
+    return (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                (
+                    "latents",
+                    ("list", (("tensor", latents_shape, "torch.bfloat16", "npu"),)),
+                ),
+                (
+                    "prompt_embeds",
+                    ("list", (("tensor", (prompt_tokens, 2560), "torch.bfloat16", "npu"),)),
+                ),
+                ("timestep", ("tensor", (1,), "torch.float32", "npu")),
+            ),
+        ),
+    )
+
+
+def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypatch):
+    """#1139 PR-2: an expected cache key from another bucket must not enroll."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    key_512 = _z_image_call_key((16, 1, 64, 64), 10)
+    key_256 = _z_image_call_key((16, 1, 32, 32), 25)
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+
+    # Profile round-trips the declared key shapes through the Box config.
+    cfg = VllmOmniConfig(model="demo-z", dit_graph_profile=declared)
+    assert VllmOmniConfig.from_dict(cfg.to_dict()) == cfg
+    assert declared.to_dict()["key_shapes"] == [{"field": "latents", "shape": [16, 1, 32, 32]}]
+    assert "key_shapes" not in _z_image_profile().to_dict()
+
+    # Malformed declarations are refused at profile construction.
+    with pytest.raises(ValueError, match="key_shapes"):
+        DitGraphProfile(
+            pipeline_kind="z_image", bucket=declared.bucket, key_shapes=[declared.key_shapes[0]]
+        )
+    with pytest.raises(ValueError, match="same field twice"):
+        DitGraphProfile(
+            pipeline_kind="z_image",
+            bucket=declared.bucket,
+            key_shapes=(declared.key_shapes[0], declared.key_shapes[0]),
+        )
+    with pytest.raises(ValueError, match="positive integers"):
+        DitGraphKeyShape(field="latents", shape=(16, 0, 32, 32))
+
+    # Both entries are live: the engine-startup 512x512 profile graph (least recently
+    # used, first in iteration order) and the real 256x256 denoise graph (most recent).
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    # A refused key leaves no enrollment side effects on the runner.
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # A declared field the key does not carry at all is refused too.
+    with pytest.raises(BoxError) as missing_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(
+                pipeline_kind="z_image",
+                bucket=declared.bucket,
+                key_shapes=(DitGraphKeyShape(field="hidden_states", shape=(1, 16, 5, 60, 104)),),
+            ),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert missing_exc.value.code == "restart_required"
+
+    # Without a declared shape contract an unprovenanced shape-less key cannot enroll.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # The most-recently-used key for the declared bucket enrolls and replays.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert ctrl.describe()["bucket_id"] == "256x256x1@4"
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    witness = ctrl.finish_replay_window(window)
+    assert witness.state == "graph_replayed"
+    assert witness.passed is True
+    assert witness.replays == 1
+
+    # Canonical keys keep their existing behaviour: dimensions are still compared.
+    with pytest.raises(BoxError) as canonical_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key="512x512x1@4",
+        )
+    assert canonical_exc.value.code == "restart_required"

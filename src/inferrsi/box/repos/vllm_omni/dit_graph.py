@@ -90,6 +90,43 @@ class DitGraphBucket:
 
 
 @dataclass(frozen=True)
+class DitGraphKeyShape:
+    """Declared tensor shape of one runner-call signature field for the declared bucket.
+
+    Real ``GraphedForward`` cache keys carry no height/width/num_frames/steps field
+    (Wan2.2 ``predict_noise`` kwargs, Z-Image ``latents``/``prompt_embeds``), so the
+    only bucket-size evidence inside a key is the tensor shapes it was captured with.
+    A profile declares which of those shapes the frozen bucket implies, and the
+    controller refuses a key whose observed shapes disagree.
+    """
+
+    field: str
+    shape: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.field, str) or not self.field:
+            raise ValueError("key shape field must be a non-empty string")
+        if (
+            not isinstance(self.shape, tuple)
+            or not self.shape
+            or not all(type(dim) is int and dim > 0 for dim in self.shape)
+        ):
+            raise ValueError("key shape must be a non-empty tuple of positive integers")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"field": self.field, "shape": list(self.shape)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DitGraphKeyShape:
+        if not isinstance(data, Mapping):
+            raise ValueError("key shape must be an object")
+        shape = data["shape"]
+        if isinstance(shape, list):
+            shape = tuple(shape)
+        return cls(field=data["field"], shape=shape)
+
+
+@dataclass(frozen=True)
 class DitGraphProfile:
     """Single declared DiT denoise-graph profile admitted by Box.
 
@@ -103,10 +140,18 @@ class DitGraphProfile:
     device_prefix: str = "npu"
     single_card_only: bool = True
     graph_hook: str = "_denoise_graph_runner"
+    key_shapes: tuple[DitGraphKeyShape, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.bucket, DitGraphBucket):
             raise ValueError("bucket must be a DitGraphBucket")
+        if not isinstance(self.key_shapes, tuple) or not all(
+            isinstance(spec, DitGraphKeyShape) for spec in self.key_shapes
+        ):
+            raise ValueError("key_shapes must be a tuple of DitGraphKeyShape")
+        declared_fields = [spec.field for spec in self.key_shapes]
+        if len(set(declared_fields)) != len(declared_fields):
+            raise ValueError("key_shapes must not declare the same field twice")
         kind = identifier(self.pipeline_kind)
         if kind in _RUNNER_RELEASE_PIPELINES:
             raise ValueError(
@@ -141,7 +186,7 @@ class DitGraphProfile:
             raise ValueError("graph_hook must be '_denoise_graph_runner'")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "pipeline_kind": self.pipeline_kind,
             "bucket": self.bucket.to_dict(),
             "vllm_omni_revision": self.vllm_omni_revision,
@@ -149,6 +194,9 @@ class DitGraphProfile:
             "single_card_only": self.single_card_only,
             "graph_hook": self.graph_hook,
         }
+        if self.key_shapes:
+            data["key_shapes"] = [spec.to_dict() for spec in self.key_shapes]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> DitGraphProfile:
@@ -162,6 +210,9 @@ class DitGraphProfile:
                 device_prefix=data.get("device_prefix", "npu"),
                 single_card_only=data.get("single_card_only", True),
                 graph_hook=data.get("graph_hook", "_denoise_graph_runner"),
+                key_shapes=tuple(
+                    DitGraphKeyShape.from_dict(item) for item in data.get("key_shapes", ())
+                ),
             )
         except BoxError:
             raise
@@ -363,6 +414,112 @@ def _extract_sig_fields(node: Any, out: dict[str, Any]) -> None:
 
 def _bucket_dim_prefix(bucket: DitGraphBucket) -> str:
     return f"{bucket.height}x{bucket.width}x{bucket.num_frames}@{bucket.num_inference_steps}"
+
+
+def _tensor_sig_shape(node: Any) -> tuple[int, ...] | None:
+    """Return the shape of an upstream ``kwargs_signature`` tensor node, else ``None``."""
+    if (
+        isinstance(node, tuple)
+        and len(node) >= 2
+        and node[0] == "tensor"
+        and isinstance(node[1], tuple)
+        and node[1]
+        and all(type(dim) is int for dim in node[1])
+    ):
+        return tuple(node[1])
+    return None
+
+
+def _collect_key_tensor_shapes(
+    node: Any, field_name: str | None, out: dict[str, list[tuple[int, ...]]]
+) -> None:
+    """Record every tensor shape in a runner cache key under its nearest named field."""
+    if isinstance(node, Mapping):
+        for name, value in node.items():
+            _collect_key_tensor_shapes(value, name if isinstance(name, str) else field_name, out)
+        return
+    if not isinstance(node, tuple):
+        return
+    shape = _tensor_sig_shape(node)
+    if shape is not None:
+        if field_name is not None:
+            out.setdefault(field_name, []).append(shape)
+        return
+    if len(node) == 2 and node[0] == "dict" and isinstance(node[1], (tuple, list)):
+        for pair in node[1]:
+            if isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str):
+                _collect_key_tensor_shapes(pair[1], pair[0], out)
+        return
+    for item in node:
+        _collect_key_tensor_shapes(item, field_name, out)
+
+
+def _observed_key_tensor_shapes(key: Any) -> dict[str, list[tuple[int, ...]]]:
+    observed: dict[str, list[tuple[int, ...]]] = {}
+    _collect_key_tensor_shapes(key, None, observed)
+    return observed
+
+
+def _key_carries_bucket_dimensions(key: Any) -> bool:
+    """Return True when ``key`` states bucket dimensions the profile can be checked against."""
+    if isinstance(key, str):
+        return True
+    if (
+        isinstance(key, tuple)
+        and len(key) in (4, 5)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in key[:4])
+        and (len(key) == 4 or isinstance(key[4], str))
+    ):
+        return True
+    fields: dict[str, Any] = {}
+    _extract_sig_fields(key, fields)
+    return any(
+        name in fields
+        for name in ("bucket_id", "height", "width", "num_frames", "num_inference_steps")
+    )
+
+
+def _validate_declared_key_shapes(key: Any, profile: DitGraphProfile) -> None:
+    """Refuse a cache key whose observed tensor shapes disagree with ``profile.key_shapes``."""
+    observed = _observed_key_tensor_shapes(key)
+    for declared in profile.key_shapes:
+        shapes = observed.get(declared.field)
+        if not shapes:
+            raise BoxError(
+                "restart_required",
+                f"cache key carries no tensor shape for declared field {declared.field!r} "
+                f"of bucket {profile.bucket.bucket_id!r}",
+            )
+        if any(shape != declared.shape for shape in shapes):
+            raise BoxError(
+                "restart_required",
+                f"cache key field {declared.field!r} shapes {shapes} do not match declared "
+                f"shape {declared.shape} for bucket {profile.bucket.bucket_id!r}",
+            )
+
+
+def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> None:
+    """Refuse an externally supplied expected cache key that does not prove the declared bucket.
+
+    ``DitDenoiseGraphController`` resolves ``expected_cache_key`` by identity, so an
+    unprovenanced key captured for another bucket would enroll silently. Such a key must
+    therefore carry checkable bucket evidence: explicit bucket dimensions (already
+    compared against ``profile.bucket`` by ``_validate_bound_key_expert``) or the tensor
+    shapes the profile declares for the bucket. Keys bound through
+    ``bind_dit_profile_cache_key`` / ``capture_dit_profile_key`` are unaffected: there the
+    caller established that the capture ran the declared frozen request.
+    """
+    if _key_carries_bucket_dimensions(key):
+        return
+    if profile.key_shapes:
+        _validate_declared_key_shapes(key, profile)
+        return
+    raise BoxError(
+        "restart_required",
+        f"expected cache key carries no bucket shape evidence for declared bucket "
+        f"{profile.bucket.bucket_id!r}; declare profile.key_shapes or bind the key through "
+        "capture_dit_profile_key",
+    )
 
 
 def _key_matches_profile(
@@ -768,6 +925,10 @@ class DitDenoiseGraphController:
                 "restart_required",
                 "DiT graph profile requires both recapture_bucket and verify_replay callbacks",
             )
+        if expected_cache_key is not None:
+            # Validate before touching the runner: a refused key must leave no enrollment
+            # side effects (no bound key, no replay guard, no stamped graph).
+            _validate_expected_cache_key_shape(expected_cache_key, profile)
         self.worker = worker
         self.profile = profile
         self.device_ops = device_ops
@@ -1535,6 +1696,7 @@ __all__ = [
     "DenoiseGraphDeviceOps",
     "DitDenoiseGraphController",
     "DitGraphBucket",
+    "DitGraphKeyShape",
     "DitGraphProfile",
     "DitReplayWindowStart",
     "DitReplayWitness",
