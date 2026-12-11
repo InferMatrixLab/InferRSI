@@ -3,6 +3,8 @@ import pytest
 from agent_measurement import _measurement_args
 
 from inferrsi.apps.cli.arguments import parser
+from inferrsi.harness import manager
+from inferrsi.harness.executor import candidates
 
 
 def test_round_uses_the_checkout_selected_by_pytest(tmp_path):
@@ -53,3 +55,20 @@ def test_round_budget_exhaustion_logs_retained_baseline(tmp_path, monkeypatch, c
     assert "4 completed, 4/4 allocated" in summary
     assert "Selected code: baseline" in summary
     assert summary in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("parent_kind", ["baseline", "candidate"])
+def test_nightly_rejects_unchanged_source_in_frozen_scope(tmp_path, monkeypatch, parent_kind):
+    engine = tmp_path / "engine.py"
+    engine.write_text("version = 1", encoding="utf-8")
+    includes = ["engine.py"]
+    parent = {"kind": parent_kind, "sha256": candidates.identity(tmp_path, includes)}
+    monkeypatch.setattr(
+        manager, "read_session_records",
+        lambda _: ({"candidate_includes": includes}, {"comparison_parent": parent}, {}),
+    )
+    (tmp_path / "notes.txt").write_text("Outside frozen scope", encoding="utf-8")
+    assert agent_measurement._unchanged_candidate(tmp_path / "campaign", tmp_path)
+
+    engine.write_text("version = 2", encoding="utf-8")
+    assert not agent_measurement._unchanged_candidate(tmp_path / "campaign", tmp_path)

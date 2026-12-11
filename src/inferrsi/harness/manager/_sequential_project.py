@@ -876,11 +876,6 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
     if source.is_symlink() or not source.is_dir():
         raise ValueError("Candidate does not match the frozen directory input format")
     fingerprint = candidates.identity(source, includes)
-    if kind == "round" and fingerprint == parent["sha256"]:
-        raise ValueError(
-            "Candidate source is unchanged from the current comparison reference. "
-            "Edit files within the frozen candidate scope before submitting a round."
-        )
     if previous and fingerprint != previous["candidate_sha256"]:
         raise ValueError("Retry must retain the earlier candidate source")
     observations, raw = _usage_record(usage)

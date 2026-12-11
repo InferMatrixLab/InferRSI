@@ -119,6 +119,17 @@ def _session_status(cli, campaign, project, environment, deadline, timeout):
     return json.loads(completed.stdout)
 
 
+def _unchanged_candidate(campaign, project):
+    from inferrsi.harness.executor import candidates
+    from inferrsi.harness.manager import read_session_records
+
+    plan, state, _ = read_session_records(campaign)
+    parent = state["comparison_parent"]
+    return parent is not None and candidates.identity(
+        project, plan["candidate_includes"],
+    ) == parent["sha256"]
+
+
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
     cli, campaign, mailbox,
@@ -140,10 +151,18 @@ def _run_agent_turn(
                             data = json.loads(stream.read(16_384))
                         action = data["action"]
                         extra = _measurement_args(data, project)
+                        unchanged = action == "round" and _unchanged_candidate(campaign, project)
                     except (OSError, ValueError, KeyError, TypeError):
                         result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
                     else:
-                        if action == "final" and _session_status(
+                        if unchanged:
+                            result = {
+                                "returncode": 2, "stdout": "",
+                                "stderr": "Candidate source is unchanged from the current "
+                                          "comparison reference. Edit files within the frozen "
+                                          "candidate scope before submitting a round.",
+                            }
+                        elif action == "final" and _session_status(
                             cli, campaign, project, environment, deadline, timeout,
                         )["no_candidate_selected"]:
                             result = {

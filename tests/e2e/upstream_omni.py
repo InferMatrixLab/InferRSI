@@ -1,4 +1,4 @@
-﻿"""Freeze and invoke the performance runner shipped by vLLM-Omni."""
+"""Freeze and invoke the performance runner shipped by vLLM-Omni."""
 
 import json
 import os

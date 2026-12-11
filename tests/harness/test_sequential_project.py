@@ -86,8 +86,8 @@ Path(result).write_text(json.dumps(data))
         return rows if mode is None else [name for kind, name in rows if kind == mode]
 
     source("A", 10)
-    return SimpleNamespace(root=root, repo=repo, start=start, run=run, diagnose=diagnose,
-                           submit=submit, events=events, guard_metric=guard_metric, offset=offset,
+    return SimpleNamespace(root=root, start=start, run=run, diagnose=diagnose, submit=submit,
+                           events=events, guard_metric=guard_metric, offset=offset,
                            quality_delay=quality_delay)
 
 
@@ -485,27 +485,6 @@ def test_measures_once_then_uses_retained_parent(one_shot, c_metric, c_verdict):
     assert summary["completed_rounds"] == (3 if c_verdict == "FAIL" else 2)
     assert summary["current_final_attempt_id"] == final["attempt_id"]
     assert not summary["final_block_reason"]
-
-
-@pytest.mark.parametrize("improved_parent", [False, True], ids=["baseline", "accepted-parent"])
-def test_unchanged_candidate_is_rejected_before_measurement(one_shot, improved_parent):
-    c = one_shot
-    c.start()
-    c.run(manager.BaselineSession)
-    c.diagnose()
-    if improved_parent:
-        c.submit("B", 12)
-    _, before, _ = manager.read_session_records(c.root)
-    measurements = c.events()
-
-    with pytest.raises(ValueError, match="unchanged from the current comparison reference"):
-        c.run(manager.EvaluateSessionRound, candidate=c.repo, hypothesis="Resubmit unchanged")
-
-    _, after, _ = manager.read_session_records(c.root)
-    assert after["attempts"] == before["attempts"]
-    assert c.events() == measurements
-    result = c.submit("C", 15)
-    assert result["latest_observation"]["round_number"] == 1 + improved_parent
 
 
 def test_retained_baseline_speedup_excludes_remeasurement_noise(one_shot):
