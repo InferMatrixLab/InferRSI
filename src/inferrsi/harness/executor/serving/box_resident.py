@@ -323,6 +323,16 @@ def session_zygote_cleanup_pending(root: Path, *, allow_active: bool = False) ->
     return (not allow_active) if state == "active" else True
 
 
+def _finite_positive_timeout(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        timeout = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return timeout if math.isfinite(timeout) and timeout > 0.0 else None
+
+
 def retire_session_zygote(
     root: Path,
     *,
@@ -366,17 +376,7 @@ def retire_session_zygote(
 
     from inferrsi.box.repos.vllm_ascend import probe_ascend_hbm_mb, reconcile_campaign
 
-    raw_timeout = owner.get("hbm_timeout_seconds")
-    owner_hbm_timeout = (
-        float(raw_timeout)
-        if (
-            not isinstance(raw_timeout, bool)
-            and isinstance(raw_timeout, (int, float))
-            and math.isfinite(float(raw_timeout))
-            and float(raw_timeout) > 0.0
-        )
-        else None
-    )
+    owner_hbm_timeout = _finite_positive_timeout(owner.get("hbm_timeout_seconds"))
     if hbm_probe is not None:
         probe = hbm_probe
     elif owner_hbm_timeout is not None:
@@ -1659,18 +1659,33 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         if not session_zygote_owner.exists() and not session_zygote_owner.is_symlink():
             return None
         if record is None and not session_zygote_cleanup_pending(root, allow_active=False):
-            owner = _read_bounded_json_object(session_zygote_owner, "Session Zygote owner record")
-            owner_device = _nonempty_str(owner.get("device_id")) if owner is not None else None
-            owner_lease_dir = _nonempty_str(owner.get("lease_dir")) if owner is not None else None
+            zproof = _verify_zygote_dir_cleanup(
+                root / "zygote", None, process_group_empty=process_group_empty,
+            )
+            if zproof is None:
+                return None
+            owner_device = zproof.get("device_id")
+            owner_lease_dir = zproof.get("lease_dir")
             if owner_device is not None and owner_lease_dir is not None:
                 owner_lease_path = Path(owner_lease_dir)
                 try:
-                    with file_lock(owner_lease_path / owner_device):
-                        marker = DeviceLease(owner_lease_path)._marker(owner_device)
-                        if not marker.exists() and not marker.is_symlink():
-                            return None
-                except BlockingIOError as error:
-                    raise ValueError("Recorded resident device lease is still held") from error
+                    valid_lease_dir = (
+                        not owner_lease_path.is_symlink() and owner_lease_path.is_dir()
+                    )
+                except OSError:
+                    valid_lease_dir = False
+                if valid_lease_dir:
+                    owner_lease = DeviceLease(owner_lease_path)
+                    try:
+                        with owner_lease.acquire(owner_device):
+                            marker = owner_lease._marker(owner_device)
+                            if not marker.exists() and not marker.is_symlink():
+                                return None
+                    except LeaseError as error:
+                        if str(error).startswith("device busy:"):
+                            raise ValueError(
+                                "Recorded resident device lease is still held"
+                            ) from error
         receipt_path = Path(cleanup_receipt)
         proof = _read_bounded_json_object(receipt_path, "Resident cleanup receipt")
         if proof is None:

@@ -25,6 +25,9 @@ from .protocol import (
 )
 
 
+_MAX_IN_DOUBT_REASON_CHARS = 4096
+
+
 class Lab(Protocol):
     """Own a fixed parent, its process domain and deadline-aware command transport.
 
@@ -342,6 +345,8 @@ class Box:
 
     def _in_doubt(self, command: Command, reason: str) -> dict:
         self._isolated = True
+        if len(reason) > _MAX_IN_DOUBT_REASON_CHARS:
+            reason = f"{reason[: _MAX_IN_DOUBT_REASON_CHARS - 3]}..."
         isolate = getattr(self._lab, "isolate", None)
         if isolate is not None:
             try:

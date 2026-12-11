@@ -342,3 +342,63 @@ def test_participant_group_finish_includes_worker_error_reason():
         _StubGroup().finish(cmd, {"text": "ok"}, "any_rank")
     assert exc_info.value.code == "in_doubt"
     assert "workers/rank0:binding_mismatch(a managed declaration changed)" in str(exc_info.value)
+
+
+def test_in_doubt_diagnostic_reasons_are_bounded_below_wire_limit(managed, monkeypatch):
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import (
+        MAX_MESSAGE_BYTES,
+        BoxError,
+        Command,
+        Identity,
+        encode,
+        receipt,
+    )
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    ident = Identity("inst-1", "lease-1", "worker-0", 1, "act-1")
+    cmd = Command("check", "op-1", "tx-1", monotonic() + 10, ident, {})
+    huge_reason = "x" * 10_000
+    bad_reply = encode(
+        receipt(
+            cmd,
+            ident,
+            "binding_mismatch",
+            phase="rejected",
+            details={"reason": huge_reason},
+        )
+    )
+
+    class _LargeGroup(Participants):
+        def __init__(self):
+            pass
+
+        def call(self, action, *args):
+            return {
+                f"workers/rank{rank}": {
+                    "result": bad_reply,
+                    "role": "worker",
+                    "rank": rank,
+                    "pid": rank + 1,
+                    "identity": asdict(ident),
+                }
+                for rank in range(32)
+            }
+
+    with pytest.raises(BoxError) as exc_info:
+        _LargeGroup().finish(cmd, {"text": "ok"}, "any_rank")
+    assert len(str(exc_info.value)) <= 2200
+    assert str(exc_info.value).endswith("...")
+
+    box, owner = managed
+    monkeypatch.setattr(
+        owner,
+        "exchange",
+        lambda _d, _dl, _c: (_ for _ in ()).throw(BoxError("in_doubt", "y" * 20_000)),
+    )
+    result = box.check("skip")
+    assert result["code"] == "in_doubt"
+    assert len(result["details"]["reason"]) == 4096
+    assert result["details"]["reason"].endswith("...")
+    assert len(encode(result)) < MAX_MESSAGE_BYTES

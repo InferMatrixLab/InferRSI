@@ -2137,7 +2137,15 @@ def test_default_frozen_base_modules_excludes_worker_and_hot_zones():
 def test_preload_reports_excluded_prefix_leaks_and_preserves_fail_closed_routing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    import gc
+
+    from inferrsi.box.repos.vllm_ascend import zygote as zygote_mod
     from inferrsi.box.repos.vllm_ascend.zygote import AscendZygoteServer
+
+    # Prevent in-process preload() from calling gc.freeze() on the shared pytest worker heap,
+    # which would disable CPython nested-object enumeration in subsequent Box tests.
+    freeze_before = gc.get_freeze_count() if hasattr(gc, "get_freeze_count") else 0
+    monkeypatch.setattr(zygote_mod.gc, "freeze", lambda: None)
 
     pkg = tmp_path / "zleak_pkg"
     (pkg / "ops").mkdir(parents=True)
@@ -2196,6 +2204,8 @@ def test_preload_reports_excluded_prefix_leaks_and_preserves_fail_closed_routing
         for mod in list(sys.modules):
             if mod == "zleak_pkg" or mod.startswith("zleak_pkg."):
                 sys.modules.pop(mod, None)
+        if hasattr(gc, "get_freeze_count"):
+            assert gc.get_freeze_count() == freeze_before
 
 
 @POSIX_ONLY

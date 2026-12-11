@@ -451,12 +451,15 @@ class AscendZygoteServer:
                     pkg_path = _module_package_path(mod_obj)
                     if pkg_path is None:
                         continue
-                    filtered: list[str] = []
+                    filtered: list[object] = []
                     for entry in pkg_path:
                         if not isinstance(entry, (str, os.PathLike)):
                             filtered.append(entry)
                             continue
                         entry_str = os.fspath(entry)
+                        if not isinstance(entry_str, str):
+                            filtered.append(entry)
+                            continue
                         entry_path = Path(entry_str)
                         if any(
                             entry_str == rm
@@ -465,7 +468,7 @@ class AscendZygoteServer:
                             for rm in remove_paths
                         ):
                             continue
-                        filtered.append(entry_str)
+                        filtered.append(entry)
                     if isinstance(pkg_path, list):
                         pkg_path[:] = filtered
                     else:

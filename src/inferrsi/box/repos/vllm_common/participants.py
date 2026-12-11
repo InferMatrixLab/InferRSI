@@ -9,6 +9,16 @@ from ...protocol import RESULT_CODES, BoxError, decode, encode, receipt
 from .owned import remaining
 
 
+_MAX_PARTICIPANT_REASON_CHARS = 256
+_MAX_FINISH_DIAGNOSTIC_CHARS = 2048
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 3]}..."
+
+
 def _require(proof, reason):
     if not proof:
         raise BoxError("in_doubt", reason)
@@ -310,16 +320,21 @@ class Participants:
     def finish(self, command, output, policy):
         frames = self.call("finish", command, output)
         replies = self._replies(command, frames)
-        bad = [
-            f"{label}:{r['code']}({(r.get('details') or {}).get('reason', '')})"
-            for label, r in replies.items()
-            if not (
-                r["code"] == "ok" and r["phase"] == "observed" and r["details"]["output"] == output
-            )
-        ]
+        bad = []
+        for label, r in replies.items():
+            if (
+                r["code"] == "ok"
+                and r["phase"] == "observed"
+                and r["details"]["output"] == output
+            ):
+                continue
+            raw_reason = str((r.get("details") or {}).get("reason", ""))
+            short_reason = _truncate_text(raw_reason, _MAX_PARTICIPANT_REASON_CHARS)
+            bad.append(f"{label}:{r['code']}({short_reason})")
+        summary = _truncate_text("; ".join(bad), _MAX_FINISH_DIAGNOSTIC_CHARS)
         _require(
             not bad,
-            f"participant did not observe the completed workload: {'; '.join(bad)}",
+            f"participant did not observe the completed workload: {summary}",
         )
         canonical = next(iter(replies.values()))["details"]
         participants = self._evidence(frames, replies)
