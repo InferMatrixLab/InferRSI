@@ -26,16 +26,88 @@ def _measurement_args(request, project):
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
-    with prompt.open("rb") as stdin, log.open("wb") as output, subprocess.Popen(
+    deadline = time.monotonic() + timeout
+    original_prompt = prompt.read_text(encoding="utf-8")
+    last_round_count = -1
+    retried_without_progress = False
+
+    with log.open("wb") as output:
+        while True:
+            returncode = _run_agent_turn(
+                command, prompt, output, project, environment, sandbox_env,
+                deadline, timeout, cli, campaign, mailbox,
+            )
+            status = _session_status(cli, campaign, project, environment, deadline, timeout)
+            if status["state"] == "completed":
+                return
+
+            remaining = status["round_limit"] - status["allocated_rounds"]
+            if status["blocked_action"] or status["remaining_seconds"] <= 0:
+                break
+            if status["can_finalize"] and not status["no_candidate_selected"]:
+                subprocess.run(
+                    [*cli, "session", "final", "--directory", str(campaign),
+                     "--reason=Independently retest the selected candidate after the agent exited"],
+                    cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
+                    check=True,
+                )
+                return
+            if remaining <= 0 or status["remaining_search_seconds"] <= 0:
+                break
+
+            completed = status["completed_rounds"]
+            if completed == last_round_count:
+                if retried_without_progress:
+                    break
+                retried_without_progress = True
+            else:
+                retried_without_progress = False
+            last_round_count = completed
+            message = f"\n[pytest] Resuming agent with {remaining} round slots remaining.\n"
+            output.write(message.encode("utf-8"))
+            output.flush()
+            prompt.write_text(
+                original_prompt + "\nContinue this campaign without rerunning the baseline. "
+                "The previous agent process exited. Read the settled session state below, "
+                "use its measurement feedback, and try a different hypothesis if needed. "
+                f"Round slots remaining: {remaining}.\n"
+                + json.dumps({key: status[key] for key in (
+                    "state", "next_action", "completed_rounds", "remaining_search_seconds",
+                    "latest_observation", "summary",
+                )}, indent=2),
+                encoding="utf-8",
+            )
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
+
+
+def _remaining(deadline, command, timeout):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, timeout)
+    return remaining
+
+
+def _session_status(cli, campaign, project, environment, deadline, timeout):
+    completed = subprocess.run(
+        [*cli, "session", "status", "--directory", str(campaign)],
+        cwd=project, env=environment, capture_output=True, encoding="utf-8",
+        timeout=_remaining(deadline, cli, timeout), check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def _run_agent_turn(
+    command, prompt, output, project, environment, sandbox_env, deadline, timeout,
+    cli, campaign, mailbox,
+):
+    with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
         cwd=project, env=sandbox_env,
     ) as agent:
-        deadline = time.monotonic() + timeout
         try:
-            while agent.poll() is None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, timeout)
+            while True:
+                returncode = agent.poll()
                 for request in sorted(mailbox.glob("*.request.json")):
                     response = request.with_name(request.name.replace(".request.", ".response."))
                     if response.exists():
@@ -49,23 +121,33 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                     except (OSError, ValueError, KeyError, TypeError):
                         result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
                     else:
-                        completed = subprocess.run(
-                            [*cli, "session", action, "--directory", str(campaign), *extra],
-                            cwd=project, env=environment, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=remaining, check=False,
-                        )
-                        result = {"returncode": completed.returncode,
-                                  "stdout": completed.stdout, "stderr": completed.stderr}
+                        if action == "final" and _session_status(
+                            cli, campaign, project, environment, deadline, timeout,
+                        )["no_candidate_selected"]:
+                            result = {
+                                "returncode": 2, "stdout": "",
+                                "stderr": "No optimized candidate selected. "
+                                          "Continue searching while budget permits.",
+                            }
+                        else:
+                            completed = subprocess.run(
+                                [*cli, "session", action, "--directory", str(campaign), *extra],
+                                cwd=project, env=environment, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
+                                timeout=_remaining(deadline, command, timeout), check=False,
+                            )
+                            result = {"returncode": completed.returncode,
+                                      "stdout": completed.stdout, "stderr": completed.stderr}
                     with tempfile.NamedTemporaryFile(dir=mailbox, delete=False, mode="w",
                                                      encoding="utf-8") as stream:
                         json.dump(result, stream)
                     Path(stream.name).replace(response)
-                time.sleep(0.25)
+                if returncode is not None:
+                    return returncode
+                time.sleep(min(0.25, _remaining(deadline, command, timeout)))
         finally:
             if agent.poll() is None:
                 agent.kill()
-        if agent.returncode:
-            raise subprocess.CalledProcessError(agent.returncode, command)
 
 
 def main():
