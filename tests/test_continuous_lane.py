@@ -20,7 +20,11 @@ from inferrsi.harness.continuous_lane import (
     recover_continuous_lane_head,
     serve_continuous_lane_ticket,
 )
-from inferrsi.harness.continuous_lane.primitives import write_json
+from inferrsi.harness.continuous_lane.primitives import _tree_digest, write_json
+
+
+def _tree_digest_safe(path: Path) -> str:
+    return _tree_digest(path)
 
 
 def _seed(root: Path, score: float = 100.0) -> Path:
@@ -273,6 +277,41 @@ class ContinuousLaneAPITests(unittest.TestCase):
             # No second promote receipt / no re-measure side effect.
             merges = list((camp / "merges").glob("m*.json"))
             self.assertEqual(len(merges), 1)
+
+    def test_concurrent_drain_promotes_once(self) -> None:
+        """Two drains on one queued ticket → exactly one promote receipt."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("80\n")
+            serve_continuous_lane_ticket(camp, claimed["ticket"]["ticket_id"])
+            results: list[dict] = []
+
+            def run_drain() -> None:
+                results.append(drain_continuous_lane_merge(camp, max_batch_size=1))
+
+            threads = [threading.Thread(target=run_drain) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+            promoted = [r for r in results if r.get("promoted")]
+            self.assertEqual(len(promoted), 1, results)
+            receipts = list((camp / "merges").glob("m*.json"))
+            promote_receipts = [
+                json.loads(path.read_text())
+                for path in receipts
+                if json.loads(path.read_text()).get("verdict") == "promote"
+            ]
+            self.assertEqual(len(promote_receipts), 1)
+            snap = Path(promote_receipts[0]["snapshot"])
+            self.assertTrue(snap.is_dir())
+            self.assertEqual(_tree_digest_safe(snap), promote_receipts[0]["new_head_digest"])
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["merge_count"], 1)
 
     def test_pre_receipt_keeps_ticket_queued(self) -> None:
         """No durable promote receipt ⇒ HEAD unchanged; ticket stays retryable."""
