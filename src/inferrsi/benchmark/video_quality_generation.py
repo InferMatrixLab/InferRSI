@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from .artifacts import sha256, write_json
-from .validators import vbench
+from .validators import vbench, vbench_device
 
 MODE = "per_side"
 CONTRACT = {"schema_version": 1, "lifecycle": "per_side"}
@@ -66,7 +66,9 @@ def inspect(plan, directory, binding, ids):
             "output": payload.get("output"),
         }:
             raise ValueError("Shared generation request differs from frozen target")
-        if _object(directory / "steps" / name / "result.json").get("identity") != binding:
+        output_result = _object(directory / "steps" / name / "result.json")
+        vbench_device.validate_generation(plan, output_result)
+        if output_result.get("identity") != binding:
             raise ValueError("Shared generation output identity differs")
         if (directory / request["media"]).is_file():
             required.add(request["media"])
@@ -204,6 +206,7 @@ def run(session_path, source, factory, *, launch):
             result = generate(payload)
             if not isinstance(result, dict) or result.get("identity") != binding:
                 raise ValueError("Generator must return its frozen output identity")
+            vbench_device.validate_generation(plan, result)
             relative = "steps/" + name + "/result.json"
             (directory / relative).parent.mkdir(parents=True, exist_ok=True)
             write_json(directory / relative, result)

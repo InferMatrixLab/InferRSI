@@ -143,6 +143,8 @@ def runtime_identity(protocol, cache, *, extra_roots=()):
             "platform": [platform.system(), platform.release(), platform.machine()],
             "environment": {name: os.environ.get(name) for name in (
                 "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",
+                "ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES",
+                "ASCEND_DEVICE_ID", "DEVICE_ID", "LOCAL_RANK",
                 "OMP_NUM_THREADS", "MKL_NUM_THREADS", "WORLD_SIZE", "RANK")}}
 
 

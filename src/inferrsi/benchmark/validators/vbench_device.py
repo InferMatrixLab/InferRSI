@@ -1,0 +1,63 @@
+"""Freeze scoring on the declared inference device; never select a fallback."""
+
+import re
+
+POLICY = "inference-device-v1"
+
+
+def canonical(value):
+    if not isinstance(value, str) or not re.fullmatch(r"cpu|(?:cuda|npu)(?::[0-9]+)?", value):
+        raise ValueError("Inference device must be cpu, cuda[:index] or npu[:index]")
+    if value == "cpu":
+        return value
+    backend, _, index = value.partition(":")
+    return backend + ":" + str(int(index or "0"))
+
+
+def from_profile(profile):
+    generation = profile.get("generation")
+    if not isinstance(generation, dict) or "device" not in generation:
+        raise ValueError("Profile generation.device must declare the actual inference device")
+    device = canonical(generation["device"])
+    explicit = profile.get("device", "inference")
+    if explicit != "inference" and canonical(explicit) != device:
+        raise ValueError("Scorer device must match generation.device; remove the legacy device "
+                         "override or set it to inference")
+    return device
+
+
+def validate_generation(plan, result):
+    if plan.get("scoring_device_policy") == POLICY:
+        if canonical(result.get("inference_device")) != plan["device"]:
+            raise ValueError("Generated output inference_device differs from the frozen device")
+
+
+def qualify(plan):
+    """Initialize the requested backend in the scoring interpreter before imports."""
+    device = canonical(plan["device"])
+    if device != from_profile(plan):
+        raise ValueError("Frozen scorer and inference devices differ")
+    import torch
+
+    backend, _, index = device.partition(":")
+    bridge_version = None
+    if backend == "npu":
+        try:
+            import torch_npu
+        except ImportError as error:
+            raise ValueError("NPU scoring requires torch_npu in --scorer-python") from error
+        bridge_version = torch_npu.__version__
+    api = None if backend == "cpu" else getattr(torch, backend)
+    if api is not None:
+        if not api.is_available() or int(index) >= api.device_count():
+            raise ValueError("Requested scoring device is unavailable: " + device)
+        api.set_device(device)
+    # Exercise allocation and execution, not just a driver availability flag.
+    probe = torch.ones(1, device=device)
+    if str(probe.device) != device or (probe + 1).item() != 2:
+        raise ValueError("Scoring device execution probe failed: " + device)
+    if api is not None:
+        api.synchronize()
+    return {"device": device, "backend": backend, "torch": torch.__version__,
+            "torch_npu": bridge_version,
+            "name": api.get_device_name(int(index)) if api is not None else "cpu"}

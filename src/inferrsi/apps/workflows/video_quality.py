@@ -10,7 +10,13 @@ from pathlib import Path
 
 def prepare(args):
     from ...benchmark.artifacts import write_json
-    from ...benchmark.validators import vbench, vbench_context, vbench_worker, video_rules
+    from ...benchmark.validators import (
+        vbench,
+        vbench_context,
+        vbench_device,
+        vbench_worker,
+        video_rules,
+    )
     from ...benchmark.video_quality import probe_context
     from ...harness.executor.trials.external import execute_trial
 
@@ -52,14 +58,15 @@ def prepare(args):
         if getattr(args, "risk_pct", None) is not None:
             raise ValueError("Sequential scoring requires explicit --generation-mode per_request")
     profile = vbench.read(args.profile)
-    expected = {"generation", "media_contract", "provenance", "device", "worker_timeout_seconds",
+    expected = {"generation", "media_contract", "provenance", "worker_timeout_seconds",
                 "assets", "scorer_cache"}
-    if set(profile) != expected:
-        raise ValueError("Profile must give exactly: " + ", ".join(sorted(expected)))
-    if (not isinstance(profile["device"], str) or not profile["device"]
-            or not vbench.finite(profile["worker_timeout_seconds"])
+    if set(profile) - {"device"} != expected:
+        raise ValueError("Profile requires these fields (device is optional): "
+                         + ", ".join(sorted(expected)))
+    device = vbench_device.from_profile(profile)
+    if (not vbench.finite(profile["worker_timeout_seconds"])
             or profile["worker_timeout_seconds"] <= 0):
-        raise ValueError("Explicit scorer device and positive worker timeout are required")
+        raise ValueError("A positive worker timeout is required")
     constants = upstream / "scripts/constant.py"
     metadata = args.metadata or upstream / "vbench/VBench_full_info.json"
     plan = vbench.make_plan(
@@ -79,7 +86,8 @@ def prepare(args):
         from ...benchmark.validators.vbench_sequential import configure
 
         configure(plan, upstream, risk_pct=args.risk_pct, batch_size=args.batch_size)
-    plan.update(device=profile["device"], worker_timeout_seconds=profile["worker_timeout_seconds"])
+    plan.update(device=device, scoring_device_policy=vbench_device.POLICY,
+                worker_timeout_seconds=profile["worker_timeout_seconds"])
     scorer_python = shutil.which(str(args.scorer_python))
     if scorer_python is None:
         raise ValueError("Scoring Python executable does not exist")

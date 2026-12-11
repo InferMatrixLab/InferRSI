@@ -35,7 +35,7 @@ def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811 -- share
         "if not c.get('no_media'): Path(r['output']).write_text(json.dumps(c))\n"
         "o={'version':'video-output-gates-v1','shape':c.get('shape',[8,8,8,3]),"
         "'dtype':c.get('dtype','uint8'),'nonfinite_count':c.get('nonfinite',0)}\n"
-        "Path(a.result).write_text(json.dumps({'identity':r['identity'],'output_observation':o}))\n")
+        "Path(a.result).write_text(json.dumps({'identity':r['identity'],'inference_device':'cpu','output_observation':o}))\n")
     monkeypatch.setattr(video_rules, "__file__", str(Path(__file__).parents[1]
                                                    / "fixtures/video_screen.py"))
     protocol = old.parent / "gates-protocol"
