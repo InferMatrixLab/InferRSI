@@ -290,6 +290,20 @@ def _changed_relpaths(work: Path, base: Path, globs: list[str]) -> dict[str, Pat
     return out
 
 
+def _managed_deletes(work: Path, base: Path, globs: list[str]) -> list[str]:
+    """In-glob files present on base but missing on work (M0 refuses these)."""
+    deleted: list[str] = []
+    for path in base.rglob("*"):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(base).as_posix()
+        if not _match(rel, globs):
+            continue
+        if not (work / rel).is_file():
+            deleted.append(rel)
+    return sorted(deleted)
+
+
 def _globs_overlap(left: list[str], right: list[str]) -> bool:
     for a in left:
         for b in right:
@@ -707,6 +721,15 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     better = plan["metric"]["better"]
     threshold = float(plan["metric"]["min_improvement_pct"])
     work = Path(ticket["work_tree"])
+    deletes = _managed_deletes(work, Path(ticket["base_tree"]), list(ticket["globs"]))
+    if deletes:
+        ticket["status"] = "failed"
+        ticket["result"] = "failed"
+        ticket["error"] = (
+            "managed path deletes are refused in M0: " + ", ".join(deletes)
+        )
+        write_json(path, ticket)
+        return {"ok": True, "ticket": ticket, "enqueued": False, "managed_deletes": deletes}
     try:
         metric = read_tree_metric(work, metric_file)
     except ValueError as exc:
@@ -918,14 +941,19 @@ def drain_continuous_lane_merge(
             )
             conflict_paths: list[str] = []
             for ticket in chosen:
-                changes = _changed_relpaths(
-                    Path(ticket["work_tree"]),
-                    Path(ticket["base_tree"]),
-                    list(ticket["globs"]),
-                )
+                work_tree = Path(ticket["work_tree"])
+                base_tree = Path(ticket["base_tree"])
+                globs = list(ticket["globs"])
+                deletes = _managed_deletes(work_tree, base_tree, globs)
+                if deletes:
+                    # Refuse before measure/receipt — do not silently keep HEAD
+                    # copies of paths the candidate deleted under its globs.
+                    conflict_paths.extend(f"delete:{rel}" for rel in deletes)
+                    continue
+                changes = _changed_relpaths(work_tree, base_tree, globs)
                 for rel, src in changes.items():
                     head_file = current_head_tree / rel
-                    base_file = Path(ticket["base_tree"]) / rel
+                    base_file = base_tree / rel
                     if head_file.is_file() and base_file.is_file():
                         if (
                             head_file.read_bytes() != base_file.read_bytes()

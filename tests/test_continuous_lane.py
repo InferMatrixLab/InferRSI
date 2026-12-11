@@ -145,6 +145,35 @@ class ContinuousLaneAPITests(unittest.TestCase):
             st_b = continuous_lane_ticket_status(camp, b["ticket"]["ticket_id"])
             self.assertEqual(st_b["ticket"]["status"], "queued_merge")
 
+    def test_m0_refuses_managed_path_delete(self) -> None:
+        """Edit+delete under globs must not silently settle a different tree."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "lane_a" / "edit.py").write_text("old\n")
+            (seed / "lane_a" / "delete.py").write_text("gone\n")
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("60\n")
+            (work / "lane_a" / "edit.py").write_text("new\n")
+            (work / "lane_a" / "delete.py").unlink()
+            served = serve_continuous_lane_ticket(camp, claimed["ticket"]["ticket_id"])
+            self.assertFalse(served.get("enqueued"), served)
+            ticket = served["ticket"]
+            self.assertEqual(ticket["status"], "failed")
+            self.assertIn("managed path deletes", ticket.get("error", ""))
+            self.assertIn("lane_a/delete.py", ticket.get("error", ""))
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, claimed["ticket"]["ticket_id"])[
+                    "ticket"
+                ]["status"],
+                "failed",
+            )
+            queue = json.loads((camp / "merge-queue.json").read_text())
+            self.assertEqual(queue.get("tickets"), [])
+
     def test_m0_rejects_max_batch_size_gt_one(self) -> None:
         """M0 refuses plan/caller max_batch_size > 1 (multi-ticket is M1)."""
         with tempfile.TemporaryDirectory() as tmp:

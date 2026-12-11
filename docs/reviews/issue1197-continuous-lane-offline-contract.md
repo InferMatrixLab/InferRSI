@@ -363,8 +363,10 @@ so a promote that is only faster by noise can be audited offline.
 | Tests | `tests/test_continuous_lane.py` |
 
 `drain` is **M0-hard** (`max_batch_size` must be `1`); plan or caller values
-greater than 1 are refused until M1. Promote writes `merges/<merge_seq>.json`
-**before** projecting `head.json`.
+greater than 1 are refused until M1. **M0 also refuses managed path deletes**
+(in-glob files removed on the work tree): serve fails closed instead of
+silently keeping HEAD copies through overlay apply. Promote writes
+`merges/<merge_seq>.json` **before** projecting `head.json`.
 
 ```bash
 PYTHONPATH=src python -m unittest tests.test_continuous_lane -v
