@@ -24,7 +24,6 @@ from .protocol import (
     validate_receipt,
 )
 
-
 _MAX_IN_DOUBT_REASON_CHARS = 4096
 
 

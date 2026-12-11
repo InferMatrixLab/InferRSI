@@ -8,7 +8,6 @@ from ...patch import module_key, module_role
 from ...protocol import RESULT_CODES, BoxError, decode, encode, receipt
 from .owned import remaining
 
-
 _MAX_PARTICIPANT_REASON_CHARS = 256
 _MAX_FINISH_DIAGNOSTIC_CHARS = 2048
 
