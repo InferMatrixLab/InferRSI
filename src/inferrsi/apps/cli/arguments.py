@@ -39,6 +39,14 @@ _INDEXER_METRICS = (
 )
 
 
+DEFAULT_FIND_LIMIT = 5
+
+
+def _add_find_limit(command, *, default=DEFAULT_FIND_LIMIT):
+    command.add_argument("--limit", type=int, default=default,
+                         help=f"Maximum number of Find hits (default: {DEFAULT_FIND_LIMIT})")
+
+
 def _final_score(value: str) -> int | float:
     try:
         return int(value)
@@ -1341,7 +1349,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                       help="Run a standalone MindIE JSON request under the project grant")
     find.add_argument("--decision-cards", action="store_true",
                       help="Add pinned L1 read commands and their UTF-8 card sizes")
-    find.add_argument("--limit", type=int, default=5 if historical else None)
+    _add_find_limit(find, default=DEFAULT_FIND_LIMIT if historical else None)
     find.add_argument(
         "--kinds", default="case,skill,record",
         help="Comma-separated subset of case,skill,record; default is all three",
@@ -1481,6 +1489,24 @@ def _session_arguments(commands) -> None:
     ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
     ticket.add_argument("--session", type=Path, required=True)
     ticket.add_argument("--ticket", required=True)
+
+    assist = stages.add_parser("assist", help="Consult a subagent in an active session")
+    roles = assist.add_subparsers(dest="assist_role", required=True)
+    consult = roles.add_parser(
+        "knowledge", help="Search and read local knowledge using the session's frozen policy",
+    )
+    consult.add_argument("--session", type=Path, required=True)
+    consult.add_argument("--question", required=True)
+    consult.add_argument("--model", help="Model ID (Codex default: gpt-6.2-sol)")
+    consult.add_argument("--effort", help="Reasoning effort supported by the selected model")
+    consult.add_argument("--provider-base-url", help="OpenAI-compatible Chat Completions "
+                         "base URL (requires --model)")
+    consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
+                         "(default: OPENAI_API_KEY)")
+    consult.add_argument("--limit", type=int, default=20,
+                         help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--advice", action="store_true",
+                         help="Read one source and return a suggestion with a verified quote")
 
 
 def _read_arguments(commands) -> None:

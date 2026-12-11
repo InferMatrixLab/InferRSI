@@ -171,6 +171,43 @@ def _session_find(args):
                            sealed_source_for=AtomicKnowledgeCLI.installed)
 
 
+def _session_read(args):
+    from ..workflows.session_knowledge import read_in_session
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    if args.input is not None or args.sha256 is not None:
+        raise ValueError("Session reads use the pins in the search receipt")
+    return read_in_session(args, _knowledge_reader(args),
+                           sealed_source_for=AtomicKnowledgeCLI.installed)
+
+
+def _session_assist(args, argument_parser):
+    from ...harness.manager import consult_session
+    from ...knowledge.atomic.knowledge_find import require_find_limit
+    from ..integrations.session_assist import make_provider
+
+    provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
+                             api_key_env=args.api_key_env)
+
+    require_find_limit(args.limit)
+    if args.limit > 20:
+        raise ValueError("Knowledge consultation allows at most 20 hits per query")
+
+    def find(session, query):
+        argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
+                "--", query]
+        return _session_find(argument_parser.parse_args(argv))
+
+    def read(argv):
+        # Manager selects from the pinned Read arguments emitted by this session's Find.
+        if argv[0] != "read":
+            raise ValueError("Expected a scoped Read from Find")
+        return _session_read(argument_parser.parse_args(argv))
+
+    return consult_session(args.session, args.question, provider=provider, find=find, read=read,
+                           advice=args.advice)
+
+
 def _session_request(args):
     from ...harness import manager
 
@@ -1066,6 +1103,9 @@ def main(
                         )
             return 0
         if args.command == "find":
+            from .arguments import DEFAULT_FIND_LIMIT
+            from .retrieval_hints import with_retrieval_hints
+
             if args.delegate_indexer and not args.session:
                 raise ValueError("--delegate-indexer requires --session")
             if args.backend is not None and args.backend not in BACKENDS:
@@ -1074,9 +1114,7 @@ def main(
             if args.input is not None and args.limit is not None:
                 raise ValueError("Supply the native MindIE limit in the --input JSON")
             if args.limit is None:
-                args.limit = 5
-            from .retrieval_hints import with_retrieval_hints
-
+                args.limit = DEFAULT_FIND_LIMIT
             if args.session is not None:
                 result = _session_find(args)
             else:
@@ -1245,13 +1283,7 @@ def main(
             return 0
         if args.command == "read":
             if args.session is not None:
-                from ..workflows.session_knowledge import read_in_session
-                from .atomic_knowledge import AtomicKnowledgeCLI
-
-                if args.input is not None or args.sha256 is not None:
-                    raise ValueError("Session reads use the pins in the search receipt")
-                _print(read_in_session(args, _knowledge_reader(args),
-                                       sealed_source_for=AtomicKnowledgeCLI.installed))
+                _print(_session_read(args))
                 return 0
             if args.search_ref is not None:
                 raise ValueError("--search-ref requires --session")
@@ -1409,6 +1441,9 @@ def main(
                 from ..workflows.delegated_find import ticket_command
 
                 _print(ticket_command(args))
+                return 0
+            if args.session_action == "assist":
+                _print(_session_assist(args, parser(entry_protocol=entry_protocol)))
                 return 0
             return _session_command(args)
 
