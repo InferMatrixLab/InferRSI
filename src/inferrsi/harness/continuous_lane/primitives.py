@@ -294,28 +294,81 @@ def _allocate_merge_seq(campaign_dir: Path) -> int:
     return seq
 
 
+def _receipt_member_ids(receipt: dict) -> list[str]:
+    member_ids: list[str] = []
+    for member in receipt.get("members") or []:
+        if isinstance(member, dict):
+            member_ids.append(str(member.get("ticket_id") or member.get("attempt_id")))
+        else:
+            member_ids.append(str(member))
+    return [tid for tid in member_ids if tid]
+
+
 def _ticket_ids_in_receipts(campaign_dir: Path) -> set[str]:
     settled: set[str] = set()
     for receipt in _list_merge_receipts(campaign_dir):
-        for member in receipt.get("members") or []:
-            if isinstance(member, dict):
-                settled.add(str(member.get("ticket_id") or member.get("attempt_id")))
-            else:
-                settled.add(str(member))
+        settled.update(_receipt_member_ids(receipt))
     return settled
+
+
+def _terminal_for_verdict(verdict: object) -> tuple[str, str] | None:
+    """Map a durable merge receipt verdict to ticket status/result."""
+    if verdict == "promote":
+        return "merged", "merged"
+    if verdict == "retain":
+        return "discarded", "discarded"
+    if verdict == "discard_members":
+        return "apply_failed", "apply_failed"
+    return None
+
+
+def _settle_receipt_members(campaign_dir: Path, receipt: dict) -> None:
+    """Project a durable receipt onto member tickets (idempotent).
+
+    Covers promote / retain / discard_members so a crash after writing the
+    receipt but before flipping ticket status cannot leave ``merging`` forever.
+    """
+    terminal = _terminal_for_verdict(receipt.get("verdict"))
+    if terminal is None:
+        return
+    status, result = terminal
+    member_ids = _receipt_member_ids(receipt)
+    for ticket_id in member_ids:
+        path = _ticket_path(campaign_dir, ticket_id)
+        if not path.is_file():
+            continue
+        ticket = _read_json(path)
+        if ticket.get("status") == status and ticket.get("result") == result:
+            continue
+        ticket["status"] = status
+        ticket["result"] = result
+        ticket["batch_id"] = receipt.get("merge_seq")
+        write_json(path, ticket)
+
+
+def _settle_promoted_members(campaign_dir: Path, receipt: dict) -> None:
+    """Backward-compatible alias: settle promote receipts onto tickets + queue."""
+    _settle_receipt_members(campaign_dir, receipt)
+    member_ids = set(_receipt_member_ids(receipt))
+    queue = [tid for tid in _load_queue(campaign_dir) if tid not in member_ids]
+    _save_queue(campaign_dir, queue)
 
 
 def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
     """Rebuild merge-queue.json from durable ticket status (receipt-deduped).
 
-    Tickets already named in a merge receipt are skipped. The queue is always
-    rewritten from ``queued_merge`` tickets so a crash between ticket and queue
-    writes cannot strand a ticket.
+    Any ticket named in a durable receipt is projected to that receipt's
+    terminal status first (promote / retain / discard_members). The queue is
+    always rewritten from ``queued_merge`` tickets so a crash between ticket
+    and queue writes cannot strand a ticket.
 
-    ``merging`` tickets whose drain lease is no longer held (process crash
-    after claim, before receipt) return to ``queued_merge``. Live leases are
-    left alone so concurrent drains cannot steal an in-flight batch.
+    ``merging`` tickets with no receipt whose drain lease is no longer held
+    (process crash after claim, before receipt) return to ``queued_merge``.
+    Live leases are left alone so concurrent drains cannot steal an in-flight
+    batch.
     """
+    for receipt in _list_merge_receipts(campaign_dir):
+        _settle_receipt_members(campaign_dir, receipt)
     settled = _ticket_ids_in_receipts(campaign_dir)
     queue: list[str] = []
     tickets_dir = campaign_dir / "tickets"
@@ -328,11 +381,6 @@ def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
             status = ticket.get("status")
             if status == "merging":
                 seq = ticket.get("batch_id")
-                receipt = None
-                if seq is not None:
-                    receipt = campaign_dir / "merges" / f"m{int(seq):04d}.json"
-                if receipt is not None and receipt.is_file():
-                    continue
                 if seq is not None and _drain_lease_live(campaign_dir, int(seq)):
                     continue
                 ticket["status"] = "queued_merge"
@@ -350,7 +398,9 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
 
     Post-receipt crash before head.json refresh restores HEAD with zero
     re-measure. Idempotent across repeated calls. Orphan ``merging`` tickets
-    without a live drain lease are requeued automatically.
+    without a live drain lease are requeued automatically; tickets already
+    named in any durable receipt (including retain / discard_members) are
+    settled to the matching terminal status.
     """
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
@@ -394,27 +444,6 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
         _save_budget(campaign_dir, budget)
         _settle_promoted_members(campaign_dir, latest)
         return {"ok": True, "recovered": True, "head": head, "receipt": latest}
-
-
-def _settle_promoted_members(campaign_dir: Path, receipt: dict) -> None:
-    member_ids = []
-    for member in receipt.get("members") or []:
-        if isinstance(member, dict):
-            member_ids.append(str(member.get("ticket_id") or member.get("attempt_id")))
-        else:
-            member_ids.append(str(member))
-    for ticket_id in member_ids:
-        path = _ticket_path(campaign_dir, ticket_id)
-        if not path.is_file():
-            continue
-        ticket = _read_json(path)
-        if ticket.get("status") != "merged":
-            ticket["status"] = "merged"
-            ticket["result"] = "merged"
-            ticket["batch_id"] = receipt.get("merge_seq")
-            write_json(path, ticket)
-    queue = [tid for tid in _load_queue(campaign_dir) if tid not in set(member_ids)]
-    _save_queue(campaign_dir, queue)
 
 
 def replay_continuous_lane_merge_evidence(campaign_dir: Path) -> dict:

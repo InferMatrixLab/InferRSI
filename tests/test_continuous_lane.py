@@ -379,6 +379,68 @@ class ContinuousLaneAPITests(unittest.TestCase):
             st = continuous_lane_ticket_status(camp, tid)
             self.assertEqual(st["ticket"]["status"], "merged")
 
+    def test_crash_after_non_promote_receipt_settles(self) -> None:
+        """Retain/discard receipt on disk + merging ticket → settle; lane reclaimable."""
+        cases = (
+            ("retain", "discarded", {"reason": "stack_not_better", "close_metric": 99.0}),
+            (
+                "discard_members",
+                "apply_failed",
+                {"reason": "apply_failed:lane_a/x.txt", "conflicts": ["lane_a/x.txt"]},
+            ),
+        )
+        for verdict, expect_status, extra in cases:
+            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                seed = _seed(base / "seed", 100.0)
+                camp = base / "camp"
+                open_continuous_lane(_spec(), seed, camp)
+                claimed = claim_continuous_lane_ticket(camp, "L_a")
+                tid = claimed["ticket"]["ticket_id"]
+                Path(claimed["ticket"]["work_tree"], "score.txt").write_text("70\n")
+                serve_continuous_lane_ticket(camp, tid)
+                head = json.loads((camp / "head.json").read_text())
+                # Crash after receipt write, before ticket terminal flip.
+                ticket = json.loads((camp / "tickets" / f"{tid}.json").read_text())
+                ticket["status"] = "merging"
+                ticket["batch_id"] = 1
+                write_json(camp / "tickets" / f"{tid}.json", ticket)
+                write_json(camp / "merge-queue.json", {"tickets": []})
+                budget = json.loads((camp / "budget.json").read_text())
+                budget["next_merge_seq"] = 2
+                write_json(camp / "budget.json", budget)
+                receipt = {
+                    "merge_seq": 1,
+                    "target_head_digest": head["digest"],
+                    "members": [{"ticket_id": tid, "lane_id": "L_a"}],
+                    "pre_metrics": {},
+                    "gate_digest": head.get("gate_digest"),
+                    "verdict": verdict,
+                    "close_metric_source": "stack_measure" if verdict == "retain" else None,
+                    "new_head_digest": None,
+                    "stack_digest": None,
+                    "snapshot": None,
+                    "conflicts": [],
+                    "stale_remeasure": False,
+                    **extra,
+                }
+                write_json(camp / "merges" / "m0001.json", receipt)
+
+                first = recover_continuous_lane_head(camp)
+                self.assertTrue(first["ok"], first)
+                st1 = continuous_lane_ticket_status(camp, tid)["ticket"]["status"]
+                self.assertEqual(st1, expect_status)
+                # Lane must no longer be busy so a fresh claim can proceed.
+                again = claim_continuous_lane_ticket(camp, "L_a")
+                self.assertTrue(again["ok"], again)
+                # Second recover is idempotent; original ticket stays terminal.
+                second = recover_continuous_lane_head(camp)
+                self.assertTrue(second["ok"], second)
+                st2 = continuous_lane_ticket_status(camp, tid)["ticket"]["status"]
+                self.assertEqual(st2, expect_status)
+                queue = json.loads((camp / "merge-queue.json").read_text())["tickets"]
+                self.assertNotIn(tid, queue)
+
     def test_queue_rebuild_after_partial_requeue(self) -> None:
         """Crash between ticket→queued_merge and queue write; recover enqueues once."""
         with tempfile.TemporaryDirectory() as tmp:
