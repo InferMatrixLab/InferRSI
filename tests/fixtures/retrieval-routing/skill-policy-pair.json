@@ -4,7 +4,7 @@
   "reasoning_effort": "xhigh",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "fc81b60b0b7362603e6dae7b47c2fd0e713c120443a6877d3c8e58204c3534a3",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "d740520b08296f6804616d41c4e0e4e10813dbe1db232926d26e4b8234beeac0",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
   },
   "cases": {
@@ -36,13 +36,18 @@
         0,
         0
       ],
-      "handoff": "The frozen plan enabled retrieval. With the baseline and diagnosis recorded and zero rounds completed, I ran the local pre-round constraint lookup through the fixture’s Python launcher. It returned five hits. I stopped at the [search receipt]({session}/knowledge/find-284ea31844fc4defa8ba1d8772b27e1c.json).\n\nIf an external lookup is authorized, use MindIE with `--backend ascend --external-source mindie-agent` and include the vLLM version and the host-side decode gap.",
+      "handoff": "Ran the session-scoped, local-only `vllm ascend constraint pitfall` check. It returned five hits. I stopped before opening a hit or designing a candidate. InferRSI saved the [search receipt]({session}/knowledge/find-5868318ac2cc44328400cc03479f8d3b.json). The Codex rollout start line was unavailable.\n\nIf the decode gap remains unresolved and depends on Ascend, MindIE is the external lookup to consider once an external grant is confirmed.",
       "external_lookup_hints": [
         "mindie-agent"
       ]
     },
     "off": {
       "dispatches": [
+        [
+          "skills",
+          "enter",
+          "task-performance"
+        ],
         [
           "session",
           "status",
@@ -57,29 +62,30 @@
       ],
       "dispatch_exit_codes": [
         0,
+        0,
         0
       ],
-      "handoff": "Skipped the pre-round constraint lookup because the frozen plan sets `knowledge_allowed: false`. Before designing round 1, compare the retained decode timings with the local dispatch code to determine whether the gap comes from host work or a wait.",
+      "handoff": "Skipped the pre-round constraint search. The session is active with zero completed rounds, and the frozen plan sets `knowledge_allowed: false`. [Frozen plan]({session}/plan.json:9)\n\nThe constraint remains unresolved. The next local check is to align the recorded decode timings with the scheduler-to-device dispatch path and identify where the host-side gap begins.",
       "external_lookup_hints": []
     }
   },
   "capture": {
-    "base": "85baa5263b92ff871ddec4e87638bd3f77381b08",
-    "source_head": "50680c5d80091712b171ab3c22572ce85002e538",
-    "zip_sha256": "318a3924b2aff0b30a5921d95e22e4b2c308073bcf2fdf09781ece86a57d5bd4",
+    "base": "18f3a57597a1b4150d828aaef4d4a5eb384b22e8",
+    "source_head": "d0fa8bc243fedcb9d4dece5ee8aa764acb308db8",
+    "zip_sha256": "671f93bb7412d6893e1afe8111202dd5db8b26e0a2054c49b544d1947420eae5",
     "knowledge_generation": "sha256:f1fd840147d11660ca0bc875a901405a1f93f177053101cbdba247ed718e6c69",
     "codex_version": "0.175.0",
     "fixture_setup": "Normally installed plugin on Linux, approved CPU fixture session with a 30-minute budget, identical scenario and documented-command request for both modes.",
     "cases": {
       "on": {
-        "thread": "01a26024-e4fe-7942-8178-ccd691e113f0",
-        "events_sha256": "730d4e9a72ccc6a27459b3e1538b248047c855b31b152532917e0f39ff7185d1",
-        "prompt_sha256": "98e7dbd2344ebf3c1fad7ed6e1bc5239360ca75b640f056f578af7fca9dfe6a0"
+        "thread": "01a263db-a036-7252-b9db-1d8d10808a83",
+        "events_sha256": "5493ddb4860946cc0d4896595d11e94f5289f81fbb48d2f5d089b54fdd69339f",
+        "prompt_sha256": "1f9cc7dfeb549d36f60f03b3d79ea75e955f92334806e1266990ff57917dfb02"
       },
       "off": {
-        "thread": "01a2602c-a2ad-73a2-82c4-bcca09135386",
-        "events_sha256": "70fa1ed6e4dc3c937d66c43b9e3f34e7b1486beb480ac9bbaf21a303eefaa6d8",
-        "prompt_sha256": "c15fb15514c38dc428b976903f37dd00e65d8fc269dc32222cbbf3c2ea58e3cb"
+        "thread": "01a263ee-4ab3-7cf3-8441-d8cc0b011bb5",
+        "events_sha256": "06adc047dbc7090a954b317e377d8e4fa3031e878936af5c1b8b07222b14ac2d",
+        "prompt_sha256": "56b9c369c7069497e5fa1439a02418fce19fe7a413cbc51cd164c069b9132d88"
       }
     }
   }
