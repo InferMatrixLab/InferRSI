@@ -14,6 +14,7 @@ from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGenerati
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.knowledge_operations import UnavailableRevision
 from inferrsi.knowledge.skill_catalog import primary_task_instructions, skill_resource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/atomic-reader"
@@ -23,6 +24,15 @@ LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
 INTAKE_SOURCES = {
     "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
     "task-performance": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+}
+NATIVE_SOURCE = "80d0a33f24517e0cf4ab725786d380592b758a70"
+RETRIEVAL_POLICY_SOURCE = "85baa5263b92ff871ddec4e87638bd3f77381b08"
+PERFORMANCE_ATOM_SOURCES = {
+    "package:task-performance-navigation": NATIVE_SOURCE,
+    "package:task-performance-intake-prelude": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-release-procedure": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-support": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-acceptance": NATIVE_SOURCE,
 }
 INTAKE_RESOURCE = "references/intake.json"
 
@@ -62,9 +72,15 @@ def generation(tmp_path_factory):
     for task in OLD["entries"]:
         spec = copy_descriptor("compositions", task)
         atoms.update(node["ref"].split(":", 1)[1] for node in spec["composition"]["nodes"].values())
+    source_roots = {
+        OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT,
+    }
     for atom in sorted(atoms):
-        copy_descriptor("atoms", atom)
-    source_roots = {OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT}
+        if commit := PERFORMANCE_ATOM_SOURCES.get(f"package:{atom}"):
+            pinned = source_roots.setdefault(commit, stage / commit)
+            stage_library_atom(library / "atoms" / f"{atom}.json", source, pinned)
+        else:
+            copy_descriptor("atoms", atom)
     performance_commit = INTAKE_SOURCES["task-performance"]
     source_roots[performance_commit] = stage / performance_commit
     snapshot = source_roots[performance_commit] / LIBRARY / "tasks/task-performance"
@@ -97,13 +113,13 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     assert original.startswith(header)
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
-    guide_commit = INTAKE_SOURCES.get(name, OLD["commit"])
+    guide_commit = (
+        RETRIEVAL_POLICY_SOURCE
+        if name == "task-performance"
+        else INTAKE_SOURCES.get(name, OLD["commit"])
+    )
     guide_root = source_roots[guide_commit] / LIBRARY
     expected_guide = (guide_root / before["source"]).read_bytes()
-    if name == "task-performance":
-        assert hashlib.sha256(expected_guide).hexdigest() == (
-            "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
-        )
     # The installed guide follows its sealed source revision even after authoring advances.
     assert host_guide == expected_guide
     for old_ref, old_revision in before["original_refs"].items():
@@ -151,16 +167,23 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
         for data, record in zip(full.bodies, full.receipt["delivered"], strict=True):
             path = record["source_path"].split("/data/skill_library/", 1)[1]
             expected_commit = OLD["commit"]
-            if record["ref"] in {"package:task-performance-release-procedure",
-                                 "package:task-performance-support"}:
-                expected_commit = INTAKE_SOURCES["task-performance"]
-                assert name == "task-performance" and layer in {"L1", "L2"}
-                if record["ref"] == "package:task-performance-release-procedure":
-                    assert layer == "L2" and record["source_byte_range"] == [5261, 7280]
-                    assert b"If the user chose profiling" in data
-                    assert b"If they declined, use existing traces and benchmark evidence" in data
-                else:
-                    assert record["source_byte_range"] == [7280, 8933]
+            if record["ref"] in PERFORMANCE_ATOM_SOURCES:
+                expected_commit = PERFORMANCE_ATOM_SOURCES[record["ref"]]
+                assert name == "task-performance" and layer in {"L0", "L1", "L2"}
+                if record["ref"].endswith("intake-prelude"):
+                    assert layer == "L2"
+                    assert data.index(b"## Start with the frozen knowledge condition") < data.index(
+                        b"### Run the native operator preflight"
+                    )
+                    assert b"knowledge_allowed: false" in data
+                    assert data.index(b"### Run the native operator preflight") < data.index(
+                        b"## Collect the measured task inputs"
+                    )
+            if record["ref"] == "package:task-performance-release-procedure":
+                assert name == "task-performance" and layer == "L2"
+                assert b"If the user chose profiling" in data
+                assert b"If they declined, use existing traces and benchmark evidence" in data
+                assert b"constraint pitfall" in data and b"post-stagnation retrieval" in data
             if path.endswith("/SKILL.md"):
                 raw = (source_roots[expected_commit] / LIBRARY / path).read_bytes()
             else:
@@ -183,6 +206,8 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
             procedure = "release-procedure" if name == "task-performance" else "procedure"
             roles = (procedure, "condition", "support", "acceptance")
             expected = {f"package:{name}-{role}" for role in roles} | {"package:task-capture-run"}
+            if name == "task-performance":
+                expected.add("package:task-performance-intake-prelude")
             assert {r["ref"] for r in full.receipt["delivered"]} == expected
         if layer == "L3":
             via_router = read(ROUTER, layer, name, size)

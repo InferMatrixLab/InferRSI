@@ -3,8 +3,11 @@
 import importlib.util
 import json
 import os
+import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -524,7 +527,7 @@ def test_unshare_binds_a_device_node_with_a_fresh_proc_and_scratch_dirs(tmp_path
     assert record["status"] == "completed"
     lines = record["stdout"].splitlines()
     assert "PID 1" in lines
-    assert "DEV ['null', 'shm']" in lines
+    assert "DEV ['null', 'shm', 'urandom', 'zero']" in lines
     assert "PROC True" in lines
     assert "TMP 0o1777" in lines
     assert "ENV 7" in lines
@@ -800,3 +803,320 @@ def test_shared_libraries_raises_unavailable_when_ldd_missing_and_ignores_malfor
         "/lib/x86_64-linux-gnu/libc.so.6",
         "/lib64/ld-linux-x86-64.so.2",
     )
+
+
+def _run_mocked_enter_namespace(tmp_path, monkeypatch, payload, *, name="case"):
+    work = (tmp_path / f"work-{name}").resolve()
+    work.mkdir(exist_ok=True)
+    fake_jail = (tmp_path / f"jail-{name}").resolve()
+    fake_jail.mkdir(exist_ok=True)
+    marker = (tmp_path / f"marker-{name}").resolve()
+    config_file = (tmp_path / f"config-{name}.json").resolve()
+    full_payload = {
+        "argv": ["/bin/true"],
+        "cwd": str(work),
+        "result_marker": str(marker),
+        "mounts": [],
+        "env": {},
+        "proc": False,
+        **payload,
+    }
+    config_file.write_text(json.dumps(full_payload), encoding="utf-8")
+    mount_calls: list[list[str]] = []
+    events: list[tuple[str, object]] = []
+    opened_fds: list[int] = []
+    real_open = os.open
+
+    def fake_run(argv, **kwargs):
+        del kwargs
+        mount_calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def tracking_open(path, flags, mode=0o777, *args, **kwargs):
+        fd = real_open(path, flags, mode, *args, **kwargs)
+        if os.fspath(path) == str(marker):
+            opened_fds.append(fd)
+        return fd
+
+    with monkeypatch.context() as mp:
+        mp.setattr(confinement.subprocess, "run", fake_run)
+        mp.setattr(confinement.tempfile, "mkdtemp", lambda prefix="": str(fake_jail))
+        mp.setattr(confinement.os, "open", tracking_open)
+        mp.setattr(confinement.os, "chroot", lambda path: events.append(("chroot", path)))
+        mp.setattr(confinement.os, "chdir", lambda path: events.append(("chdir", path)))
+        mp.setattr(
+            confinement.os, "execvpe", lambda file, args, env: events.append(("execvpe", file))
+        )
+        try:
+            enter_namespace(str(config_file))
+        finally:
+            for fd in opened_fds:
+                os.close(fd)
+    return fake_jail, mount_calls, events, marker
+
+
+def test_runtime_symlinks_bind_resolved_target_ro_and_recreate_jail_symlink(tmp_path, monkeypatch):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    plain_dir = (tmp_path / "plain").resolve()
+    plain_dir.mkdir()
+    plain_plan = namespace_plan((work,), (), runtime=(plain_dir,))
+    assert "symlinks" not in plain_plan
+    assert {"source": str(plain_dir), "mode": "ro"} in plain_plan["mounts"]
+
+    toolkit = (tmp_path / "toolkit").resolve()
+    real_dir = toolkit / "v1.2"
+    real_dir.mkdir(parents=True)
+    abs_link = toolkit / "latest"
+    abs_link.symlink_to(real_dir)
+    rel_link = toolkit / "current"
+    rel_link.symlink_to("v1.2")
+
+    real_file = toolkit / "libfoo.so.1.2"
+    real_file.write_text("so", encoding="utf-8")
+    file_link = toolkit / "libfoo.so"
+    file_link.symlink_to(real_file)
+
+    plan = namespace_plan((work,), (), runtime=(abs_link, rel_link, file_link))
+    mount_sources = {item["source"]: item["mode"] for item in plan["mounts"]}
+    assert mount_sources[str(real_dir)] == "ro"
+    assert mount_sources[str(real_file)] == "ro"
+    assert str(abs_link) not in mount_sources
+    assert str(rel_link) not in mount_sources
+    assert str(file_link) not in mount_sources
+    assert plan["symlinks"] == [
+        {"link": str(abs_link), "target": str(real_dir)},
+        {"link": str(rel_link), "target": str(real_dir)},
+        {"link": str(file_link), "target": str(real_file)},
+    ]
+
+    jail, mounts, events, marker = _run_mocked_enter_namespace(
+        tmp_path, monkeypatch, plan, name="planned-symlink"
+    )
+    jail_real_dir = jail.joinpath(*real_dir.parts[1:])
+    jail_real_file = jail.joinpath(*real_file.parts[1:])
+    assert jail_real_dir.is_dir() and not jail_real_dir.is_symlink()
+    assert jail_real_file.is_file() and not jail_real_file.is_symlink()
+    assert ["mount", "--bind", str(real_dir), str(jail_real_dir)] in mounts
+    assert ["mount", "-o", "remount,bind,ro", str(jail_real_dir)] in mounts
+    assert ["mount", "--bind", str(real_file), str(jail_real_file)] in mounts
+    assert ["mount", "-o", "remount,bind,ro", str(jail_real_file)] in mounts
+    for link in (abs_link, rel_link, file_link):
+        assert not any(call[1:3] == ["--bind", str(link)] for call in mounts)
+    assert os.readlink(jail.joinpath(*abs_link.parts[1:])) == str(real_dir)
+    assert os.readlink(jail.joinpath(*rel_link.parts[1:])) == str(real_dir)
+    assert os.readlink(jail.joinpath(*file_link.parts[1:])) == str(real_file)
+    assert marker.read_text(encoding="utf-8") == "armed\n"
+    assert events[-1] == ("execvpe", "/bin/true")
+
+    direct_jail, direct_mounts, _, _ = _run_mocked_enter_namespace(
+        tmp_path,
+        monkeypatch,
+        {"mounts": [{"source": str(abs_link), "mode": "ro"}]},
+        name="direct-symlink",
+    )
+    direct_real = direct_jail.joinpath(*real_dir.parts[1:])
+    assert direct_real.is_dir() and not direct_real.is_symlink()
+    assert ["mount", "--bind", str(real_dir), str(direct_real)] in direct_mounts
+    assert ["mount", "-o", "remount,bind,ro", str(direct_real)] in direct_mounts
+    assert not any(call[1:3] == ["--bind", str(abs_link)] for call in direct_mounts)
+    assert os.readlink(direct_jail.joinpath(*abs_link.parts[1:])) == str(real_dir)
+
+
+def test_runtime_symlinks_reject_dangling_loops_relative_and_forbidden_targets(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+
+    dangling = (tmp_path / "dangling").resolve()
+    dangling.symlink_to(tmp_path / "missing")
+    self_loop = (tmp_path / "self-loop").resolve()
+    self_loop.symlink_to(self_loop)
+    loop_a = (tmp_path / "loop-a").resolve()
+    loop_b = (tmp_path / "loop-b").resolve()
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    fifo = (tmp_path / "runtime.fifo").resolve()
+    os.mkfifo(fifo)
+    fifo_link = (tmp_path / "fifo-link").resolve()
+    fifo_link.symlink_to(fifo)
+
+    forbidden_links = []
+    for idx, root in enumerate(("/", "/usr", "/etc", "/dev")):
+        link = (tmp_path / f"forbidden-{idx}").resolve()
+        link.symlink_to(root)
+        forbidden_links.append(link)
+
+    bad_paths = [
+        dangling,
+        self_loop,
+        loop_a,
+        fifo_link,
+        *forbidden_links,
+        Path("relative/latest"),
+        Path(f"{work}/sub/../latest"),
+        Path(f"//{str(work).lstrip('/')}/latest"),
+    ]
+    for idx, bad in enumerate(bad_paths):
+        with pytest.raises(ConfinementUnavailable):
+            namespace_plan((work,), (), runtime=(bad,))
+        with pytest.raises(ConfinementUnavailable):
+            _run_mocked_enter_namespace(
+                tmp_path,
+                monkeypatch,
+                {"mounts": [{"source": str(bad), "mode": "ro"}]},
+                name=f"bad-mount-{idx}",
+            )
+        assert not (tmp_path / f"marker-bad-mount-{idx}").exists()
+
+    real_dir = (tmp_path / "v1").resolve()
+    real_dir.mkdir()
+    bad_symlink_entries = [
+        {"link": "relative/latest", "target": str(real_dir)},
+        {"link": str(tmp_path / "latest"), "target": "v1"},
+        {"link": str(tmp_path / "latest"), "target": f"{tmp_path}/sub/../v1"},
+        {"link": str(tmp_path / "latest"), "target": "/etc"},
+        {"link": str(tmp_path / "latest"), "target": str(tmp_path / "unmounted")},
+    ]
+    for idx, entry in enumerate(bad_symlink_entries):
+        with pytest.raises(ConfinementUnavailable):
+            _run_mocked_enter_namespace(
+                tmp_path,
+                monkeypatch,
+                {
+                    "mounts": [{"source": str(real_dir), "mode": "ro"}],
+                    "symlinks": [entry],
+                },
+                name=f"bad-symlink-entry-{idx}",
+            )
+        assert not (tmp_path / f"marker-bad-symlink-entry-{idx}").exists()
+
+
+def test_device_mode_enforces_lstat_char_or_block_in_plan_and_enter_namespace(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+
+    dev_link = (tmp_path / "dev-link").resolve()
+    dev_link.symlink_to("/dev/null")
+    reg_file = (tmp_path / "regular").resolve()
+    reg_file.write_text("not-a-device", encoding="utf-8")
+    directory = (tmp_path / "dir").resolve()
+    directory.mkdir()
+    fifo = (tmp_path / "pipe").resolve()
+    os.mkfifo(fifo)
+    missing = (tmp_path / "missing-dev").resolve()
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="irsi-sock-") as sock_dir:
+        sock_path = Path(sock_dir) / "s"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(sock_path))
+            bad_devices = [
+                dev_link,
+                reg_file,
+                directory,
+                fifo,
+                sock_path,
+                missing,
+                Path("dev/null"),
+                Path("/dev/../dev/null"),
+            ]
+            for idx, bad in enumerate(bad_devices):
+                with pytest.raises(ConfinementUnavailable):
+                    namespace_plan((work,), (), devices=(bad,))
+                with pytest.raises(ConfinementUnavailable):
+                    _run_mocked_enter_namespace(
+                        tmp_path,
+                        monkeypatch,
+                        {"mounts": [{"source": str(bad), "mode": "dev"}]},
+                        name=f"bad-dev-{idx}",
+                    )
+                assert not (tmp_path / f"marker-bad-dev-{idx}").exists()
+        finally:
+            sock.close()
+
+    real_lstat = os.lstat
+    fake_block = Path("/dev/fake-block0")
+    block_stat = os.stat_result((stat.S_IFBLK | 0o600, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+
+    def fake_lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(fake_block):
+            return block_stat
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(confinement.os, "lstat", fake_lstat)
+    plan = namespace_plan((work,), (), devices=(Path("/dev/null"), fake_block))
+    modes = {item["source"]: item["mode"] for item in plan["mounts"]}
+    assert modes["/dev/null"] == "dev"
+    assert modes[str(fake_block)] == "dev"
+    jail, mounts, _, marker = _run_mocked_enter_namespace(
+        tmp_path, monkeypatch, plan, name="good-dev"
+    )
+    assert ["mount", "--bind", str(fake_block), str(jail / "dev" / "fake-block0")] in mounts
+    assert marker.read_text(encoding="utf-8") == "armed\n"
+
+
+def test_enter_namespace_binds_posix_pseudo_devices_skips_bound_and_fails_closed(
+    tmp_path, monkeypatch
+):
+    jail, mounts, _, marker = _run_mocked_enter_namespace(
+        tmp_path, monkeypatch, {"mounts": []}, name="pseudo-default"
+    )
+    for pseudo in ("/dev/null", "/dev/zero", "/dev/urandom"):
+        target = str(jail.joinpath(*Path(pseudo).parts[1:]))
+        bind_calls = [call for call in mounts if call == ["mount", "--bind", pseudo, target]]
+        assert len(bind_calls) == 1
+        assert ["mount", "-o", "remount,bind,ro", target] not in mounts
+    assert marker.read_text(encoding="utf-8") == "armed\n"
+
+    jail_skip, mounts_skip, _, _ = _run_mocked_enter_namespace(
+        tmp_path,
+        monkeypatch,
+        {
+            "mounts": [
+                {"source": "/dev/null", "mode": "dev"},
+                {"source": "/dev/zero", "mode": "dev"},
+            ]
+        },
+        name="pseudo-skip",
+    )
+    for pseudo in ("/dev/null", "/dev/zero", "/dev/urandom"):
+        target = str(jail_skip.joinpath(*Path(pseudo).parts[1:]))
+        bind_calls = [call for call in mounts_skip if call == ["mount", "--bind", pseudo, target]]
+        assert len(bind_calls) == 1
+
+    real_lstat = os.lstat
+    reg_file = tmp_path / "pseudo-reg"
+    reg_file.write_text("x", encoding="utf-8")
+    sym_file = tmp_path / "pseudo-sym"
+    sym_file.symlink_to("/dev/null")
+    fifo_file = tmp_path / "pseudo-fifo"
+    os.mkfifo(fifo_file)
+    bad_pseudo_cases = [
+        ("missing", "/dev/urandom", FileNotFoundError(2, "No such file", "/dev/urandom")),
+        ("symlink", "/dev/zero", real_lstat(sym_file)),
+        ("regular", "/dev/zero", real_lstat(reg_file)),
+        ("block", "/dev/zero", os.stat_result((stat.S_IFBLK | 0o666, 0, 0, 1, 0, 0, 0, 0, 0, 0))),
+        ("fifo", "/dev/urandom", real_lstat(fifo_file)),
+    ]
+    for label, target_dev, replacement in bad_pseudo_cases:
+
+        def fake_lstat(path, *args, _dev=target_dev, _rep=replacement, **kwargs):
+            if os.fspath(path) == _dev:
+                if isinstance(_rep, BaseException):
+                    raise _rep
+                return _rep
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(confinement.os, "lstat", fake_lstat)
+        with pytest.raises(ConfinementUnavailable):
+            _run_mocked_enter_namespace(
+                tmp_path, monkeypatch, {"mounts": []}, name=f"pseudo-bad-{label}"
+            )
+        assert not (tmp_path / f"marker-pseudo-bad-{label}").exists()
