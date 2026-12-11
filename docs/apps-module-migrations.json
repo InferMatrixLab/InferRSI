@@ -371,7 +371,8 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/benchmark/test_benchmark_compare.py",
-      "tests/benchmark/test_benchmark_compare_indexer.py"
+      "tests/benchmark/test_benchmark_compare_indexer.py",
+      "tests/harness/test_analyzer_manager_wiring.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"

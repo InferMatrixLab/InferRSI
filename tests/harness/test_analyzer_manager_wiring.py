@@ -434,6 +434,31 @@ def test_profile_compare_service_campaign_mismatch_and_ordinary_protocol_id_sett
     override_out = json.loads(capsys.readouterr().out)
     assert override_out["analysis_report"]["hotspots"][0]["scope"] == "attn"
 
+    # Removing plan.json while campaign.json still declares H1 must reject default replay
+    # instead of silently falling back to H0, while explicit counterfactual replay stays usable.
+    (root / "plan.json").unlink()
+    with pytest.raises(SystemExit) as exc_missing_plan:
+        main([
+            "profile", "compare",
+            "--directory", str(root),
+            "--manifest", str(svc_manifest),
+            "--bindings-sha256", bindings_sha,
+            "--analysis-report",
+        ])
+    assert exc_missing_plan.value.code == 2
+    assert "plan.json is missing" in capsys.readouterr().err
+
+    assert main([
+        "profile", "compare",
+        "--directory", str(root),
+        "--manifest", str(svc_manifest),
+        "--bindings-sha256", bindings_sha,
+        "--analysis-report",
+        "--analysis-policy", "default",
+    ]) == 0
+    missing_plan_override = json.loads(capsys.readouterr().out)
+    assert missing_plan_override["analysis_report"]["hotspots"][0]["scope"] == "attn"
+
     # 2. Ordinary schema-2 benchmark session whose task settings contain protocol_id:
     #    must not be misclassified as service_reuse (its ordinary receipt keeps config_sha256).
     ord_task = _make_synthetic_task(
