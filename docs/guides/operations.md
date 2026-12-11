@@ -178,9 +178,13 @@ in a selected checkout or store.
 ### Browse the installed Knowledge directory
 
 Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
-generation. The JSON includes the generation ID, each Task's `enter_args`, and
-each supporting entry's pinned `read_args`. Use `skills enter` for the full Task
-procedure. Use `find` to rank supporting material for a question, or opt into
+generation. The JSON includes the generation ID, each Task's `task_read_args`
+and `enter_args`, and each supporting entry's pinned `read_args`. Use
+`inferrsi read --task task-performance` for the full Task procedure as JSON
+with `name` and `instructions`. In a checkout, pass `--root <skill-library>`
+to read from that library. For an older CLI without `read --task`, use
+`enter_args`, which runs `inferrsi skills enter <task>` with the same output.
+Use `find` to rank supporting material for a question, or opt into
 `catalog-select` for Agent selection over a frozen catalog.
 
 ### List and inspect catalog records

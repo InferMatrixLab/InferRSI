@@ -43,6 +43,25 @@ def _print(value: object, *, compact: bool = False) -> None:
     )
 
 
+def _skill_library(root: Path | None, bundled_seal: str | None):
+    if root is not None:
+        return root, None
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+    if atomic is not None:
+        return atomic.source.skill_root, atomic.skills if atomic.skills.owners else None
+    return Path(files("inferrsi").joinpath("knowledge", "data", "skill_library")), None
+
+
+def _read_primary_task(name: str, root: Path | None, bundled_seal: str | None) -> int:
+    from ...knowledge.atomic.skill_catalog import primary_task_instructions
+
+    skill_root, _ = _skill_library(root, bundled_seal)
+    _print({"name": name, "instructions": primary_task_instructions(skill_root, name)})
+    return 0
+
+
 def run_find(args, *, bundled_seal: str | None = None):
     """Run standalone Find over the selected sources."""
     if (args.query is None) == (args.input is None):
@@ -1019,28 +1038,17 @@ def main(
                 _print(describe_task(args.task))
             return 0
         if args.command == "skills":
-            # Optional dependencies load only for the skills command; the core
-            # CLI stays independent of them.
+            if args.skills_action == "enter":
+                return _read_primary_task(args.name, args.root, bundled_seal)
             from ...knowledge.atomic.skill_catalog import (
                 get_skill,
-                primary_task_instructions,
                 skill_instructions,
                 skill_records,
                 skill_reference,
                 skill_resource,
             )
-            from .atomic_knowledge import AtomicKnowledgeCLI
 
-            root = args.root
-            installed_skills = None
-            if root is None:
-                atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
-                if atomic is not None and atomic.skills.owners:
-                    installed_skills = atomic.skills
-                root = (
-                    atomic.source.skill_root if atomic is not None else
-                    Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
-                )
+            root, installed_skills = _skill_library(args.root, bundled_seal)
             if args.skills_action == "list":
                 records = (installed_skills.records() if installed_skills is not None
                            else skill_records(root))
@@ -1049,9 +1057,6 @@ def main(
                 else:
                     for record in records:
                         print(f"{record['name']}\t{record['description']}")
-            elif args.skills_action == "enter":
-                instructions = primary_task_instructions(root, args.name)
-                _print({"name": args.name, "instructions": instructions})
             elif args.skills_action == "show":
                 if installed_skills is None:
                     record = get_skill(root, args.name)
@@ -1282,6 +1287,18 @@ def main(
                     )
             return 0
         if args.command == "read":
+            if args.task is not None:
+                other_options = (
+                    args.id, args.session, args.search_ref, args.locator, args.input, args.sha256,
+                    args.page, args.layer, args.finding, args.max_bytes, args.revision,
+                    args.byte_range, args.resource, args.skill_root, args.store,
+                )
+                if (any(value is not None for value in other_options) or args.compact
+                        or args.material or args.omit_resources or args.installed_library):
+                    raise ValueError("--task only supports --root")
+                return _read_primary_task(args.task, args.root, bundled_seal)
+            if args.root is not None:
+                raise ValueError("--root requires --task")
             if args.session is not None:
                 _print(_session_read(args))
                 return 0

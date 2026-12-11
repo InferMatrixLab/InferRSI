@@ -300,6 +300,7 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     assert [task["name"] for task in directory["tasks"]] == sorted(PUBLIC_TASKS)
     for task in directory["tasks"]:
         name = task["name"]
+        assert task["task_read_args"] == ["read", "--task", name]
         assert task["enter_args"] == ["skills", "enter", name]
         assert task["skill_path"] == f"skills/{name}/SKILL.md"
         assert (tmp_path / "_atomic" / task["skill_path"]).is_file()

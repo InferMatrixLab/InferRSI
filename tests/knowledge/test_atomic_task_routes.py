@@ -127,6 +127,42 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
 
 
 @pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
+def test_read_task_preserves_enter_output(generation, monkeypatch, capsys, name):
+    skills, installed, _ = generation
+    monkeypatch.setattr(atomic_generation, "__file__",
+                        str(skills.parents[1] / "knowledge/atomic/generation.py"))
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", installed.generation)
+
+    checkout = ROOT / LIBRARY
+    for root, enter_root, read_root in (
+        (skills, [], []),
+        (checkout, ["--root", str(checkout)], ["--root", str(checkout)]),
+    ):
+        assert main(["skills", *enter_root, "enter", name]) == 0
+        previous = capsys.readouterr()
+        assert main(["read", "--task", name, *read_root]) == 0
+        assert capsys.readouterr() == previous
+        assert json.loads(previous.out) == {
+            "name": name, "instructions": primary_task_instructions(root, name),
+        }
+
+
+@pytest.mark.parametrize("name", [ROUTER, "nonexistent-task"])
+def test_read_task_preserves_enter_rejection(capsys, name):
+    root = str(ROOT / LIBRARY)
+    for argv in (
+        ["skills", "--root", root, "enter", name],
+        ["read", "--task", name, "--root", root],
+    ):
+        with pytest.raises(SystemExit) as rejection:
+            main(argv)
+        assert rejection.value.code == 2
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert name in output.err
+
+
+@pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
 def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes(generation, name):
     skills, installed, source_roots = generation
     reader = AtomicReader(installed, permits=lambda pin, op: True)
