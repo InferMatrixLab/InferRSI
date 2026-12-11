@@ -168,8 +168,13 @@ def _stop_tree(
     windows_job: _WindowsJob | None = None,
     *,
     drain_seconds: float | None = None,
-) -> None:
-    """Best-effort tree stop. A leader still alive after the drain bound does not raise."""
+) -> dict[int, str] | None:
+    """Best-effort tree stop. A leader still alive after the drain bound does not raise.
+
+    Returns the POSIX group membership observed once the kill has landed and before
+    this process reaped the orphans it inherited, so a receipt records what the group
+    still held. ``None`` on Windows, where the Job Object is the proof instead.
+    """
     bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
     if windows_job is not None:
         windows_job.close(drain_seconds=bound)
@@ -184,11 +189,81 @@ def _stop_tree(
         process.wait(timeout=bound)
     except (ProcessLookupError, subprocess.TimeoutExpired):
         # The caller records domain_empty from the Job or process group, not by exception.
-        return
+        pass
+    if windows_job is not None:
+        return None
+    members = _group_members(process.pid)
+    if members:
+        _reap_own_zombies(members)
+    return members
+
+
+def _group_members(group: int) -> dict[int, str] | None:
+    """Return ``{pid: state}`` for every process still in a POSIX group.
+
+    ``None`` means the group cannot be inspected (``/proc`` is absent), which
+    keeps the caller on the signal-only proof. A zombie is still a group
+    member: ``killpg(group, 0)`` succeeds while one remains, because the
+    kernel keeps the entry until the parent reaps it.
+    """
+    try:
+        entries = os.listdir("/proc")
+    except (AttributeError, OSError):
+        return None
+    members: dict[int, str] = {}
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        try:
+            _pid, rest = stat.split("(", 1)
+            _comm, rest = rest.rsplit(")", 1)
+            fields = rest.split()
+            state, pgrp = fields[0], int(fields[2])
+        except (ValueError, IndexError):
+            continue
+        if pgrp == group:
+            members[int(name)] = state
+    return members
+
+
+def _reap_own_zombies(members: dict[int, str]) -> None:
+    """Reap the dead group members this process inherited as orphans.
+
+    A supervisor that is the container's PID 1 inherits every killed
+    descendant. It owns no ``Popen`` handle for them, so nothing reaps them
+    and they stay in the group as zombies forever, which keeps
+    ``killpg(group, 0)`` succeeding. Only a zombie whose parent is this
+    process is reaped, so a handle this process still tracks keeps its exit
+    status.
+    """
+    for pid, state in members.items():
+        if state != "Z" or pid == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
+                parent = int(handle.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if parent != os.getpid():
+            continue
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            continue
 
 
 def _group_empty(group: int, *, drain_seconds: float | None = None) -> bool | None:
-    """Confirm a POSIX process group has no member left; None when unobservable."""
+    """Confirm a POSIX process group has no live member left; None when unobservable.
+
+    A killed member that nobody reaped stays in the group as a zombie. It
+    holds no device, no memory and no descriptor, so it does not occupy the
+    domain; a member in any other state does.
+    """
     killpg = getattr(os, "killpg", None)
     if killpg is None:
         return None
@@ -201,6 +276,9 @@ def _group_empty(group: int, *, drain_seconds: float | None = None) -> bool | No
             return True
         except PermissionError:
             return None
+        members = _group_members(group)
+        if members and all(state == "Z" for state in members.values()):
+            return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(_POLL_SECONDS)
@@ -284,13 +362,14 @@ def supervised_service(
             yield process, receipt
     finally:
         if process is not None:
-            _stop_tree(process, job, drain_seconds=bound)
+            members = _stop_tree(process, job, drain_seconds=bound)
             receipt.update(
                 returncode=process.poll(),
                 ended_at=_utc_now(),
                 domain_empty=(
                     job.emptied if job else _group_empty(process.pid, drain_seconds=bound)
                 ),
+                domain_members=members,
             )
         elif job is not None:
             job.close(drain_seconds=bound)

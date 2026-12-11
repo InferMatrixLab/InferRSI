@@ -104,6 +104,42 @@ def test_group_empty_bounded_by_finite_drain_seconds(monkeypatch):
     assert clock[0] >= 1.0
 
 
+def test_group_empty_accepts_a_group_whose_only_members_are_zombies(monkeypatch):
+    monkeypatch.setattr(local_process, "os", SimpleNamespace(killpg=lambda group, sig: None))
+    monkeypatch.setattr(local_process, "_DRAIN_SECONDS", 0)
+    monkeypatch.setattr(local_process, "_group_members", lambda group: {77: "Z", 78: "Z"})
+    assert local_process._group_empty(81) is True
+
+
+def test_group_empty_keeps_a_group_that_still_holds_a_live_member(monkeypatch):
+    monkeypatch.setattr(local_process, "os", SimpleNamespace(killpg=lambda group, sig: None))
+    monkeypatch.setattr(local_process, "_DRAIN_SECONDS", 0)
+    monkeypatch.setattr(local_process, "_group_members", lambda group: {77: "Z", 78: "S"})
+    assert local_process._group_empty(81) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group state lives in /proc")
+def test_group_members_reads_the_live_process_group():
+    members = local_process._group_members(os.getpgrp())
+    assert members is not None
+    assert os.getpid() in members
+
+
+def test_supervised_service_records_the_group_membership_it_observed(tmp_path):
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with local_process.supervised_service(
+        cmd, tmp_path, dict(os.environ), tmp_path / "svc", {"kind": "members-test"}
+    ) as (_, receipt):
+        assert receipt["pid"] is not None
+    # The receipt keeps what the group still held once the kill landed, before this
+    # process reaped the orphans it inherited, so a cleanup proof can be audited.
+    if os.name == "nt":
+        assert receipt["domain_members"] is None
+    else:
+        assert isinstance(receipt["domain_members"], dict)
+    assert receipt["domain_empty"] is True
+
+
 def test_local_executor_does_not_inherit_parent_stdin(tmp_path):
     child = tmp_path / "child.py"
     child.write_text(
