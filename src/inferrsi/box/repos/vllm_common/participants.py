@@ -310,12 +310,16 @@ class Participants:
     def finish(self, command, output, policy):
         frames = self.call("finish", command, output)
         replies = self._replies(command, frames)
-        _require(
-            all(
+        bad = [
+            f"{label}:{r['code']}({(r.get('details') or {}).get('reason', '')})"
+            for label, r in replies.items()
+            if not (
                 r["code"] == "ok" and r["phase"] == "observed" and r["details"]["output"] == output
-                for r in replies.values()
-            ),
-            "participant did not observe the completed workload",
+            )
+        ]
+        _require(
+            not bad,
+            f"participant did not observe the completed workload: {'; '.join(bad)}",
         )
         canonical = next(iter(replies.values()))["details"]
         participants = self._evidence(frames, replies)

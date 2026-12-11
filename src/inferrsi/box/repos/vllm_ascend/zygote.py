@@ -294,6 +294,9 @@ class AscendZygoteServer:
 
         self._preloaded_files, self._preloaded_modules = snapshot_loaded_modules()
         assert_npu_uninitialized("after zygote preload")
+        excluded_prefix_leaks = sorted(
+            mod_name for mod_name in self._preloaded_modules if self.policy.is_excluded(mod_name)
+        )
 
         self._preload_summary = {
             "preload_s": round(time.perf_counter() - t0, 4),
@@ -305,6 +308,8 @@ class AscendZygoteServer:
             "preloaded_files_count": len(self._preloaded_files),
             "import_mutated_env": sorted(self._import_mutated_keys),
             "excluded_prefixes": list(self.policy.excluded_prefixes),
+            "excluded_prefix_leaks": excluded_prefix_leaks,
+            "excluded_prefix_leak_count": len(excluded_prefix_leaks),
             "parent_root": str(self.parent_root) if self.parent_root is not None else None,
             "timings": timings,
         }
@@ -408,6 +413,22 @@ class AscendZygoteServer:
                     # while keeping the parent Zygote's forksafe guards intact.
                     self._guard_handle.uninstall()
 
+            def _module_package_path(mod_obj: Any) -> Any:
+                try:
+                    mod_dict = object.__getattribute__(mod_obj, "__dict__")
+                except AttributeError:
+                    return None
+                if not isinstance(mod_dict, dict) or "__path__" not in mod_dict:
+                    return None
+                pkg_path = mod_dict["__path__"]
+                if pkg_path is None or isinstance(pkg_path, (str, bytes)):
+                    return None
+                try:
+                    iter(pkg_path)
+                except TypeError:
+                    return None
+                return pkg_path
+
             remove_paths: set[str] = set()
             for raw_rm in req.get("remove_sys_path") or ():
                 if raw_rm:
@@ -427,20 +448,24 @@ class AscendZygoteServer:
                     kept_sys_path.append(entry)
                 sys.path[:] = kept_sys_path
                 for mod_obj in list(sys.modules.values()):
-                    pkg_path = getattr(mod_obj, "__path__", None)
+                    pkg_path = _module_package_path(mod_obj)
                     if pkg_path is None:
                         continue
                     filtered: list[str] = []
                     for entry in pkg_path:
-                        entry_path = Path(entry)
+                        if not isinstance(entry, (str, os.PathLike)):
+                            filtered.append(entry)
+                            continue
+                        entry_str = os.fspath(entry)
+                        entry_path = Path(entry_str)
                         if any(
-                            entry == rm
+                            entry_str == rm
                             or entry_path == Path(rm)
                             or entry_path.is_relative_to(Path(rm))
                             for rm in remove_paths
                         ):
                             continue
-                        filtered.append(entry)
+                        filtered.append(entry_str)
                     if isinstance(pkg_path, list):
                         pkg_path[:] = filtered
                     else:
@@ -457,7 +482,7 @@ class AscendZygoteServer:
                 # unloaded hot-zone submodules resolve from candidate overlays
                 # rather than the parent checkout's package __path__.
                 for mod_name, mod_obj in list(sys.modules.items()):
-                    pkg_path = getattr(mod_obj, "__path__", None)
+                    pkg_path = _module_package_path(mod_obj)
                     if pkg_path is None:
                         continue
                     rel_parts = mod_name.split(".")

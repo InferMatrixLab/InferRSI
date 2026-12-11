@@ -1172,3 +1172,108 @@ def test_retire_session_zygote_returns_false_on_busy_or_quarantined_lease(tmp_pa
         assert session_zygote_cleanup_pending(session_root, allow_active=False) is False
     finally:
         _cleanup_zygote(session_root, hbm, reap_hook=camp._reap_owned_procs)
+
+
+@POSIX_ONLY
+def test_retire_session_zygote_forwards_owner_hbm_timeout_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """retire_session_zygote must forward owner hbm_timeout_seconds to probe_ascend_hbm_mb."""
+    import inferrsi.box.repos.vllm_ascend as ascend_pkg
+
+    session_root = tmp_path / "session_hbm_timeout"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases")
+    hbm = _hbm_const()
+    camp = ZygoteCampaign(
+        ZygoteCampaignConfig(
+            campaign_dir=session_root / "zygote",
+            device_id="npu-0",
+            purpose="round",
+            policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+            use_watchdog_pipe=False,
+            lease_dir=str(lease.directory.resolve()),
+            hbm_timeout_seconds=42.5,
+            startup_timeout_seconds=30.0,
+        ),
+        hbm_probe=hbm,
+    )
+    camp.start()
+    seen_timeouts: list[float] = []
+
+    def fake_probe(devs: tuple[int, ...], *, timeout_seconds: float = 15.0) -> dict[str, float]:
+        seen_timeouts.append(timeout_seconds)
+        return {str(d): 4750.0 for d in devs}
+
+    monkeypatch.setattr(ascend_pkg, "probe_ascend_hbm_mb", fake_probe)
+    try:
+        assert retire_session_zygote(session_root, lease=lease) is True
+        assert seen_timeouts == [42.5]
+    finally:
+        _cleanup_zygote(session_root, hbm, reap_hook=camp._reap_owned_procs)
+
+
+@POSIX_ONLY
+def test_reconcile_resident_cleanup_returns_none_when_zygote_cleaned_and_unquarantined(
+    tmp_path: Path,
+):
+    """Once session Zygote is cleanly retired and no quarantine or owner record exists,
+    reconcile_resident_cleanup returns None so session recover --cleanup-receipt can
+    proceed to attempt-level cleanup inspection rather than returning early forever.
+    """
+    session_root = tmp_path / "session_cleaned_zygote"
+    session_root.mkdir()
+    lease_dir = tmp_path / "leases"
+    lease = DeviceLease(lease_dir)
+    hbm = _hbm_const()
+    camp = ZygoteCampaign(
+        ZygoteCampaignConfig(
+            campaign_dir=session_root / "zygote",
+            device_id="npu-0",
+            purpose="screening",
+            policy=ZygotePreloadPolicy(base_modules=("json",), enable_forksafe_npu=False),
+            use_watchdog_pipe=False,
+            lease_dir=str(lease_dir.resolve()),
+            startup_timeout_seconds=30.0,
+        ),
+        hbm_probe=hbm,
+    )
+    camp.start()
+    assert camp.close().cleanup_complete is True
+    assert session_zygote_cleanup_pending(session_root, allow_active=False) is False
+
+    # Case 1: quarantine marker exists -> first call verifies Zygote and clears quarantine.
+    lease.quarantine("npu-0", "resident check in_doubt")
+    resident_proof = tmp_path / "resident-proof.json"
+    resident_proof.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "status": "completed",
+                "domain_empty": True,
+                "device": "npu-0",
+                "lease_dir": str(lease_dir.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    first = reconcile_resident_cleanup(session_root, resident_proof)
+    assert first is not None and first["quarantine_cleared"] is True
+    assert not lease._marker("npu-0").exists()
+
+    # Case 2: quarantine is now gone -> subsequent call returns None (even for attempt-only proof).
+    assert reconcile_resident_cleanup(session_root, resident_proof) is None
+    attempt_only_proof = tmp_path / "attempt-proof.json"
+    attempt_only_proof.write_text(
+        json.dumps({"attempt_id": "att-123", "cleanup_complete": True, "services": []}),
+        encoding="utf-8",
+    )
+    assert reconcile_resident_cleanup(session_root, attempt_only_proof) is None
+
+    # Case 3: tampered Zygote receipt MUST still fail closed even when no quarantine marker exists.
+    receipt_path = session_root / "zygote" / "cleanup-receipt.json"
+    tampered = json.loads(receipt_path.read_text(encoding="utf-8"))
+    tampered["hbm_baseline_kind"] = "resident_ready"
+    receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="Zygote cleanup receipt"):
+        reconcile_resident_cleanup(session_root, resident_proof)

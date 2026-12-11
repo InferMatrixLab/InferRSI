@@ -2116,3 +2116,151 @@ def test_reconcile_without_owner_handle_does_not_steal_unrelated_child_wait_stat
     reconcile_campaign(camp_dir, hbm_probe=_fake_hbm_probe, drain_seconds=0.2)
     # The unrelated child's real exit status (42) must still be intact for its own supervisor!
     assert other.wait(timeout=5) == 42
+
+
+def test_default_frozen_base_modules_excludes_worker_and_hot_zones():
+    """DEFAULT_FROZEN_BASE_MODULES must exclude vllm_ascend.worker.worker and hot zones."""
+    from inferrsi.box.repos.vllm_ascend.zygote_protocol import (
+        DEFAULT_FROZEN_BASE_MODULES,
+        DEFAULT_HOT_ZONE_PREFIXES,
+    )
+
+    assert "vllm_ascend.worker.worker" not in DEFAULT_FROZEN_BASE_MODULES
+    policy = ZygotePreloadPolicy(
+        base_modules=DEFAULT_FROZEN_BASE_MODULES,
+        excluded_prefixes=DEFAULT_HOT_ZONE_PREFIXES,
+    )
+    policy.validate()
+    assert not any(policy.is_excluded(mod) for mod in DEFAULT_FROZEN_BASE_MODULES)
+
+
+def test_preload_reports_excluded_prefix_leaks_and_preserves_fail_closed_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from inferrsi.box.repos.vllm_ascend.zygote import AscendZygoteServer
+
+    pkg = tmp_path / "zleak_pkg"
+    (pkg / "ops").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "platform.py").write_text("PLATFORM = 'ascend'\n", encoding="utf-8")
+    (pkg / "ops" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "ops" / "kernel.py").write_text("KERNEL = 1\n", encoding="utf-8")
+    (pkg / "leaky_worker.py").write_text("import zleak_pkg.ops.kernel\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        clean_srv = AscendZygoteServer(
+            tmp_path / "clean.sock",
+            generation="gen-clean",
+            policy=ZygotePreloadPolicy(
+                base_modules=("zleak_pkg", "zleak_pkg.platform"),
+                excluded_prefixes=("zleak_pkg.ops.",),
+                enable_forksafe_npu=False,
+            ),
+        )
+        clean_summary = clean_srv.preload()
+        assert clean_summary["excluded_prefix_leaks"] == []
+        assert clean_summary["excluded_prefix_leak_count"] == 0
+        clean_route = decide_launch_route(
+            ["zleak_pkg/ops/kernel.py"],
+            clean_srv._preloaded_files,
+            preloaded_modules=clean_srv._preloaded_modules,
+            parent_root=tmp_path,
+            candidate_root=tmp_path,
+        )
+        assert clean_route.mode == "zygote"
+        assert clean_route.reason == "disjoint_from_preloaded"
+
+        leaky_srv = AscendZygoteServer(
+            tmp_path / "leaky.sock",
+            generation="gen-leaky",
+            policy=ZygotePreloadPolicy(
+                base_modules=("zleak_pkg", "zleak_pkg.platform", "zleak_pkg.leaky_worker"),
+                excluded_prefixes=("zleak_pkg.ops.",),
+                enable_forksafe_npu=False,
+            ),
+        )
+        leaky_summary = leaky_srv.preload()
+        assert "zleak_pkg.ops.kernel" in leaky_summary["excluded_prefix_leaks"]
+        assert leaky_summary["excluded_prefix_leak_count"] >= 2
+        leaky_route = decide_launch_route(
+            ["zleak_pkg/ops/kernel.py"],
+            leaky_srv._preloaded_files,
+            preloaded_modules=leaky_srv._preloaded_modules,
+            parent_root=tmp_path,
+            candidate_root=tmp_path,
+        )
+        assert leaky_route.mode == "cold"
+        assert leaky_route.reason in {"preloaded_file_overlap", "preloaded_module_overlap"}
+    finally:
+        for mod in list(sys.modules):
+            if mod == "zleak_pkg" or mod.startswith("zleak_pkg."):
+                sys.modules.pop(mod, None)
+
+
+@POSIX_ONLY
+def test_zygote_child_ignores_proxy_module_custom_getattr_path(tmp_path: Path):
+    """Zygote child remove/prepend_sys_path must not crash on torch.classes-style proxies."""
+    parent_root = tmp_path / "parent"
+    cand_root = tmp_path / "candidate"
+    for root, tag in ((parent_root, "parent"), (cand_root, "candidate")):
+        pkg = root / "proxy_demo"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "base.py").write_text(
+            "import sys, types\n"
+            "class _FakeClassNamespace:\n"
+            "    pass\n"
+            "class _FakeClassesModule(types.ModuleType):\n"
+            "    def __getattr__(self, name):\n"
+            "        return _FakeClassNamespace()\n"
+            "sys.modules['fake_torch.classes'] = _FakeClassesModule('fake_torch.classes')\n",
+            encoding="utf-8",
+        )
+        (pkg / "hot_worker.py").write_text(
+            f"import json, sys\n"
+            f"from pathlib import Path\n"
+            f"Path(sys.argv[1]).write_text(json.dumps({{'tag': {tag!r}}}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+
+    out_file = tmp_path / "child_out.json"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = f"{parent_root}{os.pathsep}{SRC}"
+    cfg = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "zygote_proxy",
+        device_id="npu-0",
+        physical_devices=(0,),
+        policy=ZygotePreloadPolicy(
+            base_modules=("proxy_demo.base",),
+            excluded_prefixes=("proxy_demo.hot_worker",),
+            enable_forksafe_npu=False,
+        ),
+        parent_root=parent_root,
+        env=env,
+        use_watchdog_pipe=False,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg, hbm_probe=_fake_hbm_probe) as camp:
+        resp = zygote_rpc(
+            camp.socket_path,
+            {
+                "cmd": "spawn",
+                "entrypoint": "python_module",
+                "module": "proxy_demo.hot_worker",
+                "argv": [str(out_file)],
+                "cwd": str(cand_root),
+                "env": {**env, "PYTHONPATH": f"{cand_root}{os.pathsep}{SRC}"},
+                "remove_sys_path": [str(parent_root)],
+                "prepend_sys_path": [str(cand_root)],
+                "stdout_path": str(tmp_path / "child.stdout"),
+                "stderr_path": str(tmp_path / "child.stderr"),
+            },
+            timeout_s=15.0,
+        )
+        assert resp.get("ok") is True
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not out_file.is_file():
+            time.sleep(0.05)
+        assert out_file.is_file(), (tmp_path / "child.stderr").read_text(encoding="utf-8")
+        assert json.loads(out_file.read_text(encoding="utf-8")) == {"tag": "candidate"}

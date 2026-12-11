@@ -287,3 +287,58 @@ def test_bad_wire_frames_are_structured_and_worker_survives(managed):
     patch = candidate(box, "big", ("return value + 1", "return value + 2"))
     assert box.install(replace(patch, source="x" * (MAX_SOURCE_BYTES + 1)))["code"] == "oversize"
     assert details(box.check("skip"))["completed"] is True
+
+
+def test_exchange_in_doubt_preserves_box_error_reason(managed, monkeypatch):
+    from inferrsi.box.protocol import BoxError
+
+    box, owner = managed
+
+    def raise_in_doubt(_data, _deadline, _cancel):
+        raise BoxError("in_doubt", "workers/rank0:binding_mismatch(a managed declaration changed)")
+
+    monkeypatch.setattr(owner, "exchange", raise_in_doubt)
+    result = box.check("skip")
+    assert result["code"] == "in_doubt"
+    assert "binding_mismatch" in result["details"]["reason"]
+    assert "a managed declaration changed" in result["details"]["reason"]
+
+
+def test_participant_group_finish_includes_worker_error_reason():
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import BoxError, Command, Identity, encode, receipt
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    ident = Identity("inst-1", "lease-1", "worker-0", 1, "act-1")
+    cmd = Command("check", "op-1", "tx-1", monotonic() + 10, ident, {})
+    bad_reply = encode(
+        receipt(
+            cmd,
+            ident,
+            "binding_mismatch",
+            phase="rejected",
+            details={"reason": "a managed declaration changed"},
+        )
+    )
+
+    class _StubGroup(Participants):
+        def __init__(self):
+            pass
+
+        def call(self, action, *args):
+            assert action == "finish"
+            return {
+                "workers/rank0": {
+                    "result": bad_reply,
+                    "role": "worker",
+                    "rank": 0,
+                    "pid": 1,
+                    "identity": asdict(ident),
+                }
+            }
+
+    with pytest.raises(BoxError) as exc_info:
+        _StubGroup().finish(cmd, {"text": "ok"}, "any_rank")
+    assert exc_info.value.code == "in_doubt"
+    assert "workers/rank0:binding_mismatch(a managed declaration changed)" in str(exc_info.value)

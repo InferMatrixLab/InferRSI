@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 import json
+import math
 import os
 import shutil
 import socket
@@ -364,7 +366,35 @@ def retire_session_zygote(
 
     from inferrsi.box.repos.vllm_ascend import probe_ascend_hbm_mb, reconcile_campaign
 
-    probe = probe_ascend_hbm_mb if hbm_probe is None else hbm_probe
+    raw_timeout = owner.get("hbm_timeout_seconds")
+    owner_hbm_timeout = (
+        float(raw_timeout)
+        if (
+            not isinstance(raw_timeout, bool)
+            and isinstance(raw_timeout, (int, float))
+            and math.isfinite(float(raw_timeout))
+            and float(raw_timeout) > 0.0
+        )
+        else None
+    )
+    if hbm_probe is not None:
+        probe = hbm_probe
+    elif owner_hbm_timeout is not None:
+        try:
+            params = inspect.signature(probe_ascend_hbm_mb).parameters
+            accepts_timeout = (
+                "timeout_seconds" in params
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            )
+        except (TypeError, ValueError):
+            accepts_timeout = False
+        if accepts_timeout:
+            def probe(devs: tuple[int, ...]) -> dict[str, float] | None:
+                return probe_ascend_hbm_mb(devs, timeout_seconds=owner_hbm_timeout)
+        else:
+            probe = probe_ascend_hbm_mb
+    else:
+        probe = probe_ascend_hbm_mb
     try:
         with (
             effective_lease.acquire(device_id)
@@ -1628,6 +1658,19 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         session_zygote_owner = root / "zygote" / "campaign-owner.json"
         if not session_zygote_owner.exists() and not session_zygote_owner.is_symlink():
             return None
+        if record is None and not session_zygote_cleanup_pending(root, allow_active=False):
+            owner = _read_bounded_json_object(session_zygote_owner, "Session Zygote owner record")
+            owner_device = _nonempty_str(owner.get("device_id")) if owner is not None else None
+            owner_lease_dir = _nonempty_str(owner.get("lease_dir")) if owner is not None else None
+            if owner_device is not None and owner_lease_dir is not None:
+                owner_lease_path = Path(owner_lease_dir)
+                try:
+                    with file_lock(owner_lease_path / owner_device):
+                        marker = DeviceLease(owner_lease_path)._marker(owner_device)
+                        if not marker.exists() and not marker.is_symlink():
+                            return None
+                except BlockingIOError as error:
+                    raise ValueError("Recorded resident device lease is still held") from error
         receipt_path = Path(cleanup_receipt)
         proof = _read_bounded_json_object(receipt_path, "Resident cleanup receipt")
         if proof is None:
