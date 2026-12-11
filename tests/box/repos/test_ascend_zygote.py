@@ -2274,3 +2274,42 @@ def test_zygote_child_ignores_proxy_module_custom_getattr_path(tmp_path: Path):
             time.sleep(0.05)
         assert out_file.is_file(), (tmp_path / "child.stderr").read_text(encoding="utf-8")
         assert json.loads(out_file.read_text(encoding="utf-8")) == {"tag": "candidate"}
+
+
+def test_default_hbm_tolerance_is_2048_and_fails_closed_above_threshold(tmp_path: Path):
+    """Default hbm_tolerance_mb is 2048.0 MB; larger leaks and explicit tighter bounds fail."""
+    from inferrsi.box.repos.vllm_ascend import zygote_campaign as zygote_campaign_mod
+
+    cfg = ZygoteCampaignConfig(campaign_dir=tmp_path / "camp", device_id="npu-0")
+    assert cfg.hbm_tolerance_mb == 2048.0
+    assert zygote_campaign_mod.DEFAULT_HBM_TOLERANCE_MB == 2048.0
+
+    # Idle OS-in-HBM drift (e.g. +850 MB on zero-DDR cards) passes under the 2048 MB default.
+    post_ok, ok, reason = zygote_campaign_mod._check_hbm_baseline(
+        lambda _devs: {"0": 5143.0},
+        (0,),
+        {"0": 4293.0},
+        cfg.hbm_tolerance_mb,
+        0.2,
+    )
+    assert ok is True and reason is None and post_ok == {"0": 5143.0}
+
+    # Exceeding baseline + 2048.0 MB still fails closed.
+    _, over_ok, over_reason = zygote_campaign_mod._check_hbm_baseline(
+        lambda _devs: {"0": 6342.0},
+        (0,),
+        {"0": 4293.0},
+        cfg.hbm_tolerance_mb,
+        0.2,
+    )
+    assert over_ok is False and over_reason is not None and "2048.0 MB" in over_reason
+
+    # Callers opting into a tighter tolerance still enforce it strictly.
+    _, tight_ok, tight_reason = zygote_campaign_mod._check_hbm_baseline(
+        lambda _devs: {"0": 4500.0},
+        (0,),
+        {"0": 4293.0},
+        128.0,
+        0.2,
+    )
+    assert tight_ok is False and tight_reason is not None and "128.0 MB" in tight_reason

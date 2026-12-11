@@ -270,9 +270,12 @@ def test_parse_npu_smi_hbm_mb_and_resolve_physical_devices(monkeypatch: pytest.M
 def test_parse_box_zygote_settings_defaults_and_validation(tmp_path: Path):
     default_cfg = parse_box_zygote_settings({})
     assert default_cfg["enabled"] is True and default_cfg["explicit"] is False
+    assert default_cfg["hbm_tolerance_mb"] == 2048.0
     assert default_cfg["idle_timeout_seconds"] == DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS
     assert default_cfg["enable_forksafe_npu"] is True
     assert parse_box_zygote_settings(None) == default_cfg
+    enabled_only = parse_box_zygote_settings({"box_zygote": {"enabled": True}})
+    assert enabled_only["hbm_tolerance_mb"] == 2048.0
 
     disabled = parse_box_zygote_settings({"box_zygote": {"enabled": False}})
     assert disabled["enabled"] is False and disabled["explicit"] is True
