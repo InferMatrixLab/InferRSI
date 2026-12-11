@@ -1046,3 +1046,165 @@ def test_resumed_http_provider_uses_frozen_model_and_reservation(tmp_path, monke
     assert r2["budget"]["usage_tokens_known"] is True
     assert r2["budget"]["total_input_tokens"] == 120
     assert r2["budget"]["total_output_tokens"] == 40
+
+
+def test_crash_after_settlement_before_round_state_recovers_idempotently_and_advances(
+    tmp_path, monkeypatch
+):
+    import inferrsi.harness.manager.search.analyzer_evolution as ctrl_mod
+
+    p1 = {"case": "dev02"}
+    ev1 = {
+        "evidence_id": "ev1",
+        "split": "development",
+        "payload": p1,
+        "expected_sha256": _sha256_payload(p1),
+    }
+    cfg = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 3.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 16384,
+    })
+
+    # Case A: not_created call crashes right after durable settlement.json, before round state save.
+    ctrl_nc = AnalyzerEvolutionController(tmp_path / "evo-crash-after-not-created-settlement")
+    ctrl_nc.initialize(
+        evolver_mode="provider",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    orig_durable = ctrl_mod.durable_write_json
+
+    def _crash_after_settlement(path, value, *, exclusive=False):
+        orig_durable(path, value, exclusive=exclusive)
+        if Path(path).name == "settlement.json":
+            raise RuntimeError("simulated crash after settlement.json write")
+
+    monkeypatch.setattr(ctrl_mod, "durable_write_json", _crash_after_settlement)
+    with pytest.raises(RuntimeError, match="simulated crash after settlement.json"):
+        ctrl_nc.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: _fake_report("development", "improved"),
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            provider=lambda *_a: (_ for _ in ()).throw(ProviderNotCreatedError("missing key")),
+        )
+    monkeypatch.undo()
+
+    # Two consecutive recoveries settle exactly once, record round 1, and advance current_round=1.
+    v1 = ctrl_nc.status()
+    v2 = ctrl_nc.status()
+    assert v1 == v2
+    assert v1["current_round"] == 1
+    assert v1["pending_provider_job"] is None
+    assert v1["budget"]["spent_units"] == 0.0
+    assert v1["budget"]["reserved_units"] == 0.0
+    assert v1["budget"]["evolver_calls_not_created"] == 1
+    assert len(v1["rounds"]) == 1
+    assert v1["rounds"][0]["round"] == 1
+    assert v1["rounds"][0]["outcome"] == "provider_not_created"
+
+    # Next run_round cleanly advances to round-0002 without touching round-0001/agent_job.
+    rec2 = ctrl_nc.run_round(
+        evidence_items=[ev1],
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report("development", "improved"),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+        provider=lambda *_a: {
+            "session_id": "sid-r2-ok",
+            "charged_units": 0.5,
+            "usage": {"input_tokens": 200, "output_tokens": 50},
+            "proposal": _proposal_for("cand-r2-ok", 1.0, "ev1", ev1["expected_sha256"]),
+        },
+    )
+    assert rec2["round"] == 2
+    assert rec2["outcome"] == "frozen_for_holdout"
+    final_nc = ctrl_nc.status()
+    assert final_nc["current_round"] == 2
+    assert final_nc["budget"]["spent_units"] == pytest.approx(0.5)
+    assert final_nc["budget"]["evolver_calls_not_created"] == 1
+    assert final_nc["budget"]["evolver_calls_reconciled"] == 1
+
+    # Case B: reconciled call crashes right after durable settlement.json, before round state save.
+    ctrl_rec = AnalyzerEvolutionController(tmp_path / "evo-crash-after-reconciled-settlement")
+    ctrl_rec.initialize(
+        evolver_mode="provider",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    monkeypatch.setattr(ctrl_mod, "durable_write_json", _crash_after_settlement)
+    with pytest.raises(RuntimeError, match="simulated crash after settlement.json"):
+        ctrl_rec.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: _fake_report("development", "improved"),
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            provider=lambda *_a: {
+                "session_id": "sid-r1-paid",
+                "charged_units": 0.75,
+                "usage": {"input_tokens": 100, "output_tokens": 40},
+                "proposal": _proposal_for("cand-r1-paid", 0.5, "ev1", ev1["expected_sha256"]),
+            },
+        )
+    monkeypatch.undo()
+
+    rv1 = ctrl_rec.status()
+    rv2 = ctrl_rec.status()
+    assert rv1 == rv2
+    assert rv1["current_round"] == 1
+    assert rv1["pending_provider_job"] is None
+    assert rv1["budget"]["spent_units"] == pytest.approx(0.75)
+    assert rv1["budget"]["reserved_units"] == 0.0
+    assert rv1["budget"]["evolver_calls_reconciled"] == 1
+    assert rv1["rounds"][0]["outcome"] == "recovered_after_settlement"
+
+    # Round 2 proceeds cleanly and total spent reflects round 1 + round 2 with zero double billing.
+    rec_next = ctrl_rec.run_round(
+        evidence_items=[ev1],
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report("development", "improved"),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+        provider=lambda *_a: {
+            "session_id": "sid-r2-paid",
+            "charged_units": 0.25,
+            "usage": {"input_tokens": 150, "output_tokens": 30},
+            "proposal": _proposal_for("cand-r2-paid", 1.0, "ev1", ev1["expected_sha256"]),
+        },
+    )
+    assert rec_next["round"] == 2
+    assert rec_next["outcome"] == "frozen_for_holdout"
+    final_rec = ctrl_rec.status()
+    assert final_rec["budget"]["spent_units"] == pytest.approx(1.0)
+    assert final_rec["budget"]["total_input_tokens"] == 250
+    assert final_rec["budget"]["total_output_tokens"] == 70

@@ -373,12 +373,50 @@ class AnalyzerEvolutionController:
         settlement_path = round_dir / "settlement.json"
         if settlement_path.is_file():
             settlement = json.loads(settlement_path.read_text(encoding="utf-8"))
+            if not isinstance(settlement, Mapping):
+                raise ValueError(f"Durable settlement.json for round {next_round} is malformed")
             if job_id not in budget["settled_job_ids"] or job_id in budget["active_reservations"]:
                 self._apply_settlement(budget, job_id, settlement)
                 changed = True
             pending = state.get("pending_provider_job")
             if isinstance(pending, Mapping) and pending.get("job_id") == job_id:
                 state["pending_provider_job"] = None
+                changed = True
+            if not any(rec.get("round") == next_round for rec in state["rounds"]):
+                frozen = state.get("frozen_candidate")
+                if isinstance(frozen, Mapping) and frozen.get("round") == next_round:
+                    rec = {
+                        "round": next_round,
+                        "job_id": job_id,
+                        "outcome": "frozen_for_holdout",
+                        "reason": "rerun_confirmed",
+                        "dev_evaluated": True,
+                    }
+                elif settlement.get("status") == "not_created":
+                    rec = {
+                        "round": next_round,
+                        "job_id": job_id,
+                        "outcome": "provider_not_created",
+                        "reason": str(settlement.get("reason") or "recovered_not_created"),
+                        "dev_evaluated": False,
+                    }
+                else:
+                    rec = {
+                        "round": next_round,
+                        "job_id": job_id,
+                        "outcome": "recovered_after_settlement",
+                        "reason": str(settlement.get("reason") or "interrupted_after_settlement"),
+                        "dev_evaluated": False,
+                    }
+                state["rounds"].append(rec)
+                changed = True
+            if int(state["current_round"]) < next_round:
+                state["current_round"] = next_round
+                changed = True
+            prev_status = state["status"]
+            prev_stop = state["stop_reason"]
+            self._finalize_if_exhausted(plan, state)
+            if state["status"] != prev_status or state["stop_reason"] != prev_stop:
                 changed = True
             if changed:
                 self._save_state(state)
@@ -568,8 +606,8 @@ class AnalyzerEvolutionController:
         """Read current durable controller state and remaining budget."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_holdout(plan, state)
             return self._view(plan, state)
 
@@ -838,8 +876,8 @@ class AnalyzerEvolutionController:
         """Execute one bounded evolution round (deterministic control or LLM provider)."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
             if state["holdout_claimed"]:
@@ -1225,8 +1263,8 @@ class AnalyzerEvolutionController:
         """Consume the single-use held-out gate once for the frozen candidate."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_frozen_candidate(plan, state)
+            self._reconcile_durable_provider_job(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
             if state["holdout_claimed"] or self._holdout_claim_path.exists():
