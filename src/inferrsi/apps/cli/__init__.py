@@ -50,15 +50,44 @@ def _skill_library(root: Path | None, bundled_seal: str | None):
 
     atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
     if atomic is not None:
-        return atomic.source.skill_root, atomic.skills if atomic.skills.owners else None
+        return atomic.source.skill_root, atomic
     return Path(files("inferrsi").joinpath("knowledge", "data", "skill_library")), None
 
 
-def _read_primary_task(name: str, root: Path | None, bundled_seal: str | None) -> int:
+def _read_primary_task(
+    name: str,
+    root: Path | None,
+    bundled_seal: str | None,
+    *,
+    native: str | None = None,
+    target_revision: str | None = None,
+    target_context: str | None = None,
+) -> int:
     from ...knowledge.atomic.skill_catalog import primary_task_instructions
 
-    skill_root, _ = _skill_library(root, bundled_seal)
-    _print({"name": name, "instructions": primary_task_instructions(skill_root, name)})
+    skill_root, atomic = _skill_library(root, bundled_seal)
+    result: dict[str, object] = {"name": name}
+    if native is not None:
+        from .native_operator import native_operator_preflight
+
+        if name != "task-performance" or root is not None or not target_revision:
+            raise ValueError("--native requires installed task-performance and --target-revision")
+        preflight = native_operator_preflight(
+            atomic, target=native, revision=target_revision, context=target_context or "",
+        )
+        result["native_preflight"] = preflight
+        if preflight["status"] != "guide_ready":
+            result["next_action"] = (
+                "Report the failed preflight and stay in read-only preparation. "
+                "Keep the requested target revision. Wait for the matching checkout "
+                "or for the user to confirm any change to the target revision."
+            )
+            _print(result)
+            return 2
+    elif target_revision is not None or target_context is not None:
+        raise ValueError("--target-revision and --target-context require --native")
+    result["instructions"] = primary_task_instructions(skill_root, name)
+    _print(result)
     return 0
 
 
@@ -1039,7 +1068,11 @@ def main(
             return 0
         if args.command == "skills":
             if args.skills_action == "enter":
-                return _read_primary_task(args.name, args.root, bundled_seal)
+                return _read_primary_task(
+                    args.name, args.root, bundled_seal,
+                    native=args.native, target_revision=args.target_revision,
+                    target_context=args.target_context,
+                )
             from ...knowledge.atomic.skill_catalog import (
                 get_skill,
                 skill_instructions,
@@ -1048,7 +1081,10 @@ def main(
                 skill_resource,
             )
 
-            root, installed_skills = _skill_library(args.root, bundled_seal)
+            root, atomic = _skill_library(args.root, bundled_seal)
+            installed_skills = (
+                atomic.skills if atomic is not None and atomic.skills.owners else None
+            )
             if args.skills_action == "list":
                 records = (installed_skills.records() if installed_skills is not None
                            else skill_records(root))
