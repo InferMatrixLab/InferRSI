@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError
@@ -87,6 +88,7 @@ class VllmConfig:
     create_module_prefixes: tuple[str, ...] = ()
     # An explicit core list enrolls both roles with exact preloads.
     preload_core_modules: tuple[str, ...] | None = None
+    auto_bind_modules: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -97,6 +99,8 @@ class VllmConfig:
             raise ValueError("engine_args['model'] conflicts with config.model")
         if self.use_v2_model_runner is not None and type(self.use_v2_model_runner) is not bool:
             raise ValueError("use_v2_model_runner must be a bool or None")
+        if type(self.auto_bind_modules) is not bool:
+            raise ValueError("auto_bind_modules must be a bool")
         normalized = {
             "engine_args": engine_args,
             "default_sampling_params": _normalize_mapping(
@@ -141,7 +145,7 @@ class VllmConfig:
             object.__setattr__(self, name, value)
 
     def effective_engine_args(self) -> dict[str, Any]:
-        """Merge caller overrides over single-device eager defaults."""
+        """Merge caller overrides and apply eager precedence before engine validation."""
         merged: dict[str, Any] = {
             "model": self.model,
             "enforce_eager": True,
@@ -155,8 +159,23 @@ class VllmConfig:
         }
         merged.update(self.engine_args)
         merged["model"] = self.model
-        if merged.get("enforce_eager", True):
-            merged.setdefault("compilation_config", {"mode": 0, "cudagraph_mode": "NONE"})
+        if merged["enforce_eager"]:
+            compilation = merged.get("compilation_config")
+            if isinstance(compilation, str):
+                try:
+                    compilation = json.loads(compilation)
+                except json.JSONDecodeError:
+                    compilation = None
+            custom_ops = (
+                compilation.get("custom_ops") if isinstance(compilation, Mapping)
+                else getattr(compilation, "custom_ops", None)
+            )
+            merged["compilation_config"] = {"mode": 0, "cudagraph_mode": "NONE"}
+            # vLLM's custom-op selection applies to eager kernels too.
+            if custom_ops is not None:
+                merged["compilation_config"]["custom_ops"] = custom_ops
+            merged.pop("cudagraph_capture_sizes", None)
+            merged.pop("max_cudagraph_capture_size", None)
         return merged
 
     def effective_env(self) -> dict[str, str]:
@@ -254,6 +273,8 @@ class VllmConfig:
             resolved_files[package] = None
             observed[package] = None
         for package, expected_root in (self.source_roots or {}).items():
+            if self.auto_bind_modules and package not in modules_map:
+                continue
             file_attr = getattr(modules_map.get(package), "__file__", None)
             if not isinstance(file_attr, str) or not file_attr:
                 raise BoxError(
@@ -300,6 +321,7 @@ class VllmConfig:
                 dict(self.expected_versions) if self.expected_versions is not None else None
             ),
             "observed_distributions": list(self.observed_distributions),
+            **({"auto_bind_modules": True} if self.auto_bind_modules else {}),
         }
 
     @classmethod
@@ -331,6 +353,7 @@ class VllmConfig:
                 preload_modules=tuple(data.get("preload_modules") or ()),
                 create_module_prefixes=data.get("create_module_prefixes", ()),
                 preload_core_modules=data.get("preload_core_modules"),
+                auto_bind_modules=data.get("auto_bind_modules", False),
                 source_roots=data.get("source_roots"),
                 expected_versions=data.get("expected_versions"),
                 observed_distributions=tuple(
@@ -352,7 +375,13 @@ def parse_qualified_target(spec: object) -> tuple[str, str]:
 
 def parse_workload(command: Command, *, native_http: bool = False) -> tuple[str, dict[str, Any]]:
     """Parse generic ``generate`` and ``tokenize`` check payloads."""
-    payload = fields(command.payload, {"workload", "input"})
+    return parse_workload_payload(command.payload, native_http=native_http)
+
+
+def parse_workload_payload(
+    payload: object, *, native_http: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    payload = fields(payload, {"workload", "input"})
     name = identifier(payload["workload"])
     if name not in WORKLOADS:
         raise BoxError("invalid_request", f"unknown workload {name!r}")

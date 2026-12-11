@@ -1,5 +1,6 @@
 """Ascend defaults for the common vLLM Box configuration."""
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,9 +20,16 @@ class VllmAscendConfig(VllmConfig):
     def effective_engine_args(self) -> dict[str, Any]:
         merged = super().effective_engine_args()
         merged.setdefault("worker_extension_cls", WORKER_EXTENSION_CLS)
-        if merged.get("enforce_eager", True):
-            merged.setdefault(
-                "additional_config",
-                {"ascend_compilation_config": {"enable_npugraph_ex": False}},
-            )
+        if merged["enforce_eager"]:
+            additional = merged.get("additional_config")
+            if isinstance(additional, str):
+                additional = json.loads(additional)
+            additional = dict(additional or {})
+            compilation = dict(additional.get("ascend_compilation_config") or {})
+            compilation["enable_npugraph_ex"] = False
+            compilation.pop("enable_static_kernel", None)
+            compilation.pop("enable_super_kernel", None)
+            additional["ascend_compilation_config"] = compilation
+            additional.pop("xlite_graph_config", None)
+            merged["additional_config"] = additional
         return merged

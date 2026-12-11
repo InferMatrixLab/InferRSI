@@ -418,7 +418,72 @@ class _FieldHistory:
         self.constructed = {}
 
 
-class InstanceRepair:
+class InstanceFieldHistory:
+    """Track exact instance field writes without extending the instance's lifetime."""
+
+    def _history(self, obj, state, journal):
+        key = id(obj)
+        registered = self.owners.get(key)
+        if registered is not None:
+            history = registered[1]()
+            if (
+                registered[0]() is not obj
+                or history is None
+                or (history.state is not state or state.get(self.hook_name) is not history)
+            ):
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            return history
+        if self.hook_name in state:
+            raise BoxError("in_doubt", "instance repair metadata is already bound")
+        history = _FieldHistory(state)
+        if journal is None:
+            state[self.hook_name] = history
+        else:
+            journal.mapping(state, self.hook_name, history)
+
+        # Instance tracking must not keep a rolled-back repair alive.
+        repair_ref = ref(self)
+
+        def expired(weak):
+            repair = repair_ref()
+            if repair is None:
+                return
+            current = repair.owners.get(key)
+            if current is not None and current[0] is weak:
+                del repair.owners[key]
+
+        self.owners[key] = (ref(obj, expired), ref(history))
+        return history
+
+    def revert(self, journal, *, existing):
+        for weak, history_ref in tuple(self.owners.values()):
+            obj = weak()
+            if obj is None:
+                continue
+            state = _instance_dict(obj)
+            history = history_ref()
+            if (
+                history is None
+                or history.state is not state
+                or state.get(self.hook_name) is not history
+            ):
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            for group in (history.constructed, history.existing):
+                for name, (before, after, initial) in reversed(group.items()):
+                    if state.get(name, MISSING) is not after or (
+                        initial is not None and _snapshot(after) != initial
+                    ):
+                        raise BoxError("in_doubt", "an instance changed its repaired binding")
+                    # A failed install still owns its original physical journal. Validate
+                    # those writes here and let that journal restore their previous bindings.
+                    if group is history.constructed or existing:
+                        journal.field_before(state, name, before)
+            if existing or not history.existing:
+                journal.field_before(state, self.hook_name, MISSING)
+
+
+
+class InstanceRepair(InstanceFieldHistory):
     """The constructor hook observes future writes; the transaction owns every reversal."""
 
     def __init__(
@@ -747,34 +812,6 @@ class InstanceRepair:
                 "in_doubt", "cannot prove the live constructor path on uninstall"
             ) from exc
 
-    def _history(self, obj, state, journal):
-        key = id(obj)
-        registered = self.owners.get(key)
-        if registered is not None:
-            history = registered[1]()
-            if (
-                registered[0]() is not obj
-                or history is None
-                or (history.state is not state or state.get(self.hook_name) is not history)
-            ):
-                raise BoxError("in_doubt", "instance repair metadata changed")
-            return history
-        if self.hook_name in state:
-            raise BoxError("in_doubt", "instance repair metadata is already bound")
-        history = _FieldHistory(state)
-        if journal is None:
-            state[self.hook_name] = history
-        else:
-            journal.mapping(state, self.hook_name, history)
-
-        def expired(weak):
-            current = self.owners.get(key)
-            if current is not None and current[0] is weak:
-                del self.owners[key]
-
-        self.owners[key] = (ref(obj, expired), ref(history))
-        return history
-
     def _remember(self, fields, state, name, value, *, installed_fields=None):
         if name in fields:
             previous = fields[name][0]
@@ -823,33 +860,6 @@ class InstanceRepair:
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value, installed_fields=history.existing)
         return value
-
-    def revert(self, journal, *, existing):
-        for weak, history_ref in tuple(self.owners.values()):
-            obj = weak()
-            if obj is None:
-                continue
-            state = _instance_dict(obj)
-            history = history_ref()
-            if (
-                history is None
-                or history.state is not state
-                or state.get(self.hook_name) is not history
-            ):
-                raise BoxError("in_doubt", "instance repair metadata changed")
-            for group in (history.constructed, history.existing):
-                for name, (before, after, initial) in reversed(group.items()):
-                    if state.get(name, MISSING) is not after or (
-                        initial is not None and _snapshot(after) != initial
-                    ):
-                        raise BoxError("in_doubt", "an instance changed its repaired binding")
-                    # A failed install still owns its original physical journal. Validate
-                    # those writes here and let that journal restore their previous bindings.
-                    if group is history.constructed or existing:
-                        journal.field_before(state, name, before)
-            if existing or not history.existing:
-                journal.field_before(state, self.hook_name, MISSING)
-
 
 def _frames(frame):
     while frame is not None:

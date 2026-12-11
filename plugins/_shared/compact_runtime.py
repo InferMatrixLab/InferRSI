@@ -17,6 +17,11 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+_COLD_WINDOWS_CODEX_CACHE = (
+    "No matching Windows Codex runtime cache is available. "
+    "Run InferRSI once in a writable Codex session to initialize this bundle"
+)
+
 
 def _io_path(path: Path) -> Path:
     value = str(path.resolve())
@@ -62,8 +67,8 @@ def verified_files(archive: zipfile.ZipFile, manifest: dict) -> dict[str, bytes]
     return result
 
 
-def _plain(path: Path, attributes=None) -> None:
-    attributes = path.lstat() if attributes is None else attributes
+def _plain(path: str | Path, attributes=None) -> None:
+    attributes = os.lstat(path) if attributes is None else attributes
     if (stat.S_ISLNK(attributes.st_mode)
             or getattr(attributes, "st_file_attributes", 0)
             & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
@@ -95,22 +100,45 @@ def cache_runtime(
     Temp. Custom Windows temporary directories use private staging with mode
     0o700, which can deny access to a restricted Codex process.
     """
+    identity = hashlib.sha256(manifest_bytes + launcher).hexdigest()
     inherit_temp_acl = False
+    reuse_only = False
     if codex:
-        # Codex workspace-write permits the temporary directory on each platform.
-        base = Path(tempfile.gettempdir())
+        cache_name = "inferrsi-codex-runtime"
+        profile_temp = None
+        base = None
+        if os.name == "nt" and (local_app_data := os.environ.get("LOCALAPPDATA")):
+            profile = Path(local_app_data)
+            if profile.is_absolute():
+                profile_temp = profile.resolve() / "Temp"
+                preferred_temp = next(
+                    (Path(value) for key in ("TMPDIR", "TEMP", "TMP")
+                     if (value := os.environ.get(key))),
+                    profile_temp,
+                )
+                # gettempdir() probes by writing. Locate an existing profile
+                # cache before that probe, honoring an explicit custom temp.
+                if preferred_temp.is_absolute() and preferred_temp.resolve() == profile_temp:
+                    cached_root = _io_path(profile_temp) / f"{cache_name}-windows" / identity
+                    try:
+                        cached_root.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        base = profile_temp
+                        reuse_only = True
+        if base is None:
+            try:
+                base = Path(tempfile.gettempdir())
+            except FileNotFoundError:
+                if os.name == "nt":
+                    raise ValueError(_COLD_WINDOWS_CODEX_CACHE) from None
+                raise
         resolved_base = base.resolve()
         if resolved_base == Path.cwd().resolve():
             raise ValueError("Codex needs a writable temporary directory outside the target repo")
-        cache_name = "inferrsi-codex-runtime"
         if os.name == "nt":
-            local_app_data = os.environ.get("LOCALAPPDATA")
-            if local_app_data:
-                profile_cache = Path(local_app_data)
-                inherit_temp_acl = (
-                    profile_cache.is_absolute()
-                    and resolved_base == profile_cache.resolve() / "Temp"
-                )
+            inherit_temp_acl = resolved_base == profile_temp
             if inherit_temp_acl:
                 # Python 3.12.4+ mode 0o700 removes the Codex sandbox SID
                 # from the ACL. Leave legacy entries with that ACL alone.
@@ -128,19 +156,23 @@ def cache_runtime(
     cache_parent = _io_path(base)
     for part in directories:
         cache_parent /= part
-        cache_parent.mkdir(mode=0o777 if inherit_temp_acl else 0o700, parents=True, exist_ok=True)
+        if not reuse_only:
+            cache_parent.mkdir(
+                mode=0o777 if inherit_temp_acl else 0o700, parents=True, exist_ok=True,
+            )
         _plain(cache_parent)
         if os.name != "nt":
             attributes = cache_parent.stat()
             if attributes.st_uid != os.getuid() or attributes.st_mode & 0o022:
                 raise ValueError("Runtime cache must be owned by this user and not shared writable")
-    identity = hashlib.sha256(manifest_bytes + launcher).hexdigest()
     root = cache_parent / identity
     entrypoint = "skills/inferrsi/scripts/inferrsi.py"
     expected = {"runtime/" + name: data for name, data in content.items()}
     expected["runtime/manifest.json"] = manifest_bytes
     expected[entrypoint] = launcher
     if not root.exists():
+        if reuse_only:
+            raise ValueError(_COLD_WINDOWS_CODEX_CACHE)
         if inherit_temp_acl:
             staging = cache_parent / f".staging-{uuid4().hex}"
             staging.mkdir()
@@ -174,22 +206,26 @@ def cache_runtime(
         )
 
     actual = set()
-    pending = [root]
+    # Carry the manifest's slash-separated names alongside native paths.
+    pending = [(str(root), "")]
     while pending:
-        with os.scandir(pending.pop()) as entries:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
             for entry in entries:
                 # Windows DirEntry caches enumeration attributes, avoiding a
                 # separate lstat/is_file round trip for every knowledge file.
                 attributes = entry.stat(follow_symlinks=False)
-                path = Path(entry.path)
-                _plain(path, attributes)
+                _plain(entry.path, attributes)
+                name = prefix + entry.name
                 if stat.S_ISDIR(attributes.st_mode):
-                    pending.append(path)
+                    pending.append((entry.path, name + "/"))
                 elif stat.S_ISREG(attributes.st_mode):
-                    name = path.relative_to(root).as_posix()
                     actual.add(name)
-                    if name not in expected or path.read_bytes() != expected[name]:
+                    if name not in expected:
                         raise mismatch("cached files were modified")
+                    with open(entry.path, "rb") as stream:
+                        if stream.read() != expected[name]:
+                            raise mismatch("cached files were modified")
                 else:
                     raise mismatch("cache contains a special file")
     if actual != set(expected):

@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 
 # Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
 # indicates an absent or unstarted device and must not satisfy device selection).
@@ -12,6 +13,16 @@ _ALL_NPU_HEALTH_VALUES = _NPU_HEALTH_VALUES | frozenset({"unknown"})
 _HEALTHY_STATES = frozenset({"ok"})
 _IGNORED_NPU_NAMES = frozenset({"na", "n/a"})
 _BUS_ID_RE = re.compile(r"^(?:[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]|NA|-)$")
+_TOPO_DEVICE_RE = re.compile(r"^NPU(0|[1-9][0-9]*)$")
+_TOPO_LINK_VALUES = frozenset(
+    {"X", "HCCS", "HCCS_SW", "PIX", "PXB", "PHB", "SYS", "SIO", "NODE", "NA"}
+)
+_HIGH_SPEED_TOPO_LINKS = frozenset({"HCCS", "HCCS_SW", "SIO"})
+_TOPO_CPU_AFFINITY_RE = re.compile(
+    r"^(?:[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*|NA|N/A|-)$", re.IGNORECASE
+)
+_TOPO_LEGEND_HEADER_RE = re.compile(r"^legend\s*:?$", re.IGNORECASE)
+_TOPO_LEGEND_ITEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_/-]*\s*=\s*\S")
 
 
 def _framed_cells(line: str) -> list[str] | None:
@@ -310,16 +321,332 @@ def _has_active_process(
     return False
 
 
+def _topo_unobserved(reason: str) -> dict:
+    return {"status": "unobserved", "reason": reason}
+
+
+def _parse_topo_device_id(token: str) -> str | None:
+    match = _TOPO_DEVICE_RE.match(token)
+    return match.group(1) if match is not None else None
+
+
+def _is_topo_legend_line(stripped: str) -> bool:
+    return bool(
+        _TOPO_LEGEND_HEADER_RE.match(stripped) or _TOPO_LEGEND_ITEM_RE.match(stripped)
+    )
+
+
+def _parse_npu_smi_topo(stdout: str, *, discovered_ids: Sequence[str]) -> dict:
+    """Parse read-only ``npu-smi info -t topo`` output mapped one-to-one to discovered IDs."""
+    discovered_list = list(discovered_ids)
+    if not discovered_list:
+        return _topo_unobserved("No discovered Ascend devices to map topology against")
+    if any(not isinstance(item, str) or not item for item in discovered_list) or (
+        len(set(discovered_list)) != len(discovered_list)
+    ):
+        return _topo_unobserved("Discovered Ascend device IDs are not uniquely mappable")
+    discovered_set = set(discovered_list)
+
+    if not isinstance(stdout, str) or not stdout.strip():
+        return _topo_unobserved("Empty npu-smi info -t topo output")
+
+    lines = stdout.splitlines()
+    header_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if line.strip():
+            header_idx = idx
+            break
+    if header_idx is None:
+        return _topo_unobserved("Empty npu-smi info -t topo output")
+
+    header_tokens = lines[header_idx].split()
+    has_cpu_affinity = False
+    if (
+        len(header_tokens) >= 3
+        and header_tokens[-2].casefold() == "cpu"
+        and header_tokens[-1].casefold() == "affinity"
+    ):
+        has_cpu_affinity = True
+        header_tokens = header_tokens[:-2]
+
+    if not header_tokens:
+        return _topo_unobserved("Missing device columns in npu-smi topology header")
+
+    col_ids: list[str] = []
+    for token in header_tokens:
+        dev_id = _parse_topo_device_id(token)
+        if dev_id is None:
+            return _topo_unobserved(f"Unrecognized npu-smi topology header token: {token}")
+        col_ids.append(dev_id)
+
+    if len(set(col_ids)) != len(col_ids):
+        return _topo_unobserved("Duplicate device IDs in npu-smi topology header")
+
+    unknown_cols = [dev_id for dev_id in col_ids if dev_id not in discovered_set]
+    if unknown_cols:
+        return _topo_unobserved(
+            f"Topology header references undiscovered Ascend device IDs: {', '.join(unknown_cols)}"
+        )
+    missing_cols = [dev_id for dev_id in discovered_list if dev_id not in col_ids]
+    if missing_cols:
+        return _topo_unobserved(
+            f"Topology header omits discovered Ascend device IDs: {', '.join(missing_cols)}"
+        )
+
+    expected_cols = len(col_ids)
+    row_ids: list[str] = []
+    matrix: dict[str, dict[str, str]] = {}
+    saw_blank_after_rows = False
+
+    for raw_line in lines[header_idx + 1 :]:
+        stripped = raw_line.strip()
+        if not stripped:
+            if row_ids:
+                saw_blank_after_rows = True
+            continue
+        if _is_topo_legend_line(stripped):
+            break
+        if saw_blank_after_rows:
+            return _topo_unobserved("Unexpected trailing content after npu-smi topology matrix")
+
+        tokens = stripped.split()
+        row_id = _parse_topo_device_id(tokens[0])
+        if row_id is None:
+            return _topo_unobserved(f"Unrecognized npu-smi topology row label: {tokens[0]}")
+        if row_id not in discovered_set:
+            return _topo_unobserved(
+                f"Topology row references undiscovered Ascend device ID: {row_id}"
+            )
+        if row_id in matrix:
+            return _topo_unobserved(
+                f"Duplicate device row in npu-smi topology matrix: NPU{row_id}"
+            )
+
+        values = tokens[1:]
+        if has_cpu_affinity and len(values) == expected_cols + 1:
+            if not _TOPO_CPU_AFFINITY_RE.match(values[-1]):
+                return _topo_unobserved(
+                    f"Malformed CPU affinity value in npu-smi topology row NPU{row_id}"
+                )
+            links = values[:expected_cols]
+        elif len(values) == expected_cols:
+            links = values
+        else:
+            return _topo_unobserved(
+                f"Non-square row width in npu-smi topology matrix for NPU{row_id}"
+            )
+
+        if any(link not in _TOPO_LINK_VALUES for link in links):
+            return _topo_unobserved(
+                f"Unrecognized link token in npu-smi topology row NPU{row_id}"
+            )
+
+        row_ids.append(row_id)
+        matrix[row_id] = dict(zip(col_ids, links))
+
+    if not row_ids:
+        return _topo_unobserved("No matrix rows found in npu-smi topology output")
+    if row_ids != col_ids:
+        return _topo_unobserved("Mismatched row and column headers in npu-smi topology matrix")
+
+    for src_id in col_ids:
+        if matrix[src_id][src_id] != "X":
+            return _topo_unobserved(
+                f"Invalid diagonal self-link in npu-smi topology matrix for NPU{src_id}"
+            )
+        for dst_id in col_ids:
+            if src_id == dst_id:
+                continue
+            link = matrix[src_id][dst_id]
+            if link == "X":
+                return _topo_unobserved(
+                    f"Unexpected self-link between distinct devices NPU{src_id} and NPU{dst_id}"
+                )
+            if link != matrix[dst_id][src_id]:
+                return _topo_unobserved(
+                    f"Asymmetric npu-smi topology link between NPU{src_id} and NPU{dst_id}"
+                )
+
+    return {
+        "status": "observed",
+        "devices": col_ids,
+        "matrix": matrix,
+    }
+
+
+def _validate_link_tiers(link_tiers: Sequence[str]) -> frozenset[str]:
+    if isinstance(link_tiers, (str, bytes, bytearray)) or not isinstance(link_tiers, Sequence):
+        raise ValueError(
+            "link_tiers must be a non-empty sequence of high-speed Ascend topology links"
+        )
+    tier_list = list(link_tiers)
+    if not tier_list:
+        raise ValueError(
+            "link_tiers must be a non-empty sequence of high-speed Ascend topology links"
+        )
+    allowed: set[str] = set()
+    for tier in tier_list:
+        if type(tier) is not str:
+            raise ValueError(f"link_tiers entries must be strings, got {type(tier).__name__}")
+        if tier not in _HIGH_SPEED_TOPO_LINKS:
+            raise ValueError(
+                f"Unsupported or non-high-speed Ascend topology link tier: {tier!r}"
+            )
+        if tier in allowed:
+            raise ValueError(f"Duplicate link tier in link_tiers: {tier!r}")
+        allowed.add(tier)
+    return frozenset(allowed)
+
+
+def derive_topology_device_groups(
+    topology_parsed: Mapping[str, object],
+    *,
+    device_ids: Sequence[str],
+    link_tiers: Sequence[str] = ("HCCS", "SIO"),
+) -> list[list[str]]:
+    """Derive deterministic clique device groups from observed ``npu-smi info -t topo`` data."""
+    allowed_links = _validate_link_tiers(link_tiers)
+
+    if isinstance(device_ids, (str, bytes, bytearray)) or not isinstance(device_ids, Sequence):
+        raise ValueError("device_ids must be a non-empty sequence of distinct non-empty strings")
+    requested_ids = list(device_ids)
+    if not requested_ids:
+        raise ValueError("device_ids must be a non-empty sequence of distinct non-empty strings")
+    seen_requested: set[str] = set()
+    for dev_id in requested_ids:
+        if type(dev_id) is not str or not dev_id.strip():
+            raise ValueError("device_ids entries must be non-empty strings")
+        if dev_id in seen_requested:
+            raise ValueError(f"Duplicate device ID in device_ids: {dev_id!r}")
+        seen_requested.add(dev_id)
+
+    if not isinstance(topology_parsed, Mapping):
+        raise ValueError("topology_parsed must be a mapping with observed Ascend topology")
+    status = topology_parsed.get("status")
+    if status != "observed":
+        reason = topology_parsed.get("reason")
+        detail = f": {reason}" if isinstance(reason, str) and reason.strip() else ""
+        raise ValueError(f"Ascend topology is not observed (status={status!r}){detail}")
+
+    observed_devices = topology_parsed.get("devices")
+    if not isinstance(observed_devices, list) or not observed_devices:
+        raise ValueError("Observed Ascend topology must include a non-empty 'devices' list")
+    observed_set: set[str] = set()
+    for dev_id in observed_devices:
+        if type(dev_id) is not str or not dev_id.strip():
+            raise ValueError("Observed Ascend topology 'devices' entries must be non-empty strings")
+        if dev_id in observed_set:
+            raise ValueError(f"Duplicate device ID in observed Ascend topology: {dev_id!r}")
+        observed_set.add(dev_id)
+
+    matrix = topology_parsed.get("matrix")
+    if not isinstance(matrix, Mapping) or len(matrix) != len(observed_set):
+        raise ValueError("Observed Ascend topology 'matrix' must be a square mapping over devices")
+    for src_id in observed_devices:
+        if src_id not in matrix:
+            raise ValueError(f"Observed Ascend topology matrix is missing row for NPU{src_id}")
+        row = matrix[src_id]
+        if not isinstance(row, Mapping) or len(row) != len(observed_set):
+            raise ValueError(
+                f"Observed Ascend topology matrix row for NPU{src_id} must match observed devices"
+            )
+        for dst_id in observed_devices:
+            if dst_id not in row:
+                raise ValueError(
+                    f"Observed Ascend topology matrix row NPU{src_id} "
+                    f"is missing column NPU{dst_id}"
+                )
+            link = row[dst_id]
+            if type(link) is not str or link not in _TOPO_LINK_VALUES:
+                raise ValueError(
+                    f"Invalid Ascend topology link token at ({src_id!r}, {dst_id!r}): {link!r}"
+                )
+            if src_id == dst_id and link != "X":
+                raise ValueError(
+                    f"Invalid diagonal self-link in Ascend topology matrix "
+                    f"for NPU{src_id}: {link!r}"
+                )
+            if src_id != dst_id and link == "X":
+                raise ValueError(
+                    f"Unexpected self-link between distinct devices NPU{src_id} and NPU{dst_id}"
+                )
+
+    for idx, src_id in enumerate(observed_devices):
+        for dst_id in observed_devices[idx + 1 :]:
+            if matrix[src_id][dst_id] != matrix[dst_id][src_id]:
+                raise ValueError(
+                    f"Asymmetric Ascend topology link between NPU{src_id} and NPU{dst_id}"
+                )
+
+    missing = [dev_id for dev_id in requested_ids if dev_id not in observed_set]
+    if missing:
+        raise ValueError(
+            f"Requested Ascend device IDs absent from observed topology: {', '.join(missing)}"
+        )
+
+    order = {dev_id: idx for idx, dev_id in enumerate(requested_ids)}
+    visited: set[str] = set()
+    groups: list[list[str]] = []
+
+    for seed in requested_ids:
+        if seed in visited:
+            continue
+        component: list[str] = []
+        stack: list[str] = [seed]
+        visited.add(seed)
+        while stack:
+            current = stack.pop()
+            component.append(current)
+            row = matrix[current]
+            for neighbor in requested_ids:
+                if neighbor in visited or neighbor == current:
+                    continue
+                if row[neighbor] in allowed_links:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+
+        component.sort(key=order.__getitem__)
+        for idx, src_id in enumerate(component):
+            for dst_id in component[idx + 1 :]:
+                link = matrix[src_id][dst_id]
+                if link not in allowed_links:
+                    raise ValueError(
+                        f"Non-clique Ascend topology component {component}: "
+                        f"NPU{src_id} and NPU{dst_id} have link {link!r}, "
+                        f"not in {sorted(allowed_links)}"
+                    )
+        groups.append(component)
+
+    return groups
+
+
 def inspect_devices(*, command, device_ids=(), device_model=None, **kwargs):
     from . import parsed_tool_facts
 
-    return parsed_tool_facts(
-        command(["npu-smi", "info"]),
+    probe = command(["npu-smi", "info"])
+    device = parsed_tool_facts(
+        probe,
         device_ids=device_ids,
         device_model=device_model,
         tokens="npu-smi",
         records=_npu_smi_records,
     )
+    if probe.get("returncode") != 0:
+        return device
+
+    topo_probe = command(["npu-smi", "info", "-t", "topo"])
+    device["topology"] = topo_probe
+    if topo_probe.get("returncode") == 0:
+        discovered_ids = [item["id"] for item in device.get("devices", [])]
+        device["topology_parsed"] = _parse_npu_smi_topo(
+            topo_probe.get("stdout", ""),
+            discovered_ids=discovered_ids,
+        )
+    else:
+        device["topology_parsed"] = _topo_unobserved(
+            "npu-smi info -t topo command unavailable or failed"
+        )
+    return device
 
 
 def qualify_devices(*, count: int, device_model: str):

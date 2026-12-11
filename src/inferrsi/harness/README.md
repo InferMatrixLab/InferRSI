@@ -77,7 +77,7 @@ The agent chooses a hypothesis and edits a candidate between rounds.
 - **Analyzer** [validates the reported bottleneck and measurement summary](analyzer/__init__.py).
   [Manager](manager/__init__.py) records the diagnosis ID, time and condition epoch. The performance-ceiling
   analysis skill lives in Knowledge.
-- **Indexer** [checks managed deliveries](indexer/__init__.py) against the frozen ranking.
+- **Indexer** [checks managed deliveries](indexer/README.md) against the frozen ranking.
   Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/atomic/knowledge_find.py)
   and reads the pinned resource selected from a Find result. The session retains a search
   receipt and a separate receipt for each read. A new session can use

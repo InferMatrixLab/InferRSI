@@ -140,9 +140,14 @@ class TestPortableParallelRound:
             ({"spread": 1}, "metric needs"),
             ({"min_improvement_pct": -1}, "min_improvement_pct"),
             ({"min_improvement_pct": float("nan")}, "min_improvement_pct"),
+            ({"min_improvement_pct": 10**400}, "min_improvement_pct"),
+            ({"min_improvement_pct": -(10**400)}, "min_improvement_pct"),
         ):
+            bad_round = tmp_path / "round-metric"
             with pytest.raises(RoundPlanError, match=message):
-                prepare(_spec(metric={**base, **extra}), incumbent, tmp_path / "round-metric")
+                prepare(_spec(metric={**base, **extra}), incumbent, bad_round)
+            assert not (bad_round / "round-plan.json").exists()
+            assert not (bad_round / "close.json").exists()
         for timeout in (0, -1, "30", float("inf")):
             with pytest.raises(RoundPlanError, match="command_timeout_seconds"):
                 prepare(_spec(command_timeout_seconds=timeout), incumbent, tmp_path / "round-t")
@@ -3213,3 +3218,103 @@ def test_serve_at_exact_deadline_rejects_without_charging_budget(tmp_path):
     assert rejected["status"] == "rejected"
     assert rejected["reason"] == "lane deadline passed"
     assert not (round_dir / "ledgers" / "L1.json").exists()
+
+
+@requires_posix_round_storage
+def test_fixture_backend_timeout_with_flushed_output_settles_cleanly(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    slow_validation = [
+        sys.executable,
+        "-c",
+        (
+            "import sys, time; "
+            "print('flushed-stdout', flush=True); "
+            "print('flushed-stderr', file=sys.stderr, flush=True); "
+            "time.sleep(30)"
+        ),
+    ]
+    round_dir = tmp_path / "round"
+    prepare(
+        _spec(command_timeout_seconds=1.0, validation=slow_validation),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _tree(work, "8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+
+    result = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+
+    assert result["status"] == "measured"
+    assert result["verdict"] == "INCONCLUSIVE"
+    ledger = json.loads((round_dir / "ledgers" / "L1.json").read_text(encoding="utf-8"))
+    assert [entry["phase"] for entry in ledger["entries"]] == ["finished"]
+    assert ticket_status(round_dir, ticket)["status"] == "measured"
+    val_dir = Path(result["run_dir"]) / "validation"
+    execution = json.loads((val_dir / "execution.json").read_text(encoding="utf-8"))
+    assert execution["status"] == "timeout"
+    assert (val_dir / "stdout.log").read_text(encoding="utf-8") == "flushed-stdout\n"
+    assert (val_dir / "stderr.log").read_text(encoding="utf-8") == "flushed-stderr\n"
+
+
+@requires_posix_round_storage
+def test_load_ledger_and_serve_reject_mismatched_round_lane_or_cap(tmp_path):
+    from inferrsi.harness.manager._round_budget import BudgetError, empty_ledger
+
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    spec = _spec()
+    spec["lanes"][0]["cap"] = 1
+    round_dir = tmp_path / "round"
+    plan = prepare(spec, incumbent, round_dir)
+    lane = plan["lanes"][0]
+    work = tmp_path / "work"
+    _tree(work, "8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+
+    matching = empty_ledger(plan["round_digest"], "L1", cap=1)
+    parallel_round._save_ledger(round_dir, matching)
+    loaded = parallel_round._load_ledger(round_dir, plan, lane)
+    assert loaded == matching
+
+    ledger_path = round_dir / "ledgers" / "L1.json"
+    baseline_doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+
+    class MustNotRun:
+        name = "must-not-run"
+
+        def run(self, *args, **kwargs):
+            raise AssertionError("tampered ledger must not launch execution")
+
+    other_round = ("0" if plan["round_digest"][0] != "0" else "1") * 64
+    for mutation, match in (
+        ({"cap": 9}, "cap"),
+        ({"round_digest": other_round}, "lane"),
+        ({"lane_id": "L2"}, "lane"),
+    ):
+        tampered = {**baseline_doc, **mutation}
+        ledger_path.write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(BudgetError, match=match):
+            parallel_round._load_ledger(round_dir, plan, lane)
+        with pytest.raises(BudgetError, match=match):
+            serve_ticket(round_dir, ticket, incumbent, backend=MustNotRun(), now=WHEN)
+        assert not (round_dir / "results" / f"{ticket}.json").exists()
+
+    ledger_path.write_text("{not-valid-json", encoding="utf-8")
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        parallel_round._load_ledger(round_dir, plan, lane)
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        serve_ticket(round_dir, ticket, incumbent, backend=MustNotRun(), now=WHEN)
+    assert not (round_dir / "results" / f"{ticket}.json").exists()
+
+    ledger_path.write_bytes(b"\xff\xfe\x00\x80")
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        parallel_round._load_ledger(round_dir, plan, lane)
+    with pytest.raises(BudgetError, match="Invalid ledger JSON"):
+        serve_ticket(round_dir, ticket, incumbent, backend=MustNotRun(), now=WHEN)
+    assert not (round_dir / "results" / f"{ticket}.json").exists()
+
+    ledger_path.write_text(json.dumps(baseline_doc), encoding="utf-8")
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["status"] == "measured"

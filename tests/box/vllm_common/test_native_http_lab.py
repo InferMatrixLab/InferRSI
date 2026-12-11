@@ -41,6 +41,69 @@ FIXTURE_DIR = Path(__file__).resolve().parent
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
 
 
+@pytest.mark.parametrize("config_cls", [VllmConfig, VllmAscendConfig])
+@pytest.mark.parametrize("enforce_eager", [None, True, False])
+@pytest.mark.parametrize("json_args", [False, True], ids=["dict", "json"])
+def test_native_launch_eager_precedence(config_cls, enforce_eager, json_args, tmp_path):
+    compilation = {
+        "mode": 3,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "compile_mm_encoder": True,
+        "cudagraph_mm_encoder": True,
+        "cudagraph_capture_sizes": [2, 4],
+        "custom_ops": ["all", "-rotary_embedding"],
+    }
+    additional = {
+        "ascend_compilation_config": {
+            "enable_npugraph_ex": True,
+            "enable_static_kernel": True,
+            "enable_super_kernel": True,
+            "fuse_norm_quant": False,
+        },
+        "xlite_graph_config": {"enabled": True, "full_mode": True},
+        "ascend_scheduler_config": {"enabled": True},
+    }
+    engine_args = {
+        "compilation_config": json.dumps(compilation) if json_args else compilation,
+        "cudagraph_capture_sizes": [2, 4],
+        "max_cudagraph_capture_size": 4,
+        "max_model_len": 2048,
+        "worker_extension_cls": "native_fixture.AscendExtension",
+    }
+    if config_cls is VllmAscendConfig:
+        engine_args["additional_config"] = json.dumps(additional) if json_args else additional
+    if enforce_eager is not None:
+        engine_args["enforce_eager"] = enforce_eager
+    config = config_cls(model="fixture", engine_args=engine_args)
+    lab = NativeHttpVllmLab(config, "lease-eager-precedence", None)
+    argv = lab._argv(tmp_path / "env.json", tmp_path / "serve.sock")
+    eager = enforce_eager is not False
+
+    assert ("--enforce-eager" in argv) is eager
+    assert argv[argv.index("--max-model-len") + 1] == "2048"
+    assert ("--cudagraph-capture-sizes" in argv) is not eager
+    assert ("--max-cudagraph-capture-size" in argv) is not eager
+    assert json.loads(argv[argv.index("--compilation-config") + 1]) == (
+        {"mode": 0, "cudagraph_mode": "NONE", "custom_ops": compilation["custom_ops"]}
+        if eager else compilation
+    )
+    if config_cls is VllmAscendConfig:
+        assert json.loads(argv[argv.index("--additional-config") + 1]) == (
+            {
+                "ascend_compilation_config": {
+                    "enable_npugraph_ex": False,
+                    "fuse_norm_quant": False,
+                },
+                "ascend_scheduler_config": {"enabled": True},
+            }
+            if eager else additional
+        )
+        assert additional["xlite_graph_config"]["enabled"] is True
+        assert additional["ascend_compilation_config"]["enable_npugraph_ex"] is True
+    assert compilation["mode"] == 3
+    assert compilation["cudagraph_mode"] == "FULL_DECODE_ONLY"
+
+
 def _stop_on_term(stop_event: Event | None = None):
     def stop(*_):
         if stop_event is not None:
@@ -144,7 +207,10 @@ def _serve_public_http(argv: list[str]):
     }
 
     def record_state():
-        (state_dir / "fixture_state.json").write_text(
+        snapshot_path = state_dir / "fixture_state.json"
+        pending_snapshot = snapshot_path.with_suffix(".json.tmp")
+        # Readers in the test process must see a complete snapshot.
+        pending_snapshot.write_text(
             json.dumps(
                 {
                     "reset_cache_calls": state["reset_cache_calls"],
@@ -158,6 +224,7 @@ def _serve_public_http(argv: list[str]):
             ),
             encoding="utf-8",
         )
+        pending_snapshot.replace(snapshot_path)
 
     record_state()
 
@@ -273,11 +340,17 @@ def _serve_public_http(argv: list[str]):
             self._send_json(404, {"detail": "Not Found"})
 
         def do_POST(self):
+            # Closing with an unread request body can drop the HTTP response.
+            request_body = self._read_body()
             parsed = urlparse(self.path)
             route = parsed.path
             query = parse_qs(parsed.query)
             if route in missing_routes:
                 self._send_json(404, {"detail": "Not Found"})
+                return
+
+            if route in ("/start_profile", "/stop_profile"):
+                self._send_json(200, {})
                 return
 
             if route == "/pause":
@@ -325,7 +398,7 @@ def _serve_public_http(argv: list[str]):
                 return
 
             if route == "/collective_rpc":
-                req = json.loads(self._read_body())
+                req = json.loads(request_body)
                 method = req["method"]
                 args = tuple(req.get("args", ()))
                 timeout = req.get("timeout")
@@ -365,7 +438,7 @@ def _serve_public_http(argv: list[str]):
                     state["in_flight"] += 1
                     abort_event = state["aborted_event"]
                 try:
-                    req = json.loads(self._read_body())
+                    req = json.loads(request_body)
                     if route == "/v1/responses":
                         if req.get("background") is True:
                             self._send_json(
@@ -621,6 +694,8 @@ def _launch_http(
                 f"{MODULE}:structural_helper",
                 f"{MODULE}:TokenLayer.__init__",
                 f"{MODULE}:TokenLayer.adjust",
+                f"{MODULE}:TokenMetadata.__init__",
+                f"{MODULE}:TokenMetadata.adjust",
             )
             if structural
             else ()
@@ -1156,6 +1231,7 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1319,6 +1395,7 @@ def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path:
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1402,6 +1479,7 @@ def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_pat
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1619,6 +1697,7 @@ def test_proxy_non_streaming_responses_rejects_queued_background_and_counts_comp
     )
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1712,6 +1791,7 @@ def test_metrics_present_two_stage_late_prior_completion_does_not_verify_next_st
     lab, box = _launch_http(case_dir, "Cuda", ranks=1)
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1777,6 +1857,7 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
     lab, box = _launch_http(case_dir, "Cuda", ranks=1)
     try:
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.formal = False
         search._lab = lab
         search.box = box
         search._stage_identity = box.identity
@@ -1859,6 +1940,25 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
         assert box.close() is True
 
 
+def test_unavailable_profiling_endpoint_allows_next_inference_stage(tmp_path: Path):
+    lab, box = _launch_http(tmp_path, fixture_flags={"missing_routes": ["/start_profile"]})
+    try:
+        assert lab.begin_inference_stage("profile", allow_profiler=True)
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
+            conn.request("POST", "/start_profile", headers={"X-Inferrsi-Box-Profiler": "profile"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 404
+        assert lab.finish_inference_stage("profile") == 0
+        assert not lab.isolated
+        assert lab.begin_inference_stage("measure")
+        assert _tokens(lab) == [1, 2]
+        assert lab.finish_inference_stage("measure") == 1
+    finally:
+        assert box.close() is True
+
+
 def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
     """Verify owner-only UDS control boundary and 403 blocking of control APIs on base_url."""
     lab, box = _launch_http(tmp_path, "Ascend", ranks=1)
@@ -1905,6 +2005,8 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
             ("POST", "/pause?mode=wait", None),
             ("POST", "/resume", None),
             ("POST", "/reset_prefix_cache", None),
+            ("POST", "/start_profile", {}),
+            ("POST", "/stop_profile", {}),
             ("POST", "/sleep", None),
             ("POST", "/v1/../pause?mode=wait", None),
             ("POST", "//pause?mode=wait", None),

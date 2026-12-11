@@ -3,29 +3,46 @@
 import time
 from uuid import uuid4
 
-from .. import evaluator, executor, indexer
+from .. import evaluator, executor
 from ..evaluator import reference_guard
+from ..indexer import ranking as indexer_ranking
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
 from . import _service_stages as stages
 
 
-def cleanup_pending(root):
-    return (root / "service-search-owner.json").exists()
+def cleanup_pending(root, *, allow_idle=False):
+    from ..executor.serving.box_resident import (
+        is_resident_record,
+        read_owner_record,
+        session_zygote_cleanup_pending,
+    )
+
+    if session_zygote_cleanup_pending(root, allow_active=allow_idle):
+        return True
+    if not (root / "service-search-owner.json").exists():
+        return False
+    if allow_idle:
+        record = read_owner_record(root)
+        return not (is_resident_record(record) and record.get("state") == "idle_ready")
+    return True
 
 
 def retire_idle_resident(root):
-    """Retire a cleanly idle_ready resident Box before a formal or non-resident operation."""
+    """Retire a cleanly idle_ready resident Box and any active session Zygote."""
     from ..executor.serving.box_resident import (
         is_resident_record,
         read_owner_record,
         retire_resident_box,
+        retire_session_zygote,
     )
 
     record = read_owner_record(root)
-    if record is None or not is_resident_record(record):
-        return True
-    return retire_resident_box(root)
+    resident_ok = True
+    if record is not None and is_resident_record(record):
+        resident_ok = retire_resident_box(root)
+    zygote_ok = retire_session_zygote(root) if resident_ok else False
+    return resident_ok and zygote_ok
 
 
 def reconcile_resident_owner(root, cleanup_receipt):
@@ -36,7 +53,11 @@ def reconcile_resident_owner(root, cleanup_receipt):
 
 
 def cleanup_status(root, status):
-    from ..executor.serving.box_resident import is_resident_record, read_owner_record
+    from ..executor.serving.box_resident import (
+        is_resident_record,
+        read_owner_record,
+        session_zygote_cleanup_pending,
+    )
     from ._state import _locked
 
     if not cleanup_pending(root):
@@ -47,21 +68,50 @@ def cleanup_status(root, status):
             if not cleanup_pending(root):
                 return None
             record = read_owner_record(root)
-            if is_resident_record(record) and record.get("state") == "idle_ready":
+            zygote_blocked = session_zygote_cleanup_pending(root, allow_active=True)
+            zygote_active = (
+                not zygote_blocked
+                and session_zygote_cleanup_pending(root, allow_active=False)
+            )
+            if not zygote_blocked and record is None and zygote_active:
+                return {
+                    **status,
+                    "box_zygote_state": "active",
+                    "box_zygote_owner_record": "zygote/campaign-owner.json",
+                    "box_search_cleanup_pending": False,
+                }
+            if (
+                not zygote_blocked
+                and is_resident_record(record)
+                and record.get("state") == "idle_ready"
+            ):
                 return {
                     **status,
                     "box_resident_state": "idle_ready",
                     "box_resident_owner_record": "service-search-owner.json",
+                    **(
+                        {
+                            "box_zygote_state": "active",
+                            "box_zygote_owner_record": "zygote/campaign-owner.json",
+                        }
+                        if zygote_active
+                        else {}
+                    ),
                     "box_search_cleanup_pending": False,
                 }
     except BlockingIOError:
         running = True
     return {
-        **status, "state": "blocked", "can_finalize": False, "can_continue": False,
+        **{key: value for key, value in status.items() if key != "retrieval_guidance"},
+        "state": "blocked", "can_finalize": False, "can_continue": False,
         "box_search_cleanup_pending": True,
         "box_search_cleanup_state": "running" if running else "unverified_terminal",
         "next_action": "wait_for_service_search" if running else "retire_unverified_service_search",
-        "box_search_owner_record": "service-search-owner.json",
+        "box_search_owner_record": (
+            "service-search-owner.json"
+            if (root / "service-search-owner.json").exists()
+            else "zygote/campaign-owner.json"
+        ),
     }
 
 
@@ -80,8 +130,14 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
     if len(sources) < 1:
         raise ValueError("Provide at least one committed service candidate")
     with control._locked(root):
-        from ..executor.serving.box_resident import is_resident_record, read_owner_record
+        from ..executor.serving.box_resident import (
+            is_resident_record,
+            read_owner_record,
+            session_zygote_cleanup_pending,
+        )
 
+        if session_zygote_cleanup_pending(root, allow_active=True):
+            raise cleanup_error()
         existing_owner = read_owner_record(root)
         if existing_owner is not None and (
             not is_resident_record(existing_owner)
@@ -92,7 +148,7 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
         if error := state.get("integrity_error"):
             raise ValueError(error)
         plan, state = control._service_load(root, plan, state)
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if "candidate_static_check" in plan:
             raise ValueError("Use session round for the frozen candidate static check")
         if state["state"] != "active" or state["pending"] is not None or stages.due(state):

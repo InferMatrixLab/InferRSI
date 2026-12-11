@@ -18,7 +18,9 @@ from inferrsi.harness.records.evidence import (
 from inferrsi.harness.records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, delivered_contexts
 from inferrsi.harness.records.optimization_log import _IDENTIFIER, _unique
 
-from ..integrations.cannbot.round_knowledge import read_metadata, search_metadata
+from ..integrations.cannbot import round_knowledge as cannbot_round
+from ..integrations.mindie import round_knowledge as mindie_round
+from ..integrations.mindie.context import UNIT_REFERENCE
 
 
 def public_value(value):
@@ -28,6 +30,10 @@ def public_value(value):
         if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/(?:blob|tree|commit)/[\w./-]+",
                         value):
             return value
+        if UNIT_REFERENCE.fullmatch(value):
+            location = value.removeprefix("mindie://")
+            if relative_location(location) == location:
+                return value
         return sanitized_text(value, "", limit=None)
     if isinstance(value, list):
         return [public_value(item) for item in value]
@@ -401,7 +407,7 @@ def managed_knowledge(root, contexts, submissions=()):
                 and not external_record):
             continue
         if external_record and (
-            type(number) is not int or number < 1
+            (number is not None and (type(number) is not int or number < 1))
             or not re.fullmatch(rf"knowledge/{kind}-[0-9a-f]{{32}}\.json", path)
         ):
             continue
@@ -419,11 +425,11 @@ def managed_knowledge(root, contexts, submissions=()):
             parent = reference.get("search_ref")
             if parent is not None:
                 query = queries.get(parent)
-                if (query is None or query["round"] != number or parent != request.get("search_ref")
+                if (query is None or parent != request.get("search_ref")
                         or query.get("kind") != "knowledge_search"):
                     continue
                 _join_scoped_read(query, record, path, {(i["ref"], i["revision"]) for i in items})
-            elif number is not None or path in submitted_rounds:
+            elif number is not None or path in submitted_rounds or kind == "knowledge_search":
                 queries[path] = {
                     "round": number, "path": path,
                     "query": request.get("relevance") or request.get("query"),
@@ -433,7 +439,7 @@ def managed_knowledge(root, contexts, submissions=()):
                     queries[path]["kind"] = kind
                     for item in items:
                         item["reads"] = []
-                if number is None:
+                if path in submitted_rounds:
                     queries[path]["submitted_rounds"] = sorted(submitted_rounds[path])
             if kind == "knowledge_search" or not delivered:
                 continue
@@ -446,31 +452,37 @@ def managed_knowledge(root, contexts, submissions=()):
                     }
         else:
             if kind == "external_search":
-                metadata = search_metadata(record)
+                metadata = (
+                    cannbot_round.search_metadata(record) or mindie_round.search_metadata(record)
+                )
                 parent = record.get("context_ref")
                 query = queries.get(parent) if isinstance(parent, str) else None
                 if metadata is not None and query is not None and number == query["round"]:
                     search = {**metadata, "path": path, "reads": []}
                     query["external"] = search
-                    external[path] = (number, search)
+                    external[path] = search
             else:
-                receipt = read_metadata(record)
+                receipt = cannbot_round.read_metadata(record) or mindie_round.read_metadata(record)
                 parent = record.get("search_ref")
-                source = external.get(parent) if isinstance(parent, str) else None
-                if receipt is None or source is None or source[0] != number:
+                search = external.get(parent) if isinstance(parent, str) else None
+                if receipt is None or search is None or receipt["channel"] != search["channel"]:
                     continue
-                search = source[1]
-                if search["revision"] != receipt["revision"] or not any(
+                if not any(
                     hit["locator"] == receipt["locator"]
-                    and hit["card_sha256"] == receipt["card_sha256"] for hit in search["items"]
+                    and hit.get("revision", search.get("revision")) == receipt["revision"]
+                    and hit.get("card_sha256", receipt["content_sha256"])
+                    == receipt["content_sha256"]
+                    for hit in search["items"]
                 ):
                     continue
                 search["reads"].append({key: receipt[key] for key in ("locator", "page")})
                 citations[path] = {
                     "source": receipt["channel"], "retrieval_round": number,
                     "ref": receipt["locator"], "revision": receipt["revision"],
-                    "card_sha256": receipt["card_sha256"], "page": receipt["page"],
+                    "content_sha256": receipt["content_sha256"], "page": receipt["page"],
                 }
+                if "card_sha256" in receipt:
+                    citations[path]["card_sha256"] = receipt["card_sha256"]
     return public_value(list(queries.values())), {
         path: public_value(citation) for path, citation in citations.items()
     }

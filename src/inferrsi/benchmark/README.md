@@ -29,6 +29,10 @@ delivers Knowledge context where the workflow calls for it.
 - [`indexer_comparison.py`](indexer_comparison.py) holds pure CPU comparison
   and descriptive scoring rules for two Indexer `RankingPolicy` arms over
   normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).
+- [`analyzer_comparison.py`](analyzer_comparison.py) holds pure CPU comparison
+  and descriptive scoring rules for two paired Analyzer `AnalysisPolicy` arms
+  over normalized `compare_manifest` replay facts
+  (`inferrsi benchmarks analyzer-compare`).
 
 ## Add an engineering task
 

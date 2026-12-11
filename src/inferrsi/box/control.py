@@ -24,6 +24,8 @@ from .protocol import (
     validate_receipt,
 )
 
+_MAX_IN_DOUBT_REASON_CHARS = 4096
+
 
 class Lab(Protocol):
     """Own a fixed parent, its process domain and deadline-aware command transport.
@@ -294,9 +296,16 @@ class Box:
             )
             return self._in_doubt(command, reason)
         except (OSError, BoxError) as exc:
-            return self._in_doubt(
-                command, exc.code if isinstance(exc, BoxError) else "transport lost"
-            )
+            if isinstance(exc, BoxError):
+                message = str(exc).strip()
+                reason = (
+                    message
+                    if message and (exc.code == "in_doubt" or message.startswith(f"{exc.code}:"))
+                    else f"{exc.code}: {message}" if message else exc.code
+                )
+            else:
+                reason = "transport lost"
+            return self._in_doubt(command, reason)
         except Exception:
             return self._in_doubt(command, "control transport failed")
         details = result["details"]
@@ -308,9 +317,15 @@ class Box:
             for edit in edits:
                 roles = ("worker", "core") if edit.role == "all" else (edit.role,)
                 for role in roles:
-                    name = module_key(role, edit.module)
-                    previous[name] = self._modules.get(name, (edit.base_hash, None))
-                    targets[name] = edit.targets
+                    name = module_key(
+                        role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
+                    )
+                    if name in details.get("first_bindings", ()):
+                        previous[name] = (None, None)
+                        targets[name] = ()
+                    else:
+                        previous[name] = self._modules.get(name, (edit.base_hash, None))
+                        targets[name] = edit.targets
             self._patches[patch_id] = PatchHistory(previous, targets)
         if result["code"] == "ok":
             if command.operation == "source":
@@ -333,6 +348,8 @@ class Box:
 
     def _in_doubt(self, command: Command, reason: str) -> dict:
         self._isolated = True
+        if len(reason) > _MAX_IN_DOUBT_REASON_CHARS:
+            reason = f"{reason[: _MAX_IN_DOUBT_REASON_CHARS - 3]}..."
         isolate = getattr(self._lab, "isolate", None)
         if isolate is not None:
             try:

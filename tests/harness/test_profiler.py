@@ -1,6 +1,8 @@
 import gzip
 import hashlib
+import io
 import json
+import tarfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from inferrsi.harness.analyzer import replay_profile
 from inferrsi.harness.evaluator import MIN_PAIRS, explain
 from inferrsi.harness.evaluator.profile_diagnostics import DiagnosticCapture, compare_diagnostics
 from inferrsi.harness.profiler import decode_profile, project, summarize
+from inferrsi.harness.profiler.decoders import decode_bytes
 from inferrsi.harness.records import ProfileReceipt, retain_profile
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures/profile"
@@ -291,3 +294,82 @@ def test_same_leaf_in_different_scope_or_domain_cannot_explain(tmp_path, categor
     )
     assert observed["status"] == "unavailable"
     assert explain(_MECHANISM, observed)["status"] == "unverifiable"
+
+
+def _tar_bytes(members):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:") as archive:
+        for name, payload in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["truncated", "corrupt-deflate", "bad-header"])
+@pytest.mark.parametrize("decoder", ["torch-npu-trace-v1", "msprof-tar-v1"])
+def test_ascend_decoders_normalize_corrupt_gzip_streams_to_value_error(kind, decoder):
+    trace = json.dumps(
+        [{"ph": "X", "cat": "kernel", "name": "MatMul", "pid": 12, "tid": 2, "ts": 10, "dur": 5}]
+    ).encode()
+    compressed = gzip.compress(trace, mtime=0)
+    payloads = {
+        "truncated": compressed[:-4],
+        "corrupt-deflate": compressed[:10] + b"\xff\xff\xff\xff" + b"\x00" * 8,
+        "bad-header": b"\x1f\x8b" + b"\x00" * 16,
+    }
+    raw = payloads[kind]
+    if decoder == "msprof-tar-v1":
+        raw = _tar_bytes({"msprof_0.json.gz": raw})
+    with pytest.raises(ValueError, match="invalid compressed profile"):
+        decode_bytes(raw, decoder)
+
+
+def test_torch_npu_ignores_null_process_name_args():
+    trace = [
+        {"ph": "M", "name": "process_name", "pid": 12, "args": None},
+        {"ph": "M", "name": "process_name", "pid": 13, "args": "not-a-dict"},
+        {"ph": "X", "cat": "kernel", "name": "MatMul", "pid": 12, "tid": 2, "ts": 10, "dur": 5},
+    ]
+    summary = decode_bytes(json.dumps(trace).encode(), "torch-npu-trace-v1")
+    assert summary["operators"] == [{"kind": "device", "name": "MatMul", "self_us": 5, "calls": 1}]
+
+
+@pytest.mark.parametrize("decoder", ["msprof-tar-v1", "kineto-dir-tar-v1"])
+def test_directory_decoders_reject_non_tar_payload_as_value_error(decoder):
+    with pytest.raises(ValueError, match="malformed profile archive"):
+        decode_bytes(b"not a tar archive", decoder)
+
+
+def test_torch_npu_guards_non_scalar_and_bool_pids():
+    trace = [
+        {"ph": "M", "name": "process_name", "pid": [12], "args": {"name": "Ascend Hardware"}},
+        {"ph": "M", "name": "process_name", "pid": True, "args": {"name": "Ascend Hardware"}},
+        {"ph": "X", "name": "IgnoredHostEvent", "pid": 1, "tid": 1, "ts": 0, "dur": 2},
+        {"ph": "X", "cat": "kernel", "name": "MatMul", "pid": 12, "tid": 2, "ts": 10, "dur": 5},
+    ]
+    summary = decode_bytes(json.dumps(trace).encode(), "torch-npu-trace-v1")
+    assert summary["operators"] == [{"kind": "device", "name": "MatMul", "self_us": 5, "calls": 1}]
+    assert [d["pid"] for d in summary["devices"]] == ["12"]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        pytest.param(
+            {"ph": "X", "cat": "cpu_op", "name": "mm", "pid": [12], "tid": 2, "ts": 10, "dur": 5},
+            id="cpu-op-list-pid",
+        ),
+        pytest.param(
+            {"ph": "X", "name": "MatMul", "pid": [12], "tid": 2, "ts": 10, "dur": 5},
+            id="unclassified-list-pid",
+        ),
+    ],
+)
+def test_torch_npu_rejects_unhashable_event_pid_as_value_error(event):
+    trace = [
+        {"ph": "M", "name": "process_name", "pid": 12, "args": {"name": "Ascend Hardware"}},
+        event,
+    ]
+    with pytest.raises(ValueError):
+        decode_bytes(json.dumps(trace).encode(), "torch-npu-trace-v1")

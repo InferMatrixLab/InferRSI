@@ -4,7 +4,9 @@ Directory diffs stand in for git clones. A synthetic metric value is not a
 campaign verdict.
 
 Each lane declares ``device_count`` (default 1). The counts of all lanes must fit
-in ``device_ids``. A ticket runs only after it holds that many devices at once.
+in ``device_ids``. When ``device_groups`` is declared, it must cleanly partition
+``device_ids`` and every reservation is placed strictly inside one group. A ticket
+runs only after it holds that many devices at once.
 
 Command placeholders: ``build`` and ``validation`` get ``{device}`` only. ``trial``
 gets ``{device}`` and ``{result}``; it must write
@@ -98,6 +100,7 @@ from inferrsi.harness.evaluator.joint_close import (
     replay_joint_close_evidence as replay_joint_close_evidence,
 )
 from inferrsi.harness.evaluator.joint_pairs import joint_verdict as joint_verdict
+from inferrsi.harness.evaluator.joint_pairs import validate_joint_gate
 from inferrsi.harness.executor.confinement import (
     ConfinementUnavailable,
     UnreapedCommand,
@@ -169,6 +172,89 @@ def _segment(value) -> bool:
         and value not in {"", ".", ".."}
         and not any(char in value for char in "/\\")
     )
+
+
+def _valid_device_id(value: object) -> bool:
+    return (
+        type(value) is str
+        and bool(value.strip())
+        and _segment(value)
+        and "," not in value
+        and "\0" not in value
+    )
+
+
+def _validate_device_groups(device_groups: object, device_ids: object) -> list[list[str]]:
+    """Validate that ``device_groups`` is a clean partition of ``device_ids``.
+
+    Requires a non-empty list of non-empty lists of distinct non-empty string
+    device identities whose pairwise-disjoint union equals ``set(device_ids)``.
+    """
+    if (
+        not isinstance(device_ids, list)
+        or not device_ids
+        or not all(_valid_device_id(item) for item in device_ids)
+        or len(set(device_ids)) != len(device_ids)
+    ):
+        raise RoundPlanError("device_ids must list distinct device identities")
+    if not isinstance(device_groups, list) or not device_groups:
+        raise RoundPlanError("device_groups must be a non-empty list of non-empty device id lists")
+    allowed = set(device_ids)
+    seen: set[str] = set()
+    normalized: list[list[str]] = []
+    for group in device_groups:
+        if not isinstance(group, list) or not group:
+            raise RoundPlanError(
+                "each device_groups entry must be a non-empty list of device ids"
+            )
+        norm_group: list[str] = []
+        for item in group:
+            if not _valid_device_id(item):
+                raise RoundPlanError(
+                    "device_groups entries must contain non-empty string device ids"
+                )
+            if item not in allowed:
+                raise RoundPlanError(f"device_groups references unknown device id: {item}")
+            if item in seen:
+                raise RoundPlanError(
+                    f"device_groups contains duplicate or overlapping device id: {item}"
+                )
+            seen.add(item)
+            norm_group.append(item)
+        normalized.append(norm_group)
+    missing = [device for device in device_ids if device not in seen]
+    if missing:
+        raise RoundPlanError(
+            f"device_groups must partition device_ids exactly; missing: {', '.join(missing)}"
+        )
+    return normalized
+
+
+def _load_round_plan(round_dir: Path) -> dict:
+    """Load ``round-plan.json`` and validate ``device_groups`` fail-closed if present."""
+    plan = json.loads((round_dir / "round-plan.json").read_text(encoding="utf-8"))
+    if not isinstance(plan, dict):
+        raise RoundPlanError("round plan must be an object")
+    if "device_groups" in plan:
+        groups = _validate_device_groups(plan["device_groups"], plan.get("device_ids"))
+        max_group_size = max(len(group) for group in groups)
+        lanes = plan.get("lanes")
+        if not isinstance(lanes, list):
+            raise RoundPlanError("round plan lanes must be a list")
+        for lane in lanes:
+            if not isinstance(lane, dict):
+                raise RoundPlanError("round plan lane must be an object")
+            count = lane.get("device_count", 1)
+            if type(count) is not int or count < 1:
+                raise RoundPlanError("lane device_count must be a positive integer")
+            if count > max_group_size:
+                lane_id = lane.get("id", "<unknown>")
+                raise RoundPlanError(
+                    f"{lane_id} device_count ({count}) exceeds largest device_groups size"
+                    f" ({max_group_size})"
+                )
+        plan["device_groups"] = groups
+    return plan
 
 
 def _host_paths(value) -> bool:
@@ -436,7 +522,12 @@ def _lane(plan: dict, lane_id: str) -> dict:
     return matches[0]
 
 
-def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict:
+def prepare_parallel_round(
+    spec: dict,
+    incumbent: Path,
+    round_dir: Path,
+    device_groups: list[list[str]] | None = None,
+) -> dict:
     """Validate lane scopes and write ``round-plan.json``. The digest covers the validated body."""
     if not isinstance(spec, dict):
         raise RoundPlanError("round spec must be an object")
@@ -454,6 +545,17 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
         or len(set(devices)) != len(devices)
     ):
         raise RoundPlanError("device_ids must list distinct device identities")
+    normalized_groups: list[list[str]] | None = None
+    if "device_groups" in spec:
+        normalized_groups = _validate_device_groups(spec["device_groups"], devices)
+    if device_groups is not None:
+        arg_groups = _validate_device_groups(device_groups, devices)
+        if normalized_groups is not None and normalized_groups != arg_groups:
+            raise RoundPlanError("device_groups must not conflict between spec and argument")
+        normalized_groups = arg_groups
+    max_group_size = (
+        max(len(group) for group in normalized_groups) if normalized_groups is not None else None
+    )
     metric = spec.get("metric")
     if (
         not isinstance(metric, dict)
@@ -470,8 +572,10 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
     if type(repeats) is not int or repeats < 1:
         raise RoundPlanError("metric repeats must be a positive integer")
     threshold = metric.get("min_improvement_pct", 0)
-    if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold < 0:
-        raise RoundPlanError("metric min_improvement_pct must be a finite non-negative number")
+    try:
+        validate_joint_gate(1, metric["better"], threshold)
+    except ValueError as exc:
+        raise RoundPlanError(f"metric {exc}") from exc
     minimum_pairs = spec.get("minimum_pairs", 1)
     if type(minimum_pairs) is not int or isinstance(minimum_pairs, bool) or minimum_pairs < 1:
         raise RoundPlanError("minimum_pairs must be a positive integer")
@@ -541,6 +645,11 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
         count = lane.get("device_count", 1)
         if type(count) is not int or count < 1:
             raise RoundPlanError(f"{lane_id} device_count must be a positive integer")
+        if max_group_size is not None and count > max_group_size:
+            raise RoundPlanError(
+                f"{lane_id} device_count ({count}) exceeds largest device_groups size"
+                f" ({max_group_size})"
+            )
         if any(_match(path, globs) and _match(path, protected) for path in files):
             raise RoundPlanError(f"{lane_id} reaches a protected path")
         seen_ids.add(lane_id)
@@ -587,6 +696,8 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
     }
     if backend is not None and backend != "cuda":
         body["backend"] = backend
+    if normalized_groups is not None:
+        body["device_groups"] = normalized_groups
     body["round_digest"] = digest(body)
     round_dir.mkdir(parents=True, exist_ok=True)
     write_json(round_dir / "round-plan.json", body)
@@ -619,7 +730,7 @@ def _submit_holding_lock(
     round_dir: Path, lane_id: str, incumbent: Path, work: Path, *, now: datetime | None = None
 ) -> dict:
     moment = now or datetime.now(timezone.utc)
-    plan = json.loads((round_dir / "round-plan.json").read_text(encoding="utf-8"))
+    plan = _load_round_plan(round_dir)
     mismatch = _incumbent_mismatch(plan, incumbent)
     if mismatch:
         return _refusal(mismatch)
@@ -736,26 +847,50 @@ def _ledger_path(round_dir: Path, lane_id: str) -> Path:
     return round_dir / "ledgers" / f"{lane_id}.json"
 
 
-def _load_ledger(round_dir: Path, plan: dict, lane: dict):
-    path = _ledger_path(round_dir, lane["id"])
+def _load_ledger(round_dir: Path, plan: dict, lane: dict) -> Ledger:
+    if not isinstance(plan, dict) or not isinstance(lane, dict):
+        raise BudgetError("Invalid round plan or lane")
+    expected_key = LaneKey(plan.get("round_digest"), lane.get("id"))
+    expected_cap = lane.get("cap")
+    if type(expected_cap) is not int or expected_cap < 1:
+        raise BudgetError("Expected positive integer lane cap")
+    path = _ledger_path(round_dir, expected_key.lane_id)
     if not path.exists():
-        return empty_ledger(plan["round_digest"], lane["id"], lane["cap"])
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    entries = tuple(
-        Entry(
-            Binding(item["plan_digest"], item["run_id"], item["worst_case"]),
-            item["phase"],
-            item["actual_cost"],
+        return empty_ledger(expected_key.round_digest, expected_key.lane_id, expected_cap)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        raise BudgetError("Invalid ledger JSON") from exc
+    if not isinstance(raw, dict):
+        raise BudgetError("Invalid ledger document")
+    raw_entries = raw.get("entries")
+    if not isinstance(raw_entries, list) or not all(
+        isinstance(item, dict) for item in raw_entries
+    ):
+        raise BudgetError("Invalid ledger entries")
+    try:
+        entries = tuple(
+            Entry(
+                Binding(item["plan_digest"], item["run_id"], item["worst_case"]),
+                item["phase"],
+                item["actual_cost"],
+            )
+            for item in raw_entries
         )
-        for item in raw["entries"]
-    )
-    return Ledger(
-        LaneKey(raw["round_digest"], raw["lane_id"]),
-        Genesis(raw["evidence"], raw["legacy_charge"]),
-        raw["cap"],
-        raw["revision"],
-        entries,
-    )
+        ledger = Ledger(
+            LaneKey(raw["round_digest"], raw["lane_id"]),
+            Genesis(raw["evidence"], raw["legacy_charge"]),
+            raw["cap"],
+            raw["revision"],
+            entries,
+        )
+    except KeyError as exc:
+        raise BudgetError(f"Missing ledger field: {exc.args[0]}") from exc
+    if ledger.key != expected_key:
+        raise BudgetError("ledger does not match the frozen round plan lane")
+    if ledger.cap != expected_cap:
+        raise BudgetError("ledger cap does not match the frozen round plan")
+    return ledger
 
 
 def _save_ledger(round_dir: Path, ledger) -> None:
@@ -1043,14 +1178,18 @@ def _qualify(
             os.environ[device_env_var] = previous
 
 
-def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, object]] | None:
-    """Hold ``count`` free devices at once, or none. The caller releases what it gets."""
-    leases = DeviceLease(round_dir / "leases")
+def _hold_from_pool(
+    leases: DeviceLease, devices: list[str], count: int, *, early_exit: bool = False
+) -> list[tuple[str, object]] | None:
+    """Hold ``count`` free devices from ``devices`` in order, or release any partial claim."""
     held: list[tuple[str, object]] = []
+    total = len(devices)
     with ExitStack() as rollback:
         try:
-            for device in plan["device_ids"]:
+            for index, device in enumerate(devices):
                 if len(held) == count:
+                    break
+                if early_exit and len(held) + (total - index) < count:
                     break
                 try:
                     lease = leases.acquire(device)
@@ -1067,6 +1206,34 @@ def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, obj
             return None
         rollback.pop_all()
     return held
+
+
+def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, object]] | None:
+    """Hold ``count`` free devices at once, or none. The caller releases what it gets.
+
+    When ``device_groups`` is absent from ``plan``, scans ``device_ids`` linearly.
+    When ``device_groups`` is present, validates it fail-closed before acquiring any
+    lease and places all ``count`` devices strictly inside one group using
+    deterministic first-fit in declared ``device_groups`` order. If no single group
+    has ``count`` free devices (including when ``count`` exceeds the largest declared
+    group), returns ``None`` with zero leases held.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("count must be a positive integer")
+    if "device_groups" in plan:
+        groups = _validate_device_groups(plan["device_groups"], plan.get("device_ids"))
+        if count > max(len(group) for group in groups):
+            return None
+        leases = DeviceLease(round_dir / "leases")
+        for group in groups:
+            if len(group) < count:
+                continue
+            held = _hold_from_pool(leases, group, count, early_exit=True)
+            if held is not None:
+                return held
+        return None
+    leases = DeviceLease(round_dir / "leases")
+    return _hold_from_pool(leases, plan["device_ids"], count)
 
 
 def hold_replica_groups(
@@ -1096,6 +1263,65 @@ def hold_replica_groups(
             raise
         rollback.pop_all()
     return groups
+
+
+def _hold_devices_for_ticket(
+    round_dir: Path,
+    plan: dict,
+    count: int,
+    *,
+    qualify_devices,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
+) -> tuple[list[tuple[str, object]] | None, str | None]:
+    """Hold and qualify ``count`` devices for a ticket, failing over across declared groups."""
+
+    def qualify_claim(
+        held: list[tuple[str, object]],
+    ) -> tuple[list[tuple[str, object]] | None, str | None]:
+        with ExitStack() as rollback:
+            for _device, lease in held:
+                rollback.callback(lease.release)
+            try:
+                if plan.get("device_model"):
+                    _qualify(
+                        plan["device_model"],
+                        [device for device, _lease in held],
+                        qualify_devices,
+                        device_env_var=device_env_var,
+                    )
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return None, str(exc)
+            except BaseException:
+                with suppress(Exception):
+                    rollback.close()
+                raise
+            rollback.pop_all()
+            return held, None
+
+    if "device_groups" not in plan:
+        held = hold_devices(round_dir, plan, count)
+        if held is None:
+            return None, None
+        return qualify_claim(held)
+
+    if type(count) is not int or count < 1:
+        raise ValueError("count must be a positive integer")
+    groups = _validate_device_groups(plan["device_groups"], plan.get("device_ids"))
+    if count > max(len(group) for group in groups):
+        return None, None
+    leases = DeviceLease(round_dir / "leases")
+    last_qualify_error: str | None = None
+    for group in groups:
+        if len(group) < count:
+            continue
+        held = _hold_from_pool(leases, group, count, early_exit=True)
+        if held is None:
+            continue
+        qualified, reason = qualify_claim(held)
+        if qualified is not None:
+            return qualified, None
+        last_qualify_error = reason
+    return None, last_qualify_error
 
 
 def _sample_receipt(replica: str, workload: str, repetition: int, side: str) -> str:
@@ -1208,7 +1434,7 @@ def serve_parallel_ticket(
             return clock()
         return datetime.now(timezone.utc)
 
-    plan = json.loads((round_dir / "round-plan.json").read_text(encoding="utf-8"))
+    plan = _load_round_plan(round_dir)
     result_path = round_dir / "results" / f"{ticket}.json"
     if result_path.exists():
         return json.loads(result_path.read_text(encoding="utf-8"))
@@ -1248,20 +1474,18 @@ def serve_parallel_ticket(
                     advance(_load_ledger(round_dir, plan, lane), entry.binding, "cancelled"),
                 )
             return _record(round_dir, ticket, status="rejected", reason=str(exc))
-        held = hold_devices(round_dir, plan, lane["device_count"])
+        held, reason = _hold_devices_for_ticket(
+            round_dir,
+            plan,
+            lane["device_count"],
+            qualify_devices=qualify_devices,
+            device_env_var=device_env_var,
+        )
         if held is None:
+            if reason is not None:
+                return {"ticket": ticket, "status": "queued", "reason": reason}
             return {"ticket": ticket, "status": "queued"}
         try:
-            if plan.get("device_model"):
-                try:
-                    _qualify(
-                        plan["device_model"],
-                        [device for device, _lease in held],
-                        qualify_devices,
-                        device_env_var=device_env_var,
-                    )
-                except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                    return {"ticket": ticket, "status": "queued", "reason": str(exc)}
             return _measure(
                 round_dir,
                 plan,
@@ -1550,7 +1774,7 @@ def _close_round_holding_lock(
     if close_path.exists():
         return json.loads(close_path.read_text(encoding="utf-8"))
 
-    plan = json.loads((round_dir / "round-plan.json").read_text(encoding="utf-8"))
+    plan = _load_round_plan(round_dir)
     mismatch = _incumbent_mismatch(plan, incumbent)
     if mismatch:
         return {

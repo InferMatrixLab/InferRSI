@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 
+from ..records import service_io
 from ._requests import (
     ScreenServiceCandidates,
     SessionRequest,
@@ -33,7 +34,6 @@ class MissingManagedReferenceGuard(ValueError):
 def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict | None]:
     """Resolve project policy and reject incompatible inputs without writing campaign data."""
     from ..evaluator import validate_reference_guard
-    from ..records import service_io
 
     mode, comparison = request.evaluation_mode, request.comparison
     if mode is not None and comparison is not None:
@@ -53,7 +53,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
     if request.quality_order == "after_performance" and (comparison != "abba" or managed):
         raise ValueError("Quality after performance currently requires one-shot AB/BA")
     if managed and request.device_scope is not None:
-        raise ValueError("Use service conditions for device scope in service reuse")
+        raise ValueError("Declare device scope in the evaluation config conditions")
     if comparison == "abba" and managed:
         if mode == "abba":
             raise ValueError("AB/BA does not accept --evaluation-config")
@@ -63,7 +63,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         )
     if ((mode == "service_reuse" and not managed)
             or (managed and any(getattr(request, key) is not None for key in _PROJECT_OPTIONS))):
-        raise ValueError("Service reuse requires --evaluation-config without AB/BA options")
+        raise ValueError("A service instance requires --evaluation-config without AB/BA options")
     if not managed and any(getattr(request, key) is None for key in _PROJECT_OPTIONS):
         raise ValueError("One-shot projects require metric, quality, command and sampling options")
     if comparison != "abba" and (request.decision != "point" or request.require_explanation):
@@ -72,7 +72,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         request.round_mode != "up_to" or (not managed and comparison != "abba")
     ):
         raise ValueError("Final continuation requires an up-to-budget project using AB/BA "
-                         "or service reuse")
+                         "or an evaluation with a per-attempt service instance")
     limit = request.cumulative_regression_limit
     if not service_io.finite_number(limit) or limit < 0:
         raise ValueError("An explicit finite nonnegative cumulative regression limit is required")
@@ -111,7 +111,8 @@ def run_session(
     box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run one typed session operation with dependencies supplied by the host."""
-    from .. import evaluator, executor, indexer
+    from .. import evaluator, executor
+    from ..indexer import ranking as indexer_ranking
     from . import _state as state
     from ._runtime import session_runtime_digest, session_runtime_identity
 
@@ -222,7 +223,7 @@ def run_session(
                     ),
                 )
                 plan = {
-                    "schema_version": 3,
+                    "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
                     "runtime_identity": runtime_identity,
                     "condition": request.condition,
                     "round_limit": request.rounds,
@@ -235,7 +236,7 @@ def run_session(
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
-                    **state._service_execution_policy(
+                    **service_io.attempt_execution_policy(
                         settings["evaluation_settings"].get("reference_guard")
                     ),
                     **({"allow_final_continuation": True} if request.allow_final_continuation
@@ -370,9 +371,9 @@ def run_session(
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if state._uses_managed_service(plan) or state._uses_managed_service(manifest):
+    if service_io.is_service_record(plan) or service_io.is_service_record(manifest):
         if getattr(request, "confirm_domain_empty", False):
-            raise ValueError("Service-reuse cleanup requires --cleanup-receipt")
+            raise ValueError("Service instance cleanup requires --cleanup-receipt")
         if isinstance(request, ScreenServiceCandidates):
             from ._service_search import screen_candidates
 
@@ -395,7 +396,7 @@ def run_session(
                     },
                 }
         if request.action == "knowledge-select":
-            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
+            raise ValueError("Service instance evaluations require fingerprint-free captures")
         if request.action == "knowledge-read":
             raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
         if getattr(request, "mechanism_file", None) is not None:
@@ -426,7 +427,7 @@ def run_session(
             return result
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
             return state.record_diagnosis(
                 root, request.bottleneck, request.evidence, request.step_results,
@@ -444,10 +445,12 @@ def run_session(
         or getattr(request, "cleanup_receipt", None)
         or getattr(request, "repair_protocol", None)
     ):
-        raise ValueError("Service lifecycle/retry operations require a service-reuse campaign")
+        raise ValueError(
+            "Service lifecycle/retry operations require a per-attempt service instance"
+        )
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
-    indexer.resolve_frozen_ranking(
+    indexer_ranking.resolve_frozen_ranking(
         plan, ranking_policy_for, read_only=request.action == "status",
     )
     if request.action == "status":

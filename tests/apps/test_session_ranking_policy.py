@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.harness import indexer
 from inferrsi.harness.executor import _task_protocol
+from inferrsi.harness.indexer import find as indexer_find
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.records import service_io
 from inferrsi.knowledge import ranking_policy
@@ -151,13 +151,13 @@ def test_uncommitted_delivery_must_match_current_ticket(managed_session, capsys,
 def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session, capsys,
                                                               monkeypatch):
     root, _ = managed_session
-    check = indexer.check_find_return
+    check = indexer_find.check_find_return
 
     def changed_ranking(plan, result, **request):
         result["ranking_policy"] = {**result["ranking_policy"], "version": True}
         check(plan, result, **request)
 
-    monkeypatch.setattr(indexer, "check_find_return", changed_ranking)
+    monkeypatch.setattr(indexer_find, "check_find_return", changed_ranking)
     before = session_bytes(root)
     with pytest.raises(SystemExit) as error:
         find_knowledge(root, capsys)
@@ -167,7 +167,7 @@ def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session,
 
 def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys, monkeypatch):
     root, _ = managed_session
-    check = indexer.check_find_return
+    check = indexer_find.check_find_return
     before = session_bytes(root)
     directories = {p.relative_to(root) for p in root.rglob("*") if p.is_dir()}
 
@@ -180,7 +180,7 @@ def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys,
             check(plan, result, **request)
 
         with monkeypatch.context() as reader:
-            reader.setattr(indexer, "check_find_return", different_result)
+            reader.setattr(indexer_find, "check_find_return", different_result)
             with pytest.raises(SystemExit) as rejected:
                 find_knowledge(root, capsys)
         assert rejected.value.code == 2 and "dispatched request" in capsys.readouterr().err
@@ -202,7 +202,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     root, _ = managed_session
     plan = read(root / "plan.json")
     state = read(root / "state.json")
-    if plan.get("evaluation_mode") == "service_reuse":
+    if plan.get("service_lifetime", {}).get("scope") == "attempt":
         deadline = optimization._service_deadline(state)
     else:
         deadline = state["deadline"]
@@ -210,7 +210,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     clock = optimization.time
     now = clock.time()
     assert now < reserve_start
-    prepare_find = indexer.prepare_find
+    prepare_find = indexer_find.prepare_find
 
     def finish_at_reserve(*args, **kwargs):
         nonlocal now
@@ -228,7 +228,7 @@ def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     before = session_bytes(root)
     directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
     with monkeypatch.context() as reader:
-        reader.setattr(indexer, "prepare_find", finish_at_reserve)
+        reader.setattr(indexer_find, "prepare_find", finish_at_reserve)
         with pytest.raises(SystemExit) as rejected:
             find_knowledge(root, capsys)
     assert rejected.value.code == 2
@@ -302,8 +302,14 @@ def test_managed_policy_binds_delivery_and_guards_resume(lane, request, tmp_path
     else:
         campaign = request.getfixturevalue("campaign")
         root = campaign["root"]
+        legacy = campaign["start"].index("--evaluation-mode")
+        del campaign["start"][legacy:legacy + 2]
+        config = service.settings()
+        config["reference_guard"] = {"disabled": True, "reason": "CPU ranking fixture"}
+        campaign["config"].write_text(json.dumps(config), encoding="utf-8")
         campaign["start"] += ["--ranking-policy", rule.policy_id]
         service.call(campaign, "start")
+        assert "evaluation_mode" not in read(root / "plan.json")
         service.diagnose(campaign)
         expected = rule.configuration()
         operation = ["session", "baseline", "--session", str(root)]

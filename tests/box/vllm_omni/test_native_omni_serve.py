@@ -515,41 +515,63 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
         assert lab2.cleanup_proof is not None and lab2.cleanup_proof["domain_empty"] is True
 
 
-def test_two_rank_workers_apply_configured_import_policy(tmp_path: Path):
-    # Exercise the unloaded from-import contract introduced on main in d15e95f6.
-    package = tmp_path / "vllm_omni" / "patch_helpers"
-    package.mkdir(parents=True)
-    (package / "__init__.py").touch()
-    (package / "offset.py").write_text("VALUE = 1\n", encoding="utf-8")
-    marker = tmp_path / "unlisted-imported"
-    (package / "unlisted.py").write_text(
-        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8"
-    )
-    helper = "vllm_omni.patch_helpers"
-    _, box = _launch(tmp_path, num_gpus=2, allowed_modules=(MODULE, helper, f"{helper}.offset"))
+def test_two_rank_workers_allow_external_imports_and_enforce_module_edit_policy(tmp_path: Path):
+    ext_pkg = tmp_path / "ext_ops_pkg" / "ops"
+    ext_pkg.mkdir(parents=True)
+    (tmp_path / "ext_ops_pkg" / "__init__.py").touch()
+    (ext_pkg / "__init__.py").touch()
+    (ext_pkg / "fast_kernel.py").write_text("VALUE = 1.5\n", encoding="utf-8")
+    _, box = _launch(tmp_path, num_gpus=2, allowed_modules=(MODULE,))
     try:
         src = box.source(MODULE)["details"]
         source, base_hash = src["source"], src["source_hash"]
-        denied_source = source + f"\nfrom {helper} import unlisted\n"
-        refused = box.install(_patch(box, "denied-import", base_hash, denied_source, targets=()))
-        assert refused["code"] == "restart_required"
-        assert refused["phase"] == "rejected"
-        assert "allowed source" in refused["details"]["reason"]
-        assert not marker.exists()
 
-        allowed_source = source.replace(
-            "return xt + sigma_t * v", "return xt + sigma_t * v + offset.VALUE"
-        ) + f"\nfrom {helper} import offset\n"
-        installed = box.install(
-            _patch(box, "allowed-import", base_hash, allowed_source, targets=())
+        # Editing a module outside allowed_modules is still refused.
+        refused = box.install(
+            _patch(
+                box,
+                "denied-edit",
+                base_hash,
+                "VALUE = 2.0\n",
+                module="ext_ops_pkg.ops.fast_kernel",
+                targets=(),
+            )
         )
-        assert installed["code"] == "ok", installed["details"]
-        participants = installed["details"]["participants"]
+        assert refused["code"] == "restart_required"
+        assert not box.isolated
+
+        # Importing an unloaded external runtime package inside an allowed module succeeds
+        # (matching rsipod), for both function-local and top-level imports.
+        local_source = source.replace(
+            "return xt + sigma_t * v",
+            "from ext_ops_pkg.ops.fast_kernel import VALUE\n    return xt + sigma_t * v + VALUE",
+        )
+        installed_local = box.install(
+            _patch(box, "local-ext-import", base_hash, local_source, targets=())
+        )
+        assert installed_local["code"] == "ok", installed_local["details"]
+        participants = installed_local["details"]["participants"]
         assert set(participants) == {"stage0/rank0", "stage0/rank1"}
         assert all(receipt["code"] == "ok" for receipt in participants.values())
-        check = box.check("video_sync", {"prompt": "offset", "witness_policy": "all_ranks"})
-        assert check["code"] == "ok"
-        assert check["details"]["witnesses"][TARGET]["ranks_hit"] == [0, 1]
+        check_local = box.check(
+            "video_sync", {"prompt": "ext-local", "witness_policy": "all_ranks"}
+        )
+        assert check_local["code"] == "ok"
+        assert check_local["details"]["witnesses"][TARGET]["ranks_hit"] == [0, 1]
+        assert box.uninstall()["code"] == "ok"
+
+        top_source = (
+            source.replace("return xt + sigma_t * v", "return xt + sigma_t * v + VALUE")
+            + "\nfrom ext_ops_pkg.ops.fast_kernel import VALUE\n"
+        )
+        installed_top = box.install(
+            _patch(box, "top-ext-import", base_hash, top_source, targets=())
+        )
+        assert installed_top["code"] == "ok", installed_top["details"]
+        check_top = box.check("video_sync", {"prompt": "ext-top", "witness_policy": "all_ranks"})
+        assert check_top["code"] == "ok"
+        assert check_top["details"]["witnesses"][TARGET]["ranks_hit"] == [0, 1]
+        assert box.uninstall()["code"] == "ok"
     finally:
         assert box.close()
 

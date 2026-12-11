@@ -1,5 +1,6 @@
 """CPU contracts for structural planning, one live namespace, and reversible settlement."""
 
+import builtins
 import importlib
 import linecache
 import sys
@@ -17,6 +18,7 @@ from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.jit import JitSnapshot, record_registrations
 from inferrsi.box.kernel.journal import Journal
 from inferrsi.box.kernel.swap import CompiledCode, ManagedModule, discover_targets
+from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from tests.box.vllm_common.fake_jit import FakeJit, FakeTuner
@@ -207,7 +209,7 @@ def test_signature_docstring_and_super_use_live_class(setup):
     [
         BASE + "\nPENDING.append('leak')\n",
         BASE + "\nif G:\n    PENDING.append('leak')\n",
-        BASE + "\nimport structural_cold_unknown\n",
+        BASE + "\nfrom math import *\n",
         BASE.replace("DEFAULT = 3", "DEFAULT = 5"),
         BASE.replace("def old(self):", "def __init__(self):"),
         BASE.replace("return x + G", "global G\n    G = x\n    return G"),
@@ -626,10 +628,23 @@ def test_enrolled_cold_module_with_effects_is_not_imported(setup):
         "from .model import PENDING\nPENDING.append('leak')\nOFFSET = 4\n", encoding="utf-8"
     )
     candidate = patch(box, module.__name__, BASE + "\nfrom .cold import OFFSET\n")
+    # Default mode never imports during preflight, and commit isolates on live-container mutation.
+    endpoint.preflight_mutation(command(box, "install", candidate.payload()))
+    assert module.PENDING == [] and root + ".cold" not in sys.modules
+
+    # An explicit opt-in import policy still blocks disallowed cold imports at preflight.
+    endpoint.log.allowed_import = lambda _: False
     with pytest.raises(BoxError, match="already loaded or staged") as refused:
         endpoint.preflight_mutation(command(box, "install", candidate.payload()))
     assert refused.value.code == "restart_required"
     assert module.PENDING == [] and root + ".cold" not in sys.modules
+
+    # Under default rsipod-style admission, top-level mutation of a live container fails closed.
+    endpoint.log.allowed_import = None
+    result = box.install(candidate)
+    assert result["code"] == "in_doubt" and box.isolated
+    sys.modules.pop(root + ".cold", None)
+    vars(sys.modules[root]).pop("cold", None)
 
 
 def test_structural_mutation_requires_a_structure_proof(setup, monkeypatch):
@@ -1382,6 +1397,11 @@ def test_local_import_admission_and_cold_import_undo(setup):
     assert new not in sys.modules
     assert box.install(candidate)["code"] == "ok" and module.value() == 14
     assert box.uninstall()["code"] == "ok" and new not in sys.modules
+
+    cold_name = module.__package__ + ".cold"
+    Path(module.__file__).with_name("cold.py").write_text("OFFSET = 4\n", encoding="utf-8")
+    # Explicit opt-in import policy still rejects unlisted cold imports at preflight.
+    endpoint.log.allowed_import = {cold_name}.__contains__
     invalid = patch(
         box,
         module.__name__,
@@ -1390,13 +1410,10 @@ def test_local_import_admission_and_cold_import_undo(setup):
     assert box.install(invalid)["code"] == "restart_required"
     assert "denied_cold_import" not in sys.modules
 
-    cold_name = module.__package__ + ".cold"
-    Path(module.__file__).with_name("cold.py").write_text("OFFSET = 4\n", encoding="utf-8")
-    endpoint.log.allowed_import = {cold_name}.__contains__
     spec = patch(box, module.__name__, "from .cold import OFFSET\n" + BASE)
     assert box.install(spec)["code"] == "ok" and module.OFFSET == 4
     assert box.uninstall()["code"] == "ok"
-    assert cold_name not in sys.modules and "cold" not in vars(sys.modules[module.__package__])
+    assert "OFFSET" not in vars(module) and cold_name in sys.modules
 
 
 @pytest.mark.parametrize("pollution", [None, "module", "binding", "registry"])
@@ -2147,7 +2164,12 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
         )
         assert box.install(ok_top)["code"] == "ok" and module.value(1) == 8
         assert marker.exists()
-        assert box.uninstall()["code"] == "ok" and pkg not in sys.modules
+        assert (
+            box.uninstall()["code"] == "ok"
+            and "PUBLIC" not in vars(module)
+            and module.value(1) == 3
+            and pkg in sys.modules
+        )
 
         ok_sub = patch(
             box,
@@ -2157,7 +2179,12 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
             name="allow-sub",
         )
         assert box.install(ok_sub)["code"] == "ok" and module.value(1) == 12
-        assert box.uninstall()["code"] == "ok" and f"{pkg}.sub" not in sys.modules
+        assert (
+            box.uninstall()["code"] == "ok"
+            and "SUB_PUBLIC" not in vars(module)
+            and module.value(1) == 3
+            and f"{pkg}.sub" in sys.modules
+        )
 
         ok_ns = patch(
             box,
@@ -2169,8 +2196,9 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
         assert box.install(ok_ns)["code"] == "ok" and module.value(1) == 18
         assert (
             box.uninstall()["code"] == "ok"
-            and ns_pkg not in sys.modules
-            and f"{ns_pkg}.allowed_mod" not in sys.modules
+            and "allowed_mod" not in vars(module)
+            and module.value(1) == 3
+            and f"{ns_pkg}.allowed_mod" in sys.modules
         )
 
         ok_zip = patch(
@@ -2181,7 +2209,12 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
             name="allow-zip",
         )
         assert box.install(ok_zip)["code"] == "ok" and module.value(1) == 20
-        assert box.uninstall()["code"] == "ok" and zip_pkg not in sys.modules
+        assert (
+            box.uninstall()["code"] == "ok"
+            and "ZIP_PUBLIC" not in vars(module)
+            and module.value(1) == 3
+            and zip_pkg in sys.modules
+        )
 
         std_pkg, std_sub = next(
             pair
@@ -2198,8 +2231,9 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
         assert box.install(ok_std)["code"] == "ok" and module.value(1) == 2
         assert (
             box.uninstall()["code"] == "ok"
-            and std_pkg not in sys.modules
-            and f"{std_pkg}.{std_sub}" not in sys.modules
+            and std_sub not in vars(module)
+            and module.value(1) == 3
+            and f"{std_pkg}.{std_sub}" in sys.modules
         )
     finally:
         for key in list(sys.modules):
@@ -2248,6 +2282,256 @@ def _make_imported_module_box(tmp_path, monkeypatch, source):
                 linecache.cache.pop(filename)
 
     return module, managed, box, cleanup
+
+
+_JIT_IMPORT = "from triton.fixture_exports import jit\n"
+_MIXED_IMPORT = "from triton.fixture_exports import jit, language as tl\n"
+_EARLY_JIT_READ = (
+    "EARLY = (alias := jit)\n"
+    "def helper():\n    return (jit := None)\n"
+    "class Local:\n    value = (jit := None)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "decorator", "source_drift"),
+    [
+        pytest.param(_JIT_IMPORT * 2, _JIT_IMPORT, "jit", False, id="deduplicate"),
+        pytest.param(_JIT_IMPORT, _JIT_IMPORT * 2, "jit", False, id="repeat"),
+        pytest.param(
+            _MIXED_IMPORT + _EARLY_JIT_READ + _JIT_IMPORT,
+            _MIXED_IMPORT + _EARLY_JIT_READ,
+            "jit",
+            False,
+            id="deduplicate-overlap",
+        ),
+        pytest.param(
+            _MIXED_IMPORT, _MIXED_IMPORT + _JIT_IMPORT, "jit", False, id="overlap"
+        ),
+        pytest.param(
+            "import triton as tr\nimport math as ops\n",
+            "import triton as tr, math as ops\n",
+            "tr.jit",
+            False,
+            id="merge",
+        ),
+        pytest.param(
+            "import triton.fixture_exports as tr, math as ops\n",
+            "import triton.fixture_exports as tr\nimport math as ops\n",
+            "tr.jit",
+            False,
+            id="split",
+        ),
+        pytest.param(_JIT_IMPORT * 2, _JIT_IMPORT, "jit", True, id="source-drift-repeat"),
+        pytest.param(
+            _MIXED_IMPORT + _JIT_IMPORT, _MIXED_IMPORT, "jit", True, id="source-drift-overlap"
+        ),
+    ],
+)
+def test_equivalent_imports_keep_live_bindings_and_kernel(
+    tmp_path, monkeypatch, before, after, decorator, source_drift
+):
+    triton = ModuleType("triton")
+    triton.jit = FakeJit
+    triton.__path__ = []
+    triton.fixture_exports = exports = ModuleType("triton.fixture_exports")
+    exports.jit = FakeJit
+    exports.language = object()
+    monkeypatch.setitem(sys.modules, triton.__name__, triton)
+    monkeypatch.setitem(sys.modules, exports.__name__, exports)
+    base = before + BASE
+    candidate = after + BASE.replace("return x + G", "return kernel_new.run(x)")
+    candidate += f"\n@{decorator}\ndef kernel_new(x):\n    return x + 12\n"
+    check_unstarted_edit(base, candidate)
+
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        source = box.source(module.__name__)["details"]
+        original = module.value
+        namespace = vars(module)
+        bindings = {name: namespace[name] for name in namespace.keys() & {"jit", "tl", "tr", "ops"}}
+        candidate_patch = patch(box, module.__name__, candidate)
+        imports, writes = [], []
+
+        def trace_import(importer):
+            def traced(name, *args, **kwargs):
+                if name in ("triton", exports.__name__, "math"):
+                    imports.append(name)
+                return importer(name, *args, **kwargs)
+
+            return traced
+
+        write_mapping = Journal.mapping
+
+        def trace_write(journal, mapping, name, value):
+            if mapping is namespace and name in bindings:
+                writes.append(name)
+            return write_mapping(journal, mapping, name, value)
+
+        monkeypatch.setattr(builtins, "__import__", trace_import(builtins.__import__))
+        monkeypatch.setattr(importlib, "import_module", trace_import(importlib.import_module))
+        monkeypatch.setattr(Journal, "mapping", trace_write)
+        if source_drift:
+            monkeypatch.setattr(exports, "jit", object())
+
+        installed = box.install(candidate_patch)
+        assert not imports and not writes
+        assert all(namespace[name] is value for name, value in bindings.items())
+        if source_drift:
+            assert installed["code"] == "restart_required", installed
+        else:
+            assert installed["code"] == "ok", installed
+            assert box.source(module.__name__)["details"]["source"] == candidate
+            kernel = module.kernel_new
+            assert kernel.starting_line_number == candidate.splitlines().index(f"@{decorator}") + 1
+            result = box.check("value", 3)["details"]
+            assert result["output"] == 15
+            witness = result["witnesses"][f"{module.__name__}:kernel_new"]
+            assert witness["triton_launches"] == witness["compiled_cache_entries"] == 1
+            assert box.uninstall()["code"] == "ok"
+            assert not kernel.pre_run_hooks and not kernel.device_caches
+        restored = box.source(module.__name__)["details"]
+        assert restored["source"] == base and restored["structure_hash"] == source["structure_hash"]
+        assert not restored["patch_stack"]
+        assert "kernel_new" not in namespace and module.value is original and original(3) == 5
+        assert all(namespace[name] is value for name, value in bindings.items())
+        assert not imports and not writes
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        pytest.param("bound = object()\n", id="constant"),
+        pytest.param("def bound():\n    pass\n", id="function"),
+        pytest.param("class bound:\n    pass\n", id="class"),
+        pytest.param("from math import ceil as bound\n", id="import"),
+        pytest.param("len(())\n", id="effect"),
+    ],
+)
+def test_equivalent_imports_cannot_drop_an_effective_rebinding(tmp_path, monkeypatch, middle):
+    first = "from math import sqrt as bound, floor\n"
+    before = first + middle + "from math import sqrt as bound\n"
+    _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, first + middle)
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        pytest.param("default_transform = (transform := abs)\n", id="assignment"),
+        pytest.param("default_transform: (transform := abs) = 0\n", id="annotation"),
+        pytest.param("def helper(default=(transform := abs)):\n    pass\n", id="default"),
+        pytest.param("class Example((transform := object)):\n    pass\n", id="base"),
+        pytest.param(
+            "class Example:\n    global transform\n    default = (transform := abs)\n",
+            id="class-global",
+        ),
+    ],
+)
+def test_equivalent_imports_cannot_drop_a_named_expression_write(tmp_path, monkeypatch, middle):
+    statement = "from math import sqrt as transform\n"
+    before = statement + middle + statement
+    _assert_import_edit_requires_restart(
+        tmp_path, monkeypatch, before, statement + middle, return_expr="transform(x)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(
+            "import sys, math\n",
+            "import math\nimport sys\n",
+            id="load-order",
+        ),
+        pytest.param(
+            "from math import sqrt as bound\nEARLY = bound\nfrom math import sqrt as bound\n",
+            "EARLY = bound\nfrom math import sqrt as bound\n",
+            id="early-reader",
+        ),
+        pytest.param(
+            "import math, sys\nlen(())\n",
+            "import math\nlen(())\nimport sys\n",
+            id="across-effect",
+        ),
+    ],
+)
+def test_equivalent_imports_preserve_first_binding_position(tmp_path, monkeypatch, before, after):
+    _assert_import_edit_requires_restart(tmp_path, monkeypatch, before, after)
+
+
+def _assert_import_edit_requires_restart(
+    tmp_path, monkeypatch, before, after, *, return_expr="x + G + 1"
+):
+    base = before + BASE
+    candidate = after + BASE.replace("return x + G", f"return {return_expr}")
+    with pytest.raises(BoxError) as exc:
+        check_unstarted_edit(base, candidate)
+    assert exc.value.code == "restart_required"
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        result = box.install(patch(box, module.__name__, candidate))
+        assert result["code"] == "restart_required", result
+        assert box.source(module.__name__)["details"]["source"] == base
+        assert module.value(3) == 5
+    finally:
+        cleanup()
+
+
+def test_equivalent_imports_leave_a_different_source_on_the_real_import_path(tmp_path, monkeypatch):
+    cmath = importlib.import_module("cmath")
+    unchanged = "import sys as retained\n"
+    base = unchanged * 2 + "from math import sqrt as bound\n" + BASE
+    candidate = unchanged + "from cmath import sqrt as bound\n" + BASE
+    check_unstarted_edit(base, candidate)
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        previous = module.bound
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert module.bound is cmath.sqrt and module.retained is sys
+        assert box.uninstall()["code"] == "ok"
+        assert module.bound is previous and module.retained is sys
+    finally:
+        cleanup()
+
+
+def test_unproved_import_regrouping_uses_the_original_import_plan(tmp_path, monkeypatch):
+    base = "import math as bound\nimport sys\n" + BASE
+    candidate = "import math as bound, sys\n" + BASE
+    check_unstarted_edit(base, candidate)
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        module.bound = previous = object()
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert module.bound is sys.modules["math"]
+        assert box.uninstall()["code"] == "ok"
+        assert module.bound is previous
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize("slot", ["member", "source"])
+def test_prepared_equivalent_imports_recheck_live_identity(setup, monkeypatch, slot):
+    module, _, endpoint, box = setup
+    dependency = ModuleType("proof_dependency")
+    dependency.member = value = object()
+    monkeypatch.setitem(sys.modules, dependency.__name__, dependency)
+    statement = "from proof_dependency import member\n"
+    assert box.install(patch(box, module.__name__, statement + BASE))["code"] == "ok"
+    candidate = statement * 2 + BASE.replace("return x + G", "return x + G + 1")
+    wire = command(box, "install", patch(box, module.__name__, candidate, name="next").payload())
+    plan = endpoint.preflight_mutation(wire)
+    if slot == "member":
+        monkeypatch.setattr(dependency, "member", object())
+    else:
+        replacement = ModuleType(dependency.__name__)
+        replacement.member = value
+        monkeypatch.setitem(sys.modules, dependency.__name__, replacement)
+    result = decode(endpoint.apply_prepared(wire, plan))
+    assert result["code"] == "binding_mismatch", result
+    assert result["phase"] == "rejected"
+    assert module.member is value and module.value(3) == 5
 
 
 def test_added_definitions_calling_imported_module_attrs_enroll_and_rollback(
@@ -2484,3 +2768,568 @@ def value(x=9.0):
         assert registry[stray_key] is stray_kernel
     finally:
         cleanup()
+
+
+def test_default_external_runtime_imports_match_rsipod(setup, tmp_path, monkeypatch):
+    """Default TransactionLog permits external runtime imports without unloading on uninstall."""
+    module, _, endpoint, box = setup
+    assert endpoint.log.allowed_import is None
+
+    suffix = uuid4().hex[:8]
+    local_pkg = f"ext_local_ops_{suffix}"
+    local_mod = f"{local_pkg}.ops.attention.lightning_indexer_v2"
+    local_dir = tmp_path / local_pkg / "ops" / "attention"
+    local_dir.mkdir(parents=True)
+    for rel in (tmp_path / local_pkg, tmp_path / local_pkg / "ops", local_dir):
+        (rel / "__init__.py").write_text("", encoding="utf-8")
+    (local_dir / "lightning_indexer_v2.py").write_text(
+        "def lightning_indexer(x):\n    return x * 10 + 1\n", encoding="utf-8"
+    )
+
+    once_pkg = f"ext_once_ops_{suffix}"
+    once_dir = tmp_path / once_pkg
+    once_dir.mkdir()
+    counter_file = tmp_path / f"init_count_{suffix}.txt"
+    (once_dir / "_lazy.py").write_text("BONUS = 5\n", encoding="utf-8")
+    (once_dir / "__init__.py").write_text(
+        "import importlib\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        f"_COUNTER = Path({str(counter_file)!r})\n"
+        "if _COUNTER.exists():\n"
+        "    raise RuntimeError('external extension imported twice')\n"
+        "_COUNTER.write_text('1', encoding='utf-8')\n"
+        "def _ext_kernel(x):\n"
+        "    return x\n"
+        "_rt = sys.modules.get('triton.runtime.jit')\n"
+        "if _rt is not None:\n"
+        "    _rt._triton_jit_function_registry[f'{__name__}:_ext_kernel'] = SimpleNamespace(\n"
+        "        fn=_ext_kernel\n"
+        "    )\n"
+        "def run_op(x):\n"
+        "    lazy = importlib.import_module(f'{__name__}._lazy')\n"
+        "    return x + lazy.BONUS\n",
+        encoding="utf-8",
+    )
+
+    registry = {}
+    runtime = ModuleType("triton.runtime.jit")
+    runtime._triton_jit_function_registry = registry
+    monkeypatch.setitem(sys.modules, runtime.__name__, runtime)
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        # 1) Function-local import of an unloaded external package (cand-b8 pattern).
+        local_src = (
+            BASE.replace("return x + G", "return _call_ext(x)")
+            + f"\ndef _call_ext(x):\n"
+            f"    from {local_mod} import lightning_indexer\n"
+            f"    return lightning_indexer(x)\n"
+        )
+        local_patch = patch(box, module.__name__, local_src, name="local-ext")
+        endpoint.preflight_mutation(command(box, "install", local_patch.payload()))
+        assert local_pkg not in sys.modules
+        assert box.install(local_patch)["code"] == "ok"
+        assert local_mod not in sys.modules  # Not imported until called.
+        assert module.value(2) == 21
+        assert local_mod in sys.modules
+        assert box.uninstall()["code"] == "ok"
+        assert "_call_ext" not in vars(module) and module.value(2) == 4
+        assert local_mod in sys.modules
+        reinstall = patch(box, module.__name__, local_src, name="local-ext-2")
+        assert box.install(reinstall)["code"] == "ok"
+        assert module.value(2) == 21
+        assert box.uninstall()["code"] == "ok"
+
+        # 2) Top-level import of an import-once external package with Triton registry + lazy submod.
+        top_src = (
+            f"from {once_pkg} import run_op\n"
+            + BASE.replace("return x + G", "return run_op(x)")
+        )
+        top_patch = patch(box, module.__name__, top_src, name="top-ext-1")
+        endpoint.preflight_mutation(command(box, "install", top_patch.payload()))
+        assert not counter_file.exists() and once_pkg not in sys.modules
+        assert box.install(top_patch)["code"] == "ok"
+        assert counter_file.read_text(encoding="utf-8") == "1"
+        assert f"{once_pkg}:_ext_kernel" in registry
+        assert module.value(3) == 8  # Triggers lazy submodule import during execution.
+        assert f"{once_pkg}._lazy" in sys.modules
+        assert box.uninstall()["code"] == "ok"
+        assert "run_op" not in vars(module) and module.value(3) == 5
+        assert once_pkg in sys.modules and f"{once_pkg}:_ext_kernel" in registry
+
+        # Re-installing a second candidate importing the same external package does NOT re-run init,
+        # while a local Triton kernel added in the patched module is still cleaned up on uninstall.
+        def register_local(fn):
+            registry[f"{module.__name__}:{fn.__name__}"] = SimpleNamespace(fn=fn)
+            return fn
+
+        module.register_local = register_local
+        top_src_2 = (
+            top_src
+            + "\n@register_local\ndef local_kernel(x):\n    return x + 1\n"
+        )
+        assert box.install(patch(box, module.__name__, top_src_2, name="top-ext-2"))["code"] == "ok"
+        assert f"{module.__name__}:local_kernel" in registry
+        assert module.value(4) == 9
+        assert box.uninstall()["code"] == "ok"
+        assert f"{module.__name__}:local_kernel" not in registry
+        assert f"{once_pkg}:_ext_kernel" in registry
+        assert "run_op" not in vars(module) and "local_kernel" not in vars(module)
+
+        # 3) Failed install touching only already-loaded imports still rolls back cleanly.
+        loaded_fail = patch(
+            box,
+            module.__name__,
+            f"from {once_pkg} import run_op\n" + BASE + "\nBROKEN = 1 / 0\n",
+            name="loaded-import-fail",
+        )
+        assert box.install(loaded_fail)["code"] == "rolled_back"
+        assert not box.isolated and "run_op" not in vars(module)
+        followup = patch(box, module.__name__, BASE.replace("G = 2", "G = 6"))
+        assert box.install(followup)["code"] == "ok"
+        assert module.value(1) == 7
+        assert box.uninstall()["code"] == "ok"
+
+        # 4) Out-of-package relative imports still fail preflight under default mode.
+        bad_rel = patch(
+            box, module.__name__, "from ....nope import missing\n" + BASE, name="bad-rel"
+        )
+        assert box.install(bad_rel)["code"] == "restart_required"
+        assert not box.isolated
+
+        # 5) Failed install attempting an unrestricted cold import fails closed to in_doubt.
+        missing_patch = patch(
+            box, module.__name__, f"import nonexistent_pkg_{suffix}\n" + BASE, name="missing-ext"
+        )
+        endpoint.preflight_mutation(command(box, "install", missing_patch.payload()))
+        assert box.install(missing_patch)["code"] == "in_doubt"
+        assert box.isolated
+    finally:
+        for key in list(sys.modules):
+            if (
+                key == local_pkg
+                or key.startswith(f"{local_pkg}.")
+                or key == once_pkg
+                or key.startswith(f"{once_pkg}.")
+            ):
+                sys.modules.pop(key, None)
+
+
+def test_pep420_namespace_and_forged_spec_rollback_behavior(setup, tmp_path, monkeypatch):
+    """PEP 420 namespaces commit cleanly and roll back under explicit policy; forged specs fail."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ModuleSpec
+
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    fs_ns = f"fs_ns_{suffix}"
+    fs_ns_dir = tmp_path / fs_ns
+    fs_ns_dir.mkdir()
+    (fs_ns_dir / "present.py").write_text("VAL = 11\n", encoding="utf-8")
+
+    # Custom finder returning a PEP 451 namespace spec with loader=None, origin=None.
+    custom_ns = f"loaderless_ns_{suffix}"
+    custom_ns_dir = tmp_path / custom_ns
+    custom_ns_dir.mkdir()
+    (custom_ns_dir / "item.py").write_text("VAL = 5\n", encoding="utf-8")
+
+    class _LoaderlessNamespaceFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == custom_ns:
+                spec = ModuleSpec(fullname, None, is_package=True)
+                spec.submodule_search_locations = [str(custom_ns_dir)]
+                return spec
+            return None
+
+    finder = _LoaderlessNamespaceFinder()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    try:
+        # Explicit opt-in allowed_import policy still rolls back failed PEP 420 imports cleanly.
+        endpoint.log.allowed_import = lambda name: name == fs_ns or name.startswith(f"{fs_ns}.")
+        fs_fail = patch(box, module.__name__, f"from {fs_ns}.absent import X\n" + BASE, name="ns1")
+        assert box.install(fs_fail)["code"] == "rolled_back"
+        assert not box.isolated and fs_ns not in sys.modules
+        endpoint.log.allowed_import = None
+
+        # Successful PEP 420 & loaderless namespace installs commit and remain loaded on uninstall.
+        fs_ok = patch(
+            box,
+            module.__name__,
+            f"from {fs_ns} import present\nfrom {custom_ns} import item\n"
+            + BASE.replace("return x + G", "return x + present.VAL + item.VAL"),
+            name="ns2",
+        )
+        assert box.install(fs_ok)["code"] == "ok" and module.value(1) == 17
+        assert box.uninstall()["code"] == "ok"
+        assert "present" not in vars(module) and "item" not in vars(module)
+        assert module.value(1) == 3
+        assert fs_ns in sys.modules and f"{fs_ns}.present" in sys.modules
+        assert custom_ns in sys.modules and f"{custom_ns}.item" in sys.modules
+
+        # Forged sys.modules entry with loader=None and non-None origin isolates even on success.
+        forged_name = f"forged_mod_{suffix}"
+
+        def inject_forged():
+            mod = ModuleType(forged_name)
+            mod.__spec__ = ModuleSpec(forged_name, None, origin="forged.py", is_package=True)
+            sys.modules[forged_name] = mod
+            return 1
+
+        module.inject_forged = inject_forged
+        forged_patch = patch(
+            box,
+            module.__name__,
+            f"from {fs_ns} import present\n" + BASE + "\nOK = inject_forged()\n",
+            name="forged",
+        )
+        assert box.install(forged_patch)["code"] == "in_doubt" and box.isolated
+    finally:
+        for key in list(sys.modules):
+            if (
+                key == fs_ns
+                or key.startswith(f"{fs_ns}.")
+                or key == custom_ns
+                or key.startswith(f"{custom_ns}.")
+                or key == f"forged_mod_{suffix}"
+            ):
+                sys.modules.pop(key, None)
+
+
+def test_native_extension_import_commits_cleanly_and_isolates_on_failed_install(
+    setup, monkeypatch
+):
+    """Committed ExtensionFileLoader imports stay loaded; failed installs after them isolate."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
+
+    suffix = uuid4().hex[:8]
+    ok_ext = f"fake_ext_ok_{suffix}"
+    fail_ext = f"fake_ext_fail_{suffix}"
+    loads = {ok_ext: 0, fail_ext: 0}
+
+    class _FakeExtLoader(ExtensionFileLoader):
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, mod):
+            loads[mod.__name__] += 1
+            if loads[mod.__name__] > 1:
+                raise RuntimeError("native extension initialized twice")
+            mod.OFFSET = 9
+
+    class _FakeExtFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname in loads:
+                return ModuleSpec(fullname, _FakeExtLoader(fullname, f"{fullname}.so"))
+            return None
+
+    monkeypatch.setattr(sys, "meta_path", [_FakeExtFinder(), *sys.meta_path])
+    meta_path_before = list(sys.meta_path)
+    module, _, _, box = setup
+    try:
+        # 1) Committed install + uninstall + reinstall keeps the native extension in sys.modules
+        # and leaves its original ExtensionFileLoader and sys.meta_path intact.
+        ok_src = (
+            f"import {ok_ext}\n"
+            + BASE.replace("return x + G", f"return x + {ok_ext}.OFFSET")
+        )
+        assert box.install(patch(box, module.__name__, ok_src, name="ext-ok-1"))["code"] == "ok"
+        assert loads[ok_ext] == 1 and ok_ext in sys.modules and module.value(2) == 11
+        assert type(sys.modules[ok_ext].__spec__.loader) is _FakeExtLoader
+        assert type(sys.modules[ok_ext].__loader__) is _FakeExtLoader
+        assert sys.meta_path == meta_path_before
+        assert box.uninstall()["code"] == "ok"
+        assert ok_ext not in vars(module) and ok_ext in sys.modules and module.value(2) == 4
+        assert box.install(patch(box, module.__name__, ok_src, name="ext-ok-2"))["code"] == "ok"
+        assert loads[ok_ext] == 1 and module.value(2) == 11
+        assert box.uninstall()["code"] == "ok"
+
+        # 2) Failed install after loading a new ExtensionFileLoader module fails closed to in_doubt.
+        fail_src = f"import {fail_ext}\n" + BASE + "\nBROKEN = 1 / 0\n"
+        assert (
+            box.install(patch(box, module.__name__, fail_src, name="ext-fail"))["code"]
+            == "in_doubt"
+        )
+        assert loads[fail_ext] == 1 and box.isolated
+        assert sys.meta_path == meta_path_before
+    finally:
+        sys.modules.pop(ok_ext, None)
+        sys.modules.pop(fail_ext, None)
+
+
+@pytest.mark.parametrize("fail_kind", ["create_module", "exec_module", "pure_python_c_side_effect"])
+def test_failed_unrestricted_cold_import_isolates_without_import_hooks(
+    setup, tmp_path, monkeypatch, fail_kind
+):
+    """Any failed unrestricted cold import fails closed (evicted .so or C-registry side effect)."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
+
+    suffix = uuid4().hex[:8]
+    failing_mod = f"cold_fail_{fail_kind}_{suffix}"
+    external_c_registry = []
+
+    class _FailingExtLoader(ExtensionFileLoader):
+        def create_module(self, spec):
+            if spec.name == failing_mod and fail_kind == "create_module":
+                external_c_registry.append("partial_c_init")
+                raise RuntimeError("native create_module failed after partial registration")
+            return None
+
+        def exec_module(self, mod):
+            if mod.__name__ == failing_mod and fail_kind == "exec_module":
+                external_c_registry.append("partial_op_register")
+                raise RuntimeError("native exec_module failed after partial op registration")
+
+    class _FailingExtFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == failing_mod and fail_kind != "pure_python_c_side_effect":
+                return ModuleSpec(fullname, _FailingExtLoader(fullname, f"{fullname}.so"))
+            return None
+
+    helper_mod = f"c_reg_helper_{suffix}"
+    if fail_kind == "pure_python_c_side_effect":
+        helper = ModuleType(helper_mod)
+        helper.registry = external_c_registry
+        monkeypatch.setitem(sys.modules, helper_mod, helper)
+        (tmp_path / f"{failing_mod}.py").write_text(
+            f"import {helper_mod}\n"
+            f"{helper_mod}.registry.append('torch_library_op')\n"
+            "raise RuntimeError('failed after mutating external C registry')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+
+    monkeypatch.setattr(sys, "meta_path", [_FailingExtFinder(), *sys.meta_path])
+    meta_path_before = list(sys.meta_path)
+    module, _, _, box = setup
+    try:
+        fail_patch = patch(box, module.__name__, f"import {failing_mod}\n" + BASE, name="cold-fail")
+        assert box.install(fail_patch)["code"] == "in_doubt"
+        assert box.isolated
+        assert failing_mod not in sys.modules
+        assert len(external_c_registry) == 1
+        assert all(a is b for a, b in zip(sys.meta_path, meta_path_before, strict=True))
+    finally:
+        sys.modules.pop(failing_mod, None)
+
+
+def test_unrestricted_imports_leave_import_machinery_untouched(setup, tmp_path, monkeypatch):
+    """Box never mutates sys.meta_path or ExtensionFileLoader during imports."""
+    from importlib.abc import MetaPathFinder
+    from importlib.machinery import ExtensionFileLoader, ModuleSpec
+
+    suffix = uuid4().hex[:8]
+    shim_pkg = f"shim_rereg_{suffix}"
+    cls_mod = f"cls_ext_{suffix}"
+    static_mod = f"static_ext_{suffix}"
+    events: list[tuple[str, object]] = []
+
+    class _ClassMethodExtLoader(ExtensionFileLoader):
+        @classmethod
+        def create_module(cls, spec):
+            events.append(("cls_create", cls))
+            return ModuleType(spec.name)
+
+        @classmethod
+        def exec_module(cls, module):
+            events.append(("cls_exec", cls))
+            module.VAL = 11
+
+    class _StaticMethodExtLoader(ExtensionFileLoader):
+        @staticmethod
+        def create_module(spec):
+            return ModuleType(spec.name)
+
+        @staticmethod
+        def exec_module(module):
+            module.VAL = 13
+
+    class _CompatFinder(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == shim_pkg:
+                events.append(("find_spec", fullname))
+                return None
+            if fullname == cls_mod:
+                return ModuleSpec(fullname, _ClassMethodExtLoader)
+            if fullname == static_mod:
+                return ModuleSpec(fullname, _StaticMethodExtLoader)
+            return None
+
+    finder = _CompatFinder()
+
+    def add_shim():
+        if finder not in sys.meta_path:
+            sys.meta_path.insert(0, finder)
+
+    add_shim()
+    finder_idx = sys.meta_path.index(finder)
+    orig_create = ExtensionFileLoader.__dict__["create_module"]
+    orig_exec = ExtensionFileLoader.__dict__["exec_module"]
+    orig_cls_create = _ClassMethodExtLoader.__dict__["create_module"]
+
+    helper_mod = f"shim_helper_{suffix}"
+    helper = ModuleType(helper_mod)
+    helper.add_shim = add_shim
+    helper.finder = finder
+    helper.orig_create = orig_create
+    helper.orig_exec = orig_exec
+    helper.orig_cls_create = orig_cls_create
+    helper.cls_loader = _ClassMethodExtLoader
+    monkeypatch.setitem(sys.modules, helper_mod, helper)
+    (tmp_path / f"{shim_pkg}.py").write_text(
+        "import sys\n"
+        "from importlib.machinery import ExtensionFileLoader\n"
+        f"import {helper_mod}\n"
+        f"{helper_mod}.add_shim()\n"
+        f"IN_META = any(f is {helper_mod}.finder for f in sys.meta_path)\n"
+        f"SAME_DESCRIPTORS = (\n"
+        f"    ExtensionFileLoader.__dict__['create_module'] is {helper_mod}.orig_create\n"
+        f"    and ExtensionFileLoader.__dict__['exec_module'] is {helper_mod}.orig_exec\n"
+        f"    and {helper_mod}.cls_loader.__dict__['create_module']"
+        f" is {helper_mod}.orig_cls_create\n"
+        ")\n"
+        "VAL = 7\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    module, _, _, box = setup
+    try:
+        ok_patch = patch(
+            box,
+            module.__name__,
+            f"import {shim_pkg}\nimport {cls_mod}\nimport {static_mod}\n"
+            + BASE.replace(
+                "return x + G", f"return x + {shim_pkg}.VAL + {cls_mod}.VAL + {static_mod}.VAL"
+            ),
+            name="compat-untouched",
+        )
+        assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 32
+        assert sys.modules[shim_pkg].IN_META is True
+        assert sys.modules[shim_pkg].SAME_DESCRIPTORS is True
+        assert sum(1 for f in sys.meta_path if f is finder) == 1
+        assert sys.meta_path.index(finder) == finder_idx
+        assert events.count(("find_spec", shim_pkg)) == 1
+        assert ("cls_create", _ClassMethodExtLoader) in events
+        assert ("cls_exec", _ClassMethodExtLoader) in events
+        assert box.uninstall()["code"] == "ok" and module.value(1) == 3
+    finally:
+        while finder in sys.meta_path:
+            sys.meta_path.remove(finder)
+        for name in (shim_pkg, cls_mod, static_mod):
+            sys.modules.pop(name, None)
+
+
+def test_uncalled_lazy_import_rolls_back_while_called_lazy_import_isolates(setup):
+    """Uncalled lazy imports roll back cleanly on unrelated failure; called ones isolate."""
+    from time import monotonic
+
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    unused_cold = f"unloaded_lazy_unused_{suffix}"
+    called_cold = f"unloaded_lazy_called_{suffix}"
+
+    # 1) Uncalled function-local lazy import + unrelated failure rolls back without isolation.
+    uncalled_fail = patch(
+        box,
+        module.__name__,
+        BASE
+        + f"\ndef lazy_helper(x=1):\n    import {unused_cold}\n    return x + 1\n"
+        + "\nBROKEN = 1 / 0\n",
+        name="uncalled-lazy-fail",
+    )
+    assert box.install(uncalled_fail)["code"] == "rolled_back"
+    assert not box.isolated
+    assert "lazy_helper" not in vars(module) and unused_cold not in sys.modules
+
+    # 2) Multi-rank group commit reversal of a patch containing only an uncalled lazy import
+    #    reverses cleanly without false in_doubt isolation.
+    lazy_only = patch(
+        box,
+        module.__name__,
+        BASE + f"\ndef lazy_helper(x=1):\n    import {unused_cold}\n    return x + 1\n",
+        name="uncalled-lazy-group",
+    )
+    changes, stack, details = endpoint.log.install(lazy_only)
+    checkpoint = endpoint.log.checkpoint(changes)
+    code, _ = endpoint.log.execute(changes, stack, details, monotonic() + 5, checkpoint=checkpoint)
+    assert code == "ok" and "lazy_helper" in vars(module) and unused_cold not in sys.modules
+    rev_proof = endpoint.log.reverse(checkpoint)
+    assert rev_proof["restored_request_state"] is True
+    assert "lazy_helper" not in vars(module) and unused_cold not in sys.modules
+
+    # Follow-up normal install still works cleanly on the non-isolated Box.
+    ok_followup = patch(box, module.__name__, BASE.replace("G = 2", "G = 9"), name="ok-after-lazy")
+    assert box.install(ok_followup)["code"] == "ok" and module.value(1) == 10
+    assert box.uninstall()["code"] == "ok"
+
+    # 3) Actually calling the lazy function during install attempts the cold import and isolates.
+    called_fail = patch(
+        box,
+        module.__name__,
+        BASE
+        + f"\ndef lazy_boom():\n    import {called_cold}\n    return 1\n"
+        + "\nVAL = lazy_boom()\n",
+        name="called-lazy-fail",
+    )
+    assert box.install(called_fail)["code"] == "in_doubt"
+    assert box.isolated and "lazy_boom" not in vars(module) and called_cold not in sys.modules
+
+
+@pytest.mark.parametrize("failure_mode", ["declined", "handshake_error"])
+def test_unrestricted_install_refuses_when_audit_hook_cannot_activate(
+    setup, monkeypatch, failure_mode
+):
+    """Failed audit-hook activation refuses before execution and never registers twice."""
+    import inferrsi.box.kernel.transaction as tx_mod
+
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    executed: list[str] = []
+    registrations = 0
+    module.record_exec = lambda: executed.append("ran") or 1
+
+    def stub_addaudithook(_hook):
+        nonlocal registrations
+        registrations += 1
+
+    orig_audit = sys.audit
+
+    def stub_audit(event, *args):
+        if failure_mode == "handshake_error" and event == tx_mod._AUDIT_HANDSHAKE_EVENT:
+            raise RuntimeError("existing audit hook rejected readiness handshake")
+        return orig_audit(event, *args)
+
+    monkeypatch.setattr(tx_mod, "_IMPORT_AUDIT_STATUS", None)
+    monkeypatch.setattr(sys, "addaudithook", stub_addaudithook)
+    monkeypatch.setattr(sys, "audit", stub_audit)
+
+    candidate = patch(
+        box,
+        module.__name__,
+        f"import nonexistent_guard_{suffix}\n" + BASE + "\nPROBE = record_exec()\n",
+        name="audit-declined-1",
+    )
+    second = patch(
+        box,
+        module.__name__,
+        f"import nonexistent_guard_{suffix}\n" + BASE + "\nPROBE = record_exec()\n",
+        name="audit-declined-2",
+    )
+    assert box.install(candidate)["code"] == "restart_required"
+    assert box.install(second)["code"] == "restart_required"
+    assert not box.isolated
+    assert tx_mod._IMPORT_AUDIT_STATUS == "failed"
+    assert registrations == 1
+    assert executed == []
+    assert "PROBE" not in vars(module)
+
+    # An explicit allowed_import policy does not rely on the unrestricted audit hook.
+    endpoint.log.allowed_import = lambda _name: False
+    ok_patch = patch(box, module.__name__, BASE.replace("G = 2", "G = 8"), name="explicit-ok")
+    assert box.install(ok_patch)["code"] == "ok" and module.value(1) == 9
+    assert box.uninstall()["code"] == "ok"

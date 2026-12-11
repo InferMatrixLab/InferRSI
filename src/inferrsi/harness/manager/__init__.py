@@ -35,6 +35,7 @@ from ._requests import (
 from ._runner import run_experiment
 from ._runtime import session_runtime_identity
 from ._session import MissingManagedReferenceGuard, resolve_project_start, run_session
+from ._session_assist import consult_session
 from ._state import (
     inspect_session_status,
     knowledge_operation,
@@ -44,7 +45,7 @@ from ._state import (
 from .search.engine import EngineSearchPlan, read_engine_search, run_engine_search
 
 __all__ = [
-    "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
+    "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
     "FinalizeSession", "ProfileSession",
     "ReadSessionKnowledge", "RecoverSession", "RefreshSessionReferences",
     "ResumeSession", "ScreenServiceCandidates", "SelectSessionKnowledge", "SessionRequest",

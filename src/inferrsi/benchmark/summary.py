@@ -63,7 +63,8 @@ def single(policy, rounds, final, selected, *, final_verified=False, usage=None,
                                      ("final_speedup", "step_acceptance_rate", "token_usage")}
         result["token_usage"] = token_usage()
         return result
-    if (final_verified and isinstance(final, dict) and selection
+    if (final_verified and isinstance(final, dict) and isinstance(selection, dict)
+            and isinstance(selected, dict)
             and selection.get("metric") == "speedup" and selection.get("direction") == "maximize"):
         speedup = final.get("speedup")
         if speedup is None:
@@ -133,15 +134,18 @@ def comparison(trials, tasks, repeats, policy, *, arms=("on", "off")):
                         reasons.append(f"repeat {repeat} {side}: incomparable_or_missing_trial")
                     else:
                         trial = matches[0]
-                        summary = trial.get("benchmark_metrics") or {}
+                        raw_summary = trial.get("benchmark_metrics")
+                        summary = raw_summary if isinstance(raw_summary, dict) else {}
                         if field == "performance_benefit_ratio":
                             value = summary.get("final_speedup")
                         elif field == "token_consumption_ratio":
-                            value = summary.get("token_usage", {}).get("total_tokens")
+                            usage = summary.get("token_usage")
+                            value = usage.get("total_tokens") if isinstance(usage, dict) else None
                         else:
                             value = (summary.get("step_acceptance_rate")
                                      if summary.get("step_coverage") == "complete" else None)
-                        if not supported or summary.get("metrics_schema_version") != 1:
+                        version = summary.get("metrics_schema_version")
+                        if not supported or type(version) is not int or version != 1:
                             value = None
                         if not _number(value, zero=field != "performance_benefit_ratio"):
                             reasons.append(f"repeat {repeat} {side}: {field}_input_unavailable")

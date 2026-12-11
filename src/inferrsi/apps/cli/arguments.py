@@ -39,6 +39,14 @@ _INDEXER_METRICS = (
 )
 
 
+DEFAULT_FIND_LIMIT = 5
+
+
+def _add_find_limit(command, *, default=DEFAULT_FIND_LIMIT):
+    command.add_argument("--limit", type=int, default=default,
+                         help=f"Maximum number of Find hits (default: {DEFAULT_FIND_LIMIT})")
+
+
 def _final_score(value: str) -> int | float:
     try:
         return int(value)
@@ -198,9 +206,12 @@ def _optimization_start(start, *, project):
         start.add_argument("--evaluation-mode", choices=("abba", "service_reuse"),
                            help="[DEPRECATED] Use --comparison abba or --evaluation-config")
         start.add_argument("--evaluation-config", type=Path,
-                           help="Managed-service JSON protocol for the sequential comparison")
+                           help="Evaluation with a per-attempt service instance using a JSON "
+                                "protocol for the sequential comparison. A retry in the same "
+                                "round starts a new attempt.")
         start.add_argument("--reference-guard", type=Path,
-                           help="Reference freshness JSON policy for sequential one-shot commands")
+                           help="Reference freshness JSON policy for sequential one-shot "
+                                "command evaluation")
         start.add_argument("--cumulative-regression-limit", type=float, default=0.0,
                            help="Maximum cumulative regression percent for sequential commands")
         start.add_argument("--intake", type=Path,
@@ -210,6 +221,10 @@ def _optimization_start(start, *, project):
                            help="Present the executable plan for approval without starting")
         start.add_argument("--ci-policy", type=Path, help="Trusted CI launch policy JSON")
         start.add_argument("--ci-rule", help="Rule ID in the CI launch policy")
+        start.add_argument("--ask-box", action="store_true",
+                           help="Request a Box choice card during managed intake preparation")
+        start.add_argument("--box-profile", type=Path,
+                           help="Qualified registered profile for approved Box round reuse")
         start.add_argument("--repo", type=Path, required=True)
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
@@ -284,6 +299,8 @@ def _optimization_start(start, *, project):
                               "weights) for this session")
     from ..integrations.cannbot.project import PLATFORMS
 
+    start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
+                       help="Freeze one approved external knowledge source for the session")
     start.add_argument("--cannbot-platform", choices=PLATFORMS,
                        help="Opt into CANNBot retrieval on the declared Ascend platform")
     start.add_argument("--evaluation-prefix", default="", help="Quoted allocator argv prefix")
@@ -346,8 +363,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 "--knowledge-ref", action="append", metavar="RECEIPT",
                 help="Cite a delivered receipt for this round (repeatable). A one-shot "
                      "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
-                     "read receipt; a service-reuse round accepts only a local Read "
-                     "receipt from this session and the current reference epoch")
+                     "read receipt. A round with a per-attempt service instance accepts only "
+                     "a local Read receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:
@@ -597,13 +614,22 @@ class _LiveParser(argparse.ArgumentParser):
         return super().parse_known_args(words, namespace)
 
 
-def parser(*, parser_class=argparse.ArgumentParser, historical=False,
-           entry_protocol: str | None = None) -> argparse.ArgumentParser:
-    """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
+class _SelectiveParser(_LiveParser):
+    """Build complete root usage only when a selective entry reports an error."""
+
+    def error(self, message):
+        complete = parser(entry_protocol=self.entry_protocol)
+        complete.prog = self.prog
+        complete.error(message)
+
+
+def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
+                 entry_protocol: str | None = None, selective=False):
     default_live = not historical and parser_class is argparse.ArgumentParser
     description = "CLI-first reproducible experiments and tuning knowledge"
     if default_live:
-        root = _LiveParser(
+        live_parser = _SelectiveParser if selective else _LiveParser
+        root = live_parser(
             entry_protocol=entry_protocol,
             description=description,
             epilog=(
@@ -616,6 +642,29 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         root = parser_class(description=description)
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    return root, commands
+
+
+def _read_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build fresh Read arguments while retaining the live entry protocol checks."""
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
+    _read_arguments(commands)
+    return root
+
+
+def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build fresh Session arguments while retaining the live entry protocol checks."""
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
+    _session_arguments(commands)
+    return root
+
+
+def parser(*, parser_class=argparse.ArgumentParser, historical=False,
+           entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
+    root, commands = _parser_root(
+        parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
+    )
     from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
     from .profile import add_parser as add_profile_parser
@@ -643,7 +692,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     mindie_actions.add_parser("disable", help="Revoke the project grant")
     mindie_actions.add_parser("describe", help="Discover read tools for the current project")
     mindie_actions.add_parser("serve", help="Expose the approved read tools over stdio MCP")
-    for action in (("query", "explain") if historical else ("explain",)):
+    for action in (("query", "explain") if historical else ()):
         read = mindie_actions.add_parser(action, help=f"Run a MindIE {action} and keep a receipt")
         read.add_argument("--input", type=Path, required=True, help="JSON tool arguments")
     cannbot = commands.add_parser(
@@ -670,17 +719,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         cannbot_search.add_argument("query")
         cannbot_search.add_argument("--platform")
         cannbot_search.add_argument("--limit", type=int, default=100)
-    cannbot_read = cannbot_actions.add_parser("read", help="Read one card by locator")
-    cannbot_read.add_argument("locator")
-    cannbot_read.add_argument(
-        "--sha256",
-        help="Expected card digest from a search result; refuse the read if the "
-        "card changed since then",
-    )
-    cannbot_read.add_argument("--page", type=int, default=1)
-    cannbot_read.add_argument(
-        "--revision", help="Expected full checkout revision from a search result",
-    )
+        cannbot_read = cannbot_actions.add_parser("read")
+        cannbot_read.add_argument("locator")
+        cannbot_read.add_argument("--sha256")
+        cannbot_read.add_argument("--page", type=int, default=1)
+        cannbot_read.add_argument("--revision")
     agents = commands.add_parser("agents", help="Record native host fresh-session handoffs")
     agent_actions = agents.add_subparsers(dest="agent_action", required=True)
     prepare = agent_actions.add_parser("prepare", help="Freeze a task for the current host")
@@ -830,6 +873,54 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     _read_sources(indexer_compare)
     indexer_compare.add_argument(
+        "--output", type=Path,
+        help="Write the JSON comparison report to a new file path",
+    )
+    analyzer_compare = actions.add_parser(
+        "analyzer-compare",
+        help="Compare two Analyzer paired ranking policies on CPU over a frozen profile suite",
+        description=(
+            "Read-only CPU paired stage-hotspot ranking comparison between a baseline and "
+            "candidate AnalysisPolicy over a frozen paired-Profile suite. Reports descriptive "
+            "offline top_k_hit_rate and safety invariants only; establishes no optimization "
+            "task gain, service PASS, or P0-complete rule slot."
+        ),
+    )
+    analyzer_compare.add_argument(
+        "--suite", type=Path, required=True,
+        help="Frozen schema v1 paired-Profile Analyzer suite JSON file",
+    )
+    analyzer_baseline = analyzer_compare.add_mutually_exclusive_group()
+    analyzer_baseline.add_argument(
+        "--baseline", choices=("default",), default="default",
+        help="Registered baseline AnalysisPolicy (default: default)",
+    )
+    analyzer_baseline.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline AnalysisPolicy configuration JSON file",
+    )
+    analyzer_candidate = analyzer_compare.add_mutually_exclusive_group(required=True)
+    analyzer_candidate.add_argument(
+        "--candidate", choices=("default",),
+        help="Registered candidate AnalysisPolicy",
+    )
+    analyzer_candidate.add_argument(
+        "--candidate-file", type=Path,
+        help="Candidate AnalysisPolicy configuration JSON file (unregistered id)",
+    )
+    analyzer_compare.add_argument(
+        "--space-file", type=Path,
+        help="Optional frozen AnalysisSpace JSON; candidate weights must lie inside it",
+    )
+    analyzer_compare.add_argument(
+        "--allowed-split", action="append", default=[],
+        help="Restrict allowed case split names (e.g. development); repeatable",
+    )
+    analyzer_compare.add_argument(
+        "--tolerance", type=float, default=0.0,
+        help="Finite nonnegative neutral band for descriptive conclusion (default: 0.0)",
+    )
+    analyzer_compare.add_argument(
         "--output", type=Path,
         help="Write the JSON comparison report to a new file path",
     )
@@ -1141,6 +1232,23 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     delivery.add_argument("--agent-job", type=Path,
                           help="Retained native Agent job supplying Benchmark terminal usage")
 
+    upstream = commands.add_parser("upstream", help="Contribute a verified optimization to GitHub")
+    upstream_actions = upstream.add_subparsers(dest="upstream_action", required=True)
+    review = upstream_actions.add_parser("review", help="Prepare a local contribution preview")
+    review.add_argument("--session", type=Path, required=True, help="Retained optimization session")
+    review.add_argument("--target", required=True, help="Public upstream GitHub OWNER/REPO")
+    review.add_argument("--base", required=True, help="Upstream base branch")
+    review.add_argument("--title", required=True, help="Proposed PR title")
+    review.add_argument("--body-file", type=Path, required=True, help="Proposed UTF-8 PR body")
+    review.add_argument("--repo", type=Path, default=Path("."), help="Git checkout (default: cwd)")
+    review.add_argument("--candidate", help="Full optimization commit ID (default: HEAD)")
+    review.add_argument("--account", help="GitHub login (default: active gh account)")
+    review.add_argument("--fork", help="Personal GitHub OWNER/REPO (default: ACCOUNT/REPO)")
+
+    publish = upstream_actions.add_parser("publish", help="Open a draft PR from an approved review")
+    publish.add_argument("--session", type=Path, required=True, help="Retained session")
+    publish.add_argument("--approved-review", required=True, help="Approved preview's review_id")
+
     dashboard = commands.add_parser(
         "dashboard", help="Export an offline dashboard for one run or recorded campaign"
     )
@@ -1156,13 +1264,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     dashboard.add_argument("--port", type=int, help="Live loopback port (default: 8765)")
 
-    session = commands.add_parser("session", help="Run a managed project or benchmark session")
-    stages = session.add_subparsers(dest="session_action", required=True)
-    _optimization_actions(stages, project=True, typed_start=True)
-    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
-    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
-    ticket.add_argument("--session", type=Path, required=True)
-    ticket.add_argument("--ticket", required=True)
+    _session_arguments(commands)
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)
@@ -1251,7 +1353,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                       help="Run a standalone MindIE JSON request under the project grant")
     find.add_argument("--decision-cards", action="store_true",
                       help="Add pinned L1 read commands and their UTF-8 card sizes")
-    find.add_argument("--limit", type=int, default=5 if historical else None)
+    _add_find_limit(find, default=DEFAULT_FIND_LIMIT if historical else None)
     find.add_argument(
         "--kinds", default="case,skill,record",
         help="Comma-separated subset of case,skill,record; default is all three",
@@ -1357,36 +1459,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     _read_sources(collect)
     collect.add_argument("--json", action="store_true")
 
-    read = commands.add_parser(
-        "read",
-        help="Read one bundle from the package, a skill library, or a store",
-    )
-    read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
-    read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
-    read.add_argument("--search-ref", help="Search receipt returned by find --session")
-    read.add_argument("--locator", help="External hit locator returned by find --session")
-    read.add_argument("--page", type=int, help="External result page (default: 1)")
-    read.add_argument(
-        "--layer",
-        choices=("L0", "L1", "L2", "L3"),
-        help="Read a layer at --revision. Legacy sources support L1.",
-    )
-    read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
-    read.add_argument("--finding", help="Select an L1 Case finding")
-    read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
-    read.add_argument("--revision", help="Exact revision returned by find, collect, or read")
-    read.add_argument("--material", action="store_true")
-    read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
-                      help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
-                           "large reads return executable next_read_args for continuation")
-    read.add_argument(
-        "--omit-resources", action="store_true",
-        help="Omit the resource inventory; content reads already omit it. "
-             "The revision still covers the full bundle",
-    )
-    read.add_argument("--resource",
-                      help="Read a UTF-8 bundle key or a link relative to the primary body")
-    _read_sources(read)
+    _read_arguments(commands)
 
     resource = commands.add_parser(
         "resource",
@@ -1410,6 +1483,70 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
     context.add_argument("--output", help="Write a Markdown context file instead of stdout")
     return root
+
+
+def _session_arguments(commands) -> None:
+    session = commands.add_parser("session", help="Run a managed project or benchmark session")
+    stages = session.add_subparsers(dest="session_action", required=True)
+    _optimization_actions(stages, project=True, typed_start=True)
+    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
+    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
+    ticket.add_argument("--session", type=Path, required=True)
+    ticket.add_argument("--ticket", required=True)
+
+    assist = stages.add_parser("assist", help="Consult a subagent in an active session")
+    roles = assist.add_subparsers(dest="assist_role", required=True)
+    consult = roles.add_parser(
+        "knowledge", help="Search and read local knowledge using the session's frozen policy",
+    )
+    consult.add_argument("--session", type=Path, required=True)
+    consult.add_argument("--question", required=True)
+    consult.add_argument("--model", help="Model ID (Codex default: gpt-6.2-sol)")
+    consult.add_argument("--effort", help="Reasoning effort supported by the selected model")
+    consult.add_argument("--provider-base-url", help="OpenAI-compatible Chat Completions "
+                         "base URL (requires --model)")
+    consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
+                         "(default: OPENAI_API_KEY)")
+    consult.add_argument("--limit", type=int, default=20,
+                         help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--advice", action="store_true",
+                         help="Read one source and return a suggestion with a verified quote")
+
+
+def _read_arguments(commands) -> None:
+    """Register the same Read grammar for complete and command-specific parsers."""
+    read = commands.add_parser(
+        "read",
+        help="Read local knowledge or follow an external knowledge result",
+    )
+    read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
+    read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
+    read.add_argument("--search-ref", help="Search receipt returned by find --session")
+    read.add_argument("--locator", help="External hit locator returned by find")
+    read.add_argument("--input", type=Path, help="JSON input for an external reader")
+    read.add_argument("--sha256", help="Expected digest of an external hit")
+    read.add_argument("--page", type=int, help="External result page (default: 1)")
+    read.add_argument(
+        "--layer",
+        choices=("L0", "L1", "L2", "L3"),
+        help="Read a layer at --revision. Legacy sources support L1.",
+    )
+    read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
+    read.add_argument("--finding", help="Select an L1 Case finding")
+    read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
+    read.add_argument("--revision", help="Exact revision returned by find, collect, or read")
+    read.add_argument("--material", action="store_true")
+    read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
+                      help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
+                           "large reads return executable next_read_args for continuation")
+    read.add_argument(
+        "--omit-resources", action="store_true",
+        help="Omit the resource inventory; content reads already omit it. "
+             "The revision still covers the full bundle",
+    )
+    read.add_argument("--resource",
+                      help="Read a UTF-8 bundle key or a link relative to the primary body")
+    _read_sources(read)
 
 
 def device_ids(args: argparse.Namespace) -> tuple[str, ...]:

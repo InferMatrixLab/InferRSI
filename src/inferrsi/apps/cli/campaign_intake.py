@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -152,7 +153,7 @@ def _execution(plan, args, staged, conditions, *, legacy_service):
     if lifetime == "attempt":
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         stages = [settings, *(row["settings"] for row in plan.get("stage_transitions", []))]
-        profiles = any("profile" in stage["commands"] for stage in stages)
+        profiles = any("profile" in stage["commands"] or "profiler" in stage for stage in stages)
         quality = settings["quality"]
         comparator = "at_least" if quality["direction"] == "maximize" else "at_most"
         relative = quality["mode"] == "baseline_comparison"
@@ -248,6 +249,11 @@ def _stage_box_state(stage):
     if not any(key.startswith("box_") for key in stage):
         return None
     raw_mode = stage.get("box_enrollment_mode")
+    if "box_adapter" in stage:
+        if any(key in stage for key in ("box_search_profile", "box_local_spec",
+                                        "box_enrollment_mode")):
+            return "conflicting_box_enrollment_policy"
+        return "runtime_adapter"
     has_profile = "box_search_profile" in stage
     profile = stage.get("box_search_profile")
     valid_profile = isinstance(profile, str) and bool(profile.strip())
@@ -283,6 +289,17 @@ def _stage_box_state(stage):
 def _box_conflicts(plan, conditions, *, lifetime):
     approved_box = conditions.get(intake.HOT_RELOAD_BOX, "off")
     stages = _plan_stages(plan)
+    if approved_box == "on":
+        if lifetime != "attempt":
+            return [{"field": intake.HOT_RELOAD_BOX, "approved": "on", "actual": "off"}]
+        return [
+            {"field": intake.BOX_ENROLLMENT_MODE, "approved": "registered_profile",
+             "actual": mode, "stage": stage_id}
+            for stage_id, settings in stages
+            if (mode := _stage_box_state(settings)) not in (
+                None, "registered_profile", "incomplete_box_configuration", "runtime_adapter"
+            )
+        ]
     if approved_box != "screen_only":
         conflicts = []
         for stage_id, stage in stages:
@@ -386,9 +403,22 @@ def start(args, request, run_session):
                 return _legacy_launch_conflict()
             if missing_guard is not None:
                 raise missing_guard
+            if (
+                args.ask_box and args.prepare_intake and request.evaluation_config is not None
+                and intake.HOT_RELOAD_BOX not in record["fields"]
+                and not record.get("ask_managed_box")
+                and not intake.legacy_service_record(record)
+            ):
+                record["ask_managed_box"] = True
+                intake._bump(record, record["revision"] + 1)
             gate, record = task_intake.campaign_gate(path, record=record)
             review_only = args.prepare_intake or ci_policy is not None
             if not gate["task_brief"] or (not review_only and not gate["complete"]):
+                if record.get("ask_managed_box") and args.prepare_intake:
+                    task_intake._evaluate_and_save(
+                        path, record, task_intake.load_spec(record["task"]), None,
+                        selecting_reference=False,
+                    )
                 return gate
             if not review_only and "campaign_launch" not in record:
                 return _blocked(
@@ -408,6 +438,69 @@ def start(args, request, run_session):
                 return result
     except BlockingIOError:
         return _blocked("record_busy", message="Retry when the intake update finishes.")
+
+
+def _freeze_box_round(args, staged, plan):
+    from ...harness.executor.device_lease import resolve_box_lease_dir
+    from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
+    from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
+    from ...harness.records.atomic_json import atomic_write_json
+    from . import _box_search_profile
+
+    settings = plan["evaluation_settings"]
+    anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
+    if plan.get("stage_transitions"):
+        anchor["stage_protocol"] = "frozen/evaluation.json"
+    dynamic = args.box_profile is None
+    if dynamic:
+        plan["box_round"] = {"adapter": None, "registration": None}
+        if "box_adapter" not in settings:
+            return None
+        try:
+            profile = qualified_runtime_box_adapter(staged, plan, anchor, settings["box_adapter"])
+        except (OSError, ValueError):
+            plan["box_round"]["reason"] = "invalid_box_adapter"
+            return None
+    else:
+        if "box_adapter" in settings:
+            return _blocked("conflicting_box_enrollment_policy")
+        profile = _box_search_profile(args.box_profile)
+
+    config = {"registration": (settings["box_adapter"].get("qualified_registration")
+                               if dynamic else profile.registration)}
+    if profile.native_serve is not None:
+        config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
+            "tensor_parallel_size", 1,
+        )
+    if dynamic:
+        config["adapter"] = json.loads(json.dumps(asdict(profile)))
+        for name in ("modules", "conditions_digest", "protocol_digest"):
+            config["adapter"].pop(name)
+    plan["box_round"] = config
+    if not profile.supports(staged, plan, anchor, (), formal=True):
+        if dynamic:
+            plan["box_round"] = {
+                "adapter": None, "registration": None, "reason": "unqualified_box_adapter",
+            }
+            return None
+        return _blocked(
+            "unqualified_box_profile",
+            message="The registered profile must qualify the frozen managed protocol.",
+        )
+    try:
+        config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
+    except (OSError, ValueError):
+        if not dynamic:
+            raise
+        plan["box_round"] = {
+            "adapter": None, "registration": None, "reason": "box_lease_unavailable",
+        }
+        return None
+    if not dynamic:
+        profile_path = staged / ROUND_PROFILE_PATH
+        atomic_write_json(profile_path, asdict(profile))
+        profile_path.chmod(0o444)
+    return None
 
 
 def _approval_handler(args, path, record, gate, destination, *, ci_policy=None, ci_rule=None):
@@ -434,6 +527,11 @@ def _approval_handler(args, path, record, gate, destination, *, ci_policy=None, 
                              " for the independent final retest against the baseline."),
                 )
             return _blocked("launch_conflict", conflicts=conflicts)
+        if conditions.get(intake.HOT_RELOAD_BOX) == "on":
+            unqualified = _freeze_box_round(args, staged, plan)
+            if unqualified:
+                return unqualified
+            launch["box_round"] = plan["box_round"]
         if lifetime == "task_protocol":
             plan["evaluation_settings"]["quality_bound"] = {
                 key: conditions["protocol.quality_" + key]

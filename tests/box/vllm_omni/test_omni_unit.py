@@ -33,7 +33,10 @@ from inferrsi.box.repos.vllm_omni import (
 )
 from inferrsi.box.repos.vllm_omni.admission import OmniBoxAdmissionMiddleware
 from inferrsi.box.repos.vllm_omni.engine_hook import SOCKET_ENV
-from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
+from inferrsi.box.repos.vllm_omni.worker import (
+    DiffusionWorkerExtension,
+    DiffusionWorkerService,
+)
 
 
 def _worker(**overrides):
@@ -118,11 +121,11 @@ def test_diffusion_worker_uses_default_module_prefixes():
         VllmOmniConfig(model="demo"),
         Identity("inst", "lease-1", "stage0-rank0", 0, "act-0"),
     )
-    allows_import = service.endpoint.log.allowed_import
-    assert allows_import("vllm_omni.diffusion")
-    assert allows_import("vllm_ascend.worker")
-    assert allows_import("vllm.worker")
-    assert not allows_import("vllm_other.worker")
+    assert service.endpoint.log.allowed_import is None
+    assert service.config.is_module_allowed("vllm_omni.diffusion")
+    assert service.config.is_module_allowed("vllm_ascend.worker")
+    assert service.config.is_module_allowed("vllm.worker")
+    assert not service.config.is_module_allowed("vllm_other.worker")
 
 
 def test_eager_diffusion_guard_accepts_single_npu_eager_and_refuses_graphs_or_parallel():
@@ -875,6 +878,112 @@ def test_hsdp_scope_follows_the_backend_not_the_device_name():
     with pytest.raises(BoxError) as eager:
         hsdp_rank_groups(_worker().od_config.parallel_config, 0)
     assert eager.value.code == "invalid_request"
+
+
+class _StubDiffusionBackend:
+    """Backend stand-in: boot evidence is produced without a device."""
+
+    device_prefix = "npu"
+
+    def validate_worker(self, worker, config) -> None:
+        return None
+
+    def device_context(self, worker):
+        return nullcontext()
+
+    def synchronize(self, worker) -> None:
+        return None
+
+
+class _StubWorkerExtension(DiffusionWorkerExtension):
+    box_backend = _StubDiffusionBackend()
+
+    def __init__(self, *, rank: int, parallel):
+        self.rank = rank
+        self.stage_id = 0
+        self.od_config = SimpleNamespace(
+            stage_id=0,
+            enforce_eager=True,
+            diffusion_use_graph=False,
+            parallel_config=parallel,
+        )
+        self.device = SimpleNamespace(type="npu", index=rank)
+        self.model_runner = SimpleNamespace(
+            pipeline=SimpleNamespace(enable_cuda_graph_decode=False)
+        )
+
+
+def _boot_identity() -> dict:
+    return {
+        "instance_id": "inst-boot",
+        "lease_id": "lease-boot",
+        "participant": "stage0-rank0",
+        "generation": 0,
+        "activation_id": "act-0",
+    }
+
+
+def test_worker_boot_reports_its_own_hsdp_rank_groups():
+    """The receipt group identity comes from this rank's resolved parallel config."""
+    parallel = SimpleNamespace(use_hsdp=True, hsdp_shard_size=2, world_size=4)
+    cfg = VllmOmniConfig(model="demo").to_dict()
+    reported = [
+        _StubWorkerExtension(rank=rank, parallel=parallel).box_verify_boot(
+            _boot_identity(), cfg
+        )["hsdp_groups"]
+        for rank in range(4)
+    ]
+    assert reported == [[0, 0], [0, 1], [1, 0], [1, 1]]
+
+
+def test_worker_boot_reports_no_hsdp_groups_explicitly():
+    for parallel in (
+        SimpleNamespace(use_hsdp=False, hsdp_shard_size=-1, world_size=None),
+        None,
+    ):
+        boot = _StubWorkerExtension(rank=0, parallel=parallel).box_verify_boot(
+            _boot_identity(), VllmOmniConfig(model="demo").to_dict()
+        )
+        assert "hsdp_groups" in boot
+        assert boot["hsdp_groups"] is None
+
+
+def test_worker_boot_refuses_an_unresolved_hsdp_world_size():
+    parallel = SimpleNamespace(use_hsdp=True, hsdp_shard_size=2, world_size=None)
+    with pytest.raises(BoxError) as exc_info:
+        _StubWorkerExtension(rank=0, parallel=parallel).box_verify_boot(
+            _boot_identity(), VllmOmniConfig(model="demo").to_dict()
+        )
+    assert exc_info.value.code == "restart_required"
+    assert "world_size" in str(exc_info.value)
+
+
+def test_participant_evidence_binds_each_rank_to_its_own_hsdp_groups():
+    from inferrsi.box.repos.vllm_omni.host import DiffusionParticipants
+
+    participants = DiffusionParticipants.__new__(DiffusionParticipants)
+    participants.boot = {
+        0: {"hsdp_groups": [0, 0]},
+        1: {"hsdp_groups": [0, 1]},
+    }
+    frames = {
+        f"stage0/rank{rank}": {
+            "stage_id": 0,
+            "rank": rank,
+            "pid": 500 + rank,
+            "role": "worker",
+            "device": f"npu:{rank}",
+            "operation_id": "op-1",
+            "transaction_id": "tx-1",
+            "identity": _boot_identity(),
+            "error": None,
+            "phase": "finish",
+        }
+        for rank in (0, 1)
+    }
+    evidence = participants._evidence(frames, {})
+    assert evidence["stage0/rank0"]["hsdp_groups"] == [0, 0]
+    assert evidence["stage0/rank1"]["hsdp_groups"] == [0, 1]
 
 
 def test_effective_engine_args_select_the_extension_for_one_device():

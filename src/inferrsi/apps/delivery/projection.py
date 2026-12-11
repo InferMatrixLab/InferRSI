@@ -3,6 +3,7 @@
 import re
 from pathlib import PurePosixPath
 
+from ...harness.records import service_io
 from ...harness.records.evidence import safe_argv
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
@@ -275,15 +276,12 @@ def _service_final_attempts(snapshot, result, state, state_ref, protocols):
     return history
 
 
-def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_ref):
+def _service_campaign(snapshot, result, plan, state, campaign, *, plan_ref, state_ref):
     """Report the service controller's retained assessment without re-running it."""
     settings = plan.get("evaluation_settings")
     protocol_id = settings.get("protocol_id") if isinstance(settings, dict) else None
     if (
-        type(plan.get("schema_version")) is not int or plan["schema_version"] != 3
-        or type(state.get("schema_version")) is not int or state["schema_version"] != 2
-        or plan.get("evaluation_mode") != "service_reuse"
-        or campaign.get("evaluation_mode") != "service_reuse"
+        not service_io.service_record_versions_match(plan, state, campaign)
         or not isinstance(protocol_id, str) or not protocol_id
         or (not state.get("stage_index") and state.get("protocol_id") != protocol_id)
         or campaign.get("protocol_id") != protocol_id
@@ -296,6 +294,9 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
     protocol, protocol_ref = snapshot.object("frozen/evaluation.json", "protocol", required=True)
     if protocol != settings:
         raise ValueError("Retained service protocol and plan disagree")
+    if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+        service_io.require_frozen_execution_policy(plan, campaign)
+        service_io.require_frozen_ranking_configuration(plan, campaign)
     result["campaign"].update(
         id=campaign.get("campaign_id"), task_kind=plan.get("task_source"), task=plan.get("task"),
         plan_ref=plan_ref,
@@ -404,7 +405,7 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
 
 def _reference_policy(plan, state):
     policy = {
-        **{key: plan[key] for key in ("comparison", "service_lifetime") if key in plan},
+        **service_io.execution_plan_view(plan),
         **{key: state[key] for key in ("reference_epoch", "reference_guard_state",
                                       "reference_block_reason", "terminal_inconclusive")
            if key in state},
@@ -521,9 +522,8 @@ def iterative(snapshot, result):
             (campaign_ref, "campaign"),
         )
     ]
-    if (plan.get("schema_version") == 3 or plan.get("evaluation_mode") == "service_reuse"
-            or campaign.get("evaluation_mode") == "service_reuse"):
-        _service_reuse(
+    if service_io.is_service_record(plan) or service_io.is_service_record(campaign):
+        _service_campaign(
             snapshot, result, plan, state, campaign, plan_ref=plan_ref, state_ref=state_ref,
         )
         return

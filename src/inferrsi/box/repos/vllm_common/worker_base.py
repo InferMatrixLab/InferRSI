@@ -114,12 +114,12 @@ class WorkerService:
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
             allowed_target=self._target_allowed,
-            allowed_import=lambda name: config.is_module_allowed(self._policy_key(name)),
             repair_root={
                 "model_runner": self.runner,
                 "vllm_config": getattr(worker, "vllm_config", None),
             },
             observe_check=self._observed,
+            auto_bind_modules=config.auto_bind_modules,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
@@ -133,6 +133,8 @@ class WorkerService:
         return list(dict.fromkeys(name for name in raw if name and name in sys.modules))
 
     def _initial_modules(self) -> dict[str, ManagedModule]:
+        if self.config.auto_bind_modules:
+            return {}
         if self.config.preload_core_modules is not None:
             names = (self.config.preload_modules if self.role == "worker"
                      else self.config.preload_core_modules)
@@ -239,6 +241,16 @@ class WorkerService:
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
         )
+        if self.config.auto_bind_modules:
+            package, *parts = module_name.split(".")
+            relative = Path(*parts) if parts else Path(package)
+            expected = source_root / relative.with_suffix(".py")
+            try:
+                actual = Path(module.__file__).resolve(strict=True)
+            except (AttributeError, TypeError, OSError) as exc:
+                raise BoxError("restart_required", "module has no verified Python source") from exc
+            if actual != expected or expected.resolve() != expected:
+                raise BoxError("restart_required", "loaded module does not match its Git path")
         targets = discover_targets(
             source_root,
             module,
@@ -432,7 +444,8 @@ class WorkerService:
                     managed = self.endpoint.log.inspect_module(mod_name)
                     if mod_name not in self.endpoint.log.modules:
                         pending[mod_name] = managed
-                if target_name not in managed.bindings:
+                if target_name not in (managed.registered_bindings if self.config.auto_bind_modules
+                                       else managed.bindings):
                     raise BoxError(
                         "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
@@ -465,7 +478,7 @@ class WorkerService:
         targets = {
             f"{mod}:{target}": binding
             for mod, module in self.endpoint.log.modules.items()
-            for target, binding in module.bindings.items()
+            for target, binding in module.registered_bindings.items()
         }
         bindings = {key: binding.describe() for key, binding in targets.items()}
         site_keys = tuple(s for binding in targets.values() for s in binding.jit_witness_keys())
@@ -954,6 +967,8 @@ class WorkerExtension:
                 raise BoxError("restart_required", "native Box requires one DP/PP/context group")
         graph_factory = getattr(self.box_backend, "graph_recapture", None)
         graphs = graph_factory(self, config) if native_http and graph_factory is not None else None
+        if config.auto_bind_modules and (graphs is not None or not native_http):
+            raise BoxError("restart_required", "runtime Box binding requires native eager serving")
         if graphs is None:
             self.box_backend.validate_worker(self, config)
         observed_versions = config.check_versions()
@@ -1041,6 +1056,41 @@ class WorkerExtension:
                     "reason": str(exc) if isinstance(exc, BoxError) else "worker boot failed",
                 }
             }
+
+    def box_set_instrumentation_json(self, payload_json: str) -> dict:
+        service = self.box_service
+        payload = fields(json.loads(payload_json), {"identity", "enabled"})
+        enabled = payload["enabled"]
+        if (
+            not service.native_http
+            or not service.config.auto_bind_modules
+            or service.graphs is not None
+            or service.endpoint._isolated
+            or service.observation is not None
+            or service.prepared is not None
+            or service.pending_reversal is not None
+            or Identity.parse(payload["identity"]) != service.endpoint.identity
+            or type(enabled) is not bool
+        ):
+            raise BoxError("in_doubt", "instrumentation change lacks a quiescent activation")
+        service.state.drained = True
+        try:
+            reset_items = service.state.reset()
+            service.verify_runtime()
+            service.endpoint.log.verify(quiescent=True)
+            for module in service.endpoint.log.modules.values():
+                if enabled:
+                    module.activate()
+                else:
+                    module.deactivate()
+            service.verify_runtime()
+        finally:
+            service.state.drained = False
+        return {
+            "identity": asdict(service.endpoint.identity),
+            "rank": self.rank, "pid": os.getpid(), "enabled": enabled,
+            "reset_items": list(reset_items),
+        }
 
     def box_group_rpc_json(self, payload_json: str) -> dict:
         """JSON-safe group RPC entry point for vLLM's public POST /collective_rpc."""

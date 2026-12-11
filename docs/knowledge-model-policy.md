@@ -80,6 +80,7 @@ conflicting declarations and stale coverage fail. PR text is never shell input.
 | GPT-6.2 Astra | `gpt-6.2-astra` | None | `xhigh`, `max` |
 | GPT-6.2 Sol | `gpt-6.2-sol` | None | `xhigh`, `max` |
 | Gemini 4 Neon | `gemini-4-neon` | None | `xhigh` |
+| MiniMax M4 | `minimax-m4` | `MiniMax-M4` (API model ID) | `xhigh`, `max` |
 
 IDs and effort support were checked on 2026-10-21 against official
 [Claude IDs](https://platform.claude.com/docs/en/models/opus-5-5/overview) and
@@ -114,6 +115,16 @@ level, so the policy admits it at `xhigh` only; its other levels do not qualify 
 knowledge authorship. Google Cloud spells the same level `XHIGH`; declare it as
 `xhigh`. No alias is admitted: `gemini-4`, `neon`, `models/gemini-4-neon` and the
 separately gated `gemini-4-neon-cyber-permissive` variant are not admitted.
+
+MiniMax M4's canonical ID and its `MiniMax-M4` API model ID were checked on
+2026-12-09 against the [MiniMax API documentation](https://platform.minimax.io/docs/guides/text-generation).
+That page documents `low`, `medium`, `high`, `xhigh` and `max` for thinking depth,
+defaulting to `max` when omitted. The policy admits only `xhigh` and `max`, so the
+other documented efforts do not qualify for knowledge authorship. M4 also cannot
+disable thinking, which is a vendor API rule rather than an admission condition.
+Model weights were still pending release at that date; this entry concerns the
+hosted API identity, not a local checkpoint. No other alias is admitted:
+`minimax`, `m4` and `MiniMax-M4-Preview` are not admitted.
 
 Following [#487](https://github.com/InferMatrixLab/InferRSI/issues/487), the
 repository no longer admits GPT-6-Astra (`gpt-6-astra`), GPT-6.1 Sol

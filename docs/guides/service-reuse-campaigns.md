@@ -1,8 +1,12 @@
-# Service-reuse project campaigns
+# Evaluation with a per-attempt service instance
 
-Start a managed service project with `--evaluation-config`. It uses the default
-reference-then-candidate comparison and owns one service per attempt. It is
-independent of `--comparison abba`, which is available only with one-shot commands.
+Start this evaluation with `--evaluation-config`. It uses the default
+reference-then-candidate comparison. By default, one instance handles the warmup,
+measurement, quality checks, and optional profiling within a single attempt.
+A retry on this path starts a new attempt and a new instance in the same logical
+search round. Approved [native Box rounds](#native-managed-rounds) can reuse a
+resident process across rounds.
+One-shot command evaluation can use the same comparison order or select `--comparison abba`.
 Packaged `benchmarks session` tasks keep their existing protocol. Before search,
 supply the model, workload, quality task and numerical acceptance thresholds.
 Include a profiler in the protocol if you need supplementary profiling evidence.
@@ -262,6 +266,75 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
+On hosts whose runtime provides fork/UDS/flock capabilities
+(`zygote_platform_capabilities()`) with `native_serve.backend == "vllm_ascend"`,
+both Box `session round` (`plan["box_round"]`) and `session screen-candidates`
+enable a session-scoped Ascend Zygote (`<session>/zygote/`) by default
+(`evaluation_settings["box_zygote"]["enabled"]` defaults to `true`) across
+single- and multi-rank topologies (`TP >= 1`, `PP >= 1`, `DP >= 1`,
+`world_size = TP * PP * DP`) when the built-in `npu-smi` HBM probe covers every
+physical device (`len(physical_devices) >= world_size`). Safe env-only
+`launch["prefix"]` wrappers (`env [-u KEY] [KEY=VAL]...`) are applied directly
+to the forked child; incompatible external wrapper binaries (such as `numactl`
+or profilers) and hosts lacking fork capabilities fail closed to cold launch.
+The session Zygote keeps `torch.npu.is_initialized() == False` before `fork()`
+so all ranks inherit pre-imported modules cleanly and initialize independent
+CANN/HCCL contexts after fork. It records both a pre-campaign HBM baseline
+(`baseline_hbm_mb`, used for full teardown) and a post-ready resident HBM
+baseline (`resident_baseline_hbm_mb`, used to verify each consumer exit while
+the Zygote remains warm). Idle timeout self-exit (`idle_timeout_seconds`,
+default `600s`) executes only when `live_children == 0` under `recovery.lock`
+to prevent attach-vs-exit races. Set `"box_zygote": {"enabled": false}` to opt
+out unconditionally, or set `"box_zygote": {"enabled": true}` to fail closed
+whenever required capabilities or full-topology HBM probing are unavailable.
+`session final` always retires and verifies every reserved NPU against the
+pre-campaign baseline (`hbm_baseline_kind == "pre_campaign"`) before running on
+an independent cold service. vLLM-Omni is not part of this Zygote path. Zygote
+cleanup receipts (`zygote/cleanup-receipt.json`) gate `DeviceLease` quarantine
+release on teardown, retirement, and `session recover`.
+
+## Native managed rounds
+
+For opt-in formal rounds, the evaluation configuration can declare a qualified
+`box_adapter` for native eager `vllm` or `vllm_ascend`. Supply `id`, `device`,
+`participant`, the `qualification` and `round_qualification` evidence references,
+`reset_items`, `workload`, `workload_input`, `warmup_requests`, and `native_serve`.
+Set `qualified_registration` to the registration recorded in that qualification
+evidence for the approved adapter, conditions, and evaluation protocol. The
+registration can be recorded during qualification with
+`runtime_box_round_adapter(...).registration`, using `conditions_digest` and
+`protocol_digest` for the qualified inputs. A missing or mismatched registration
+routes the round to cold evaluation.
+Use `workload_input.witness_policy: all_ranks` for tensor parallel size greater
+than one. The ready and activation records bind every rank to its PID.
+
+The adapter supplies the launcher. Its executable, serving arguments and
+environment can use retained path replacements such as `{protocol}` and
+`{candidate}`. In `native_serve.source_roots`, map each qualified Python package
+to its directory under `{candidate}`. For a standalone module, use the directory
+containing its Python file. New helpers require a qualified `create_module_roots`
+entry. The project service command supplies independent starts.
+
+The round checks the complete Git diff against the approved source scope and
+verifies each changed callable on every participating rank. A hot transaction
+owns any bindings it first registers. A selected round keeps them with its
+patch. Rollback removes the round's registrations and restores the hot parent.
+An inadmissible round uses the submitted revision after verified retirement.
+
+Use the same performance and quality collectors on both paths. Native hot
+rounds check the owned inference proxy's completed request counts for each
+evaluation stage, and check the server's success counter when vLLM reports it.
+After the execution check, a runtime-bound round verifies that every worker
+has disabled its witness hooks before warmup and scoring. The hot service
+re-enables them for the next candidate's check.
+
+HTTP profiling runs on the live candidate through the same request window. A
+`commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the
+`X-Inferrsi-Box-Profiler` header to `/start_profile` and `/stop_profile`.
+The proxy accepts these calls during the authorized capture window. The HTTP
+profiler driver supplies the header itself and uses the frozen diagnostic
+request counts from `profiler.window`.
+
 ## Failure and recovery
 
 Before inline capture, the harness saves the candidate's formal evidence, quality
@@ -371,7 +444,7 @@ its own service.
 
 ### Continue after an independent FAIL
 
-For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
+For a service-instance evaluation using `--round-mode up_to`, add `--allow-final-continuation`
 when starting the campaign to allow one explicit continuation. After a completed
 independent FAIL with verified cleanup, `session status` reports
 `can_continue: true` when the retained references are valid and a search round
@@ -454,13 +527,19 @@ obtain fresh approval. New campaigns should use `--evaluation-config` without
 the deprecated flag.
 
 The separate intake receipt in `plan/` identifies the approved brief.
-Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
-legacy AB/BA. New service-reuse plans retain the package version and a digest
-of the installed session code. A same-version build with different session
-code opens the records read-only. For older service-reuse plans without that
-digest, recover in the verified original deployment. Use its retained install
-or an artifact matched against that deployment's recorded checksum. When
-neither is available, use read-only inspection.
+New records use plan schema 5 and state schema 2. The plan and campaign manifest
+agree on `comparison.protocol = "reference_then_candidate"` and
+`service_lifetime.scope = "attempt"`. Older schema 3 records require the legacy
+`evaluation_mode: "service_reuse"` in the plan and manifest. Status, summaries,
+Dashboard snapshots, and version 1 delivery keep that value in their output for
+existing consumers.
+
+New plans retain the package version and a digest of the installed session
+code. A same-version build with different session code opens records read-only.
+When an older plan lacks that digest, recover in the verified original
+deployment. Use its retained install or an artifact matched against that
+deployment's recorded checksum. When neither is available, use read-only
+inspection.
 
 Frozen plans marked `stage_parent_only` are read-only in this runtime. To continue searching, start a new campaign with dual
 references. Existing observations remain readable as recorded; they do not

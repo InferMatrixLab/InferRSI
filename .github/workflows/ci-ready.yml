@@ -68,15 +68,41 @@ jobs:
       - name: Tests (smoke + unit)
         id: parallel-tests
         # Four workers match the standard runner's CPUs; durations keep slow tests visible.
+        # Explicit Bash enables pipefail, so tee cannot hide pytest failures.
+        shell: bash
         run: >-
           pytest -rs -n 4 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+          --junitxml="$RUNNER_TEMP/pytest-parallel.xml"
+          2>&1 | tee "$RUNNER_TEMP/pytest-parallel.log"
+      - name: Retain parallel test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-pytest-${{ matrix.python }}-parallel
+          path: |
+            ${{ runner.temp }}/pytest-parallel.xml
+            ${{ runner.temp }}/pytest-parallel.log
+          if-no-files-found: warn
       - name: Tests that inspect every user process (serial)
         # Run after either parallel outcome; a parallel failure still fails the job.
         if: >-
           ${{ !cancelled() && (steps.parallel-tests.outcome == 'success'
           || steps.parallel-tests.outcome == 'failure') }}
-        run: pytest -rs -m serial
+        shell: bash
+        run: >-
+          pytest -rs -m serial --durations=30
+          --junitxml="$RUNNER_TEMP/pytest-serial.xml"
+          2>&1 | tee "$RUNNER_TEMP/pytest-serial.log"
+      - name: Retain serial test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-pytest-${{ matrix.python }}-serial
+          path: |
+            ${{ runner.temp }}/pytest-serial.xml
+            ${{ runner.temp }}/pytest-serial.log
+          if-no-files-found: warn
       - name: Check out the pinned Phi-Bench tasks
         id: phibench-checkout
         if: ${{ !cancelled() }}

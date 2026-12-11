@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
 import time
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -18,7 +19,14 @@ from tokenize import detect_encoding
 from uuid import uuid4
 
 from inferrsi.box.control import Box
-from inferrsi.box.patch import CompoundPatchSpec, PatchSpec, module_key, module_role
+from inferrsi.box.kernel.syntax import check_unstarted_edit
+from inferrsi.box.patch import (
+    CompoundPatchSpec,
+    PatchSpec,
+    module_key,
+    module_role,
+    validate_source,
+)
 from inferrsi.box.protocol import (
     BoxError,
     Identity,
@@ -27,15 +35,20 @@ from inferrsi.box.protocol import (
     runtime_manifest_digest,
     source_hash,
 )
+from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.serving import exchange
 
 from ... import evaluator
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members
+from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
-from ._plan import is_private_service_snapshot
+from ._plan import (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    is_private_service_snapshot,
+    parse_box_zygote_settings,
+)
 
 ENROLLMENT_REGISTERED = "registered_profile"
 ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
@@ -44,6 +57,10 @@ _LOCAL_ADAPTERS = frozenset({"attached_serving", "native_vllm_serve"})
 _NATIVE_BACKENDS = frozenset({"vllm", "vllm_ascend"})
 _CONTROL_PLANES = frozenset({"native_http"})
 _ALLOWED_REBUILD = frozenset({"recapture"})
+__all_zygote_reexports__ = (
+    DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
+    parse_box_zygote_settings,
+)
 
 
 class BoxSearchError(RuntimeError):
@@ -76,14 +93,44 @@ class EnrolledModule:
 
 
 def _profile_registration(payload):
-    # Keep existing enrollment digests when worker-check evidence is disabled.
-    if payload.get("worker_check_evidence") is False:
-        del payload["worker_check_evidence"]
-    return "sha256:" + source_hash(encode(payload).decode("ascii"))
+    return service_io.box_profile_registration(payload)
 
 
 class _RegisteredProfile:
     worker_check_evidence = False
+    create_module_roots = ()
+    rebuild = ()
+    sizes = None
+    release_old = False
+
+    def __post_init__(self):
+        if self.native_serve is not None:
+            native = _parse_native_serve(self.native_serve)
+            if native is None:
+                raise ValueError("Invalid registered native_serve configuration")
+            topology = native["engine_args"]
+            tp = topology.get("tensor_parallel_size", 1)
+            pp = topology.get("pipeline_parallel_size", 1)
+            dp = topology.get("data_parallel_size", 1)
+            if (
+                any(type(size) is not int for size in (tp, pp, dp))
+                or tp < 1 or pp != 1 or dp != 1
+                or any(
+                    arg.split("=", 1)[0].replace("_", "-") in {
+                        "--tensor-parallel-size", "--pipeline-parallel-size",
+                        "--data-parallel-size",
+                        "-tp", "-pp", "-dp",
+                    }
+                    for arg in native["serve_args"]
+                )
+            ):
+                raise ValueError("Declare one native Box tensor-parallel group in engine_args")
+            if self.round_qualification and tp > 1 and (
+                not isinstance(self.workload_input, dict)
+                or self.workload_input.get("witness_policy") != "all_ranks"
+            ):
+                raise ValueError("Formal native Box requires an all-rank workload witness")
+            object.__setattr__(self, "native_serve", native)
 
     @property
     def enrollment_mode(self) -> str:
@@ -91,9 +138,12 @@ class _RegisteredProfile:
 
     @property
     def registration(self):
-        return _profile_registration(asdict(self))
+        payload = asdict(self)
+        if self.native_serve is None:
+            del payload["native_serve"]
+        return _profile_registration(payload)
 
-    def supports(self, root, plan, parent, candidates):
+    def supports(self, root, plan, parent, candidates, *, formal=False):
         settings = plan["evaluation_settings"]
         mode = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
         if mode != ENROLLMENT_REGISTERED:
@@ -103,11 +153,22 @@ class _RegisteredProfile:
             service_io.safe_path(root, parent["stage_protocol"])
             if "stage_protocol" in parent else None
         )
+        registered = (
+            plan["box_round"]["registration"] if formal else settings.get("box_search_profile")
+        )
         return (
             os.name == "posix"
             and hasattr(socket, "AF_UNIX")
             and bool(self.qualification)
-            and settings.get("box_search_profile") == self.registration
+            and registered == self.registration
+            and (not formal or (
+                self.round_qualification
+                and settings.get("box_search_profile", registered) == registered
+                and "short_check" not in plan["comparison"].get("reference_guard", {})
+                and settings.get("profiler", {}).get("driver") != "wrap"
+                and settings.get("profiler", {}).get("window", {}).get("kind", "requests")
+                == "requests"
+            ))
             and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
             and plan.get("service_lifetime") == {"scope": "attempt"}
             and "reference_path" not in settings["quality"]
@@ -144,6 +205,8 @@ class BoxSearchProfile(_RegisteredProfile):
     reset_items: tuple[str, ...]
     warmup_requests: int
     participant: str
+    round_qualification: str | None = None
+    native_serve: dict | None = None
 
     is_compound = False
 
@@ -168,6 +231,8 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
     create_module_roots: tuple[tuple[str, str], ...] = ()
     companion_test_paths: tuple[str, ...] = ()
     worker_check_evidence: bool = False
+    round_qualification: str | None = None
+    native_serve: dict | None = None
 
     is_compound = True
 
@@ -176,7 +241,83 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
         return self.modules
 
     def __post_init__(self):
-        _validate_modules(self, attached=True)
+        super().__post_init__()
+        _validate_modules(self, attached=self.native_serve is None)
+
+
+@dataclass(frozen=True)
+class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
+    """A qualified native adapter whose targets are supplied by each round."""
+
+    modules: tuple[EnrolledModule, ...] = field(default=(), init=False)
+
+    def __post_init__(self):
+        _RegisteredProfile.__post_init__(self)
+        _validate_modules(self, attached=False, allow_empty=True)
+        native = self.native_serve
+        if (
+            not all(_nonempty_str(value) for value in (
+                self.id, self.device, self.participant, self.workload,
+                self.qualification, self.round_qualification,
+            ))
+            or type(self.warmup_requests) is not int
+            or self.warmup_requests < 0
+            or not self.reset_items
+            or not native
+            or native["engine_args"].get("enforce_eager", True) is not True
+            or not native.get("source_roots")
+            or not isinstance(self.workload_input, dict)
+            or self.workload_input.get("observe_targets")
+        ):
+            raise ValueError("Runtime Box requires qualified native eager serving")
+        try:
+            parse_workload_payload(
+                {"workload": self.workload, "input": self.workload_input}, native_http=True,
+            )
+        except BoxError as error:
+            raise ValueError(f"Invalid runtime Box workload: {error}") from error
+        for package, path in native["source_roots"].items():
+            relative = path.removeprefix("{candidate}/")
+            if not package.isidentifier() or (
+                path != "{candidate}"
+                and (relative == path or not _safe_relative(relative))
+            ):
+                raise ValueError("Runtime Box requires package roots in the candidate checkout")
+            root = Path(relative if path != "{candidate}" else ".")
+            runtime_paths = (root, root / (package + ".py")) if root.name == package else (
+                root / (package + ".py"),
+            )
+            for test in map(Path, self.companion_test_paths):
+                if any(test.is_relative_to(item) or item.is_relative_to(test)
+                       for item in runtime_paths):
+                    raise ValueError("Companion tests overlap the qualified runtime source")
+        for package, directory in self.create_module_roots:
+            if native["source_roots"].get(package) != "{candidate}/" + directory:
+                raise ValueError("New modules must use a qualified package root")
+
+    def supports(self, root, plan, parent, candidates, *, formal=False):
+        declared = plan["evaluation_settings"].get("box_adapter")
+        return (
+            formal and isinstance(declared, dict)
+            and declared.get("qualified_registration") == self.registration
+            and super().supports(root, plan, parent, candidates, formal=formal)
+        )
+
+    def module_for_path(self, path, *, package_exists):
+        if not _safe_relative(path) or not path.endswith(".py"):
+            return None
+        source = Path(path)
+        for package, raw in self.native_serve["source_roots"].items():
+            relative = raw.removeprefix("{candidate}").lstrip("/")
+            root = Path(relative)
+            namesake = source == root / (package + ".py")
+            if namesake and (root.name != package or not package_exists(root)):
+                return EnrolledModule(package, path)
+            if root.name == package and source.is_relative_to(root):
+                parts = source.relative_to(root).with_suffix("").parts
+                if parts[-1] != "__init__" and all(part.isidentifier() for part in parts):
+                    return EnrolledModule(".".join((package, *parts)), path)
+        return None
 
 
 @dataclass(frozen=True)
@@ -311,7 +452,7 @@ def _under(path, root):
     return path == root or path.startswith(root + "/")
 
 
-def _validate_modules(spec, *, attached):
+def _validate_modules(spec, *, attached, allow_empty=False):
     if type(spec.worker_check_evidence) is not bool or (
         spec.worker_check_evidence and not attached
     ):
@@ -330,7 +471,7 @@ def _validate_modules(spec, *, attached):
             raise ValueError("invalid or overlapping enrolled module")
         paths.add(mod.module_path)
         keys.update(mod.keys)
-    if not paths:
+    if not paths and not allow_empty:
         raise ValueError("compound enrollment needs at least one module")
     roots = []
     for package, directory in spec.create_module_roots:
@@ -389,7 +530,7 @@ def _parse_native_serve(raw: object) -> dict | None:
     allowed = {
         "backend", "model", "executable", "drain", "control_plane",
         "engine_args", "serve_args", "env", "default_sampling_params",
-        "workspace_on_pythonpath",
+        "workspace_on_pythonpath", "source_roots", "expected_versions",
     }
     if not set(raw).issubset(allowed):
         return None
@@ -416,6 +557,11 @@ def _parse_native_serve(raw: object) -> dict | None:
         or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items())
         or not isinstance(sampling, dict)
         or type(workspace_on_pythonpath) is not bool
+        or any(
+            not isinstance(raw[key], dict)
+            or any(not _nonempty_str(k) or not _nonempty_str(v) for k, v in raw[key].items())
+            for key in ("source_roots", "expected_versions") if key in raw
+        )
     ):
         return None
     parsed = {
@@ -431,6 +577,9 @@ def _parse_native_serve(raw: object) -> dict | None:
     }
     if not workspace_on_pythonpath:
         parsed["workspace_on_pythonpath"] = False
+    for key in ("source_roots", "expected_versions"):
+        if key in raw:
+            parsed[key] = dict(raw[key])
     return parsed
 
 
@@ -560,17 +709,64 @@ def protocol_digest(protocol, settings, *, python, prefix, configuration=None):
         configuration.relative_to(protocol).as_posix()
         if configuration is not None and configuration.is_relative_to(protocol) else None
     )
+    settings = {key: value for key, value in settings.items() if key != "box_search_profile"}
+    if isinstance(settings.get("box_adapter"), dict):
+        settings["box_adapter"] = {
+            key: value for key, value in settings["box_adapter"].items()
+            if key != "qualified_registration"
+        }
     document = {
         "configuration": config_file,
         "files": {
             name: [sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o111]
             for name, path in members(protocol).items() if name != config_file
         },
-        "settings": {key: value for key, value in settings.items() if key != "box_search_profile"},
+        "settings": settings,
         "python": python,
         "launcher_prefix": prefix,
     }
     return "sha256:" + source_hash(encode(document).decode("ascii"))
+
+
+def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
+    if not isinstance(data, dict) or data.get("modules", ()) not in ((), []):
+        raise ValueError("A runtime Box adapter cannot enumerate modules")
+    raw = {key: value for key, value in data.items()
+           if key not in {"modules", "qualified_registration"}}
+    if conditions is not None:
+        raw.update(conditions_digest=conditions, protocol_digest=protocol)
+    roots = raw.get("create_module_roots", ())
+    if isinstance(roots, dict):
+        roots = list(roots.items())
+    if not isinstance(roots, (tuple, list)) or any(
+        not isinstance(pair, (tuple, list)) or len(pair) != 2 for pair in roots
+    ):
+        raise ValueError("create_module_roots must map packages to directories")
+    for name in ("reset_items", "companion_test_paths"):
+        value = raw.get(name, ())
+        if not isinstance(value, (tuple, list)) or any(not _nonempty_str(s) for s in value):
+            raise ValueError(f"{name} must be a string list")
+        raw[name] = tuple(value)
+    raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
+    try:
+        return RuntimeBoxRoundAdapter(**raw)
+    except TypeError as error:
+        raise ValueError("Invalid runtime Box adapter fields") from error
+
+
+def qualified_runtime_box_adapter(root, plan, parent, raw):
+    settings = plan["evaluation_settings"]
+    configuration = (
+        service_io.safe_path(root, parent["stage_protocol"]) if "stage_protocol" in parent else None
+    )
+    return runtime_box_round_adapter(
+        raw,
+        conditions=conditions_digest(parent["conditions"]),
+        protocol=protocol_digest(
+            service_io.safe_path(root, parent["protocol_path"]), settings,
+            python=plan["python"], prefix=plan["evaluation_prefix"], configuration=configuration,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -578,23 +774,58 @@ class CandidateDelta:
     edits: tuple[EnrolledModule, ...]
     creates: tuple[tuple[str, str, str], ...]
     companion_tests: tuple[str, ...]
+    base_hashes: dict[str, str] | None = None
+
+    def payload(self):
+        fields = {name: value for name, value in asdict(self).items() if value is not None}
+        return json.loads(json.dumps(fields))
 
 
-def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=None):
+def _classify_candidate_delta(
+    parent, candidate, spec, deadline, *, includes=None, sealed=False, before_launch=False,
+):
     """Bind every changed Git path before a worker can receive candidate code."""
-    outside = (
-        "candidate_delta_outside_enrolled_modules" if spec.is_compound
-        else "candidate_delta_outside_enrolled_module"
-    )
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise BoxSearchError("search deadline expired during candidate admission")
+    dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+    if dynamic:
+        outside = "candidate_delta_outside_box_source_scope"
+    else:
+        outside = (
+            "candidate_delta_outside_enrolled_modules" if spec.is_compound
+            else "candidate_delta_outside_enrolled_module"
+        )
+    git = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", candidate["source_repo"]]
+    options = {}
+
+    def remaining():
+        seconds = deadline - time.time()
+        if seconds <= 0:
+            raise BoxSearchError("search deadline expired during candidate admission")
+        return seconds
+
+    def read_git(*args):
+        return subprocess.check_output(
+            [*git, *args], stderr=subprocess.DEVNULL, timeout=remaining(), **options,
+        )
+
+    def package_exists(directory):
+        init = (directory / "__init__.py").as_posix()
+        entry = read_git("ls-tree", "-z", parent["revision"], "--", init)
+        return entry.startswith((b"100644 blob ", b"100755 blob "))
+
     try:
-        raw = subprocess.check_output(
-            ["git", "--no-replace-objects", "-C", candidate["source_repo"], "diff", "--raw", "-z",
-             "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
-             parent["revision"], candidate["revision"], "--"],
-            stderr=subprocess.DEVNULL, timeout=remaining,
+        if sealed:
+            objects = subprocess.check_output(
+                ["git", "-C", parent["source_repo"], "rev-parse",
+                 "--path-format=absolute", "--git-path", "objects"],
+                stderr=subprocess.DEVNULL, timeout=remaining(), text=True,
+            ).rstrip("\n")
+            options["env"] = {
+                **private_git_environment(),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
+            }
+        raw = read_git(
+            "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
+            parent["revision"], candidate["revision"], "--", *(includes if sealed else ()),
         )
     except subprocess.CalledProcessError:
         return None, outside
@@ -618,6 +849,21 @@ def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=Non
                 return None, outside
             edits.append(modules[path])
             continue
+        if dynamic and status == b"M" and old_mode == b":" + new_mode and new_mode in regular:
+            try:
+                nominated = spec.module_for_path(path, package_exists=package_exists)
+            except subprocess.CalledProcessError:
+                return None, "cannot_read_enrolled_sources"
+            except subprocess.TimeoutExpired as error:
+                raise BoxSearchError(
+                    "search deadline expired during candidate admission",
+                ) from error
+            if nominated is not None:
+                if nominated.module in names:
+                    return None, "ambiguous_runtime_module"
+                names.add(nominated.module)
+                edits.append(nominated)
+                continue
         if not spec.is_compound or not _safe_relative(path):
             return None, outside
         if any(
@@ -650,9 +896,25 @@ def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=Non
             return None, outside
     if not edits and not creates:
         return None, "candidate_delta_has_no_runtime_change" if spec.is_compound else outside
+    base_hashes = {} if dynamic else None
+    if before_launch or dynamic:
+        try:
+            for module in edits:
+                old = read_git("cat-file", "blob", f"{parent['revision']}:{module.module_path}")
+                source = decode_module_source(old)
+                if base_hashes is not None:
+                    base_hashes[module.module] = source_hash(source)
+                if before_launch:
+                    new = read_git("cat-file", "blob",
+                                   f"{candidate['revision']}:{module.module_path}")
+                    check_unstarted_edit(source, validate_source(decode_module_source(new)))
+        except subprocess.CalledProcessError:
+            return None, "cannot_read_enrolled_sources"
+        except subprocess.TimeoutExpired as error:
+            raise BoxSearchError("search deadline expired during candidate admission") from error
     return CandidateDelta(
         tuple(sorted(edits, key=lambda m: m.module_path)),
-        tuple(sorted(creates, key=lambda row: row[1])), tuple(sorted(tests)),
+        tuple(sorted(creates, key=lambda row: row[1])), tuple(sorted(tests)), base_hashes,
     ), None
 
 
@@ -731,6 +993,10 @@ class ManagedBoxSearch:
         self._provenance = None
         self._current_evidence = None
         self._worker_check_identity = None
+        self.formal = False
+        self.parent_stack = []
+        self.parent_revision = None
+        self._active_hashes = {}
 
     def provenance(self, revision, artifact, identity, modules=None):
         return {
@@ -774,7 +1040,9 @@ class ManagedBoxSearch:
 
     def _load_parent(self, workspace, revision):
         self.loaded_root = workspace.resolve()
-        self.loaded_revision = revision
+        self.loaded_revision = self.parent_revision = revision
+        if isinstance(self.profile, RuntimeBoxRoundAdapter):
+            return
         for module in self.profile.runtime_modules:
             digest = source_hash(self.module_source(workspace, module.module_path))
             self.parent_hashes.update(dict.fromkeys(module.keys, digest))
@@ -789,12 +1057,14 @@ class ManagedBoxSearch:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected,
+        *, on_launch_rejected, launch=None,
     ):
         self.end = end
         started = time.monotonic()
         if self.process is None:
-            self._load_parent(workspace, expected["revision"])
+            launch_root = Path(launch["workspace"]) if launch else workspace
+            launch_expected = launch["expected"] if launch else expected
+            self._load_parent(launch_root, launch_expected["revision"])
             atomic_write_json(
                 self.bootstrap,
                 {
@@ -815,8 +1085,11 @@ class ManagedBoxSearch:
                 on_launch_rejected()
 
             domain = supervised_service(
-                argv, workspace, {**environment, "INFERRSI_BOX_SERVICE": str(self.bootstrap)},
-                self.directory / "service", expected, on_launch_rejected=launch_rejected,
+                launch["argv"] if launch else argv,
+                launch_root,
+                {**(launch["environment"] if launch else environment),
+                 "INFERRSI_BOX_SERVICE": str(self.bootstrap)},
+                self.directory / "service", launch_expected, on_launch_rejected=launch_rejected,
                 drain_seconds=getattr(self.profile, "drain_seconds", None),
             )
             self._launch_unconfirmed = True
@@ -824,6 +1097,10 @@ class ManagedBoxSearch:
             self._domain = domain
             self.box = Box(_AttachedLab(self), timeout=self._timeout)
         self.require_owner()
+        if launch and launch.get("cold"):
+            evidence.update(cold_loaded=True, startup_seconds=time.monotonic() - started)
+            self._current_evidence = evidence
+            return self.process, self.owner
         self._activate(workspace, expected, pending, evidence, started)
         evidence["drain_window_verification"] = {
             "mode": "serving_admission_stage_ledger",
@@ -843,24 +1120,34 @@ class ManagedBoxSearch:
             evidence["source_before"] = evidence["parent_source"]
             evidence["startup_seconds"] = time.monotonic() - started
         modules = self.parent_hashes.copy()
-        revision = self.loaded_revision
+        revision = self.parent_revision
         self._active_witnesses = self._parent_witnesses
         if pending["role"] == "candidate":
             revision = expected["revision"]
             self._install_candidate(workspace, revision, pending, evidence, modules, install_kwargs)
+        if self.formal:
+            self._receipt(evidence, "evaluation_reset", self.box.reset("state"))
         digest = (runtime_manifest_digest(modules) if self.profile.is_compound
                   else next(iter(modules.values())))
         self._provenance = self.provenance(revision, digest, self.box.identity, modules)
+        self._active_hashes = modules
         self._current_evidence = evidence
         evidence["enrollment_mode"] = self.profile.enrollment_mode
         evidence["activation"] = self._provenance
-        details = self._check(evidence, "check", self._active_witnesses)
+        try:
+            details = self._check(evidence, "check", self._active_witnesses)
+        except BoxSearchError:
+            if (isinstance(self.profile, RuntimeBoxRoundAdapter)
+                and pending["role"] == "candidate" and not self.box.isolated):
+                self._rollback_for_cold(evidence, "box_runtime_witness_unproved")
+            raise
         if self.profile.worker_check_evidence:
             if details.get("source_hashes") != modules:
                 raise BoxSearchError("Box worker check did not prove the active runtime manifest")
             self._worker_check_identity = self.box.identity
 
     def _install_candidate(self, workspace, revision, pending, evidence, modules, install_kwargs):
+        dynamic = isinstance(self.profile, RuntimeBoxRoundAdapter)
         creates = ()
         edits = self.profile.runtime_modules
         if self.profile.is_compound:
@@ -874,10 +1161,16 @@ class ManagedBoxSearch:
         affected = (*edits, *creates)
         for module in affected:
             source = self.module_source(workspace, module.module_path)
+            base = self.parent_hashes.get(module.keys[0])
+            if dynamic and module not in creates:
+                sealed_base = delta["base_hashes"][module.module]
+                if base is not None and base != sealed_base:
+                    raise BoxSearchError("Box retained source differs from the comparison parent")
+                base = sealed_base
             patches.append(PatchSpec(
                 patch_id, module.module, identity.instance_id, identity.generation,
-                self.parent_hashes.get(module.keys[0]), module.targets, source,
-                self.loaded_revision, revision, role=module.role,
+                base, module.targets, source,
+                self.parent_revision, revision, role=module.role,
                 action="create" if module in creates else "edit",
             ))
             modules.update(dict.fromkeys(module.keys, source_hash(source)))
@@ -887,7 +1180,17 @@ class ManagedBoxSearch:
         try:
             details = self._receipt(evidence, "install", receipt)
         except BoxSearchError:
-            if (self.profile.is_compound and receipt["phase"] == "rejected"
+            if self.formal:
+                evidence["restart_required"] = not self.box.isolated and (
+                    (receipt["code"] == "restart_required" and receipt["phase"] == "rejected")
+                    or (dynamic and (
+                        receipt["phase"] == "rolled_back"
+                        or (receipt["phase"] == "rejected" and receipt["code"] in {
+                            "base_mismatch", "binding_mismatch", "no_change", "unsafe_point",
+                        })
+                    ))
+                )
+            elif (self.profile.is_compound and receipt["phase"] == "rejected"
                     and not self.box.isolated):
                 # A settled rejection can continue only after fresh proof of the parent.
                 self._restore_parent(evidence, creates)
@@ -895,7 +1198,22 @@ class ManagedBoxSearch:
             raise
         if self.profile.is_compound and details["source_hashes"] != modules:
             raise BoxSearchError("Box install did not prove the materialized candidate")
-        self._active_witnesses = self._witness_groups(affected, details["bindings"])
+        if dynamic:
+            observed = details["runtime_targets"]
+            self._active_witnesses = [
+                {f"{name}:{target}"} for name, targets in observed.items() for target in targets
+            ]
+            evidence["runtime_targets"] = observed
+        else:
+            self._active_witnesses = self._witness_groups(affected, details["bindings"])
+
+    def _rollback_for_cold(self, evidence, reason):
+        undo = self._receipt(evidence, "uninstall", self.box.uninstall(evidence["patch_id"]))
+        if undo["patch_stack"] != self.parent_stack or undo["source_hashes"] != self.parent_hashes:
+            raise BoxSearchError("Box uninstall did not restore the runtime parent")
+        self._prove_parent(evidence, "source_after")
+        evidence.update(restart_required=True, fallback_reason=reason)
+        raise BoxSearchError(reason)
 
     def _witness_groups(self, modules, bindings):
         groups = []
@@ -908,11 +1226,12 @@ class ManagedBoxSearch:
         return groups
 
     @staticmethod
-    def _hits(witnesses, groups):
+    def _hits(witnesses, groups, *, all_ranks=False):
         if not isinstance(witnesses, dict):
             return False
         hits = {name for name, sample in witnesses.items()
-                if isinstance(sample, dict) and sample.get("hit") is True}
+                if isinstance(sample, dict) and sample.get("hit") is True
+                and (not all_ranks or sample.get("policy_satisfied") is True)}
         return all(hits & group for group in groups)
 
     def _check(self, evidence, key, groups):
@@ -920,14 +1239,17 @@ class ManagedBoxSearch:
             self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
         )
         details = self._receipt(evidence, key, check)
-        if not self.box.accept_evidence(check) or not self._hits(details["witnesses"], groups):
+        all_ranks = self.formal and details.get("witness_policy") == "all_ranks"
+        if not self.box.accept_evidence(check) or not self._hits(
+            details["witnesses"], groups, all_ranks=all_ranks,
+        ):
             raise BoxSearchError("Box check did not prove the current workload and target")
         return details
 
-    def _sources(self, evidence, key):
+    def _sources(self, evidence, key, *, hashes=None):
         rows = evidence.setdefault(key, {}) if self.profile.is_compound else evidence
         sources = {}
-        for name in self.parent_hashes:
+        for name in self.parent_hashes if hashes is None else hashes:
             role, module = module_role(name)
             sources[name] = self._receipt(
                 rows, name if self.profile.is_compound else key,
@@ -1011,16 +1333,74 @@ class ManagedBoxSearch:
         self._restore_parent(evidence, creates)
         evidence["restore_seconds"] = time.monotonic() - started
 
-    def begin_stage(self, name, deadline):
-        phase = name.split("-", 1)[0]
-        if phase not in ("warmup", "screening", "measure", "quality"):
+    def settle_round(self, evidence, *, keep):
+        """Prove the retained cold revision or settle the provisional patch."""
+        self.end = time.monotonic() + self._timeout
+        self.require_owner()
+        if self._current_evidence and self._current_evidence.get("cold_loaded"):
+            if not keep:
+                raise BoxSearchError("An unselected cold service must retire")
+            self._snapshot_parent(evidence)
+        else:
+            if evidence.get("activation") != self._provenance or self.box.isolated:
+                raise BoxSearchError("Box round settlement does not bind the active revision")
+            patch = evidence.get("patch_id")
+            if keep and not patch:
+                raise BoxSearchError("Cannot retain a round without a settled patch")
+            if patch and not keep:
+                undo = self._receipt(evidence, "uninstall", self.box.uninstall(patch))
+                if undo["patch_stack"] != self.parent_stack or (
+                    self.profile.is_compound and undo["source_hashes"] != self.parent_hashes
+                ):
+                    raise BoxSearchError("Box uninstall did not prove the retained prefix")
+            reset = self._receipt(evidence, "idle_reset", self.box.reset("state"))
+            if isinstance(self.profile, RuntimeBoxRoundAdapter) and not keep:
+                if reset["source_hashes"] != self.parent_hashes:
+                    raise BoxSearchError("Box reset did not restore the runtime manifest")
+                self._prove_parent(evidence, key="source_after")
+            if keep:
+                stack = [*self.parent_stack, patch]
+                sources = self._sources(evidence, "source_retained", hashes=self._active_hashes)
+                if any(
+                    src["source_hash"] != self._active_hashes[name] or src["patch_stack"] != stack
+                    or (self.profile.is_compound and src.get("registered") is not True)
+                    for name, src in sources.items()
+                ):
+                    raise BoxSearchError("Box source did not prove the retained revision")
+                self.parent_stack = stack
+                self.parent_hashes = self._active_hashes
+                self._parent_sources = sources
+                self._parent_witnesses = self._active_witnesses
+                self.parent_hash = self._provenance["artifact_id"].removeprefix("sha256:")
+                self.parent_revision = self._provenance["revision"]
+            if reset.get("patch_stack", self.parent_stack) != self.parent_stack:
+                raise BoxSearchError("Box reset did not preserve the retained prefix")
+        self.require_owner()
+        evidence["handoff"] = {
+            "retained": keep, "revision": self.parent_revision,
+            "patch_stack": self.parent_stack, "identity": asdict(self.box.identity),
+        }
+
+    def begin_stage(self, name, deadline, *, requests=None):
+        if self._current_evidence and self._current_evidence.get("cold_loaded"):
             return None
-        if phase == "warmup":
+        phase = name.split("-", 1)[0]
+        if phase not in ("warmup", "screening", "measure", "quality") and not (
+            self.formal and phase == "profile"
+        ):
+            return None
+        if requests is not None:
+            required = requests
+        elif phase == "warmup":
             required = self.profile.warmup_requests
         elif phase == "quality":
             required = self.settings["quality"]["samples"]
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
+        if phase == "warmup" and required == 0:
+            return None
+        if phase == "profile":
+            self.end = deadline
         stage_id = uuid4().hex
         reply = self.control(
             {"action": "begin", "stage": {
@@ -1119,15 +1499,459 @@ class ManagedBoxSearch:
         return self.cleanup_verified
 
 
-class NativeVllmBoxSearch(ManagedBoxSearch):
-    """Manage one local NativeHttpVllmLab domain for ad_hoc_local_search_only."""
+def _adapt_launch_prefix(
+    prefix: list[str] | tuple[str, ...] | None,
+) -> tuple[bool, dict[str, str], tuple[str, ...]]:
+    """Adapt safe env-only launch prefixes for Zygote child launch.
 
-    def __init__(self, directory, spec: LocalBoxSearchSpec, settings, cancellation):
+    Returns ``(supported, env_overrides, unset_keys)``. Supports empty prefixes
+    and ``env [-u KEY] [KEY=VALUE]... [--]`` wrappers natively; returns
+    ``(False, {}, ())`` for external wrapper binaries (such as ``numactl`` or
+    profilers) so callers fail closed to cold ``supervised_service`` rather than
+    silently dropping the wrapper.
+    """
+    if not prefix:
+        return True, {}, ()
+    items = [str(part) for part in prefix]
+    if Path(items[0]).name != "env":
+        return False, {}, ()
+    overrides: dict[str, str] = {}
+    unsets: list[str] = []
+    idx = 1
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            return (idx == len(items) - 1), overrides, tuple(unsets)
+        if token in {"-u", "--unset"}:
+            if idx + 1 >= len(items) or not items[idx + 1] or "=" in items[idx + 1]:
+                return False, {}, ()
+            key = items[idx + 1]
+            overrides.pop(key, None)
+            if key not in unsets:
+                unsets.append(key)
+            idx += 2
+            continue
+        if token.startswith("-"):
+            return False, {}, ()
+        if "=" not in token:
+            return False, {}, ()
+        key, value = token.split("=", 1)
+        if not key:
+            return False, {}, ()
+        overrides[key] = value
+        if key in unsets:
+            unsets.remove(key)
+        idx += 1
+    return True, overrides, tuple(unsets)
+
+
+class NativeVllmBoxSearch(ManagedBoxSearch):
+    """Manage one native vLLM process domain and its worker ranks."""
+
+    def __init__(
+        self, directory, spec, settings, cancellation, *, session_root=None, lease_dir=None,
+    ):
         super().__init__(directory, spec, settings, cancellation)
         self._lab = None
         self._stage_identity = None
+        self._witness_instrumentation_disabled = False
+        self._session_root = Path(session_root).resolve() if session_root is not None else None
+        self._lease_dir = str(Path(lease_dir).resolve()) if lease_dir is not None else None
+        self._zygote_session_scoped = self._session_root is not None
+        self._zygote_settings = parse_box_zygote_settings(settings)
+        self._zygote_campaign = None
+        self._zygote_parent_root = None
+        self._zygote_hbm_probe = None
+        self._zygote_state = {
+            "enabled": self._zygote_settings["enabled"],
+            "explicit": self._zygote_settings["explicit"],
+            "session_scoped": self._zygote_session_scoped,
+            "active": False,
+            "reason": "not_started",
+        }
+        self.zygote_cleanup_receipt = None
 
-    def _build_lab(self, workspace, environment, expected, on_launch_rejected):
+    def _resolve_zygote_plan(
+        self, zcfg, state, workspace, base_env, native_env, resolved_executable, launch,
+    ) -> dict | None:
+        from inferrsi.box.repos.vllm_ascend import (
+            parse_visible_device_env,
+            probe_ascend_hbm_mb,
+            query_ascend_hbm_snapshot,
+            resolve_ascend_physical_devices,
+            zygote_platform_capabilities,
+        )
+
+        def _deny(reason: str, *, error: str | None = None, **extra):
+            state.update(active=False, reason=reason, **extra)
+            if error is not None:
+                raise BoxSearchError(error)
+            return None
+
+        missing_caps = sorted(name for name, ok in zygote_platform_capabilities().items() if not ok)
+        if missing_caps:
+            return _deny(
+                "platform_fork_capability_unavailable",
+                missing_capabilities=missing_caps,
+                error=(
+                    "box_zygote is explicitly enabled but required host capabilities "
+                    f"are unavailable: {', '.join(missing_caps)}"
+                    if zcfg["explicit"] and zcfg["enabled"] else None
+                ),
+            )
+        native = self.profile.native_serve
+        if not isinstance(native, dict) or native.get("backend") != "vllm_ascend":
+            return _deny("non_ascend_backend")
+        engine_args = native.get("engine_args") or {}
+        tp = engine_args.get("tensor_parallel_size", 1)
+        pp = engine_args.get("pipeline_parallel_size", 1)
+        dp = engine_args.get("data_parallel_size", 1)
+        if any(type(size) is not int or size < 1 for size in (tp, pp, dp)):
+            return _deny("invalid_parallel_topology")
+        world_size = tp * pp * dp
+        if not zcfg["enabled"]:
+            return _deny("disabled_by_config")
+
+        prefix_ok, prefix_env, prefix_unsets = _adapt_launch_prefix(
+            launch.get("prefix") if launch else None
+        )
+        if not prefix_ok:
+            return _deny("launch_prefix_requires_cold_exec")
+
+        is_cold_launch = bool(launch and launch.get("cold"))
+        if is_cold_launch:
+            raw_changed = launch.get("changed_files")
+            if not isinstance(raw_changed, (list, tuple)):
+                return _deny("cold_launch_changed_files_unspecified")
+            changed_files: tuple[str, ...] = tuple(str(p) for p in raw_changed)
+            candidate_root: Path | None = Path(workspace).resolve()
+        else:
+            changed_files, candidate_root = (), None
+
+        exe_map = zcfg["executable_module_map"]
+        exe_name = Path(resolved_executable).name
+        if exe_name != "vllm" and not (
+            isinstance(exe_map, dict) and (resolved_executable in exe_map or exe_name in exe_map)
+        ):
+            return _deny("unsupported_zygote_entrypoint")
+
+        effective_base_env = {
+            **{k: v for k, v in base_env.items() if k not in prefix_unsets}, **prefix_env,
+        }
+        zygote_env = {**effective_base_env, **native_env}
+        env_devices, env_err = parse_visible_device_env(zygote_env)
+        if env_err is not None:
+            return _deny(
+                env_err,
+                error=(
+                    f"box_zygote cannot establish authoritative device mapping ({env_err})"
+                    if zcfg["explicit"] else None
+                ),
+            )
+        if (
+            zcfg["physical_devices"] is not None
+            and env_devices is not None
+            and zcfg["physical_devices"] != env_devices
+        ):
+            return _deny(
+                "physical_devices_env_conflict",
+                explicit_devices=list(zcfg["physical_devices"]),
+                env_devices=list(env_devices),
+                error=(
+                    f"box_zygote.physical_devices {list(zcfg['physical_devices'])} conflicts "
+                    f"with visible-device env {list(env_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        injected_probe = getattr(self, "_zygote_hbm_probe", None)
+        if injected_probe is None:
+            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
+
+            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
+                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
+        else:
+            observed, hbm_probe = None, injected_probe
+
+        physical_devices = resolve_ascend_physical_devices(
+            self.profile.device, zygote_env, explicit_devices=zcfg["physical_devices"],
+            observed_devices=observed, tensor_parallel_size=tp, required_devices=world_size,
+        )
+        if len(physical_devices) < world_size:
+            return _deny(
+                "insufficient_physical_devices_for_topology",
+                tensor_parallel_size=tp, pipeline_parallel_size=pp, data_parallel_size=dp,
+                world_size=world_size, physical_devices=list(physical_devices),
+                error=(
+                    "box_zygote requires at least world_size physical devices for HBM monitoring "
+                    f"(got {list(physical_devices)} for "
+                    f"TP={tp}, PP={pp}, DP={dp}, world_size={world_size})"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        # Single authoritative rank -> physical device mapping shared by child env & HBM checks.
+        authoritative_devices = physical_devices[:world_size]
+        container_single_remap = (
+            zcfg["physical_devices"] is None
+            and env_devices is None
+            and observed is not None
+            and len(observed) == 1
+            and len(authoritative_devices) == 1
+        )
+        child_device_env: dict[str, str] = {}
+        if not container_single_remap:
+            visible_csv = ",".join(str(d) for d in authoritative_devices)
+            child_device_env["ASCEND_RT_VISIBLE_DEVICES"] = visible_csv
+            for alt_var in ("NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"):
+                if alt_var in zygote_env:
+                    child_device_env[alt_var] = visible_csv
+            effective_base_env.update(child_device_env)
+            zygote_env.update(child_device_env)
+        physical_devices = authoritative_devices
+
+        raw_hbm = (
+            {str(d): observed[d] for d in physical_devices}
+            if injected_probe is None and observed and all(d in observed for d in physical_devices)
+            else None
+        )
+        if injected_probe is not None:
+            with suppress(Exception):
+                raw_hbm = injected_probe(physical_devices)
+        if not (
+            isinstance(raw_hbm, dict)
+            and all(
+                str(d) in raw_hbm and not isinstance(raw_hbm[str(d)], bool)
+                and isinstance(raw_hbm[str(d)], (int, float))
+                and math.isfinite(float(raw_hbm[str(d)])) and float(raw_hbm[str(d)]) >= 0.0
+                for d in physical_devices
+            )
+        ):
+            return _deny(
+                "ascend_hbm_probe_unavailable",
+                physical_devices=list(physical_devices),
+                error=(
+                    "box_zygote is explicitly enabled but Ascend HBM probe (npu-smi) "
+                    f"is unavailable for physical_devices={list(physical_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
+
+        return {
+            "tp": tp, "pp": pp, "dp": dp, "world_size": world_size,
+            "is_cold_launch": is_cold_launch, "changed_files": changed_files,
+            "candidate_root": candidate_root, "effective_base_env": effective_base_env,
+            "zygote_env": zygote_env, "prefix_env": prefix_env, "prefix_unsets": prefix_unsets,
+            "child_device_env": child_device_env,
+            "physical_devices": physical_devices, "hbm_probe": hbm_probe,
+        }
+
+    def _ensure_zygote_campaign(
+        self, zcfg, state, plan, workspace, include_workspace, session_scoped
+    ):
+        from inferrsi.box.repos.vllm_ascend import (
+            DEFAULT_FROZEN_BASE_MODULES,
+            DEFAULT_HOT_ZONE_PREFIXES,
+            ZygoteCampaign,
+            ZygoteCampaignConfig,
+            ZygotePreloadPolicy,
+        )
+
+        desired_parent_root = (
+            Path(workspace).resolve()
+            if (include_workspace and not plan["is_cold_launch"]) else None
+        )
+        profile_drain = getattr(self.profile, "drain_seconds", None)
+        drain_s = zcfg["drain_seconds"] if zcfg["drain_seconds"] is not None else (
+            10.0 if profile_drain is None else profile_drain
+        )
+        purpose = "round" if getattr(self, "formal", False) else "screening"
+        campaign, reused = getattr(self, "_zygote_campaign", None), False
+        if campaign is None:
+            campaign_dir = (
+                (self._session_root if session_scoped else self.directory) / "zygote"
+            ).resolve()
+            policy = ZygotePreloadPolicy(
+                base_modules=(
+                    zcfg["base_modules"]
+                    if zcfg["base_modules"] is not None else DEFAULT_FROZEN_BASE_MODULES
+                ),
+                excluded_prefixes=(
+                    zcfg["excluded_prefixes"]
+                    if zcfg["excluded_prefixes"] is not None else DEFAULT_HOT_ZONE_PREFIXES
+                ),
+                enable_forksafe_npu=zcfg["enable_forksafe_npu"],
+            )
+            cfg = ZygoteCampaignConfig(
+                campaign_dir=campaign_dir, device_id=self.profile.device,
+                physical_devices=plan["physical_devices"],
+                tensor_parallel_size=plan["tp"], pipeline_parallel_size=plan["pp"],
+                data_parallel_size=plan["dp"], purpose=purpose, policy=policy,
+                parent_root=desired_parent_root, python_executable=zcfg["python_executable"],
+                env=plan["zygote_env"], use_watchdog_pipe=not session_scoped,
+                idle_timeout_seconds=zcfg["idle_timeout_seconds"] if session_scoped else None,
+                lease_dir=getattr(self, "_lease_dir", None),
+                hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
+                hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
+                drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
+            )
+            pending_camp = None
+            try:
+                if session_scoped:
+                    campaign, reused = ZygoteCampaign.attach_or_start(
+                        cfg, hbm_probe=plan["hbm_probe"],
+                    )
+                else:
+                    pending_camp = ZygoteCampaign(cfg, hbm_probe=plan["hbm_probe"])
+                    pending_camp.start()
+                    campaign = pending_camp
+            except BaseException as exc:
+                receipt = pending_camp.cleanup_receipt if pending_camp is not None else None
+                if receipt is not None:
+                    self.zygote_cleanup_receipt = receipt.to_dict()
+                    if not receipt.cleanup_complete:
+                        self._launch_unconfirmed = True
+                        self.cleanup_error = service_io.error_excerpt(
+                            receipt.quarantine_reason or str(exc) or "Ascend Zygote startup failed"
+                        )
+                elif (campaign_dir / "campaign-owner.json").is_file():
+                    self._launch_unconfirmed = True
+                    self.cleanup_error = service_io.error_excerpt(
+                        str(exc) or "Ascend Zygote startup failed with uncleaned owner record"
+                    )
+                state.update(active=False, reason="zygote_startup_failed")
+                raise BoxSearchError(f"Ascend Zygote startup failed: {exc}") from exc
+            self._zygote_campaign = campaign
+            self._zygote_parent_root = campaign.parent_root
+        elif (
+            desired_parent_root is not None
+            and campaign.parent_root is not None
+            and campaign.parent_root != desired_parent_root
+            and campaign.has_preloaded_under(campaign.parent_root)
+        ):
+            try:
+                campaign.promote(desired_parent_root, env=plan["zygote_env"])
+            except BaseException as exc:
+                state.update(active=False, reason="zygote_promote_failed")
+                raise BoxSearchError(f"Ascend Zygote promote failed: {exc}") from exc
+            self._zygote_parent_root = campaign.parent_root
+
+        state.update(
+            active=True, reason="active", purpose=purpose,
+            tensor_parallel_size=plan["tp"], pipeline_parallel_size=plan["pp"],
+            data_parallel_size=plan["dp"], world_size=plan["world_size"],
+            session_scoped=session_scoped, reused=reused,
+            campaign_id=campaign.campaign_id, generation=campaign.generation,
+            physical_devices=list(plan["physical_devices"]),
+            rank_physical_devices={str(r): d for r, d in enumerate(plan["physical_devices"])},
+            campaign_dir=str(campaign.campaign_dir),
+            preloaded_files_count=len(campaign.preloaded_files),
+            preloaded_modules_count=len(campaign.preloaded_modules),
+            baseline_hbm_mb=campaign.baseline_hbm_mb,
+            resident_baseline_hbm_mb=campaign.resident_baseline_hbm_mb,
+        )
+        return campaign
+
+    def _prepare_zygote_launcher(
+        self,
+        workspace,
+        base_env,
+        native_env,
+        resolved_executable,
+        include_workspace,
+        expected,
+        cold_launch_domain,
+        *,
+        launch=None,
+    ):
+        # Preserve backwards compatibility for unit tests using object.__new__ without settings.
+        if not hasattr(self, "_zygote_settings") and not hasattr(self, "settings"):
+            return cold_launch_domain
+
+        zcfg = getattr(self, "_zygote_settings", None)
+        if zcfg is None:
+            zcfg = parse_box_zygote_settings(getattr(self, "settings", None))
+            self._zygote_settings = zcfg
+        session_scoped = bool(getattr(self, "_zygote_session_scoped", False))
+        state = getattr(self, "_zygote_state", None)
+        if not isinstance(state, dict):
+            state = {
+                "enabled": zcfg["enabled"],
+                "explicit": zcfg["explicit"],
+                "session_scoped": session_scoped,
+                "active": False,
+                "reason": "not_started",
+            }
+            self._zygote_state = state
+
+        plan = self._resolve_zygote_plan(
+            zcfg, state, workspace, base_env, native_env, resolved_executable, launch
+        )
+        if plan is None:
+            return cold_launch_domain
+        campaign = self._ensure_zygote_campaign(
+            zcfg, state, plan, workspace, include_workspace, session_scoped
+        )
+
+        resolved_ws = Path(workspace).resolve()
+        remove_sys_path = (
+            (campaign.parent_root,)
+            if campaign.parent_root is not None
+            and (not include_workspace or campaign.parent_root != resolved_ws)
+            else ()
+        )
+        extra_child_env: dict[str, str | None] = {
+            **plan["prefix_env"],
+            **{k: None for k in plan["prefix_unsets"]},
+            **plan["child_device_env"],
+        }
+        zygote_domain = campaign.launcher(
+            cold_launch=cold_launch_domain,
+            changed_files=plan["changed_files"],
+            candidate_root=plan["candidate_root"],
+            remove_sys_path=remove_sys_path,
+            cwd=resolved_ws,
+            base_env=plan["effective_base_env"],
+            extra_env=extra_child_env,
+            executable_module_map=zcfg["executable_module_map"],
+            spawn_timeout_seconds=zcfg["spawn_timeout_seconds"],
+        )
+
+        @contextmanager
+        def zygote_launch_domain(argv, launch_number):
+            self._launch_unconfirmed = True
+            service_dir = self.directory / "service"
+            owner_path = service_dir / "owner.json"
+            wrote_zygote_owner = False
+            receipt_ref = None
+            try:
+                with zygote_domain(argv, launch_number) as (process, receipt):
+                    receipt_ref = receipt
+                    route_info = receipt.get("zygote_route") if isinstance(receipt, dict) else None
+                    if isinstance(route_info, dict):
+                        state["last_route"] = dict(route_info)
+                        if route_info.get("mode") == "zygote":
+                            receipt.setdefault("argv", list(argv))
+                            receipt.setdefault("cwd", str(resolved_ws))
+                            for key, value in (expected or {}).items():
+                                receipt.setdefault(key, value)
+                            service_dir.mkdir(parents=True, exist_ok=True)
+                            atomic_write_json(owner_path, receipt)
+                            wrote_zygote_owner = True
+                    try:
+                        yield process, receipt
+                    finally:
+                        if wrote_zygote_owner and process.poll() is None:
+                            process.terminate()
+                            with suppress(TimeoutExpired, RuntimeError):
+                                process.wait(timeout=4)
+            finally:
+                if wrote_zygote_owner and isinstance(receipt_ref, dict):
+                    atomic_write_json(owner_path, receipt_ref)
+
+        return zygote_launch_domain
+
+    def _build_lab(self, workspace, environment, expected, on_launch_rejected, *, launch=None):
         from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
         from inferrsi.box.repos.vllm_common import (
             NativeHttpVllmLab,
@@ -1135,8 +1959,15 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         native = self.profile.native_serve
+        paths = launch["paths"] if launch else {}
+
+        def resolve(value):
+            for key, path in paths.items():
+                value = value.replace("{" + key + "}", path)
+            return value
+
         cfg_cls = VllmAscendConfig if native["backend"] == "vllm_ascend" else VllmConfig
-        native_env = dict(native["env"])
+        native_env = {key: resolve(value) for key, value in native["env"].items()}
         base_env = dict(environment)
         extra_pythonpath = native_env.pop("PYTHONPATH", "")
         include_workspace = native.get("workspace_on_pythonpath", True)
@@ -1169,49 +2000,91 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         spec = self.profile
         modules = spec.runtime_modules
+        dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+        source_roots = {key: resolve(path) for key, path in native.get("source_roots", {}).items()}
+        if dynamic and any(
+            not Path(path).resolve().is_relative_to(Path(workspace).resolve())
+            for path in source_roots.values()
+        ):
+            raise BoxError("restart_required", "qualified source escapes the loaded checkout")
         config = cfg_cls(
             model=native["model"],
             engine_args=dict(native["engine_args"]),
-            allowed_modules=tuple(key for m in modules for key in m.keys),
-            allowed_targets=tuple(
+            allowed_modules=None if dynamic else tuple(key for m in modules for key in m.keys),
+            allowed_targets=None if dynamic else tuple(
                 f"{key}:{target}" for m in modules for key in m.keys
                 for target in (m.targets or (("*",) if spec.is_compound else ()))
             ),
+            **({
+                "module_prefixes": tuple(f"{package}." for package in source_roots),
+                "auto_bind_modules": True,
+            } if dynamic else {}),
             preload_modules=tuple(m.module for m in modules) if spec.is_compound else (),
             create_module_prefixes=tuple(prefix for prefix, _ in spec.create_module_roots),
             env=native_env,
             default_sampling_params=dict(native["default_sampling_params"]),
+            source_roots=source_roots if "source_roots" in native else None,
+            expected_versions=native.get("expected_versions"),
         )
 
+        resolved_executable = resolve(native["executable"])
+
         @contextmanager
-        def launch(argv, _count):
+        def launch_domain(argv, launch_number):
             def launch_rejected():
                 self._launch_unconfirmed = False
                 on_launch_rejected()
 
             self._launch_unconfirmed = True
-            with supervised_service(
-                argv, workspace, base_env, self.directory / "service", expected,
-                on_launch_rejected=launch_rejected,
-                drain_seconds=getattr(self.profile, "drain_seconds", None),
-            ) as domain:
-                process, _ = domain
-                try:
-                    yield domain
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=4)
-                        except TimeoutExpired:
-                            pass
+            service_dir = self.directory / "service"
+            cold_dir = (
+                service_dir
+                if launch_number == 1 and not service_dir.exists()
+                else self.directory / f"service-{launch_number}"
+            )
+            owner_ref = None
+            try:
+                with supervised_service(
+                    [*(launch["prefix"] if launch else ()), *argv],
+                    workspace, base_env, cold_dir, expected,
+                    on_launch_rejected=launch_rejected,
+                    drain_seconds=getattr(self.profile, "drain_seconds", None),
+                ) as domain:
+                    process, owner_ref = domain
+                    if cold_dir != service_dir and isinstance(owner_ref, dict):
+                        service_dir.mkdir(parents=True, exist_ok=True)
+                        atomic_write_json(service_dir / "owner.json", owner_ref)
+                    try:
+                        yield domain
+                    finally:
+                        if process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=4)
+                            except TimeoutExpired:
+                                pass
+            finally:
+                if cold_dir != service_dir and isinstance(owner_ref, dict):
+                    service_dir.mkdir(parents=True, exist_ok=True)
+                    atomic_write_json(service_dir / "owner.json", owner_ref)
+
+        active_launch_domain = self._prepare_zygote_launcher(
+            workspace,
+            base_env,
+            native_env,
+            resolved_executable,
+            include_workspace,
+            expected,
+            launch_domain,
+            launch=launch,
+        )
 
         return NativeHttpVllmLab(
             config,
             self.start_identity.lease_id,
-            launch,
-            executable=native["executable"],
-            serve_args=tuple(native["serve_args"]),
+            active_launch_domain,
+            executable=resolved_executable,
+            serve_args=tuple(resolve(value) for value in native["serve_args"]),
         )
 
     def _assert_admission_open(self):
@@ -1220,18 +2093,24 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected,
+        *, on_launch_rejected, launch=None,
     ):
         self.end = end
         started = time.monotonic()
         if self.process is None:
-            self._load_parent(workspace, expected["revision"])
+            launch_root = Path(launch["workspace"]) if launch else workspace
+            launch_expected = launch["expected"] if launch else expected
+            self._load_parent(launch_root, launch_expected["revision"])
             self._close_external = close_external
-            self._lab = self._build_lab(workspace, environment, expected, on_launch_rejected)
+            self._lab = self._build_lab(
+                launch_root, launch["environment"] if launch else environment, launch_expected,
+                on_launch_rejected, **({"launch": launch} if launch else {}),
+            )
             self.box = Box(self._lab, timeout=self._timeout)
             self.process = self._lab._process
             self.owner = self._lab._owner
             self.start_identity = self.box.identity
+            zygote_state = getattr(self, "_zygote_state", None)
             atomic_write_json(
                 self.service_receipt,
                 {
@@ -1239,10 +2118,27 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "owner_pid": self.process.pid,
                     "loaded_root": str(self.loaded_root),
                     "loaded_revision": self.loaded_revision,
+                    **({"workers": self._workers()} if self.formal else {}),
+                    **(
+                        {"zygote": dict(zygote_state)}
+                        if isinstance(zygote_state, dict) and zygote_state.get("active")
+                        else {}
+                    ),
                 },
             )
         self.require_owner()
         self._assert_admission_open()
+        if launch and launch.get("cold"):
+            self._stage_identity = self.box.identity
+            evidence.update(
+                cold_loaded=True, workers=self._workers(),
+                startup_seconds=time.monotonic() - started,
+                drain_window_verification={"verified": False, "stages": []},
+            )
+            self._current_evidence = evidence
+            return self.process, self.owner
+        if self._witness_instrumentation_disabled:
+            self._set_witness_instrumentation(True)
         install_kwargs = {}
         if self.profile.rebuild:
             install_kwargs["rebuild"] = list(self.profile.rebuild)
@@ -1251,7 +2147,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         if self.profile.release_old:
             install_kwargs["release_old"] = True
         self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
+        if self.formal:
+            workers = self._workers()
+            details = evidence["check"]["details"]
+            if any(
+                details["participants"].get(f"workers/rank{worker['rank']}", {}).get("pid")
+                != worker["pid"]
+                for worker in workers
+            ) or (len(workers) > 1 and details.get("witness_policy") != "all_ranks"):
+                raise BoxSearchError("Native Box check did not prove the launched worker ranks")
+            evidence["workers"] = workers
         self._stage_identity = self.box.identity
+        if isinstance(self.profile, RuntimeBoxRoundAdapter):
+            evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",
@@ -1263,20 +2171,68 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
 
-    def begin_stage(self, name, deadline):
+    def _set_witness_instrumentation(self, enabled):
+        self.require_owner()
+        replies = self._lab.set_witness_instrumentation(
+            enabled, self.box.identity,
+            deadline=min(self.end, time.monotonic() + self._timeout),
+            cancellation=self.cancellation,
+        )
+        self._witness_instrumentation_disabled = not enabled
+        return replies
+
+    def settle_round(self, evidence, *, keep):
+        rolling_back = not keep and self._witness_instrumentation_disabled
+        if rolling_back:
+            # Uninstall journals were recorded with witness instrumentation enabled.
+            self.end = time.monotonic() + self._timeout
+            self._set_witness_instrumentation(True)
+        super().settle_round(evidence, keep=keep)
+        if rolling_back and self.parent_stack:
+            evidence["rollback_instrumentation"] = self._set_witness_instrumentation(False)
+
+    def _workers(self):
+        return [
+            {key: worker[key] for key in ("rank", "pid", "device")}
+            for worker in self._lab.startup["workers"]
+        ]
+
+    def require_owner(self):
+        super().require_owner()
+        if self.formal:
+            pids = (self.process.pid, *(worker["pid"] for worker in self._workers()))
+            try:
+                if self._lab._verify_http_domain(pids):
+                    return
+            except OSError:
+                pass
+            raise BoxSearchError("Native Box worker left the owned process domain")
+
+    def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
-        if phase not in ("warmup", "screening", "measure", "quality"):
+        profiling = self.formal and phase == "profile"
+        if not profiling and self._current_evidence and self._current_evidence.get("cold_loaded"):
             return None
+        if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
+            return None
+        if profiling:
+            self.end = deadline
         self.require_owner()
         self._assert_admission_open()
         if self.box is None or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box activation identity drifted before stage")
-        if phase == "warmup":
+        if requests is not None:
+            required = requests
+        elif profiling:
+            required = 0
+        elif phase == "warmup":
             required = self.profile.warmup_requests
         elif phase == "quality":
             required = self.settings["quality"]["samples"]
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
+        if phase == "warmup" and required == 0:
+            return None
         stage_id = uuid4().hex
         check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
         try:
@@ -1290,7 +2246,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             stage_owned = (
                 callable(stage_begin)
                 and callable(stage_finish)
-                and bool(stage_begin(stage_id))
+                and bool(stage_begin(stage_id, allow_profiler=True)
+                         if profiling and name in ("profile", "profile-active")
+                         else stage_begin(stage_id))
             )
         except (BoxError, OSError, TimeoutError) as error:
             raise BoxSearchError(
@@ -1412,10 +2370,39 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         super().restored(evidence)
         self._assert_admission_open()
 
+    def _close_zygote_campaign(self, campaign, zstate) -> bool:
+        try:
+            receipt = campaign.close()
+        except (Exception, KeyboardInterrupt) as error:
+            if self.cleanup_error is None:
+                self.cleanup_error = service_io.error_excerpt(
+                    str(error) or "Ascend Zygote cleanup failed"
+                )
+            return False
+        self.zygote_cleanup_receipt = receipt.to_dict()
+        ok = receipt.cleanup_complete is True
+        if isinstance(zstate, dict):
+            zstate["cleanup_complete"] = ok
+            zstate["hbm_verified"] = receipt.hbm_verified
+            if receipt.quarantine_reason:
+                zstate["quarantine_reason"] = receipt.quarantine_reason
+        if not ok and self.cleanup_error is None:
+            self.cleanup_error = service_io.error_excerpt(
+                receipt.quarantine_reason or "Ascend Zygote cleanup unverified"
+            )
+        return ok
+
     def close(self):
         if self._sealed:
             return self.cleanup_verified
         self._sealed = True
+        external = True
+        if self.formal and self._lab is not None and self._lab._process is not None:
+            try:
+                external = self._close_external() is True
+            except (OSError, ValueError, KeyboardInterrupt) as error:
+                self.cleanup_error = service_io.error_excerpt(str(error))
+                external = False
         if self.box is None:
             if self._lab is not None:
                 if self._lab.cleanup_proof is None:
@@ -1446,6 +2433,33 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.cleanup_verified = (
                 closed and proof.get("domain_empty") is True and self.client_cleanup_verified
             )
+        self.cleanup_verified = self.cleanup_verified and external
+        campaign = getattr(self, "_zygote_campaign", None)
+        if campaign is not None:
+            zstate = getattr(self, "_zygote_state", None)
+            if getattr(self, "_zygote_session_scoped", False):
+                post_hbm, hbm_ok, hbm_reason = campaign.verify_post_consumer_hbm()
+                if isinstance(zstate, dict):
+                    zstate.update(
+                        post_consumer_hbm_verified=hbm_ok,
+                        post_consumer_hbm_mb=post_hbm,
+                        post_consumer_hbm_baseline_kind="resident_ready",
+                    )
+                if self.cleanup_verified is True and hbm_ok:
+                    if isinstance(zstate, dict):
+                        zstate["session_kept_warm"] = True
+                else:
+                    if not hbm_ok and self.cleanup_error is None:
+                        self.cleanup_error = service_io.error_excerpt(
+                            hbm_reason or "Ascend post-consumer HBM check failed"
+                        )
+                    if isinstance(zstate, dict):
+                        zstate["session_kept_warm"] = False
+                    self._close_zygote_campaign(campaign, zstate)
+                    self.cleanup_verified = False
+            else:
+                zygote_ok = self._close_zygote_campaign(campaign, zstate)
+                self.cleanup_verified = bool(self.cleanup_verified) and zygote_ok
         self._scratch.cleanup()
         return self.cleanup_verified
 
@@ -1496,6 +2510,7 @@ def execute_service_search(
         not service_io.positive_number(resident_idle_timeout)
     ):
         raise ValueError("box_resident.idle_timeout_seconds must be a positive number")
+    parse_box_zygote_settings(plan["evaluation_settings"])
 
     def before_runtime():
         nonlocal ownership_started
@@ -1584,30 +2599,34 @@ def execute_service_search(
                 if fallback_reason is not None:
                     break
                 if selected_spec.is_compound:
-                    job = {**job, "box_delta": json.loads(json.dumps(asdict(delta)))}
+                    job = {**job, "box_delta": delta.payload()}
                 admitted.append(job)
             else:
                 candidates = tuple(admitted)
         if fallback_reason is not None:
-            from .box_resident import read_owner_record, retire_resident_box
+            from .box_resident import (
+                read_owner_record,
+                retire_resident_box,
+                retire_session_zygote,
+            )
 
             if read_owner_record(root) is not None and not retire_resident_box(root):
                 result["cleanup_verified"] = False
                 raise BoxSearchError(
                     "resident Box retirement is unverified; refusing independent cold start"
                 )
+            if not retire_session_zygote(root, lease=lease):
+                result["cleanup_verified"] = False
+                raise BoxSearchError(
+                    "session Zygote retirement is unverified; refusing independent cold start"
+                )
             result["fallback_reason"] = fallback_reason
             run()
         elif resident_enabled:
             from .box_resident import (
-                OWNER_RECORD_NAME,
-                _merge_owner_identity,
-                _read_service_owner_receipt,
-                _wait_supervisor_release,
-                is_resident_record,
+                finish_resident_batch,
                 read_owner_record,
                 verify_and_acquire_resident,
-                write_owner_record,
             )
 
             ownership_started = True
@@ -1659,95 +2678,29 @@ def execute_service_search(
                     )
                     and proxy.client_cleanup_verified is True
                 )
-                summary = proxy.finish_batch(keep_alive=keep_alive)
+                summary = finish_resident_batch(root, proxy, owner_record, keep_alive=keep_alive)
                 result["resident_state"] = summary["state"]
                 result["cleanup_verified"] = summary["cleanup_verified"] is True
                 if summary.get("cleanup_error") is not None:
                     result["cleanup_error"] = summary["cleanup_error"]
-                current_owner = read_owner_record(root)
-                base_owner = (
-                    current_owner
-                    if (
-                        is_resident_record(current_owner)
-                        and current_owner.get("supervisor_nonce")
-                        == owner_record.get("supervisor_nonce")
-                    )
-                    else owner_record
-                )
-                merged_owner = _merge_owner_identity(
-                    base_owner,
-                    service_pid=summary.get("service_pid") or proxy.service_pid,
-                    service_pgid=summary.get("service_pgid") or proxy.service_pgid,
-                    instance_id=summary.get("instance_id") or proxy._observed_instance_id,
-                    lease_id=summary.get("lease_id") or proxy._observed_lease_id,
-                )
-                if merged_owner.get("instance_id"):
-                    result["instance_id"] = merged_owner["instance_id"]
-                if merged_owner.get("lease_id"):
-                    result["lease_id"] = merged_owner["lease_id"]
-                if summary["state"] == "idle_ready" and result["cleanup_verified"]:
-                    write_owner_record(
-                        root,
-                        {
-                            **merged_owner,
-                            "state": "idle_ready",
-                        },
-                    )
-                elif summary["state"] == "absent" and result["cleanup_verified"]:
-                    if _wait_supervisor_release(merged_owner, time.monotonic() + 10.0):
-                        (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
-                    else:
-                        result["resident_state"] = "unverified_terminal"
-                        result["cleanup_verified"] = False
-                        result["cleanup_error"] = (
-                            "resident supervisor did not release device lease before timeout"
-                        )
-                        write_owner_record(
-                            root,
-                            {
-                                **merged_owner,
-                                "state": "unverified_terminal",
-                                "terminal_reason": result["cleanup_error"],
-                            },
-                        )
-                else:
-                    if (
-                        merged_owner.get("service_pid") is None
-                        or merged_owner.get("service_pgid") is None
-                    ):
-                        try:
-                            service_owner = _read_service_owner_receipt(root, merged_owner)
-                        except ValueError:
-                            service_owner = None
-                        if isinstance(service_owner, dict):
-                            merged_owner = _merge_owner_identity(
-                                merged_owner,
-                                service_pid=service_owner.get("pid"),
-                                service_pgid=service_owner.get("process_group_id"),
-                            )
-                    write_owner_record(
-                        root,
-                        {
-                            **merged_owner,
-                            "state": "unverified_terminal",
-                            "terminal_reason": (
-                                summary.get("cleanup_error")
-                                or "resident batch cleanup unverified"
-                            ),
-                        },
-                    )
+                if proxy._observed_instance_id:
+                    result["instance_id"] = proxy._observed_instance_id
+                if proxy._observed_lease_id:
+                    result["lease_id"] = proxy._observed_lease_id
         else:
             from .box_resident import read_owner_record, retire_resident_box
 
             if read_owner_record(root) is not None and not retire_resident_box(root):
                 result["cleanup_verified"] = False
                 raise BoxSearchError("resident Box retirement is unverified")
-            if (
-                isinstance(selected_spec, LocalBoxSearchSpec)
-                and selected_spec.adapter == "native_vllm_serve"
-            ):
+            if selected_spec.native_serve is not None:
                 managed = NativeVllmBoxSearch(
-                    directory, selected_spec, settings, cancellation,
+                    directory,
+                    selected_spec,
+                    settings,
+                    cancellation,
+                    session_root=root,
+                    lease_dir=lease.directory,
                 )
             else:
                 managed = ManagedBoxSearch(
@@ -1781,6 +2734,12 @@ def execute_service_search(
                         result["lease_id"] = managed.start_identity.lease_id
                         result["cleanup_verified"] = False
                         result["cleanup_verified"] = managed.close()
+                        if isinstance(managed, NativeVllmBoxSearch):
+                            zstate = getattr(managed, "_zygote_state", None)
+                            if isinstance(zstate, dict) and zstate.get("active"):
+                                result["zygote"] = dict(zstate)
+                            if managed.zygote_cleanup_receipt is not None:
+                                result["zygote_cleanup_receipt"] = managed.zygote_cleanup_receipt
                         if managed.cleanup_error is not None:
                             result["cleanup_error"] = managed.cleanup_error
                         if result["cleanup_verified"] is True:

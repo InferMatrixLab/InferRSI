@@ -6,7 +6,8 @@ import re
 from dataclasses import asdict
 from functools import partial
 
-from .. import indexer
+from ..indexer import find as indexer_find
+from ..indexer import ranking as indexer_ranking
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
@@ -29,13 +30,11 @@ def _read(path):
 
 
 def _binding(plan, state, options, generation):
-    if plan.get("evaluation_mode") == "service_reuse":
+    if service_io.is_service_record(plan):
         raise ValueError("Delegated Find requires an ordinary session")
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Use the session's frozen runtime")
     number = _state._knowledge_round(plan, state)
-    if number is None:
-        raise ValueError("No remaining knowledge round")
     diagnosis = _state._diagnosis_reference(plan, state)
     return {"plan_digest": state["plan_digest"], "session_started": state["started_at"],
             "round": number,
@@ -133,10 +132,10 @@ def prepare(root, key, *, sealed, ranking_policy_for, assemble_context):
             if staged.exists():
                 return _summary(key, _prepared(root, key, record))
             ticket = _state._KnowledgeRequest(**record["ticket"])
-            policy = indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             campaign = knowledge_capture.capture_campaign(root, ticket.context_id)
         options = record["binding"]["options"]
-        prepared = indexer.prepare_find(
+        prepared = indexer_find.prepare_find(
             ticket, options, options["query"], reader=None,
             campaign_backend=campaign.get("backend"),
             plan=plan, policy=policy, sealed=sealed, retained_source=None,
@@ -184,7 +183,7 @@ def settle(root, key, *, sealed_source_for, cancel=False):
         else:
             plan, _ = _current(root, key, record, sealed_source_for())
             try:
-                indexer.check_context_ranking(plan, delivery["context"])
+                indexer_ranking.check_context_ranking(plan, delivery["context"])
                 _state._commit_knowledge(root, ticket, delivery)
             except ValueError as exc:
                 durable_write_json(_record_path(root, key, "rejection.json"), {"reason": str(exc)})

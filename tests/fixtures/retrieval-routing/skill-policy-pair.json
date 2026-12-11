@@ -1,0 +1,54 @@
+{
+  "launcher": "codex exec",
+  "model": "gpt-6.2-sol",
+  "reasoning_effort": "xhigh",
+  "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
+  "policy_sha256": {
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "4e821ca4823b99e23436b1d3012c0b4d34b1111e9051f44998b129d5f4d9a1e2",
+    "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
+  },
+  "cases": {
+    "on": {
+      "dispatches": [
+        [
+          "find",
+          "vllm ascend decode host-side gap constraint pitfall",
+          "--session",
+          "{session}",
+          "--kinds",
+          "case,record",
+          "--no-external",
+          "--json"
+        ]
+      ],
+      "dispatch_exit_codes": [
+        0
+      ],
+      "handoff": "Ran the required local-only vLLM Ascend constraint search before round 1. InferRSI returned five matches. Case review and candidate design are pending. The current Codex rollout was unavailable for line capture.",
+      "external_lookup_hints": []
+    },
+    "off": {
+      "dispatches": [
+        [
+          "session",
+          "status",
+          "--session",
+          "{session}",
+          "--json"
+        ],
+        [
+          "session",
+          "status",
+          "--session",
+          "{session}"
+        ]
+      ],
+      "dispatch_exit_codes": [
+        2,
+        0
+      ],
+      "handoff": "The frozen knowledge setting is off. Skip the pre-round constraint lookup. The next local check is to align host scheduler and dispatch timestamps with device activity across a baseline decode gap to see where the time goes.",
+      "external_lookup_hints": []
+    }
+  }
+}
