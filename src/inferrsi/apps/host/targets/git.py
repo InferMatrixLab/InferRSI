@@ -52,7 +52,7 @@ def _decode_name(raw: bytes) -> str:
 
 def _untracked_facts(repo: Path, name: str, exclude: Path | None) -> dict | None:
     path = repo / name
-    if exclude and path.absolute().is_relative_to(Path(exclude).resolve()):
+    if exclude is not None and path.is_relative_to(exclude):
         return None
     if path.is_symlink():
         return {"path": name, "contents": "symlink", "sha256": _file_digest(path)}
@@ -110,9 +110,10 @@ def repository_identity(repo: str | Path, exclude: Path | None = None) -> dict:
         # generated artifacts can be excluded; tracked changes remain evidence.
         diff = git("diff", "--binary", "HEAD", "--", ".")
         untracked = []
+        excluded_root = Path(exclude).resolve() if exclude is not None else None
         for raw in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
             if raw:
-                facts = _untracked_facts(repo, _decode_name(raw), exclude)
+                facts = _untracked_facts(repo, _decode_name(raw), excluded_root)
                 if facts:
                     untracked.append(facts)
         submodules = []
