@@ -332,6 +332,8 @@ class DiffusionWorkerService:
             raise BoxError("in_doubt", "worker cannot prepare overlapping work")
         graph_prep: dict[str, Any] | None = None
         try:
+            if self.endpoint._isolated:
+                raise BoxError("in_doubt", "endpoint is isolated")
             self.verify_runtime()
             self._validate_target_policy(command)
             plan = self.endpoint.preflight_mutation(command, role=self.role)
@@ -372,6 +374,8 @@ class DiffusionWorkerService:
             raise BoxError("in_doubt", "mutation did not prove preflight")
         self.state.drained = True
         try:
+            if self.endpoint._isolated:
+                raise BoxError("in_doubt", "endpoint is isolated")
             self.verify_runtime()
             checkpoint = self.endpoint.log.checkpoint(self.plan[0])
             self.pending_reversal = (command, checkpoint)
@@ -387,9 +391,14 @@ class DiffusionWorkerService:
                         checkpoint=checkpoint,
                     )
                     parsed = decode(applied)
-                    if parsed["code"] not in {"ok", "rolled_back"}:
+                    if parsed["code"] != "ok":
+                        code = (
+                            "in_doubt"
+                            if parsed["code"] == "in_doubt" or parsed.get("phase") == "in_doubt"
+                            else "rebuild_failed"
+                        )
                         raise BoxError(
-                            "rebuild_failed",
+                            code,
                             parsed.get("details", {}).get(
                                 "reason",
                                 f"patch swap did not commit ({parsed['code']})",
@@ -397,11 +406,16 @@ class DiffusionWorkerService:
                         )
                     return applied
 
-                raw, graph_proof = self.dit_graphs.release_and_recapture(
-                    targets=targets,
-                    swap_code=_swap,
-                    reason=f"box_{command.operation}",
-                )
+                try:
+                    raw, graph_proof = self.dit_graphs.release_and_recapture(
+                        targets=targets,
+                        swap_code=_swap,
+                        reason=f"box_{command.operation}",
+                    )
+                except BoxError as exc:
+                    if exc.code == "in_doubt":
+                        self.endpoint._isolated = True
+                    raise
             else:
                 raw = self.endpoint.apply_prepared(
                     command,
@@ -426,6 +440,8 @@ class DiffusionWorkerService:
         command = _command(data)
         self.state.drained = True
         try:
+            if self.endpoint._isolated:
+                raise BoxError("in_doubt", "endpoint is isolated")
             if self.pending_reversal is not None and self.pending_reversal[0] == command:
                 checkpoint = self.pending_reversal[1]
             elif self.prepared == command and self.plan is not None:
@@ -434,22 +450,21 @@ class DiffusionWorkerService:
             else:
                 raise BoxError("in_doubt", "rollback has no matching preflight")
             if self.dit_graphs is not None:
-                try:
-                    details, graph_proof = self.dit_graphs.rollback_after_teardown(
-                        targets=self._plan_targets(),
-                        restore_code=lambda: self.endpoint.log.reverse(checkpoint),
-                        reason=f"box_{command.operation}_rollback",
-                    )
-                except BoxError as exc:
-                    if exc.code == "in_doubt":
-                        self.endpoint._isolated = True
-                    raise
+                details, graph_proof = self.dit_graphs.rollback_after_teardown(
+                    targets=self._plan_targets(),
+                    restore_code=lambda: self.endpoint.log.reverse(checkpoint),
+                    reason=f"box_{command.operation}_rollback",
+                )
                 details["dit_graph"] = graph_proof
             else:
                 details = self.endpoint.log.reverse(checkpoint)
             self.synchronize()
             details["elapsed_seconds"] = 0.0
             return self.endpoint.settle_reversal(command, details)
+        except BoxError as exc:
+            if exc.code == "in_doubt":
+                self.endpoint._isolated = True
+            raise
         finally:
             self.state.drained = False
             if self.endpoint._isolated:

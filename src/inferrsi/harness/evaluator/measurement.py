@@ -43,6 +43,13 @@ def interval_rank(pairs: int, confidence: float = CONFIDENCE) -> int | None:
 
 def min_pairs(confidence: float = CONFIDENCE) -> int:
     """Fewest independent pairs for which an exact interval exists at this confidence."""
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float, Fraction))
+        or (isinstance(confidence, float) and not math.isfinite(confidence))
+        or not 0 < confidence < 1
+    ):
+        raise ValueError("confidence must lie strictly between 0 and 1")
     pairs = 1
     while interval_rank(pairs, confidence) is None:
         pairs += 1
@@ -232,7 +239,15 @@ def profile_evidence(baseline_profiles: list, candidate_profiles: list, *,
     sides = (baseline_profiles, candidate_profiles)
     if type(family_size) is not int or family_size < 1:
         return {"status": "unavailable", "reason": "family_size must be a positive integer"}
-    confidence = 1 - (1 - CONFIDENCE) / family_size
+    try:
+        confidence = 1 - (1 - CONFIDENCE) / family_size
+    except OverflowError:
+        confidence = 1.0
+    if not 0 < confidence < 1:
+        return {
+            "status": "unavailable",
+            "reason": "family_size exceeds supported confidence precision",
+        }
     result = {"status": "available", "pairs": len(baseline_profiles), "regions": {},
               "counters": {}, "reference_regions": [], "share_based_speedup": None,
               "method": METHOD, "family_size": family_size, "confidence": confidence,

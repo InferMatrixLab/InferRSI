@@ -12,12 +12,14 @@ extra read-only runtime paths (e.g. the driver's user-space libraries) and extra
 environment variables. Every command runs as PID 1 of its own PID namespace, so
 when it exits or is killed nothing it started survives. With device nodes, the
 jail also gets a fresh ``/proc``; the host ``/proc`` is never bound. Every jail
-has an empty ``/tmp`` and ``/dev/shm``.
+has an empty ``/tmp`` and ``/dev/shm``, plus ``/dev/null``, ``/dev/zero`` and
+``/dev/urandom``.
 """
 
 import json
 import os
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -115,6 +117,8 @@ def minimal_environment(extra: dict | None = None) -> dict:
 
 # Broad host trees must never become jail roots; use versioned stdlib instead.
 _BROAD_RUNTIME_ROOTS = frozenset({Path("/"), Path("/usr")})
+_FORBIDDEN_SYMLINK_TARGETS = frozenset({Path("/"), Path("/usr"), Path("/etc"), Path("/dev")})
+_POSIX_PSEUDO_DEVICES = ("/dev/null", "/dev/zero", "/dev/urandom")
 
 
 def runtime_roots() -> tuple[Path, ...]:
@@ -217,6 +221,71 @@ def _covered(path: Path, covered: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in covered)
 
 
+def _validate_normalized_absolute_path(path: Path | str | None, *, label: str = "mount") -> Path:
+    if not isinstance(path, (str, Path)):
+        raise ConfinementUnavailable(f"refusing invalid {label} path: {path!r}")
+    raw = os.fspath(path)
+    if (
+        not raw
+        or not os.path.isabs(raw)
+        or raw == "/"
+        or raw.startswith("//")
+        or os.path.normpath(raw) != raw
+    ):
+        raise ConfinementUnavailable(f"refusing non-normalized {label} path: {raw!r}")
+    return Path(raw)
+
+
+def _is_forbidden_symlink_target(target: Path) -> bool:
+    if target in _FORBIDDEN_SYMLINK_TARGETS:
+        return True
+    for root in _FORBIDDEN_SYMLINK_TARGETS:
+        try:
+            if root.exists() and target == root.resolve(strict=True):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _resolve_runtime_symlink(path: Path) -> tuple[Path, bool]:
+    try:
+        resolved = Path(os.path.realpath(path, strict=True))
+    except (OSError, RuntimeError) as exc:
+        raise ConfinementUnavailable(f"unresolvable runtime symlink {path}: {exc}") from exc
+    if _is_forbidden_symlink_target(resolved):
+        raise ConfinementUnavailable(
+            f"refusing runtime symlink {path} resolving to forbidden root {resolved}"
+        )
+    try:
+        st = os.lstat(resolved)
+    except OSError as exc:
+        raise ConfinementUnavailable(
+            f"unresolvable runtime symlink target {resolved}: {exc}"
+        ) from exc
+    is_dir = stat.S_ISDIR(st.st_mode)
+    if not (is_dir or stat.S_ISREG(st.st_mode)):
+        raise ConfinementUnavailable(
+            f"refusing runtime symlink {path} targeting non-file/non-directory {resolved}"
+        )
+    return resolved, is_dir
+
+
+def _validate_device_node(path: Path, *, char_only: bool = False) -> None:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ConfinementUnavailable(f"device node unavailable: {path}: {exc}") from exc
+    mode = st.st_mode
+    if stat.S_ISLNK(mode):
+        raise ConfinementUnavailable(f"refusing symlink device path: {path}")
+    if char_only:
+        if not stat.S_ISCHR(mode):
+            raise ConfinementUnavailable(f"refusing non-character device path: {path}")
+    elif not (stat.S_ISCHR(mode) or stat.S_ISBLK(mode)):
+        raise ConfinementUnavailable(f"refusing non-device path: {path}")
+
+
 def namespace_plan(
     writable: tuple[Path, ...],
     readable: tuple[Path, ...],
@@ -226,31 +295,57 @@ def namespace_plan(
 ) -> dict:
     """Mount list for a fresh root. The host root itself is not an entry."""
     mounts: list[dict] = []
+    symlinks: list[dict] = []
     covered: list[Path] = []
 
     def add(path: Path, mode: str, *, directory: bool) -> None:
-        source = str(path)
-        if source == "/" or ".." in path.parts:
-            raise ConfinementUnavailable("refusing a mount plan that exposes the host root")
-        if any(item["source"] == source for item in mounts) or _covered(path, covered):
+        normalized = _validate_normalized_absolute_path(path, label="mount")
+        source = str(normalized)
+        if any(item["source"] == source for item in mounts) or _covered(normalized, covered):
             return
         mounts.append({"source": source, "mode": mode})
         if directory:
-            covered.append(path)
+            covered.append(normalized)
 
     for path in writable:
         add(path, "rw", directory=True)
     for path in devices:
-        add(path, "dev", directory=False)
+        normalized = _validate_normalized_absolute_path(path, label="device")
+        _validate_device_node(normalized, char_only=str(normalized) in _POSIX_PSEUDO_DEVICES)
+        add(normalized, "dev", directory=False)
     for path in readable:
         add(path, "ro", directory=True)
     for path in runtime:
-        add(path, "ro", directory=path.is_dir())
+        normalized = _validate_normalized_absolute_path(path, label="runtime")
+        try:
+            st = os.lstat(normalized)
+        except FileNotFoundError:
+            add(normalized, "ro", directory=False)
+            continue
+        except OSError as exc:
+            raise ConfinementUnavailable(f"invalid runtime path {normalized}: {exc}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            resolved, is_dir = _resolve_runtime_symlink(normalized)
+            add(resolved, "ro", directory=is_dir)
+            if (
+                normalized != resolved
+                and not _covered(normalized, covered)
+                and not any(item["source"] == str(normalized) for item in mounts)
+                and not any(item["link"] == str(normalized) for item in symlinks)
+            ):
+                symlinks.append({"link": str(normalized), "target": str(resolved)})
+                if is_dir:
+                    covered.append(normalized)
+        else:
+            add(normalized, "ro", directory=stat.S_ISDIR(st.st_mode))
     for root in runtime_roots():
         add(root, "ro", directory=True)
     for extra in runtime_files():
         add(extra, "ro", directory=False)
-    return {"mounts": mounts, "env": minimal_environment(env), "proc": bool(devices)}
+    plan: dict = {"mounts": mounts, "env": minimal_environment(env), "proc": bool(devices)}
+    if symlinks:
+        plan["symlinks"] = symlinks
+    return plan
 
 
 def _within(path: Path, roots: tuple[Path, ...]) -> bool:
@@ -529,6 +624,12 @@ class UnshareBackend:
         }
 
 
+def _ensure_mount_file(target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "ab"):
+        pass
+
+
 def enter_namespace(config_path: str) -> None:
     """Bind only the planned paths into a tmpfs root, then chroot. Exit before exec on failure."""
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -543,27 +644,100 @@ def enter_namespace(config_path: str) -> None:
             raise SystemExit(completed.stderr.strip() or "mount failed")
 
     mount(["-t", "tmpfs", "tmpfs", str(jail)])
+    bound: set[str] = set()
+    bound_dirs: list[Path] = []
+    deferred_symlinks: list[tuple[Path, Path]] = []
     for item in config["mounts"]:
-        source = item["source"]
-        source_path = Path(source)
-        if source == "/" or not source_path.is_absolute() or ".." in source_path.parts:
-            raise SystemExit("refusing to mount the host root")
+        if not isinstance(item, dict):
+            raise ConfinementUnavailable("invalid mount plan entry")
+        source_path = _validate_normalized_absolute_path(item.get("source"), label="mount")
+        source = str(source_path)
+        mode = item.get("mode")
+        if mode not in {"rw", "ro", "dev"}:
+            raise ConfinementUnavailable(f"unsupported mount mode: {mode!r}")
+        if mode == "dev":
+            _validate_device_node(source_path, char_only=source in _POSIX_PSEUDO_DEVICES)
+            target = jail.joinpath(*source_path.parts[1:])
+            _ensure_mount_file(target)
+            mount(["--bind", source, str(target)])
+            bound.add(source)
+            continue
+        try:
+            source_stat = os.lstat(source_path)
+        except FileNotFoundError:
+            source_stat = None
+        except OSError as exc:
+            raise ConfinementUnavailable(f"invalid mount source {source_path}: {exc}") from exc
+        if source_stat is not None and stat.S_ISLNK(source_stat.st_mode):
+            resolved, is_dir = _resolve_runtime_symlink(source_path)
+            if is_dir:
+                resolved_str = str(resolved)
+                if resolved_str not in bound and not _covered(resolved, bound_dirs):
+                    real_target = jail.joinpath(*resolved.parts[1:])
+                    real_target.mkdir(parents=True, exist_ok=True)
+                    mount(["--bind", resolved_str, str(real_target)])
+                    if mode == "ro":
+                        mount(["-o", "remount,bind,ro", str(real_target)])
+                    bound.add(resolved_str)
+                    bound_dirs.append(resolved)
+                if not _covered(source_path, bound_dirs):
+                    deferred_symlinks.append((source_path, resolved))
+                continue
         target = jail.joinpath(*source_path.parts[1:])
-        if source_path.is_dir() and not source_path.is_symlink():
+        is_dir = source_stat is not None and stat.S_ISDIR(source_stat.st_mode)
+        if is_dir:
             target.mkdir(parents=True, exist_ok=True)
         else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.touch()
+            _ensure_mount_file(target)
         mount(["--bind", source, str(target)])
-        if item["mode"] == "ro":
+        if mode == "ro":
             mount(["-o", "remount,bind,ro", str(target)])
-    bound = {item["source"] for item in config["mounts"]}
+        bound.add(source)
+        if is_dir:
+            bound_dirs.append(source_path)
+
+    planned_symlinks: list[tuple[Path, Path]] = list(deferred_symlinks)
+    for entry in config.get("symlinks", ()):
+        if not isinstance(entry, dict):
+            raise ConfinementUnavailable("invalid symlink plan entry")
+        link_path = _validate_normalized_absolute_path(entry.get("link"), label="symlink")
+        target_path = _validate_normalized_absolute_path(
+            entry.get("target"), label="symlink target"
+        )
+        if _is_forbidden_symlink_target(target_path):
+            raise ConfinementUnavailable(f"refusing forbidden symlink target: {target_path}")
+        planned_symlinks.append((link_path, target_path))
+
+    for link_path, target_path in planned_symlinks:
+        if str(target_path) not in bound and not _covered(target_path, bound_dirs):
+            raise ConfinementUnavailable(
+                f"refusing symlink {link_path} to unmounted target {target_path}"
+            )
+        jail_link = jail.joinpath(*link_path.parts[1:])
+        jail_link.parent.mkdir(parents=True, exist_ok=True)
+        if jail_link.is_symlink() and os.readlink(jail_link) == str(target_path):
+            continue
+        if jail_link.exists() or jail_link.is_symlink():
+            raise ConfinementUnavailable(
+                f"refusing to overwrite existing path with symlink: {link_path}"
+            )
+        jail_link.symlink_to(str(target_path))
+
     for scratch in ("/tmp", "/dev/shm"):
         if scratch in bound:
             continue
         target = jail.joinpath(*Path(scratch).parts[1:])
         target.mkdir(parents=True, exist_ok=True)
         target.chmod(0o1777)
+    for pseudo in _POSIX_PSEUDO_DEVICES:
+        if pseudo in bound:
+            continue
+        pseudo_path = Path(pseudo)
+        _validate_device_node(pseudo_path, char_only=True)
+        target = jail.joinpath(*pseudo_path.parts[1:])
+        _ensure_mount_file(target)
+        mount(["--bind", pseudo, str(target)])
+        bound.add(pseudo)
     if config.get("proc"):
         (jail / "proc").mkdir(exist_ok=True)
         mount(["-t", "proc", "proc", str(jail / "proc")])

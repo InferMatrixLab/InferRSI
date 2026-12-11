@@ -1,0 +1,56 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "kernel-writing-guide.vllm-ascend-custom-operator-development",
+    "kind": "knowledge",
+    "entrypoint": "vllm-ascend-custom-operator-development.md",
+    "title": "Develop and verify a native vLLM-Ascend operator",
+    "summary": "Pinned vLLM-Ascend, vLLM, torch-npu, CANN and Ascend SoC; csrc build, Torch/Meta registration, dispatch and ACLGraph.",
+    "origin": [
+      "external"
+    ],
+    "state": "candidate",
+    "applicability": {
+      "scope": "Develop and verify a native vLLM-Ascend operator",
+      "prerequisites": "Pinned vLLM-Ascend, vLLM, torch-npu, CANN and Ascend SoC; csrc build, Torch/Meta registration, dispatch and ACLGraph."
+    },
+    "empirical_validation": "not_run",
+    "limitations": [
+      "Validate against the pinned target checkout, toolchain and SoC."
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md",
+        "sha256": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0"
+      }
+    ],
+    "attribution": [],
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md",
+        "byte_range": [
+          0,
+          2898
+        ],
+        "sha256": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0"
+      }
+    }
+  },
+  "content": {
+    "vllm-ascend-custom-operator-development.md": {
+      "source_span": true
+    }
+  }
+}
