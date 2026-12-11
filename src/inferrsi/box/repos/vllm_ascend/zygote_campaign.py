@@ -62,6 +62,7 @@ CLEANUP_RECEIPT_FILE = "cleanup-receipt.json"
 RECOVERY_LOCK_FILE = "recovery.lock"
 _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
 _POLL_INTERVAL_S = 0.05
+DEFAULT_HBM_TOLERANCE_MB = 2048.0
 
 HbmProbe = Callable[[tuple[int, ...]], Mapping[str, float] | None]
 
@@ -613,7 +614,7 @@ class ZygoteCampaignConfig:
     socket_dir: Path | None = None
     use_watchdog_pipe: bool = True
     bind_pdeathsig: bool = False
-    hbm_tolerance_mb: float = 128.0
+    hbm_tolerance_mb: float = DEFAULT_HBM_TOLERANCE_MB
     hbm_timeout_seconds: float = 10.0
     drain_seconds: float = 10.0
     startup_timeout_seconds: float = 120.0
@@ -1038,7 +1039,7 @@ def reconcile_campaign(
         device_id = str(record["device_id"])
         phys_devs = tuple(int(d) for d in record.get("physical_devices", (0,)))
         tol: Any = (
-            record.get("hbm_tolerance_mb", 128.0)
+            record.get("hbm_tolerance_mb", DEFAULT_HBM_TOLERANCE_MB)
             if hbm_tolerance_mb is None
             else hbm_tolerance_mb
         )

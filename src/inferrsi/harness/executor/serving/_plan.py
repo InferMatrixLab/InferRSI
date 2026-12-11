@@ -14,6 +14,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
 
+DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
 DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS = 600.0
 _BOX_ZYGOTE_DEFAULTS = {
     "enabled": True,
@@ -22,7 +23,7 @@ _BOX_ZYGOTE_DEFAULTS = {
     "enable_forksafe_npu": True,
     "base_modules": None,
     "excluded_prefixes": None,
-    "hbm_tolerance_mb": 128.0,
+    "hbm_tolerance_mb": DEFAULT_ZYGOTE_HBM_TOLERANCE_MB,
     "hbm_timeout_seconds": 10.0,
     "startup_timeout_seconds": 120.0,
     "drain_seconds": None,
@@ -88,7 +89,9 @@ def parse_box_zygote_settings(settings: dict | None) -> dict:
         parsed[key] = tuple(items)
 
     parsed["hbm_tolerance_mb"] = _zygote_finite_float(
-        raw.get("hbm_tolerance_mb", 128.0), "box_zygote.hbm_tolerance_mb", allow_zero=True,
+        raw.get("hbm_tolerance_mb", parsed["hbm_tolerance_mb"]),
+        "box_zygote.hbm_tolerance_mb",
+        allow_zero=True,
     )
     for key in ("hbm_timeout_seconds", "startup_timeout_seconds", "spawn_timeout_seconds"):
         parsed[key] = _zygote_finite_float(raw.get(key, parsed[key]), f"box_zygote.{key}")
