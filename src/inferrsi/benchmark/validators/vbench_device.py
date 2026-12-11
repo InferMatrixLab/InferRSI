@@ -61,3 +61,42 @@ def qualify(plan):
     return {"device": device, "backend": backend, "torch": torch.__version__,
             "torch_npu": bridge_version,
             "name": api.get_device_name(int(index)) if api is not None else "cpu"}
+
+
+# Classic VBench's Swin PatchEmbed forces the convolution onto CPU even when
+# the caption model and input are on an accelerator. Audit the original body
+# before replacing only that device round trip. Source provenance:
+# Vchitect/VBench fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490,
+# vbench/third_party/tag2Text/swin_transformer.py (Microsoft, MIT).
+SCENE_ADAPTER = "same-device-swin-patch-embed-v1"
+SCENE_FORWARD = "d9ed6056fae322a2b10b929293247b00c3d8b3208d8ee9539312fb3dcae59924"
+
+
+def _patch_embed_forward(self, x):
+    _, _, height, width = x.shape
+    assert height == self.img_size[0] and width == self.img_size[1], (
+        f"Input image size ({height}*{width}) doesn't match model "
+        f"({self.img_size[0]}*{self.img_size[1]}).")
+    x = self.proj(x).flatten(2).transpose(1, 2)
+    return self.norm(x) if self.norm is not None else x
+
+
+def adapt_scene(patch_embed):
+    """Keep the audited Swin projection on its model/input device; idempotent."""
+    import ast
+    import hashlib
+    import inspect
+    import textwrap
+
+    if patch_embed.forward is _patch_embed_forward:
+        return SCENE_ADAPTER
+    source = ast.parse(textwrap.dedent(inspect.getsource(patch_embed.forward)))
+    if len(source.body) != 1 or not isinstance(source.body[0], ast.FunctionDef):
+        raise ValueError("Unsupported VBench Swin PatchEmbed; audit its source first")
+    function = source.body[0]
+    # Exclude FunctionDef.type_params, absent on older supported Python versions.
+    body = ast.dump(function.args) + ast.dump(ast.Module(body=function.body, type_ignores=[]))
+    if hashlib.sha256(body.encode()).hexdigest() != SCENE_FORWARD:
+        raise ValueError("Unsupported VBench Swin PatchEmbed; audit its source first")
+    patch_embed.forward = _patch_embed_forward
+    return SCENE_ADAPTER

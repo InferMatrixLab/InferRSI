@@ -207,6 +207,12 @@ device and receipt semantics; replay them with their original evaluator.
 Only dimensions covered by the frozen target are imported; full targets still
 require every dimension. Upstream models and compiled extensions must support
 the selected backend; this device routing does not translate CUDA-only kernels.
+For new accelerator protocols, an audited adapter removes classic VBench Swin
+`PatchEmbed.forward`'s hardcoded CPU convolution round trip. Projection, flattening,
+transpose and normalization stay unchanged, on the model/input device. Unknown
+method bodies fail preparation and require a fresh audit. The adapter is included
+in evaluator identity and recorded in the actual scoring-device context; frozen
+upstream files and historical results are unchanged.
 Video decoding, pixel gates and some upstream preprocessing/reductions use CPU.
 Backend routing alone does not establish score equivalence between CPU, GPU and
 NPU. Qualify numerical behavior for the task in a new protocol before making
