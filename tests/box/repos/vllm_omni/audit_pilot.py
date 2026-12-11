@@ -1001,6 +1001,9 @@ def _paired_switch_timing(
     Returns the artefact plus the ``(arm, refusal)`` pairs that keep it from being
     a complete, self-consistent measurement. A side the bundle does not record is
     emitted as ``None`` and refused, never substituted from another measurement.
+    A timing structure that is not an object is one of those refusals and never an
+    exception: the caller derives the timing before the cold-parent gates, so a
+    raise here would lose the refusal those gates must still write.
 
     ``arm_names`` is every arm this bundle carries, not the frozen six: a bundle
     with more than two cold parents boots a service for each of them, so those
@@ -1062,7 +1065,20 @@ def _paired_switch_timing(
             "max": max(startup_by_arm.values()),
         }
 
-    window = ((arms.get("hot") or {}).get("inflight_drain") or {}).get("drain_window") or {}
+    drain = (arms.get("hot") or {}).get("inflight_drain") or {}
+    window = (drain.get("drain_window") if isinstance(drain, dict) else drain) or {}
+    if not isinstance(window, dict):
+        # An archive whose timing structure is not an object cannot be read at
+        # all, and this helper runs before the cold-parent gates: raising here
+        # would lose the refusal those gates must still write. Refuse the hot arm
+        # and leave every duration empty instead.
+        issues.append(
+            (
+                "hot",
+                "paired_switch_timing: hot inflight_drain.drain_window is not an object",
+            )
+        )
+        return artefact, issues
     started = window.get("started_monotonic")
     drained = window.get("leases_drained_monotonic")
     settled = window.get("settled_monotonic")
@@ -1085,14 +1101,31 @@ def _paired_switch_timing(
                 "started <= leases_drained <= settled",
             )
         )
-    elif settled - started <= 0:
-        issues.append(
-            ("hot", "paired_switch_timing: hot drain_window is not a positive interval")
-        )
     else:
-        artefact["hot_switch_s"] = settled - started
-        artefact["hot_drain_wait_s"] = drained - started
-        artefact["hot_settle_s"] = settled - drained
+        # Finite marks do not make a finite interval: two extreme floats subtract
+        # to ``inf``, and ``inf > 0`` would read as a positive interval. Derive the
+        # total and both halves first, then validate the derived values as well.
+        hot_switch_s = settled - started
+        hot_drain_wait_s = drained - started
+        hot_settle_s = settled - drained
+        if not all(
+            math.isfinite(duration)
+            for duration in (hot_switch_s, hot_drain_wait_s, hot_settle_s)
+        ):
+            issues.append(
+                (
+                    "hot",
+                    "paired_switch_timing: hot drain_window durations are not finite",
+                )
+            )
+        elif hot_switch_s <= 0:
+            issues.append(
+                ("hot", "paired_switch_timing: hot drain_window is not a positive interval")
+            )
+        else:
+            artefact["hot_switch_s"] = hot_switch_s
+            artefact["hot_drain_wait_s"] = hot_drain_wait_s
+            artefact["hot_settle_s"] = hot_settle_s
 
     return artefact, issues
 
