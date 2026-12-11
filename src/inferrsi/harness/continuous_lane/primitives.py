@@ -536,8 +536,10 @@ def open_continuous_lane(
     if type(budget_total) is not int or budget_total < 1:
         raise CampaignPlanError("budget_total must be a positive int")
     max_batch_size = int(spec.get("max_batch_size", 1))
-    if max_batch_size < 1:
-        raise CampaignPlanError("max_batch_size must be >= 1")
+    if max_batch_size != 1:
+        raise CampaignPlanError(
+            "M0 requires max_batch_size=1; multi-ticket batch is deferred to M1"
+        )
 
     seen: set[str] = set()
     normalized = []
@@ -797,6 +799,13 @@ def drain_continuous_lane_merge(
         return recovered
     plan = _load_plan(campaign_dir)
     head = _load_head(campaign_dir)
+    batch_limit = int(
+        plan.get("max_batch_size", 1) if max_batch_size is None else max_batch_size
+    )
+    if batch_limit != 1:
+        raise CampaignPlanError(
+            "M0 requires max_batch_size=1; multi-ticket batch is deferred to M1"
+        )
 
     lease_handle = None
     merge_seq: int | None = None
@@ -823,12 +832,6 @@ def drain_continuous_lane_merge(
                         "head": head,
                     }
                 return {"ok": True, "drained": False, "reason": "empty", "head": head}
-
-            batch_limit = int(
-                plan.get("max_batch_size", 1) if max_batch_size is None else max_batch_size
-            )
-            if batch_limit < 1:
-                batch_limit = 1
 
             chosen: list[dict] = []
             deferred: list[str] = []

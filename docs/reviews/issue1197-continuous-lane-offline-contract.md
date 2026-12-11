@@ -362,9 +362,9 @@ so a promote that is only faster by noise can be audited offline.
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
 | Tests | `tests/test_continuous_lane.py` |
 
-`drain` default is **M0** (`max_batch_size=1`); callers may pass a larger
-batch size for flowchart M1. Promote writes `merges/<merge_seq>.json` **before**
-projecting `head.json`.
+`drain` is **M0-hard** (`max_batch_size` must be `1`); plan or caller values
+greater than 1 are refused until M1. Promote writes `merges/<merge_seq>.json`
+**before** projecting `head.json`.
 
 ```bash
 PYTHONPATH=src python -m unittest tests.test_continuous_lane -v

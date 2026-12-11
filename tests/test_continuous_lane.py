@@ -21,6 +21,7 @@ from inferrsi.harness.continuous_lane import (
     serve_continuous_lane_ticket,
 )
 from inferrsi.harness.continuous_lane.primitives import (
+    CampaignPlanError,
     _rebuild_merge_queue,
     _tree_digest,
     write_json,
@@ -143,6 +144,57 @@ class ContinuousLaneAPITests(unittest.TestCase):
             t_a.join(timeout=2)
             st_b = continuous_lane_ticket_status(camp, b["ticket"]["ticket_id"])
             self.assertEqual(st_b["ticket"]["status"], "queued_merge")
+
+    def test_m0_rejects_max_batch_size_gt_one(self) -> None:
+        """M0 refuses plan/caller max_batch_size > 1 (multi-ticket is M1)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            with self.assertRaisesRegex(CampaignPlanError, "max_batch_size=1"):
+                open_continuous_lane(_spec(max_batch_size=2), seed, camp)
+            open_continuous_lane(_spec(max_batch_size=1), seed, camp)
+            with self.assertRaisesRegex(CampaignPlanError, "max_batch_size=1"):
+                drain_continuous_lane_merge(camp, max_batch_size=2)
+
+    def test_m0_drain_consumes_one_queued_ticket(self) -> None:
+        """Two PASS tickets: one drain takes one; the other stays queued_merge."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            (Path(a["ticket"]["work_tree"]) / "score.txt").write_text("60\n")
+            (Path(b["ticket"]["work_tree"]) / "score.txt").write_text("70\n")
+            (Path(b["ticket"]["work_tree"]) / "lane_b" / "y.txt").write_text("b2\n")
+            serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, a["ticket"]["ticket_id"])["ticket"][
+                    "status"
+                ],
+                "queued_merge",
+            )
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, b["ticket"]["ticket_id"])["ticket"][
+                    "status"
+                ],
+                "queued_merge",
+            )
+            first = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(first["drained"], first)
+            self.assertEqual(len(_member_ids(first["receipt"])), 1, first["receipt"])
+            self.assertEqual(_member_ids(first["receipt"]), [a["ticket"]["ticket_id"]])
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, b["ticket"]["ticket_id"])["ticket"][
+                    "status"
+                ],
+                "queued_merge",
+            )
+            queue = json.loads((camp / "merge-queue.json").read_text())
+            self.assertEqual(queue.get("tickets"), [b["ticket"]["ticket_id"]])
 
     def test_stale_ticket_remeasure_on_drain(self) -> None:
         """B's PASS was vs old HEAD; drain after A promotes must stack_measure."""
