@@ -27,6 +27,11 @@ or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
 ## Resolve the task's knowledge condition first
 
+In an ordinary local task, bundled Knowledge is available by default. Use the
+installed launcher with `--no-external` for local-only lookup. A request to
+stay offline still permits bundled Knowledge unless local retrieval is also
+disabled.
+
 Use the assigned condition in a frozen task and check the campaign's
 `plan.json` before retrieval in a managed session. An assignment of
 `knowledge-off` or `knowledge_allowed: false` in the frozen plan disables
@@ -47,18 +52,30 @@ request also proposes a new operator. Otherwise, a request for a new CANN/ACLNN
 operator or native vLLM-Ascend integration runs this preflight even if the
 current turn ends after local inspection or reading the implementation guide.
 
-1. Run `skills enter task-performance` through the installed launcher. Wait
-   for it to exit and read its returned `instructions`. If the Task is
-   unavailable, stop and report the failure.
-2. Check the target versions, caller contract and authorized checks using the
-   Task preflight. When Task Knowledge is enabled, look up and read the target's
-   guide during this preflight. Follow the
-   [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
-   through the launcher to open the implementation and verification material
-   at its fixed revision.
-3. Record the source and revision or the specific lookup or Read failure. Run
-   only the edits and checks authorized for this turn. Frozen runs keep their
-   assigned Task and Knowledge condition.
+1. Inspect the target checkout read-only. For an ordinary local turn with
+   retrieval allowed, enter the Task through the installed launcher using
+   `skills enter task-performance --native <cann|vllm-ascend> --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
+   Keep an explicit target revision from the request across preflight and
+   retries. Use the inspected commit only when the request leaves the target
+   revision open. The command verifies the checkout, runs local Find and
+   completes both pinned Reads.
+2. Wait for the command to exit. Read the returned `instructions` and
+   `native_preflight.guide`. Check the target versions, caller contract and
+   authorized checks using the Task preflight. Keep source files unchanged
+   until `native_preflight.status` is `guide_ready` for the requested revision
+   and the guide applies to the checkout. Stay in read-only preparation while
+   the command runs. On `target_version_unavailable` or
+   `checkout_revision_mismatch`, finish the turn by reporting the requested
+   revision and observed checkout. Ask for the matching checkout or an
+   explicit change to the target revision before proceeding. For other
+   failures, report the missing preflight input and keep source files unchanged.
+3. For a managed or frozen turn, enter with `skills enter task-performance`
+   and follow the assigned Knowledge condition. When allowed, use the
+   [session-scoped Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   and complete its pinned Reads before editing. With retrieval disabled,
+   complete preflight from the target checkout. Record the guide's source
+   and revision when used. Run only the edits and checks authorized for
+   this turn.
 
 ## Look up knowledge
 
@@ -115,10 +132,10 @@ Complete the intake below and get the brief approved before changing or building
 project code. For an existing performance problem, take the native development
 path only when replayable evidence identifies an Ascend device operator on the
 critical path and the approved brief permits native edits. Once both are
-confirmed and retrieval is enabled, run the
-[Ascend guide lookup](references/knowledge-search.md#ascend-native-operator-guides)
-and complete the pinned Read during the handoff, including when source edits
-are deferred.
+confirmed and retrieval is enabled, apply the same
+[native operator preflight](#preflight-a-new-native-ascend-operator) before
+editing native sources, including when source edits are deferred. Report any
+failed lookup in the handoff and keep the task at preflight.
 
 ## Confirm task-performance intake
 
@@ -256,7 +273,7 @@ attempt with `session recover`.
 
 ## Gather evidence for a Task
 
-When the frozen knowledge condition allows retrieval, run `find` only when
+For additional Task research when retrieval is allowed, run `find` only when
 an open decision question has
 concrete anchors (stage, bottleneck symptom, error code or target stack) and
 target source plus measurements have not already settled it. Do not run broad

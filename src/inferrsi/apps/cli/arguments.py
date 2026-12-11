@@ -1279,6 +1279,12 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "enter", help="Load the selected primary inference task before evidence search"
     )
     enter.add_argument("name", help="Registered primary task skill (for example, task-accuracy)")
+    enter.add_argument(
+        "--native", choices=("cann", "vllm-ascend"),
+        help="Preflight a native operator against local packaged Knowledge",
+    )
+    enter.add_argument("--target-revision", help="Exact Git tag or full commit ID for --native")
+    enter.add_argument("--target-context", help="Operator, SoC and toolchain versions for --native")
     show = actions.add_parser("show", help="Load one skill's instructions and resource names")
     show.add_argument("name")
     resource = actions.add_parser("resource", help="Resolve one resource without executing it")

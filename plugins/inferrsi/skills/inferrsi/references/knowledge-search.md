@@ -16,8 +16,9 @@ another hit.
 
 `read` returns the material, its source, applicability, limitations and
 revision. To reopen exact evidence, use that revision and the same source
-selection. To list bundle resource keys, use `read <ref> --revision <revision>`
-without `--material`, `--resource` or `--omit-resources`.
+selection. A pinned Composition Read defaults to L0. Use
+`read <ref> --revision <revision> --layer L3` to retrieve its installed
+resources. Preserve the hit's source flags.
 `read --resource <key>` returns one resource's text and names it in
 `content_resource`. For exact bytes, use `resource` with the same source flag
 and revision.
@@ -58,30 +59,35 @@ the returned revision. In a campaign, scope each question with `--session DIR`.
 
 ## Ascend native operator guides
 
-Use these steps to resolve a version-specific implementation or validation
-question in the native preflight or the authorized handoff from a measured
-performance Task. The task's frozen Knowledge condition applies throughout.
+With retrieval allowed, complete these steps before editing native sources
+in a new operator task or an authorized handoff from a measured performance
+Task. Bundled lookup uses `--no-external` and works offline. The task's frozen
+Knowledge condition applies throughout.
+
+For an ordinary local development turn, the native options of `skills enter
+task-performance` verify the checkout and run the Find and Read steps below
+in one command. Read `native_preflight.guide` after it returns `guide_ready`.
+Use the standalone steps for a scoped session where retrieval is allowed.
 
 1. Through the installed launcher, run
-   `find "kernel-writing-guide <operator and target versions>" --backend ascend --no-external --json`
-   after `skills enter task-performance` returns. Add `--session <dir>` to
-   each Find for an active managed session. Run the matching guide's
-   `read_args` and continue at the same revision until its Ascend handoff is
-   available.
-2. Use that handoff's Find query for the CANN or vLLM-Ascend target, with its
-   version and SoC. Run the target hit's `read_args` and any `next_read_args`
-   the Read returns. If the implementation guide is a bundle resource, use
-   the exact resource key listed by Read at that revision. Run
-   `read <ref> --revision <revision> --layer L3 --resource <exact-listed-key>`
-   with the hit's source selection. A relative link in the skill body may
-   differ from the installed resource key.
+   `find "kernel-writing-guide <CANN or vLLM-Ascend, version, SoC, operator>" --backend ascend --no-external --json`
+   after `skills enter task-performance` returns. Add `--session <dir>` for
+   an active managed session. Select the `kernel-writing-guide` hit for the
+   target and run its returned `read_args`.
+2. Open the target guide with the same ref, revision and source selection
+   using `read <ref> --revision <revision> --layer L3 --resource <key>`.
+   Use the bundled resource key for the target:
+   - CANN: `playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md`
+   - vLLM-Ascend: `playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md`
 3. Read the target implementation and verification material, and record its
-   source and revision. If the required guide or a pinned Read is unavailable,
-   report the command and any returned failure in the preflight.
+   source and revision. Confirm the toolchain, SoC and caller contract against
+   the target checkout. If the required guide or a pinned Read is unavailable,
+   report the command and any returned failure and stay in preflight.
 
 ## Information-gap trigger and non-search boundaries
 
-Invoke `find` only when all four conditions hold:
+For additional Task research outside the native preflight and handoff, invoke
+`find` only when all four conditions hold:
 
 1. The session or task allows retrieval (never run `find` under frozen
    `knowledge-off` isolation).
@@ -91,7 +97,7 @@ Invoke `find` only when all four conditions hold:
 4. Current measurements and the target repository source have not already
    settled the question.
 
-Do not run `find` when:
+For that additional research, skip `find` when:
 
 - Measurements or current target source already decide the action.
 - Baseline measurement and coarse profiling have not yet established a concrete

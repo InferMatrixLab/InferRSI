@@ -988,6 +988,7 @@ def main(
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             root = args.root
+            atomic = None
             installed_skills = None
             if root is None:
                 atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
@@ -1006,8 +1007,34 @@ def main(
                     for record in records:
                         print(f"{record['name']}\t{record['description']}")
             elif args.skills_action == "enter":
-                instructions = primary_task_instructions(root, args.name)
-                _print({"name": args.name, "instructions": instructions})
+                result = {"name": args.name}
+                if args.native is not None:
+                    from .native_operator import native_operator_preflight
+
+                    if (
+                        args.name != "task-performance" or args.root is not None
+                        or not args.target_revision
+                    ):
+                        raise ValueError(
+                            "--native requires installed task-performance and --target-revision"
+                        )
+                    preflight = native_operator_preflight(
+                        atomic, target=args.native, revision=args.target_revision,
+                        context=args.target_context or "",
+                    )
+                    result["native_preflight"] = preflight
+                    if preflight["status"] != "guide_ready":
+                        result["next_action"] = (
+                            "Report the failed preflight and stay in read-only preparation. "
+                            "Keep the requested target revision. Wait for the matching checkout "
+                            "or for the user to confirm any change to the target revision."
+                        )
+                        _print(result)
+                        return 2
+                elif args.target_revision is not None or args.target_context is not None:
+                    raise ValueError("--target-revision and --target-context require --native")
+                result["instructions"] = primary_task_instructions(root, args.name)
+                _print(result)
             elif args.skills_action == "show":
                 if installed_skills is None:
                     record = get_skill(root, args.name)
