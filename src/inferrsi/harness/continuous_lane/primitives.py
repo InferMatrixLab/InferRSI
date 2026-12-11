@@ -187,15 +187,25 @@ def _claim_lease_live(campaign_dir: Path, ticket_id: str) -> bool:
 
 
 def _managed_claim_trees(campaign_dir: Path, ticket_id: str) -> tuple[Path, Path] | None:
-    """Derive work/base paths from ticket_id; None if id escapes work/."""
+    """Derive lexical work/base paths from ticket_id under resolved work/."""
     if not ticket_id or ticket_id != Path(ticket_id).name or "/" in ticket_id or "\\" in ticket_id:
         return None
     work_root = (campaign_dir / "work").resolve()
-    work = (campaign_dir / "work" / ticket_id).resolve()
-    base = (campaign_dir / "work" / f"{ticket_id}.base").resolve()
-    if work_root not in work.parents or work_root not in base.parents:
-        return None
+    work = work_root / ticket_id
+    base = work_root / f"{ticket_id}.base"
     return work, base
+
+
+def _path_is_dir_alias(path: Path) -> bool:
+    """True if path is a symlink or resolves to a different directory."""
+    if path.is_symlink():
+        return True
+    if not path.exists():
+        return False
+    try:
+        return Path(os.path.realpath(path)) != path
+    except OSError:
+        return True
 
 
 def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
@@ -211,6 +221,13 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
         tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
+        expected_ticket = tickets_dir / f"{tid}.json"
+        if path.resolve() != expected_ticket.resolve():
+            ticket["status"] = "discarded"
+            ticket["result"] = "reclaim_ticket_file_mismatch"
+            write_json(path, ticket)
+            reclaimed += 1
+            continue
         managed = _managed_claim_trees(campaign_dir, tid)
         if managed is None:
             ticket["status"] = "discarded"
@@ -225,7 +242,7 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
             if not raw:
                 continue
             try:
-                recorded_path = Path(raw).resolve()
+                recorded_path = Path(os.path.abspath(raw))
             except OSError:
                 mismatch = True
                 break
@@ -233,9 +250,15 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
                 mismatch = True
                 break
         if mismatch:
-            # Free the lane but do not delete foreign paths.
             ticket["status"] = "discarded"
             ticket["result"] = "reclaim_path_mismatch"
+            write_json(path, ticket)
+            reclaimed += 1
+            continue
+        if _path_is_dir_alias(work) or _path_is_dir_alias(base):
+            # Ambiguous ownership — free lane, delete nothing.
+            ticket["status"] = "discarded"
+            ticket["result"] = "reclaim_path_alias"
             write_json(path, ticket)
             reclaimed += 1
             continue
@@ -244,10 +267,11 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
         if lease.is_file():
             lease.unlink(missing_ok=True)
         for tree in (work, base):
-            if tree.exists():
+            if tree.exists() and not tree.is_symlink():
                 shutil.rmtree(tree, ignore_errors=True)
         reclaimed += 1
     return reclaimed
+
 
 def _ticket_path(campaign_dir: Path, ticket_id: str) -> Path:
     return campaign_dir / "tickets" / f"{ticket_id}.json"

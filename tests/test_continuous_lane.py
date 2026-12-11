@@ -1112,6 +1112,48 @@ class ContinuousLaneAPITests(unittest.TestCase):
             again = claim_continuous_lane_ticket(camp, "L_a")
             self.assertTrue(again["ok"], again)
 
+    def test_reclaim_refuses_work_tree_symlink_alias(self) -> None:
+        """Orphan reclaim must not follow work/<tid> symlink into another tree."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            other = camp / "work" / "other_ticket"
+            other.mkdir(parents=True)
+            (other / "marker.txt").write_text("alive\n")
+            tid = "L_a-orphan03"
+            work = camp / "work" / tid
+            work.symlink_to(other)
+            write_json(
+                camp / "tickets" / f"{tid}.json",
+                {
+                    "ticket_id": tid,
+                    "lane_id": "L_a",
+                    "globs": ["lane_a/*", "score.txt"],
+                    "base_digest": None,
+                    "baseline_metric": 100.0,
+                    "work_tree": str((camp / "work").resolve() / tid),
+                    "base_tree": str((camp / "work").resolve() / f"{tid}.base"),
+                    "status": "claimed",
+                    "measure_budget_started": False,
+                    "metric": None,
+                    "result": None,
+                    "batch_id": None,
+                    "claimed_at": time.time(),
+                },
+            )
+            recovered = recover_continuous_lane_head(camp)
+            self.assertTrue(recovered["ok"], recovered)
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "discarded")
+            self.assertEqual(st.get("result"), "reclaim_path_alias")
+            self.assertTrue(other.is_dir())
+            self.assertEqual((other / "marker.txt").read_text(), "alive\n")
+            self.assertTrue(work.is_symlink())
+            again = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(again["ok"], again)
+
 
 if __name__ == "__main__":
     unittest.main()
