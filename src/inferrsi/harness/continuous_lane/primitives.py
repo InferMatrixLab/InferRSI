@@ -129,6 +129,10 @@ def _drain_lease_path(campaign_dir: Path, merge_seq: int) -> Path:
     return campaign_dir / "work" / f"drain_m{int(merge_seq):04d}.lease"
 
 
+def _claim_lease_path(campaign_dir: Path, ticket_id: str) -> Path:
+    return campaign_dir / "work" / f"claim_{ticket_id}.lease"
+
+
 def _fd_lock_exclusive(fd: int, *, non_blocking: bool = False) -> None:
     """Platform flock / msvcrt exclusive lock (raises OSError if NB + contended)."""
     if os.name == "nt":
@@ -166,6 +170,45 @@ def _drain_lease_live(campaign_dir: Path, merge_seq: int) -> bool:
             return True
         _fd_unlock(handle.fileno())
         return False
+
+
+def _claim_lease_live(campaign_dir: Path, ticket_id: str) -> bool:
+    """True if another process holds the exclusive claim-fork lease."""
+    path = _claim_lease_path(campaign_dir, ticket_id)
+    if not path.is_file():
+        return False
+    with path.open("a+", encoding="utf-8") as handle:
+        try:
+            _fd_lock_exclusive(handle.fileno(), non_blocking=True)
+        except (BlockingIOError, OSError):
+            return True
+        _fd_unlock(handle.fileno())
+        return False
+
+
+def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
+    """Drop claimed tickets that never bound base_digest and have no live lease."""
+    tickets_dir = campaign_dir / "tickets"
+    if not tickets_dir.is_dir():
+        return 0
+    reclaimed = 0
+    for path in list(tickets_dir.glob("*.json")):
+        ticket = _read_json(path)
+        if ticket.get("status") != "claimed" or ticket.get("base_digest"):
+            continue
+        tid = str(ticket.get("ticket_id") or "")
+        if not tid or _claim_lease_live(campaign_dir, tid):
+            continue
+        path.unlink(missing_ok=True)
+        lease = _claim_lease_path(campaign_dir, tid)
+        if lease.is_file():
+            lease.unlink(missing_ok=True)
+        for key in ("work_tree", "base_tree"):
+            tree = ticket.get(key)
+            if tree and Path(tree).exists():
+                shutil.rmtree(tree, ignore_errors=True)
+        reclaimed += 1
+    return reclaimed
 
 
 def _ticket_path(campaign_dir: Path, ticket_id: str) -> Path:
@@ -484,11 +527,13 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
     re-measure. Idempotent across repeated calls. Orphan ``merging`` tickets
     without a live drain lease are requeued automatically; tickets already
     named in any durable receipt (including retain / discard_members) are
-    settled to the matching terminal status.
+    settled to the matching terminal status. Orphan claim placeholders
+    (``claimed`` with no ``base_digest`` and no live claim lease) are dropped.
     """
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
     with _campaign_lock(campaign_dir):
+        _reclaim_orphan_claim_placeholders(campaign_dir)
         _rebuild_merge_queue(campaign_dir)
         receipts = _list_merge_receipts(campaign_dir)
         promotes = [r for r in receipts if r.get("verdict") == "promote"]
@@ -660,64 +705,90 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     work = campaign_dir / "work" / ticket_id
     base = campaign_dir / "work" / f"{ticket_id}.base"
     ticket_path = _ticket_path(campaign_dir, ticket_id)
-
-    # Idle check + durable occupancy under one lock (one claim per lane).
-    with _campaign_lock(campaign_dir):
-        if _lane_busy(campaign_dir, lane_id):
-            return _refusal(reason="lane busy", lane_id=lane_id)
-        budget = _load_budget(campaign_dir)
-        if budget["attempt_count"] >= plan["budget_total"]:
-            return _refusal(reason="budget exhausted", lane_id=lane_id)
-        ticket = {
-            "ticket_id": ticket_id,
-            "lane_id": lane_id,
-            "globs": list(lane["globs"]),
-            "base_digest": None,
-            "baseline_metric": head["metric"],
-            "work_tree": str(work.resolve()),
-            "base_tree": str(base.resolve()),
-            "status": "claimed",
-            "measure_budget_started": False,
-            "metric": None,
-            "result": None,
-            "batch_id": None,
-            "claimed_at": time.time(),
-        }
-        write_json(ticket_path, ticket)
+    lease_handle = None
 
     def _cleanup_fork_trees() -> None:
         for path in (work, base):
             if path.exists():
                 shutil.rmtree(path, ignore_errors=True)
 
-    try:
-        head_tree = Path(head["tree"])
-        shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
-        shutil.copytree(head_tree, base, ignore=_tree_copy_ignore)
-        base_digest = _tree_digest(base)
-    except Exception:
-        with _campaign_lock(campaign_dir):
-            if ticket_path.is_file() and _read_json(ticket_path).get("status") == "claimed":
-                ticket_path.unlink()
-        _cleanup_fork_trees()
-        raise
+    def _release_claim_lease() -> None:
+        nonlocal lease_handle
+        if lease_handle is None:
+            return
+        try:
+            _fd_unlock(lease_handle.fileno())
+        except OSError:
+            pass
+        try:
+            lease_handle.close()
+        except OSError:
+            pass
+        lease_handle = None
 
-    # Re-check under lock: a concurrent cancel must not be overwritten.
-    with _campaign_lock(campaign_dir):
-        if not ticket_path.is_file():
+    try:
+        # Idle check + durable occupancy + claim lease under one lock.
+        with _campaign_lock(campaign_dir):
+            if _lane_busy(campaign_dir, lane_id):
+                return _refusal(reason="lane busy", lane_id=lane_id)
+            budget = _load_budget(campaign_dir)
+            if budget["attempt_count"] >= plan["budget_total"]:
+                return _refusal(reason="budget exhausted", lane_id=lane_id)
+            ticket = {
+                "ticket_id": ticket_id,
+                "lane_id": lane_id,
+                "globs": list(lane["globs"]),
+                "base_digest": None,
+                "baseline_metric": head["metric"],
+                "work_tree": str(work.resolve()),
+                "base_tree": str(base.resolve()),
+                "status": "claimed",
+                "measure_budget_started": False,
+                "metric": None,
+                "result": None,
+                "batch_id": None,
+                "claimed_at": time.time(),
+            }
+            write_json(ticket_path, ticket)
+            lease_path = _claim_lease_path(campaign_dir, ticket_id)
+            lease_path.parent.mkdir(parents=True, exist_ok=True)
+            lease_handle = lease_path.open("a+", encoding="utf-8")
+            _fd_lock_exclusive(lease_handle.fileno())
+            lease_handle.seek(0)
+            lease_handle.truncate()
+            lease_handle.write(str(os.getpid()))
+            lease_handle.flush()
+
+        try:
+            head_tree = Path(head["tree"])
+            shutil.copytree(head_tree, work, ignore=_tree_copy_ignore)
+            shutil.copytree(head_tree, base, ignore=_tree_copy_ignore)
+            base_digest = _tree_digest(base)
+        except Exception:
+            with _campaign_lock(campaign_dir):
+                if ticket_path.is_file() and _read_json(ticket_path).get("status") == "claimed":
+                    ticket_path.unlink()
             _cleanup_fork_trees()
-            return _refusal(reason="ticket missing after fork", lane_id=lane_id)
-        current = _read_json(ticket_path)
-        if current.get("status") != "claimed":
-            _cleanup_fork_trees()
-            return _refusal(
-                reason=f"ticket not claimable: {current.get('status')}",
-                ticket=current,
-                lane_id=lane_id,
-            )
-        current["base_digest"] = base_digest
-        write_json(ticket_path, current)
-        return {"ok": True, "ticket": current, "head": head}
+            raise
+
+        # Re-check under lock: a concurrent cancel must not be overwritten.
+        with _campaign_lock(campaign_dir):
+            if not ticket_path.is_file():
+                _cleanup_fork_trees()
+                return _refusal(reason="ticket missing after fork", lane_id=lane_id)
+            current = _read_json(ticket_path)
+            if current.get("status") != "claimed":
+                _cleanup_fork_trees()
+                return _refusal(
+                    reason=f"ticket not claimable: {current.get('status')}",
+                    ticket=current,
+                    lane_id=lane_id,
+                )
+            current["base_digest"] = base_digest
+            write_json(ticket_path, current)
+            return {"ok": True, "ticket": current, "head": head}
+    finally:
+        _release_claim_lease()
 
 
 def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:

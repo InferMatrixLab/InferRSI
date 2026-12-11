@@ -1001,6 +1001,78 @@ class ContinuousLaneAPITests(unittest.TestCase):
             again = claim_continuous_lane_ticket(camp, "L_a")
             self.assertTrue(again["ok"], again)
 
+    def test_recover_reclaims_orphan_claim_placeholder(self) -> None:
+        """Crash after claimed occupancy, before fork → recover frees the lane."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            tid = "L_a-orphan01"
+            write_json(
+                camp / "tickets" / f"{tid}.json",
+                {
+                    "ticket_id": tid,
+                    "lane_id": "L_a",
+                    "globs": ["lane_a/*", "score.txt"],
+                    "base_digest": None,
+                    "baseline_metric": 100.0,
+                    "work_tree": str(camp / "work" / tid),
+                    "base_tree": str(camp / "work" / f"{tid}.base"),
+                    "status": "claimed",
+                    "measure_budget_started": False,
+                    "metric": None,
+                    "result": None,
+                    "batch_id": None,
+                    "claimed_at": time.time(),
+                },
+            )
+            recovered = recover_continuous_lane_head(camp)
+            self.assertTrue(recovered["ok"], recovered)
+            self.assertFalse((camp / "tickets" / f"{tid}.json").is_file())
+            again = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(again["ok"], again)
+
+    def test_live_claim_fork_not_reclaimed_by_recover(self) -> None:
+        """In-flight claim lease survives recover; second claim stays lane busy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            saw_ticket = threading.Event()
+            release_fork = threading.Event()
+            original_copytree = shutil.copytree
+            claim_result: dict = {}
+
+            def _gated_copytree(*args, **kwargs):
+                tickets = list((camp / "tickets").glob("*.json"))
+                if tickets:
+                    saw_ticket.set()
+                    release_fork.wait(timeout=5)
+                return original_copytree(*args, **kwargs)
+
+            def run_claim() -> None:
+                claim_result.update(claim_continuous_lane_ticket(camp, "L_a"))
+
+            shutil.copytree = _gated_copytree  # type: ignore[assignment]
+            try:
+                t = threading.Thread(target=run_claim)
+                t.start()
+                self.assertTrue(saw_ticket.wait(timeout=5))
+                recover_continuous_lane_head(camp)
+                tickets = list((camp / "tickets").glob("*.json"))
+                self.assertEqual(len(tickets), 1, tickets)
+                busy = claim_continuous_lane_ticket(camp, "L_a")
+                self.assertFalse(busy.get("ok"), busy)
+                self.assertEqual(busy.get("reason"), "lane busy")
+                release_fork.set()
+                t.join(timeout=10)
+            finally:
+                shutil.copytree = original_copytree
+
+            self.assertTrue(claim_result.get("ok"), claim_result)
+
 
 if __name__ == "__main__":
     unittest.main()
