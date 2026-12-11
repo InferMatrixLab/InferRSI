@@ -367,12 +367,17 @@ class AnalyzerEvolutionController:
                 ) from exc
             if not isinstance(doc, Mapping):
                 raise ValueError(f"Durable {round_dir.name}/{name} must be a JSON object")
+            if doc.get("kind") != "analyzer_comparison":
+                raise ValueError(
+                    f"Durable {round_dir.name}/{name} must be an analyzer_comparison report"
+                )
             meta = doc.get("metadata")
-            if isinstance(meta, Mapping) and "suite_sha256" in meta:
-                if meta.get("suite_sha256") != expected_sha:
-                    raise ValueError(
-                        f"Durable {round_dir.name}/{name} suite_sha256 disagrees with frozen plan"
-                    )
+            actual_sha = meta.get("suite_sha256") if isinstance(meta, Mapping) else None
+            if actual_sha != expected_sha:
+                raise ValueError(
+                    f"Durable {round_dir.name}/{name} requires metadata.suite_sha256 matching "
+                    f"frozen plan ({expected_sha})"
+                )
             found = True
         return found
 

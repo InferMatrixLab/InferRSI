@@ -1335,3 +1335,27 @@ def test_crash_after_dev_report_before_round_state_preserves_h0_control_budget(
         evaluate_gate=evaluate_holdout_gate,
     )
     assert hold_res["gate"]["decision"] == "accept_h1"
+
+    # Negative cases: empty object, wrong kind, or missing metadata.suite_sha256 on disk must
+    # raise ValueError rather than counting as a frozen development evaluation.
+    for label, bad_payload, match in (
+        ("empty-obj", {}, "must be an analyzer_comparison report"),
+        ("wrong-kind", {"kind": "indexer_comparison", "metadata": {"suite_sha256": "d" * 64}},
+         "must be an analyzer_comparison report"),
+        ("missing-suite-sha", {"kind": "analyzer_comparison", "metadata": {}},
+         "requires metadata.suite_sha256 matching frozen plan"),
+    ):
+        bad_ctrl = AnalyzerEvolutionController(tmp_path / f"evo-bad-dev-report-{label}")
+        bad_ctrl.initialize(
+            evolver_mode="provider",
+            config=cfg,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+            h0_receipt=H0_RECEIPT,
+            dev_suite_sha256="d" * 64,
+        )
+        r1_dir = tmp_path / f"evo-bad-dev-report-{label}" / "rounds" / "round-0001"
+        r1_dir.mkdir(parents=True, exist_ok=True)
+        (r1_dir / "dev_report.json").write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            bad_ctrl.required_h0_control_repeats()
