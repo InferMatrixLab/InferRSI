@@ -1553,6 +1553,75 @@ def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypa
             expected_cache_key="512x512x1@4",
         )
     assert canonical_exc.value.code == "restart_required"
+
+
+def test_controller_refuses_partial_bucket_dimensions_with_signature_mismatch(monkeypatch):
+    """#1381 review: partial bucket dimensions must not skip the declared key shapes."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    def _partial_dim_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+        """A Z-Image call key that additionally states only one bucket dimension."""
+        variant, kwargs = _z_image_call_key(latents_shape, prompt_tokens)
+        return (variant, ("dict", (*kwargs[1], ("num_frames", ("int", 1)))))
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    key_512 = _partial_dim_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_key((16, 1, 32, 32), 25)
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    # Partial dimensions plus a tensor signature from another bucket must fail closed.
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # Partial dimensions with no declared shape contract cannot prove the bucket either.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # Partial dimensions plus a matching declared signature still enroll and replay.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    assert ctrl.finish_replay_window(window).passed is True
+
+
 def _dit_worker_fixture(tmp_path, monkeypatch, pkg: str):
     pkg_dir = tmp_path / pkg
     pkg_dir.mkdir()

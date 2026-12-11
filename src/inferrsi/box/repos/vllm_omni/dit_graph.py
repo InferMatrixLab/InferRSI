@@ -460,23 +460,33 @@ def _observed_key_tensor_shapes(key: Any) -> dict[str, list[tuple[int, ...]]]:
     return observed
 
 
-def _key_carries_bucket_dimensions(key: Any) -> bool:
-    """Return True when ``key`` states bucket dimensions the profile can be checked against."""
+def _key_bucket_dimension_state(key: Any) -> str:
+    """Classify the bucket dimensions ``key`` states: ``"complete"``, ``"partial"``, ``"none"``.
+
+    ``"complete"`` means every dimension of the declared bucket is stated, so
+    ``_validate_bound_key_expert`` compares the whole bucket against ``profile.bucket``:
+    a canonical bucket-ID string, a flat dimension tuple, a ``bucket_id`` field, or all
+    four dimension fields. ``"partial"`` means only some of them are stated, which proves
+    nothing about the unstated ones. ``"none"`` means the key states no dimension at all.
+    """
     if isinstance(key, str):
-        return True
+        return "complete"
     if (
         isinstance(key, tuple)
         and len(key) in (4, 5)
         and all(isinstance(v, int) and not isinstance(v, bool) for v in key[:4])
         and (len(key) == 4 or isinstance(key[4], str))
     ):
-        return True
+        return "complete"
     fields: dict[str, Any] = {}
     _extract_sig_fields(key, fields)
-    return any(
-        name in fields
-        for name in ("bucket_id", "height", "width", "num_frames", "num_inference_steps")
-    )
+    if "bucket_id" in fields:
+        return "complete"
+    dims = ("height", "width", "num_frames", "num_inference_steps")
+    stated = [name for name in dims if name in fields]
+    if len(stated) == len(dims):
+        return "complete"
+    return "partial" if stated else "none"
 
 
 def _validate_declared_key_shapes(key: Any, profile: DitGraphProfile) -> None:
@@ -503,21 +513,23 @@ def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> No
 
     ``DitDenoiseGraphController`` resolves ``expected_cache_key`` by identity, so an
     unprovenanced key captured for another bucket would enroll silently. Such a key must
-    therefore carry checkable bucket evidence: explicit bucket dimensions (already
-    compared against ``profile.bucket`` by ``_validate_bound_key_expert``) or the tensor
-    shapes the profile declares for the bucket. Keys bound through
+    therefore carry checkable bucket evidence. Only *complete* bucket dimensions may skip
+    the declared shape contract, because ``_validate_bound_key_expert`` then compares every
+    dimension against ``profile.bucket``; *partial* dimensions leave the unstated ones
+    unproven, so such a key must still satisfy ``profile.key_shapes``. Keys bound through
     ``bind_dit_profile_cache_key`` / ``capture_dit_profile_key`` are unaffected: there the
     caller established that the capture ran the declared frozen request.
     """
-    if _key_carries_bucket_dimensions(key):
+    state = _key_bucket_dimension_state(key)
+    if state == "complete":
         return
     if profile.key_shapes:
         _validate_declared_key_shapes(key, profile)
         return
     raise BoxError(
         "restart_required",
-        f"expected cache key carries no bucket shape evidence for declared bucket "
-        f"{profile.bucket.bucket_id!r}; declare profile.key_shapes or bind the key through "
+        f"expected cache key does not prove declared bucket {profile.bucket.bucket_id!r} "
+        f"(bucket dimensions: {state}); declare profile.key_shapes or bind the key through "
         "capture_dit_profile_key",
     )
 
