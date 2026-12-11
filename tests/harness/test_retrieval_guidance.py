@@ -484,6 +484,18 @@ def service_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             }
             atomic_write_json(directory / "execution/execution.json", record)
             return record
+        if mode == "interrupted_before_checkpoint":
+            running_record = {
+                "schema_version": 1,
+                "attempt_id": pending["attempt_id"],
+                "binding": binding,
+                "status": "running",
+                "steps": [{"id": "measure-001", "status": "running"}],
+                "assessment": None,
+                "cleanup_verified": True,
+            }
+            atomic_write_json(directory / "execution/execution.json", running_record)
+            raise KeyboardInterrupt
         precheck_doc = {"status": "completed", "passed": True}
         atomic_write_json(directory / "execution/precheck/result.json", precheck_doc)
         atomic_write_json(
@@ -558,6 +570,29 @@ def service_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 reference["quality_score"] if reference else score,
             )
             decision = evaluator.service_quality_decision(role, gate, quality_ok)
+        if mode == "interrupted_after_checkpoint":
+            interrupted_record = {
+                "schema_version": 1,
+                "attempt_id": pending["attempt_id"],
+                "binding": binding,
+                "status": "running",
+                "steps": [
+                    {"id": "precheck", "status": "completed", "result": precheck_doc},
+                    {"id": "service", "status": "completed", "returncode": 0},
+                    {"id": "measure-001", "status": "completed"},
+                    {"id": "measure-002", "status": "completed"},
+                ],
+                "assessment": None,
+                "cleanup_verified": True,
+                "checkpoint": {
+                    "assessment": decision.assessment,
+                    "binding": binding,
+                    "measurements": measured,
+                    "quality_score": score,
+                },
+            }
+            atomic_write_json(directory / "execution/execution.json", interrupted_record)
+            raise KeyboardInterrupt
         record = {
             "schema_version": 1,
             "attempt_id": pending["attempt_id"],
@@ -846,6 +881,20 @@ def test_exclusions_add_zero_and_resets_clear_stagnation():
             diagnosis_required=True,
         )
         is None
+    )
+
+    cross_diagnosis_same_round = [
+        SettledRound(1, "diagnosis-001", 1, comparable=True, promoted=False),
+        SettledRound(1, "diagnosis-002", 1, comparable=False, promoted=False),
+    ]
+    assert (
+        count_stalled_rounds(
+            cross_diagnosis_same_round,
+            active_diagnosis_id="diagnosis-002",
+            reference_epoch=1,
+            diagnosis_required=True,
+        )
+        == 0
     )
 
 
@@ -1191,4 +1240,54 @@ def test_service_reuse_knowledge_off_and_static_check_rejection(service_harness)
         )
     assert "retrieval_guidance" not in s.run(manager.SessionStatus)
     assert "retrieval_guidance" not in manager.inspect_session_status(s.root)
+
+
+def test_service_reuse_interrupted_executions_add_zero_even_with_checkpoint(service_harness):
+    s = service_harness
+    s.start()
+    s.run(manager.BaselineSession)
+    diag_id = s.diagnose("Service interruption check")["diagnosis"]["id"]
+
+    s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r1-completed-flat")
+    s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r2-completed-flat")
+    assert "retrieval_guidance" not in s.run(manager.SessionStatus)
+
+    pre_interrupted = s.submit(
+        behavior={"mode": "interrupted_before_checkpoint"},
+        version="r3-interrupted-pre-checkpoint",
+    )
+    pre_obs = pre_interrupted["latest_observation"]
+    assert pre_obs["assessment"]["verdict"] == "INCONCLUSIVE"
+    s.run(manager.ResumeSession, reason="Investigated pre-checkpoint interruption")
+    assert "retrieval_guidance" not in s.run(manager.SessionStatus)
+
+    post_interrupted = s.submit(
+        behavior={"mode": "interrupted_after_checkpoint", "a": 100, "b": 100},
+        retry_of=pre_obs["attempt_id"],
+    )
+    post_obs = post_interrupted["latest_observation"]
+    assert post_interrupted["state"] == "active"
+    assert post_obs["execution"]["status"] == "interrupted"
+    assert post_obs["assessment"]["status"] == "completed"
+    assert post_obs["assessment"]["verdict"] == "FAIL"
+    assert isinstance(post_obs["assessment"]["performance"], dict)
+    assert post_obs["execution"]["measurements"]["values"] == {"a": 100, "b": 100}
+    assert "retrieval_guidance" not in post_interrupted
+    assert "retrieval_guidance" not in s.run(manager.SessionStatus)
+    assert "retrieval_guidance" not in manager.inspect_session_status(s.root)
+
+    s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r4-completed-flat")
+    guidance = s.run(manager.SessionStatus)["retrieval_guidance"]
+    assert guidance["stalled_rounds_on_diagnosis"] == 3
+    assert guidance["current_diagnosis_id"] == diag_id
+
+    promoted_interrupted = s.submit(
+        behavior={"mode": "interrupted_after_checkpoint", "a": 90, "b": 90},
+        version="r5-interrupted-promoted",
+    )
+    assert promoted_interrupted["latest_observation"]["execution"]["status"] == "interrupted"
+    assert promoted_interrupted["latest_observation"]["assessment"]["verdict"] == "PASS"
+    assert "retrieval_guidance" not in s.run(manager.SessionStatus)
+    _assert_no_persisted_guidance(s.root)
+
 

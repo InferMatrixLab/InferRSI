@@ -13,8 +13,8 @@ from pathlib import Path
 from inferrsi.harness.records.evidence import relative_location, sanitized_text
 from inferrsi.harness.records.knowledge_capture import ranking_identity, valid_content_range
 
-from ..cli.retrieval_hints import HINT_CODES
 from .codex_tool_returns import _output_lines
+from .retrieval_hints import HINT_CODES
 
 _SEARCHES = ("find", "knowledge search", "knowledge research", "context", "cannbot search")
 _READS = ("read", "knowledge show", "cannbot read")

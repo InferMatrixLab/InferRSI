@@ -22,11 +22,11 @@ class SettledRound:
 
 
 def _coalesce_rounds(settled_rounds: Sequence[SettledRound]) -> list[SettledRound]:
-    """Coalesce entries by (reference_epoch, round_number) so one round counts at most once."""
+    """Coalesce entries by (reference_epoch, diagnosis_id, round_number) to at most +1."""
     ordered: list[SettledRound] = []
-    positions: dict[tuple[int | None, int], int] = {}
+    positions: dict[tuple[int | None, str | None, int], int] = {}
     for entry in settled_rounds:
-        key = (entry.reference_epoch, entry.round_number)
+        key = (entry.reference_epoch, entry.diagnosis_id, entry.round_number)
         index = positions.get(key)
         if index is None:
             positions[key] = len(ordered)
@@ -44,7 +44,7 @@ def _coalesce_rounds(settled_rounds: Sequence[SettledRound]) -> list[SettledRoun
         prior = ordered[index]
         ordered[index] = SettledRound(
             round_number=prior.round_number,
-            diagnosis_id=entry.diagnosis_id,
+            diagnosis_id=prior.diagnosis_id,
             reference_epoch=prior.reference_epoch,
             comparable=prior.comparable or bool(entry.comparable and not entry.search_only),
             promoted=prior.promoted or bool(entry.promoted),

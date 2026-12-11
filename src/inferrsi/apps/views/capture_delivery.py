@@ -25,9 +25,9 @@ from inferrsi.harness.records.optimization_log import _unique
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
 from inferrsi.knowledge.atomic.knowledge_operations import identifiable_source
 
-from ..cli.retrieval_hints import HINT_CODES
 from .codex_knowledge import _REVISION, _ref, external_hit_refs
 from .codex_tool_returns import _output_lines, _response_chunks, _response_text
+from .retrieval_hints import HINT_CODES
 
 _EXTERNAL_SUFFIX = ',\n  "external": '
 _HINTS_SUFFIX = ',\n  "retrieval_hints": '

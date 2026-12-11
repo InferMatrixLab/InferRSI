@@ -321,6 +321,7 @@ def _ordinary_settled_rounds(state):
             or record.get("kind") == "search"
         )
         promoted = selection.get("outcome") == "adopted" or bool(record.get("selected"))
+        # Ordinary assessments omit performance dicts and enforce score > 0 on completion.
         comparable = (
             not search_only
             and isinstance(execution, dict)
@@ -2568,9 +2569,10 @@ def _service_attempt_comparable(attempt: dict) -> bool:
         not isinstance(execution, dict)
         or execution.get("qualification") == "search_only"
         or attempt.get("kind") == "search"
-        or execution.get("status") not in ("completed", "interrupted")
+        or execution.get("status") != "completed"
     ):
         return False
+    # Service assessments carry no top-level score; gate via performance + non-empty measurements.
     measurements = execution.get("measurements")
     return (
         assessment.get("status") == "completed"

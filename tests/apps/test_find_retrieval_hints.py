@@ -618,3 +618,24 @@ def test_workswarm_find_json_consumer_projection_accepts_hit_and_no_match(
     assert miss["no_match"] is True
     assert miss["items"] == []
     assert miss["has_hints"] is True
+
+
+def test_views_do_not_import_cli_for_retrieval_hint_codes():
+    import ast
+
+    views_dir = Path(codex_knowledge.__file__).resolve().parent
+    for name in ("codex_knowledge.py", "capture_delivery.py", "retrieval_hints.py"):
+        tree = ast.parse((views_dir / name).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                assert not (node.level >= 2 and module.startswith("cli")), (name, module)
+                assert not module.startswith("inferrsi.apps.cli"), (name, module)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("inferrsi.apps.cli"), (name, alias.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert (node.module or "") != "cli.retrieval_hints", name
+                assert (node.module or "") != "inferrsi.apps.cli.retrieval_hints", name
+

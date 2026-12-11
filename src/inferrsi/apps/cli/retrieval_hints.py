@@ -5,17 +5,23 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-LOCAL_NO_MATCH_EXTERNAL_HITS = "local_no_match_external_hits"
-LOCAL_NO_MATCH_EXTERNAL_UNAVAILABLE = "local_no_match_external_unavailable"
-LOCAL_NO_MATCH_TRY_REFORMULATE = "local_no_match_try_reformulate"
-EXTERNAL_CHANNEL_DEGRADED = "external_channel_degraded"
-
-HINT_CODES = (
+from ..views.retrieval_hints import (
+    EXTERNAL_CHANNEL_DEGRADED,
+    HINT_CODES,
     LOCAL_NO_MATCH_EXTERNAL_HITS,
     LOCAL_NO_MATCH_EXTERNAL_UNAVAILABLE,
     LOCAL_NO_MATCH_TRY_REFORMULATE,
-    EXTERNAL_CHANNEL_DEGRADED,
 )
+
+__all__ = [
+    "EXTERNAL_CHANNEL_DEGRADED",
+    "HINT_CODES",
+    "LOCAL_NO_MATCH_EXTERNAL_HITS",
+    "LOCAL_NO_MATCH_EXTERNAL_UNAVAILABLE",
+    "LOCAL_NO_MATCH_TRY_REFORMULATE",
+    "build_retrieval_hints",
+    "with_retrieval_hints",
+]
 
 _NON_DEGRADED_STATES = frozenset({"ok", "not_enabled", "backend_unknown", "skipped"})
 

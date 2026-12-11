@@ -206,6 +206,7 @@ def _attempt_comparable(attempt):
         or attempt.get("kind") == "search"
     ):
         return False
+    # Sequential assessments pair a positive score with a structured performance comparison dict.
     return (
         execution.get("status") == "completed"
         and assessment.get("status") == "completed"
