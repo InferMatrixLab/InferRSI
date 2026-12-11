@@ -293,6 +293,13 @@ def _optimization_start(start, *, project):
     ranking.add_argument("--ranking-policy-file", type=Path,
                          help="Freeze a candidate ranking configuration (JSON id, version, "
                               "weights) for this session")
+    analysis = start.add_mutually_exclusive_group()
+    analysis.add_argument("--analysis-policy", choices=("default",),
+                          default="default",
+                          help="Freeze a registered Analyzer ranking rule for this session")
+    analysis.add_argument("--analysis-policy-file", type=Path,
+                          help="Freeze a candidate Analyzer ranking configuration (JSON id, "
+                               "version, weights) for this session")
     from ..integrations.cannbot.project import PLATFORMS
 
     start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
@@ -764,8 +771,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "indexer"), default="knowledge",
-        help="Comparison focus: knowledge on/off (default) or indexer candidate vs baseline policy",
+        "--focus", choices=("knowledge", "indexer", "analyzer"), default="knowledge",
+        help=(
+            "Comparison focus: knowledge on/off (default), indexer candidate vs baseline "
+            "policy, or analyzer candidate vs baseline policy"
+        ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
                                               "collect", "retry", "report"), default="prepare",
@@ -788,9 +798,30 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "--candidate-ranking-policy-file", type=Path,
         help="Candidate H1 ranking configuration JSON for --focus indexer",
     )
+    compare_abase = compare.add_mutually_exclusive_group()
+    compare_abase.add_argument(
+        "--baseline-analysis-policy", choices=("default",),
+        help="Registered baseline H0 analysis policy for --focus analyzer (default: default)",
+    )
+    compare_abase.add_argument(
+        "--baseline-analysis-policy-file", type=Path,
+        help="Baseline H0 analysis configuration JSON for --focus analyzer",
+    )
+    compare_acand = compare.add_mutually_exclusive_group()
+    compare_acand.add_argument(
+        "--candidate-analysis-policy", choices=("default",),
+        help="Registered candidate H1 analysis policy for --focus analyzer",
+    )
+    compare_acand.add_argument(
+        "--candidate-analysis-policy-file", type=Path,
+        help="Candidate H1 analysis configuration JSON for --focus analyzer",
+    )
     compare.add_argument(
         "--evolution-report", type=Path,
-        help="Optional indexer_evolution_report JSON to record Evolver search overhead separately",
+        help=(
+            "Optional indexer_evolution_report or analyzer_evolution_report JSON to record "
+            "Evolver search overhead separately"
+        ),
     )
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,

@@ -224,26 +224,37 @@ def _session_request(args):
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
     if getattr(args, "ranking_policy_file", None) is not None:
-        values = {**values, "ranking_policy": _ranking_configuration(args.ranking_policy_file)}
+        values = {**values, "ranking_policy": _policy_configuration(
+            args.ranking_policy_file, flag="--ranking-policy-file",
+        )}
+    if getattr(args, "analysis_policy_file", None) is not None:
+        values = {**values, "analysis_policy": _policy_configuration(
+            args.analysis_policy_file, flag="--analysis-policy-file",
+        )}
     return operation(**{field.name: values[field.name] for field in fields(operation)
                         if field.name in values})
 
 
-def _ranking_configuration(path: Path) -> dict:
-    """Read a candidate ranking configuration; Knowledge validates its content."""
+def _policy_configuration(path: Path, *, flag: str) -> dict:
+    """Read a candidate policy configuration; rule module validates its content."""
     if path.is_symlink() or not path.is_file():
-        raise ValueError("--ranking-policy-file must name a regular JSON file")
+        raise ValueError(f"{flag} must name a regular JSON file")
     with path.open("rb") as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
-        raise ValueError("--ranking-policy-file exceeds 64 KiB")
+        raise ValueError(f"{flag} exceeds 64 KiB")
     try:
         configuration = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object") from error
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object") from error
     if not isinstance(configuration, dict):
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object")
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object")
     return configuration
+
+
+def _ranking_configuration(path: Path) -> dict:
+    """Read a candidate ranking configuration; Knowledge validates its content."""
+    return _policy_configuration(path, flag="--ranking-policy-file")
 
 
 def _box_search_profile(path: Path):
