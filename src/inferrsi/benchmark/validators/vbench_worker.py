@@ -97,6 +97,10 @@ def setup(protocol, plan):
 
     if get_world_size() != 1:
         raise ValueError("This fixed-target scorer supports one scoring process only")
+    if device_context is not None and device_context["backend"] != "cpu" and "scene" in loaded:
+        from vbench.third_party.tag2Text.swin_transformer import PatchEmbed
+
+        device_context["scene_adapter"] = vbench_device.adapt_scene(PatchEmbed)
     modules = tuple(loaded.get(name) for name in vbench.DIMENSIONS)
     context = {"runtime": vbench_context.runtime_identity(
         protocol, Path(plan["scorer_cache"]["path"]),
