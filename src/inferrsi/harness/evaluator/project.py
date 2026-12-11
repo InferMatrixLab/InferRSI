@@ -25,8 +25,10 @@ def project_steps(settings: dict) -> list[dict]:
                                "phase": phase, "side": side,
                                "argv": settings["measure_command"]})
     if settings.get("quality_order") == "after_performance":
-        return result[2:] + result[:2]
-    return result
+        result = result[2:] + result[:2]
+    from .project_runtime import preflight
+
+    return preflight(settings) + result
 
 
 def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[dict]:
@@ -37,8 +39,10 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
     if settings.get("quality_order") == "after_performance":
-        return steps[1:] + steps[:1]
-    return steps
+        steps = steps[1:] + steps[:1]
+    from .project_runtime import preflight
+
+    return preflight(settings, side, prefix) + steps
 
 
 def _value(document, key):
@@ -129,6 +133,10 @@ def inspect_project_step(
     if (definition["phase"] == "quality" and benchmark is not None and not rejected
             and document.get("dataset") != benchmark):
         return {**failure, "reason": "quality_benchmark_mismatch", "evidence_files": evidence}
+    if definition["phase"] == "preflight":
+        if document.get("qualified") is not True:
+            return {**failure, "reason": "quality_preflight_rejected", "evidence_files": evidence}
+        return {"status": "completed", "value": None, "profile": {}, "evidence_files": evidence}
     quality = _value(document, settings["quality_key"])
     bound = settings.get("quality_bound")
     if definition["phase"] == "quality" and bound and quality is True:

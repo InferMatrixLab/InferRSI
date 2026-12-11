@@ -63,7 +63,10 @@ def prepare_project(
     destination: Path, protocol: Path, instructions: Path, settings: dict, *, reference_guard=None,
 ) -> dict:
     """Retain the caller's explicit acceptance inputs, without inventing criteria."""
+    from ..evaluator import project_runtime
+
     validate_project(settings)
+    project_runtime.load(protocol, settings)
     if not protocol.is_dir() or protocol.is_symlink() or not instructions.is_file():
         raise ValueError("Existing protocol directory and task instructions are required")
     if destination.resolve().is_relative_to(protocol.resolve()):

@@ -75,9 +75,11 @@ def imported_paths():
         origin = namespace.get("__file__")
         if origin:
             path = Path(origin).resolve()
-            if not any(path.is_relative_to(root) for root in paths):
-                paths.append(path)
-    return paths
+            paths.append(path)
+    # Every package path and origin is checked by runtime_identity. Keeping
+    # redundant covered origins avoids quadratic comparisons while preserving
+    # the same coverage requirement, including origins imported before parents.
+    return list(dict.fromkeys(paths))
 
 
 def editable_roots():
