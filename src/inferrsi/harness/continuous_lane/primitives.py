@@ -354,6 +354,17 @@ def _settle_promoted_members(campaign_dir: Path, receipt: dict) -> None:
     _save_queue(campaign_dir, queue)
 
 
+def _reconcile_merge_budget(campaign_dir: Path, promotes: list[dict]) -> bool:
+    """Raise merge_count to the durable promote receipt count (idempotent)."""
+    budget = _load_budget(campaign_dir)
+    desired = len(promotes)
+    if int(budget.get("merge_count", 0)) >= desired:
+        return False
+    budget["merge_count"] = desired
+    _save_budget(campaign_dir, budget)
+    return True
+
+
 def _rebuild_merge_queue(campaign_dir: Path) -> list[str]:
     """Rebuild merge-queue.json from durable ticket status (receipt-deduped).
 
@@ -425,9 +436,16 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
         if current.get("digest") == new_digest and current.get("merge_seq") == latest.get(
             "merge_seq"
         ):
-            # Still settle ticket/queue idempotently.
+            # Still settle tickets/queue and reconcile merge_count from receipts
+            # (crash after HEAD, before budget write must not strand the ledger).
             _settle_promoted_members(campaign_dir, latest)
-            return {"ok": True, "recovered": False, "head": current, "reason": "already"}
+            budget_fixed = _reconcile_merge_budget(campaign_dir, promotes)
+            return {
+                "ok": True,
+                "recovered": budget_fixed,
+                "head": current,
+                "reason": "already",
+            }
 
         head = {
             "digest": new_digest,
@@ -439,9 +457,7 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
             "gate_digest": latest.get("gate_digest") or plan.get("campaign_digest"),
         }
         write_json(_head_path(campaign_dir), head)
-        budget = _load_budget(campaign_dir)
-        budget["merge_count"] = max(int(budget.get("merge_count", 0)), len(promotes))
-        _save_budget(campaign_dir, budget)
+        _reconcile_merge_budget(campaign_dir, promotes)
         _settle_promoted_members(campaign_dir, latest)
         return {"ok": True, "recovered": True, "head": head, "receipt": latest}
 
@@ -687,20 +703,35 @@ def continuous_lane_ticket_status(campaign_dir: Path, ticket_id: str) -> dict:
 
 
 def cancel_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
-    """Cancel before measure_budget_started → 0 attempt charge."""
+    """Cancel before durable attempt charge → 0 attempt charge.
+
+    Uses the same campaign lock and durable ``budget.attempts`` record as
+    ``mark_measure_budget_started``, so a crash after charging budget but
+    before stamping the ticket flag cannot report ``attempt_charged: false``.
+    """
     campaign_dir = campaign_dir.resolve()
     path = _ticket_path(campaign_dir, ticket_id)
     if not path.is_file():
         return _refusal(reason="unknown ticket", ticket_id=ticket_id)
-    ticket = _read_json(path)
-    if ticket.get("measure_budget_started"):
-        return _refusal(reason="already charged", ticket=ticket)
-    if ticket.get("status") not in {"claimed"}:
-        return _refusal(reason=f"cannot cancel: {ticket.get('status')}", ticket=ticket)
-    ticket["status"] = "discarded"
-    ticket["result"] = "cancelled"
-    write_json(path, ticket)
-    return {"ok": True, "ticket": ticket, "attempt_charged": False}
+    with _campaign_lock(campaign_dir):
+        ticket = _read_json(path)
+        budget = _load_budget(campaign_dir)
+        charged = bool(ticket.get("measure_budget_started")) or ticket_id in budget.get(
+            "attempts", {}
+        )
+        if charged:
+            if ticket_id in budget.get("attempts", {}) and not ticket.get(
+                "measure_budget_started"
+            ):
+                ticket["measure_budget_started"] = True
+                write_json(path, ticket)
+            return _refusal(reason="already charged", ticket=ticket, attempt_charged=True)
+        if ticket.get("status") not in {"claimed"}:
+            return _refusal(reason=f"cannot cancel: {ticket.get('status')}", ticket=ticket)
+        ticket["status"] = "discarded"
+        ticket["result"] = "cancelled"
+        write_json(path, ticket)
+        return {"ok": True, "ticket": ticket, "attempt_charged": False}
 
 
 def _next_free_head_gen(campaign_dir: Path, start_gen: int) -> tuple[int, Path]:

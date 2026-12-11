@@ -282,6 +282,59 @@ class ContinuousLaneAPITests(unittest.TestCase):
             merges = list((camp / "merges").glob("m*.json"))
             self.assertEqual(len(merges), 1)
 
+    def test_recover_reconciles_merge_count_on_already_head(self) -> None:
+        """HEAD advanced but merge_count stuck → recover charges once, twice ok."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("70\n")
+            serve_continuous_lane_ticket(camp, tid)
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained["promoted"], drained)
+            # Crash after receipt+HEAD, before budget.merge_count write.
+            budget = json.loads((camp / "budget.json").read_text())
+            budget["merge_count"] = 0
+            write_json(camp / "budget.json", budget)
+            first = recover_continuous_lane_head(camp)
+            second = recover_continuous_lane_head(camp)
+            self.assertTrue(first["ok"] and second["ok"])
+            self.assertEqual(first["head"]["digest"], drained["head"]["digest"])
+            budget_after = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget_after["merge_count"], 1)
+            self.assertEqual(
+                json.loads((camp / "budget.json").read_text())["merge_count"],
+                1,
+            )
+
+    def test_cancel_sees_durable_attempt_without_ticket_flag(self) -> None:
+        """Budget attempt written, ticket flag missing → cancel reports charged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            # Crash after durable attempt charge, before ticket flag stamp.
+            budget = json.loads((camp / "budget.json").read_text())
+            budget["attempts"][tid] = True
+            budget["attempt_count"] = len(budget["attempts"])
+            write_json(camp / "budget.json", budget)
+            ticket = json.loads((camp / "tickets" / f"{tid}.json").read_text())
+            self.assertFalse(ticket.get("measure_budget_started"))
+            cancelled = cancel_continuous_lane_ticket(camp, tid)
+            self.assertFalse(cancelled["ok"], cancelled)
+            self.assertEqual(cancelled.get("reason"), "already charged")
+            self.assertTrue(cancelled.get("attempt_charged"))
+            self.assertNotEqual(cancelled.get("attempt_charged"), False)
+            budget_after = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget_after["attempt_count"], 1)
+            self.assertIn(tid, budget_after["attempts"])
+
     def test_concurrent_drain_promotes_once(self) -> None:
         """Two drains on one queued ticket → exactly one promote receipt."""
         with tempfile.TemporaryDirectory() as tmp:
