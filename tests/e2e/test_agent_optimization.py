@@ -477,11 +477,17 @@ def test_agent_optimization(tmp_path):
         if name.startswith("execution/measurement-") and name.endswith("-candidate/result.json")
     }
     assert receipts, "Final retest has no candidate measurement receipts"
-    for name, digest in receipts.items():
+    final_measurements = []
+    for name, digest in sorted(receipts.items()):
         raw = (attempt / name).read_bytes()
         assert hashlib.sha256(raw).hexdigest() == digest
-        gate = json.loads(raw)["performance_gate"]
+        measurement = json.loads(raw)
+        gate = measurement["performance_gate"]
         assert gate["max_regression_pct"] == tolerance and gate["passed"], gate
+        final_measurements.append({
+            "receipt_sha256": digest,
+            "comparison": measurement["comparison"],
+        })
     assert report["baseline"]["verified"] and selected["verified"]
     pr_source = tmp_path / "upstream-pr"
     pr_source.mkdir()
@@ -510,9 +516,11 @@ def test_agent_optimization(tmp_path):
         if config.get("upstream_pr"):
             (artifact_directory / "publication.json").write_text(
                 json.dumps({
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "baseline_revision": source_revision,
                     "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
+                    "final_attempt_id": report["final"]["attempt_id"],
+                    "final_measurements": final_measurements,
                 }, indent=2) + "\n",
                 encoding="utf-8",
             )

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -74,7 +75,68 @@ def _ensure_publication_branch(git, ref, baseline):
         raise ValueError("The existing publication branch differs from this baseline and patch")
 
 
-def publish(settings, fork, baseline, patch, export):
+def _validation_section(manifest, benchmark, build_url):
+    attempt = manifest["final_attempt_id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", attempt):
+        raise ValueError("Invalid final retest attempt ID")
+    measurements = manifest["final_measurements"]
+    if not isinstance(measurements, list) or not measurements:
+        raise ValueError("Publication requires verified final performance measurements")
+    concurrency = benchmark["concurrency"]
+    workloads = {
+        f"{case}.c{concurrency}" for case in benchmark["upstream_cases"]
+    }
+    directions = benchmark["metrics"]
+    tolerance = benchmark["performance_gate"]["max_regression_pct"]
+    labels = {
+        "mean_e2el_ms": "Mean E2E latency (ms)",
+        "request_throughput": "Request throughput (req/s)",
+    }
+    lines = [
+        "## Validation",
+        "",
+        f"Independent HTTP retest at concurrency {concurrency}. "
+        "All configured benchmark requests completed.",
+        f"Final retest: `{attempt}`.",
+        "",
+        "| Sample | Workload | Metric | Baseline | Candidate | Change |",
+        "| --- | --- | --- | ---: | ---: | ---: |",
+    ]
+    for sample, measurement in enumerate(measurements, 1):
+        if not re.fullmatch(r"[0-9a-f]{64}", measurement["receipt_sha256"]):
+            raise ValueError("Invalid final measurement receipt digest")
+        comparisons = measurement["comparison"]
+        if not workloads or comparisons.keys() != workloads:
+            raise ValueError("Final measurements do not match the configured workloads")
+        gains = []
+        for workload, rows in sorted(comparisons.items()):
+            if not re.fullmatch(r"[\w.-]+", workload) or rows.keys() != directions.keys():
+                raise ValueError("Final measurements do not match the configured metrics")
+            for metric, direction in directions.items():
+                row = rows[metric]
+                before, after = row["baseline"], row["candidate"]
+                if (not re.fullmatch(r"[\w.-]+", metric)
+                        or direction not in ("minimize", "maximize")
+                        or row["direction"] != direction
+                        or any(type(value) not in (float, int) or not math.isfinite(value)
+                               or value <= 0 for value in (before, after))):
+                    raise ValueError("Invalid final measurement comparison")
+                change = (after / before - 1) * 100
+                gains.append(-change if direction == "minimize" else change)
+                lines.append(
+                    f"| {sample} | `{workload}` | {labels.get(metric, metric)} | "
+                    f"{before:.3f} | {after:.3f} | {change:+.2f}% |"
+                )
+        if not gains or max(gains) <= 0 or min(gains) < -tolerance - 1e-9:
+            raise ValueError("Final measurements do not satisfy the publication performance gate")
+    if build_url:
+        if not re.fullmatch(r"https://buildkite\.com/[\w-]+/[\w-]+/builds/\d+/?", build_url):
+            raise ValueError("Invalid Buildkite build URL")
+        lines.extend(("", f"[Buildkite evidence]({build_url})"))
+    return "\n".join(lines)
+
+
+def publish(settings, fork, baseline, patch, export, validation):
     upstream = settings["repository"]
     contributor_intent = settings.get("contributor_intent")
     if not isinstance(contributor_intent, str) or not contributor_intent.strip():
@@ -97,6 +159,7 @@ def publish(settings, fork, baseline, patch, export):
         f"Baseline: `{baseline}`\n\n"
         "InferRSI independently retested the candidate against the frozen local baseline. "
         "The performance and request-completion gates passed.\n\n"
+        f"{validation}\n\n"
         f"## Contributor intent\n\n{contributor_intent.strip()}\n"
     )
     with TemporaryDirectory(prefix="pr-checkout-", dir=export.parent) as checkout:
@@ -166,18 +229,21 @@ def main():
         if not os.environ.get(name, "").strip():
             parser.error(f"Set {name}")
 
-    settings = json.loads(args.task.read_text(encoding="utf-8"))["upstream_pr"]
+    task = json.loads(args.task.read_text(encoding="utf-8"))
     manifest = json.loads((args.artifacts / "publication.json").read_text(encoding="utf-8"))
     patch = (args.artifacts / "vllm-omni-optimization.patch").read_bytes()
     baseline = manifest["baseline_revision"]
-    if manifest.get("schema_version") != 1 or not re.fullmatch(r"[0-9a-f]{40}", baseline):
-        parser.error("Invalid publication manifest or baseline revision")
+    if manifest.get("schema_version") != 2 or not re.fullmatch(r"[0-9a-f]{40}", baseline):
+        parser.error("Publication requires a version 2 manifest with verified final measurements")
     if not patch or hashlib.sha256(patch).hexdigest() != manifest["patch_sha256"]:
         parser.error("The optimization patch does not match its publication manifest")
 
     fork = os.environ["INFERRSI_E2E_PR_FORK"]
+    validation = _validation_section(
+        manifest, task["omni_bench"], os.environ.get("BUILDKITE_BUILD_URL"),
+    )
     with TemporaryDirectory(prefix="inferrsi-publication-") as directory:
-        url = publish(settings, fork, baseline, patch, Path(directory))
+        url = publish(task["upstream_pr"], fork, baseline, patch, Path(directory), validation)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(url + "\n", encoding="utf-8")
     print(url)

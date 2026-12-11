@@ -82,11 +82,13 @@ in any upstream PR.
 
 To publish from Buildkite, set `INFERRSI_E2E_PR_FORK` to a writable
 `OWNER/vllm-omni` fork. After the independent retest and patch check pass, the
-experiment job uploads the patch and a publication manifest with the baseline
-revision and patch SHA-256. The dependent job on the `cpu` queue downloads
+experiment job uploads the patch and a version 2 publication manifest with the
+baseline revision, patch SHA-256 and verified final measurements. The dependent job on the `cpu` queue downloads
 both files from that experiment step, verifies the patch, fetches the pinned
 baseline and runs the publication script on the CPU runner using Python 3,
-Git and the GitHub API. It uploads
+Git and the GitHub API. New draft PRs include the per-workload final retest
+metrics, baseline and candidate values, signed changes and the Buildkite build
+link. It uploads
 `upstream-pr-url.txt` after opening or finding the draft PR.
 Concurrent jobs publishing the same patch reuse the verified fork branch and
 the PR for that head and base.
@@ -95,7 +97,9 @@ the checkout and writes the URL file there. Buildkite uploads only the URL
 from the publication job. Downloaded files are removed by the next cleanup
 of that checkout. The script removes its temporary Git checkout when it exits.
 
-Retry the publication job to reuse the same accepted patch. The job receives
+Retry the publication job to reuse the same accepted patch and its version 2
+manifest. Earlier manifests require a new completed retest with the updated
+experiment job. The job receives
 `GH_TOKEN`, `INFERRSI_PR_GIT_NAME` and `INFERRSI_PR_GIT_EMAIL` as Buildkite Secrets.
 Without a fork, Buildkite still retains the experiment artifacts.
 
