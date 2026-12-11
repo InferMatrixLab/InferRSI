@@ -317,6 +317,8 @@ def _integrity_status(root, control):
 
 
 def _ordinary_status(root, plan, state):
+    from ..evaluator.project_runtime import fits
+
     next_action = (
         "record_bottleneck_diagnosis" if plan.get("diagnosis_required") and not _diagnosis(state)
         else "edit_candidate_and_submit_round"
@@ -351,6 +353,12 @@ def _ordinary_status(root, plan, state):
         project_continuation = {"can_continue": block is None, "continuation_block_reason": block}
         if block is None:
             next_action = "continue_search_after_failed_final"
+    if state["state"] == "active" and state["pending"] is None and gate is None:
+        if not fits(plan, remaining):
+            next_action = "insufficient_final_validation_budget"
+        elif not fits(plan, search_remaining):
+            next_action = ("independently_retest_selected_candidate_with_final" if final_eligible
+                           else "insufficient_search_validation_budget")
     history = _ordinary_final_history(state) if plan.get("allow_final_continuation") else (
         {"final_attempts": state["final_attempts"]} if state.get("final_attempts") else {}
     )
@@ -360,9 +368,12 @@ def _ordinary_status(root, plan, state):
         "completed_rounds": len(state["rounds"]), "round_limit": plan["round_limit"],
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
+        **({"validation_budget": plan["validation_budget"],
+            "final_block_reason": None if fits(plan, remaining)
+            else "insufficient_final_validation_budget"} if "validation_budget" in plan else {}),
         "round_mode": plan["round_mode"],
         "can_finalize": (state["state"] == "active" and state["pending"] is None
-                         and remaining > 0 and final_eligible),
+                         and remaining > 0 and final_eligible and fits(plan, remaining)),
         "task_instructions": str(root / "frozen/TASK.md"),
         "working_candidate": str(root / plan["working_candidate"]),
         "best": state["best"], "pending": static_round.public(state["pending"]),
@@ -403,6 +414,10 @@ def _ordinary_continuation_block_reason(root, plan, state, search_remaining):
         return "round_budget_exhausted"
     if search_remaining <= 0:
         return "search_time_exhausted"
+    from ..evaluator.project_runtime import fits
+
+    if not fits(plan, search_remaining):
+        return "insufficient_search_validation_budget"
     observation = root / final["path"] / "observation.json"
     if json.loads(observation.read_bytes()) != {
         key: value for key, value in final.items() if key != "observation_sha256"
@@ -1811,6 +1826,10 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         plan, state = _load(root)
         reserve = 0 if final else plan["final_reserve_seconds"]
         deadline = state["deadline"] - reserve
+        if plan.get("task_source") == "project":
+            from ..evaluator.project_runtime import admit
+
+            admit(plan, deadline - time.time())
         continuation = None
         if continue_after_final is not None or continuation_reason is not None:
             if (final or not isinstance(continue_after_final, str) or not continue_after_final

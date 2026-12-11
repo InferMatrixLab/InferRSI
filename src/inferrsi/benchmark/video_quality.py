@@ -156,17 +156,7 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
 
 def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
              launch, deadline, python=None, allocate_risk=None, force_full=False):
-    plan = vbench.read(protocol / "quality.json")
-    resources = vbench.read(protocol / "resources.json")
-    actual = vbench.executable_files_identity(protocol)
-    actual.pop("resources.json", None)
-    if actual != resources:
-        raise ValueError("Frozen video-quality protocol resources changed")
-    if vbench.protocol_resources_identity(protocol) != plan["resource_identity"]:
-        raise ValueError("Quality resource identity differs from the frozen protocol")
-    if plan["evaluator_identity"] != vbench.evaluator_identity():
-        raise ValueError("Quality evaluator differs from the frozen implementation")
-    check_assets(plan)
+    plan, resources = _frozen_inputs(protocol)
     baseline_binding = identity(plan, baseline, phase="baseline_cache",
                                 attempt="immutable_baseline")
     candidate_binding = identity(plan, candidate, phase=phase, attempt=attempt)
@@ -251,3 +241,23 @@ def check_assets(plan):
     for asset in plan["assets"]:
         if sha256(asset["path"]) != asset["sha256"]:
             raise ValueError("External model/scorer asset changed from the frozen protocol")
+
+
+def _frozen_inputs(protocol):
+    """Check every frozen quality input before any worker or performance preflight."""
+    plan = vbench.read(protocol / "quality.json")
+    resources = vbench.read(protocol / "resources.json")
+    actual = vbench.executable_files_identity(protocol)
+    actual.pop("resources.json", None)
+    if actual != resources:
+        raise ValueError("Frozen video-quality protocol resources changed")
+    if vbench.protocol_resources_identity(protocol) != plan["resource_identity"]:
+        raise ValueError("Quality resource identity differs from the frozen protocol")
+    if plan["evaluator_identity"] != vbench.evaluator_identity():
+        raise ValueError("Quality evaluator differs from the frozen implementation")
+    check_assets(plan)
+    return plan, resources
+
+
+def frozen_plan(protocol):
+    return _frozen_inputs(protocol)[0]

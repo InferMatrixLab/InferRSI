@@ -109,6 +109,68 @@ new protocol to adopt reuse. Explicit `--generation-mode per_request` supports
 legacy CLI adapters and the existing sequential-scoring entry. Programmatic
 preparation callers without the new option retain legacy behavior as well.
 
+## Preflight, complete budgets and execution recovery
+
+New CLI protocols require `validation_budget` in the profile. Programmatic
+preparation enables the same contract with `project_runtime_contract=True` or an
+explicit profile budget; older frozen protocols retain their existing behavior.
+The values are task-specific wall-time bounds, not inference metrics or acceptance
+thresholds. Measure/calibrate them before freezing. `measurement_seconds` covers
+one complete measure invocation, including its startup/warmup/encoding/cleanup.
+The generation, screening, VBench, context and cleanup bounds cover the **entire
+quality invocation**, including both sides when an uncached baseline is possible,
+all selected videos/frames and the fallback path. Include scoring model loads and
+before/after context checks; do not supply a per-video/per-dimension timeout as
+the whole-task bound. Their sum must fit `worker_timeout_seconds`.
+
+`prepare` emits `project-runtime.json` and the matching `quality_command`. Use
+that returned command unchanged when starting the project session. Harness loads
+the contract, prepends a managed scoring preflight before performance, and retains
+its actual subprocess/context receipts. This exercises the scoring interpreter
+and environment used by quality without generating video or accepting its quality.
+An initial context mismatch stops before the first formal baseline measurement.
+The normal hard-defect/pixel/VBench gates remain after performance.
+
+Before a new session starts, Harness checks that the complete evaluation fits its
+timeout, that final reserve covers the independent final, and that the total
+budget covers the initial sequential baseline (when used), planned search and
+final reserve. `up_to` needs capacity for at least one complete search attempt;
+`exact` counts every requested round. Warmups/repetitions, AB/BA's two sides,
+reference-check timeouts and configured pre-check bounds are included. Runtime
+admission checks remaining time again before allocating an attempt. The steps
+share their parent's absolute deadline; inner quality processes cannot restart
+the timeout clock or exceed a smaller parent bound. Insufficient budgets block
+before expensive work and require a new approved plan. Infrastructure timeouts
+remain INCONCLUSIVE and cannot become a quality FAIL or acceptance PASS.
+
+The preflight bound also limits protocol preparation's managed qualification;
+source/asset freezing in preparation consumes that bound. Session budgets begin
+at session initialization; preparation/calibration time is reported separately
+and must also fit the operator's overall task deadline.
+
+New protocols freeze a host-shared execution-state directory, defaulting to the
+user's InferRSI cache; set `INFERRSI_QUALITY_STATE_DIR` **before preparation** when
+controllers need an explicitly shared location. Changing output/cache/temp
+directories does not create a second execution identity. A second invocation
+returns the original job/result reference without launching another scorer.
+The state path is frozen; a later conflicting override is rejected. This
+coordination applies to cooperating new-protocol CLI executions on the shared
+state filesystem, not to unrelated hosts or historical private runner scripts.
+
+```bash
+inferrsi video-quality status --protocol <frozen-quality-protocol>
+inferrsi video-quality recover --protocol <frozen-quality-protocol>
+```
+
+Status is read-only and launches no device work. Recovery starts no scoring: it
+checks the original retained Harness launch domains and only clears an interrupted
+claim when every known domain is confirmed empty. A live/unobservable process or
+unconfirmed launch intent stays blocked. Investigate the original job, then use
+the existing Harness cleanup/recovery path; do not start `score.py` or another
+output directory to fill a missing result. A completed serial independent final
+still gets fresh candidate work and a new execution ID; this coordination never
+substitutes search-candidate scores for independent-final evidence.
+
 ## Prepare the task inputs
 
 Use a prepared classic VBench checkout and its compatible scoring environment.
@@ -174,12 +236,21 @@ contains:
   "media_contract": {"width": 512, "height": 512, "frames": 81, "fps": "16/1"},
   "provenance": {"model_revision": "<revision>", "scorer_environment": "<environment-id>"},
   "worker_timeout_seconds": 3600,
+  "validation_budget": {
+    "measurement_seconds": 120,
+    "preflight_seconds": 120,
+    "generation_seconds": 1200,
+    "screening_seconds": 300,
+    "vbench_seconds": 1200,
+    "context_seconds": 600,
+    "cleanup_seconds": 60
+  },
   "assets": ["<absolute-model-weight-path>"],
   "scorer_cache": "<absolute-prepared-vbench-cache-directory>"
 }
 ```
 
-These media/timeout values illustrate a task profile, not repository acceptance
+These media/timeout/budget values illustrate a task profile, not repository acceptance
 defaults. List external generator weights and configuration files in `assets`;
 their byte digests are checked before and after evaluation, including cache reuse.
 The generator remains responsible for loading those declared inputs.

@@ -329,6 +329,10 @@ def run_session(
             plan["external_knowledge_project"] = external_project
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
+        if project:
+            from ..evaluator.project_runtime import validate
+
+            validate(plan)
         result = initialize(root, plan)
         if project:
             result["target_review"] = plan["target_review"]

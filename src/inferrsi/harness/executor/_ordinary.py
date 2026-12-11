@@ -120,6 +120,13 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
                                    else "search")}
     if sequential:
         values["attempt_dir"] = str(output.parent)
+    from ..evaluator.project_runtime import step_limit
+
+    limit = step_limit(plan["evaluation_settings"], step.get("phase"))
+    if limit is not None:
+        end = min(end, time.monotonic() + limit)
+    values["remaining_seconds"] = str(max(0, end - time.monotonic()))
+    values["deadline_utc"] = str(time.time() + max(0, end - time.monotonic()))
     command = []
     for arg in step["argv"]:
         for key, value in values.items():
