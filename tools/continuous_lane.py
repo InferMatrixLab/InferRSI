@@ -12,6 +12,7 @@ from inferrsi.apps.workflows.continuous_lane import (
     claim_ticket,
     drain_merge,
     open_campaign,
+    recover_campaign,
     serve_ticket,
     ticket_status,
 )
@@ -50,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     cancel_cmd.add_argument("--campaign-dir", required=True, type=Path)
     cancel_cmd.add_argument("--ticket", required=True)
 
+    recover_cmd = commands.add_parser(
+        "recover", help="Project HEAD from receipts; requeue orphan merging tickets"
+    )
+    recover_cmd.add_argument("--campaign-dir", required=True, type=Path)
+
     args = parser.parse_args(argv)
     if args.command == "open":
         result = open_campaign(_load(args.spec), args.seed, args.campaign_dir)
@@ -61,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
         result = ticket_status(args.campaign_dir, args.ticket)
     elif args.command == "drain":
         result = drain_merge(args.campaign_dir, max_batch_size=args.max_batch_size)
+    elif args.command == "recover":
+        result = recover_campaign(args.campaign_dir)
     else:
         result = cancel_ticket(args.campaign_dir, args.ticket)
     json.dump(result, sys.stdout, indent=2)

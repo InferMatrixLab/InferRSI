@@ -349,6 +349,36 @@ class ContinuousLaneAPITests(unittest.TestCase):
             drained = drain_continuous_lane_merge(camp, max_batch_size=1)
             self.assertTrue(drained["promoted"])
 
+    def test_crash_after_drain_claim_requeues(self) -> None:
+        """Kill after merging claim (no live lease) → recover requeues → promote."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("70\n")
+            serve_continuous_lane_ticket(camp, tid)
+            # Durable state a drain leaves after claim, before measure/receipt.
+            ticket = json.loads((camp / "tickets" / f"{tid}.json").read_text())
+            ticket["status"] = "merging"
+            ticket["batch_id"] = 1
+            write_json(camp / "tickets" / f"{tid}.json", ticket)
+            write_json(camp / "merge-queue.json", {"tickets": []})
+            budget = json.loads((camp / "budget.json").read_text())
+            budget["next_merge_seq"] = 2
+            write_json(camp / "budget.json", budget)
+            # No lease file ⇒ recover must reclaim.
+            empty = drain_continuous_lane_merge(camp, max_batch_size=1)
+            # First call recover+rebuild then drains the requeued ticket.
+            self.assertTrue(empty.get("promoted") or empty.get("drained"), empty)
+            if not empty.get("promoted"):
+                again = drain_continuous_lane_merge(camp, max_batch_size=1)
+                self.assertTrue(again["promoted"], again)
+            st = continuous_lane_ticket_status(camp, tid)
+            self.assertEqual(st["ticket"]["status"], "merged")
+
     def test_queue_rebuild_after_partial_requeue(self) -> None:
         """Crash between ticket→queued_merge and queue write; recover enqueues once."""
         with tempfile.TemporaryDirectory() as tmp:

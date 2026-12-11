@@ -15,6 +15,7 @@ from inferrsi.harness.continuous_lane import (
     drain_continuous_lane_merge,
     mark_measure_budget_started,
     open_continuous_lane,
+    recover_continuous_lane_head,
     serve_continuous_lane_ticket,
 )
 
@@ -26,6 +27,7 @@ __all__ = [
     "drain_merge",
     "cancel_ticket",
     "mark_budget_started",
+    "recover_campaign",
 ]
 
 
@@ -55,3 +57,7 @@ def cancel_ticket(campaign_dir: Path, ticket_id: str) -> dict:
 
 def mark_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
     return mark_measure_budget_started(campaign_dir, ticket_id)
+
+
+def recover_campaign(campaign_dir: Path) -> dict:
+    return recover_continuous_lane_head(campaign_dir)
