@@ -516,9 +516,10 @@ def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> No
     therefore carry checkable bucket evidence. Only *complete* bucket dimensions may skip
     the declared shape contract, because ``_validate_bound_key_expert`` then compares every
     dimension against ``profile.bucket``; *partial* dimensions leave the unstated ones
-    unproven, so such a key must still satisfy ``profile.key_shapes``. Keys bound through
-    ``bind_dit_profile_cache_key`` / ``capture_dit_profile_key`` are unaffected: there the
-    caller established that the capture ran the declared frozen request.
+    unproven, so such a key must still satisfy ``profile.key_shapes``. Keys that this
+    adapter derived itself are unaffected: ``capture_dit_profile_key`` binds the key a
+    capture it performed produced, and ``DitDenoiseGraphController`` binds the key it
+    resolved from the live runner.
     """
     state = _key_bucket_dimension_state(key)
     if state == "complete":
@@ -532,6 +533,54 @@ def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> No
         f"(bucket dimensions: {state}); declare profile.key_shapes or bind the key through "
         "capture_dit_profile_key",
     )
+
+
+def _validate_caller_bound_cache_key(key: Any, profile: DitGraphProfile) -> None:
+    """Refuse a cache key a caller binds on its own when it cannot prove ``profile.bucket``.
+
+    ``capture_dit_profile_key`` binds the key a capture it performed produced, so that key
+    carries its own provenance. A key a caller hands to ``bind_dit_profile_cache_key`` does
+    not: whatever it binds becomes ``effective_expected`` on every later
+    ``_resolve_profile_entry``, and ``_validate_bound_key_expert`` compares only the fields
+    that are present. A key that states *some* bucket dimensions therefore reads as bucket
+    evidence while leaving the rest unproven, so it must satisfy
+    ``_validate_expected_cache_key_shape``. Complete keys are already compared dimension by
+    dimension, and dimension-free keys keep their existing behaviour: real upstream Wan2.2
+    and Z-Image ``kwargs_signature`` keys state no bucket dimension at all, and refusing
+    them here would withdraw the caller-bound provenance contract the Wan2.2 tests pin.
+    """
+    if _key_bucket_dimension_state(key) == "partial":
+        _validate_expected_cache_key_shape(key, profile)
+
+
+def _bind_profile_cache_key(graph_runner: Any, profile: DitGraphProfile, cache_key: Any) -> Any:
+    """Bind a key this adapter derived itself, after the presence and expert checks."""
+    entries = _runner_entries(graph_runner)
+    if cache_key not in entries:
+        raise BoxError(
+            "restart_required",
+            f"cache key {cache_key!r} is not present in pipeline.{profile.graph_hook}",
+        )
+    _validate_bound_key_expert(cache_key, profile)
+    bound = getattr(graph_runner, "_inferrsi_bound_keys", None)
+    if not isinstance(bound, dict):
+        bound = {}
+        setattr(graph_runner, "_inferrsi_bound_keys", bound)
+    bound[profile.bucket.bucket_id] = cache_key
+    return cache_key
+
+
+def bind_dit_profile_cache_key(
+    graph_runner: Any, profile: DitGraphProfile, cache_key: Any
+) -> Any:
+    """Bind a caller-supplied runner cache key to ``profile`` after verifying bucket and expert.
+
+    Unlike ``capture_dit_profile_key`` this key was not produced by a capture this adapter
+    performed, so a key that states only some bucket dimensions must first satisfy
+    ``profile.key_shapes``; see ``_validate_caller_bound_cache_key``.
+    """
+    _validate_caller_bound_cache_key(cache_key, profile)
+    return _bind_profile_cache_key(graph_runner, profile, cache_key)
 
 
 def _key_matches_profile(
@@ -655,25 +704,6 @@ def _validate_bound_key_expert(key: Any, profile: DitGraphProfile) -> None:
             )
 
 
-def bind_dit_profile_cache_key(
-    graph_runner: Any, profile: DitGraphProfile, cache_key: Any
-) -> Any:
-    """Bind an observed runner cache key to ``profile`` after verifying presence and expert."""
-    entries = _runner_entries(graph_runner)
-    if cache_key not in entries:
-        raise BoxError(
-            "restart_required",
-            f"cache key {cache_key!r} is not present in pipeline.{profile.graph_hook}",
-        )
-    _validate_bound_key_expert(cache_key, profile)
-    bound = getattr(graph_runner, "_inferrsi_bound_keys", None)
-    if not isinstance(bound, dict):
-        bound = {}
-        setattr(graph_runner, "_inferrsi_bound_keys", bound)
-    bound[profile.bucket.bucket_id] = cache_key
-    return cache_key
-
-
 def capture_dit_profile_key(
     worker: Any,
     profile: DitGraphProfile,
@@ -698,7 +728,9 @@ def capture_dit_profile_key(
             f"capture for bucket {profile.bucket.bucket_id!r} must produce one identifiable "
             f"cache key (added={len(added)})",
         )
-    return bind_dit_profile_cache_key(graph_runner, profile, chosen)
+    # The key came from a capture this adapter ran for the declared frozen request, so it
+    # needs no further bucket proof: bind it through the trusted binder.
+    return _bind_profile_cache_key(graph_runner, profile, chosen)
 
 
 def _bound_cache_key(graph_runner: Any, profile: DitGraphProfile) -> Any | None:
@@ -992,7 +1024,9 @@ class DitDenoiseGraphController:
         self._active_pool_id = _pool_fingerprint(pool)
         self._active_key = key
         self._expected_cache_key = key
-        bind_dit_profile_cache_key(self.graph_runner, self.profile, key)
+        # The key was resolved from the live runner by this adapter (and any caller-supplied
+        # key already passed the constructor gate), so bind it through the trusted binder.
+        _bind_profile_cache_key(self.graph_runner, self.profile, key)
         self._active_graph = self._install_entry_replay_wrapper(self.graph_runner, entry, graph)
         self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph)
         self._attached_runner = self.graph_runner
@@ -1201,7 +1235,8 @@ class DitDenoiseGraphController:
         self._active_pool = fresh_pool
         self._active_pool_id = fresh_pool_id
         self._active_key = new_key
-        bind_dit_profile_cache_key(self.graph_runner, self.profile, new_key)
+        # Re-resolved from the runner after this adapter's own recapture: trusted binder.
+        _bind_profile_cache_key(self.graph_runner, self.profile, new_key)
         self._active_graph = self._install_entry_replay_wrapper(
             self.graph_runner, new_entry, new_graph
         )
@@ -1517,6 +1552,15 @@ def evaluate_dit_replay_witness(
     pool = _runner_pool(graph_runner)
     pool_id = _pool_token_json(_pool_fingerprint(pool))
     try:
+        # A caller-supplied key resolves by identity, so it must prove the declared bucket
+        # unless it is the key already bound for this profile on this runner: binding is the
+        # trust anchor ``_resolve_profile_entry`` itself falls back to. Otherwise a key from
+        # another bucket would attest that bucket's graph under this profile's bucket_id.
+        if (
+            expected_cache_key is not None
+            and expected_cache_key != _bound_cache_key(graph_runner, profile)
+        ):
+            _validate_expected_cache_key_shape(expected_cache_key, profile)
         _key, entry, graph = _resolve_profile_entry(
             graph_runner, profile, expected_cache_key=expected_cache_key
         )
