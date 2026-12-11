@@ -38,6 +38,26 @@ def github_pulls(upstream, *, query=None, payload=None):
         return json.load(response)
 
 
+def _existing_draft_url(upstream, query):
+    owner, _, branch = query["head"].partition(":")
+    historical = []
+    for pull in github_pulls(upstream, query=query):
+        head_owner, _, head_branch = pull["head"]["label"].partition(":")
+        if (head_owner.casefold(), head_branch, pull["base"]["ref"]) != (
+            owner.casefold(), branch, query["base"],
+        ):
+            continue
+        url = pull["html_url"]
+        if pull["state"] == "open" and pull["draft"] is True:
+            return url
+        historical.append(f"{url} (state={pull['state']}, draft={pull['draft']})")
+    if historical:
+        raise RuntimeError(
+            "No open draft PR was delivered for this patch. Matching PRs: " + ", ".join(historical)
+        )
+    return None
+
+
 def _push_publication_branch(git, ref):
     from inferrsi.harness.records.evidence import sanitized_text
 
@@ -154,9 +174,8 @@ def publish(settings, fork, baseline, patch, export, validation):
     branch = f"inferrsi/{baseline[:12]}-{hashlib.sha256(patch).hexdigest()[:12]}"
     head = f"{owner}:{branch}"
     query = {"head": head, "base": settings["base"], "state": "all"}
-    existing = github_pulls(upstream, query=query)
-    if existing:
-        return existing[0]["html_url"]
+    if existing := _existing_draft_url(upstream, query):
+        return existing
 
     body = (
         f"{settings['summary']}\n\n"
@@ -214,10 +233,10 @@ def publish(settings, fork, baseline, patch, export, validation):
         except HTTPError as error:
             if error.code != 422:
                 raise
-            existing = github_pulls(upstream, query=query)
+            existing = _existing_draft_url(upstream, query)
             if not existing:
                 raise
-            return existing[0]["html_url"]
+            return existing
 
 
 def main():

@@ -1,4 +1,4 @@
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
 import pytest
@@ -60,21 +60,21 @@ def test_round_budget_exhaustion_logs_retained_baseline(tmp_path, monkeypatch, c
     assert summary in capsys.readouterr().out
 
 
-def test_final_retest_provenance_retains_original_initiator():
+def test_final_retest_provenance_retains_original_initiator(tmp_path, monkeypatch):
     initiators = {}
-    agent_measurement._record_final_initiator(
-        initiators, '{"final": {"attempt_id": "first"}}', "agent",
-    )
-    agent_measurement._record_final_initiator(
-        initiators, '{"final": {"attempt_id": "first"}}', "pytest_fallback",
-    )
-    agent_measurement._record_final_initiator(
-        initiators, '{"final": {"attempt_id": "second"}}', "pytest_fallback",
-    )
+    attempts = [{"kind": "final", "attempt_id": "first"}]
+    monkeypatch.setattr(manager, "read_session_records",
+                        lambda _: ({}, {"attempts": attempts}, {}))
+    agent_measurement._record_final_initiator(initiators, tmp_path, "agent")
+    attempts.append({"kind": "final", "attempt_id": "second"})
+    agent_measurement._record_final_initiator(initiators, tmp_path, "pytest_fallback")
     assert initiators == {"first": "agent", "second": "pytest_fallback"}
 
 
-def test_run_agent_binds_pytest_fallback_to_final_attempt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exit_code", [0, 2])
+def test_run_agent_binds_pytest_fallback_to_final_attempt(
+    tmp_path, monkeypatch, capsys, exit_code,
+):
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("Optimize the project", encoding="utf-8")
     monkeypatch.setattr(agent_measurement, "_run_agent_turn", lambda *args: 0)
@@ -87,16 +87,26 @@ def test_run_agent_binds_pytest_fallback_to_final_attempt(tmp_path, monkeypatch)
 
     def finalize(command, **kwargs):
         calls.append(command)
-        return CompletedProcess(command, 0, '{"final": {"attempt_id": "verified"}}', "")
+        return CompletedProcess(command, exit_code, "warning: non-JSON output\n", "diagnostic\n")
 
     monkeypatch.setattr(agent_measurement.subprocess, "run", finalize)
-    summary, initiators = agent_measurement.run_agent(
+    attempts = [{"kind": "final", "attempt_id": "verified"}] if not exit_code else []
+    monkeypatch.setattr(manager, "read_session_records",
+                        lambda _: ({}, {"attempts": attempts}, {}))
+    args = (
         ["agent"], prompt, tmp_path / "agent.log", tmp_path,
         {}, {}, 60, ["inferrsi"], tmp_path / "campaign",
     )
-    assert summary is None
+    if exit_code:
+        with pytest.raises(CalledProcessError) as error:
+            agent_measurement.run_agent(*args)
+        assert error.value.returncode == exit_code
+        assert "Pytest fallback final retest failed." in capsys.readouterr().out
+    else:
+        summary, initiators = agent_measurement.run_agent(*args)
+        assert summary is None
+        assert initiators == {"verified": "pytest_fallback"}
     assert calls[0][:3] == ["inferrsi", "session", "final"]
-    assert initiators == {"verified": "pytest_fallback"}
 
 
 @pytest.mark.parametrize("parent_kind", ["baseline", "candidate"])

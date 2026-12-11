@@ -1,6 +1,8 @@
 import json
 import runpy
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -37,3 +39,46 @@ def test_publish_describes_verified_final_performance():
     next(iter(comparisons.values()))["request_throughput"]["candidate"] = 0.90
     with pytest.raises(ValueError, match="performance gate"):
         validation(manifest, benchmark, url)
+
+
+@pytest.mark.parametrize("retry_after_422", [False, True], ids=["lookup", "create-race"])
+@pytest.mark.parametrize(
+    ("state", "draft"), [("open", True), ("closed", True), ("open", False)],
+    ids=["open-draft", "closed", "ready"],
+)
+def test_publish_reuses_only_open_draft(tmp_path, monkeypatch, retry_after_422, state, draft):
+    publish = runpy.run_path(str(PUBLISHER))["publish"]
+    settings = json.loads(TASK.read_text(encoding="utf-8"))["upstream_pr"]
+    baseline = "a" * 40
+    url = "https://github.com/vllm-project/vllm-omni/pull/1"
+    queries = []
+    creates = []
+
+    def github_pulls(upstream, *, query=None, payload=None):
+        if payload is not None:
+            creates.append(payload)
+            raise HTTPError(url, 422, "already exists", None, None)
+        queries.append(query)
+        if retry_after_422 and len(queries) == 1:
+            return []
+        return [{
+            "head": {"label": query["head"]}, "base": {"ref": query["base"]},
+            "state": state, "draft": draft, "html_url": url,
+        }]
+
+    monkeypatch.setitem(publish.__globals__, "github_pulls", github_pulls)
+    monkeypatch.setitem(publish.__globals__, "_ensure_publication_branch", lambda *args: None)
+    monkeypatch.setitem(publish.__globals__, "subprocess", SimpleNamespace(
+        run=lambda *args, **kwargs: None, check_output=lambda *args, **kwargs: baseline,
+    ))
+    monkeypatch.setenv("INFERRSI_PR_GIT_NAME", "Fixture")
+    monkeypatch.setenv("INFERRSI_PR_GIT_EMAIL", "fixture@example.invalid")
+    args = (settings, "fork-owner/vllm-omni", baseline, b"fixture-patch", tmp_path / "out", "")
+    if state == "open" and draft:
+        assert publish(*args) == url
+    else:
+        with pytest.raises(RuntimeError, match="No open draft PR was delivered") as error:
+            publish(*args)
+        assert url in str(error.value)
+    assert len(queries) == (2 if retry_after_422 else 1)
+    assert len(creates) == int(retry_after_422)

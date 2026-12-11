@@ -56,10 +56,13 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                     cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
                     capture_output=True, encoding="utf-8", check=False,
                 )
-                _record_final_initiator(final_initiators, completed.stdout, "pytest_fallback")
                 print(completed.stdout, end="", flush=True)
                 if completed.stderr:
                     print(completed.stderr, end="", flush=True)
+                if completed.returncode:
+                    print("Pytest fallback final retest failed.", flush=True)
+                    completed.check_returncode()
+                _record_final_initiator(final_initiators, campaign, "pytest_fallback")
                 return None, final_initiators
             if remaining <= 0:
                 stop_reason = "round budget exhausted"
@@ -108,13 +111,13 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     return summary, final_initiators
 
 
-def _record_final_initiator(initiators, stdout, initiator):
-    try:
-        result = json.loads(stdout)
-    except json.JSONDecodeError:
-        return
-    if isinstance(result, dict) and (final := result.get("final")):
-        initiators.setdefault(final["attempt_id"], initiator)
+def _record_final_initiator(initiators, campaign, initiator):
+    from inferrsi.harness.manager import read_session_records
+
+    _, state, _ = read_session_records(campaign)
+    for attempt in state["attempts"]:
+        if attempt["kind"] == "final":
+            initiators.setdefault(attempt["attempt_id"], initiator)
 
 
 def _remaining(deadline, command, timeout):
@@ -192,7 +195,7 @@ def _run_agent_turn(
                                 timeout=_remaining(deadline, command, timeout), check=False,
                             )
                             if action == "final":
-                                _record_final_initiator(final_initiators, completed.stdout, "agent")
+                                _record_final_initiator(final_initiators, campaign, "agent")
                             result = {"returncode": completed.returncode,
                                       "stdout": completed.stdout, "stderr": completed.stderr}
                     with tempfile.NamedTemporaryFile(dir=mailbox, delete=False, mode="w",

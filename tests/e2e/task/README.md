@@ -92,8 +92,9 @@ Git and the GitHub API. New draft PRs include the per-workload final retest
 metrics, baseline and candidate values, signed changes, the retest initiator
 and the Buildkite build link. It uploads
 `upstream-pr-url.txt` after opening or finding the draft PR.
-Concurrent jobs publishing the same patch reuse the verified fork branch and
-the PR for that head and base.
+Concurrent jobs publishing the same patch can reuse an open draft PR with the
+same fork branch and target branch. A closed or ready-for-review match is
+reported by URL and the publication job fails.
 The job downloads the patch and manifest into `buildkite-artifacts/` in
 the checkout and writes the URL file there. Buildkite uploads only the URL
 from the publication job. Downloaded files are removed by the next cleanup
