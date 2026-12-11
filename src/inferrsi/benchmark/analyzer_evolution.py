@@ -198,8 +198,10 @@ def validate_evolution_config(config: Mapping) -> dict:
         raise ValueError("tolerance must be finite and nonnegative")
 
     h0_repeats = config.get("h0_control_repeats", 1)
-    if type(h0_repeats) is not int or h0_repeats < 0:
-        raise ValueError("h0_control_repeats must be a nonnegative integer")
+    if type(h0_repeats) is not int or h0_repeats < 1:
+        raise ValueError(
+            "h0_control_repeats must be a positive integer (equal-budget H0 control is required)"
+        )
 
     return {
         "schema_version": SCHEMA_VERSION,
