@@ -27,7 +27,7 @@ from inferrsi.box.repos.vllm_omni import (
     inspect_denoise_graph_load_state,
     validate_eager_diffusion_worker,
 )
-from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
+from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService, group_frame
 
 
 class _FakeGraph:
@@ -638,7 +638,6 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         assert chk_reply["details"]["dit_graph_witness"]["state"] == "graph_replayed"
         assert chk_reply["details"]["dit_graph_witness"]["passed"] is True
 
-        # Rolled-back receipt from apply_prepared recaptures on a fresh pool without isolating.
         rb_base_id = service.endpoint.identity
         patch_rb_receipt = PatchSpec(
             patch_id="p-dit-rb-receipt",
@@ -659,6 +658,7 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         )
         assert service.prepare(cmd_rb_receipt)["authorized"] == "tx-rb-receipt"
         orig_apply = service.endpoint.apply_prepared
+        captures_before = runner.captures
 
         def _apply_returning_rolled_back(cmd, plan, *, checkpoint):
             from inferrsi.box.protocol import encode
@@ -676,16 +676,25 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
 
         service.endpoint.apply_prepared = _apply_returning_rolled_back
         try:
-            rb_commit = decode(service.group_commit(cmd_rb_receipt))
+            with pytest.raises(BoxError) as rb_commit_exc:
+                service.group_commit(cmd_rb_receipt)
         finally:
             service.endpoint.apply_prepared = orig_apply
-        assert rb_commit["code"] == "rolled_back"
-        assert rb_commit["details"]["dit_graph"]["fresh_pool_allocated"] is True
-        assert service.group_finalize(cmd_rb_receipt) is True
+        assert rb_commit_exc.value.code == "rebuild_failed"
+        assert runner.captures == captures_before
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+
+        rb_receipt_reply = decode(service.group_rollback(cmd_rb_receipt))
+        assert rb_receipt_reply["code"] == "rolled_back"
+        assert rb_receipt_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_receipt_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert runner.captures == captures_before + 1
         assert ctrl.torn_down is False
         assert service.endpoint._isolated is False
         service.verify_runtime()
         assert step_mod.denoise_step(10) == 15
+        assert runner.replay_step(profile.bucket.bucket_id) == 15
 
         # Recoverable rollback: commit recapture fails -> rollback restores code & fresh pool.
         current = service.endpoint.identity
@@ -1397,6 +1406,256 @@ def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_pat
         assert rb_reply["code"] == "rolled_back"
         assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
         assert step_mod.denoise_step(2) == 3
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def _dit_worker_fixture(tmp_path, monkeypatch, pkg: str):
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base = "def denoise_step(x):\n    return x + 1\n"
+    (pkg_dir / "step.py").write_text(base, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    step_mod = importlib.import_module(f"{pkg}.step")
+
+    profile = _z_image_profile()
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 1))
+    runner.capture(profile.bucket.bucket_id, "g0", lambda: step_mod.denoise_step(10))
+    worker = _graph_worker(runner)
+    ops = _FakeNpuDeviceOps()
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    state = {"fail_recapture_once": False, "recapture_calls": 0}
+
+    def recapture_bucket(w, prof):
+        state["recapture_calls"] += 1
+        if state["fail_recapture_once"]:
+            state["fail_recapture_once"] = False
+            raise RuntimeError("injected recapture failure")
+        ops.capturing = True
+        try:
+            step_mod.denoise_step(10)
+            w.model_runner.pipeline._denoise_graph_runner.capture(
+                prof.bucket.bucket_id,
+                f"g-{runner.captures + 1}",
+                lambda: step_mod.denoise_step(10),
+            )
+        finally:
+            ops.capturing = False
+
+    def verify_replay(w, prof):
+        w.model_runner.pipeline._denoise_graph_runner.replay_step(prof.bucket.bucket_id)
+
+    ctrl = DitDenoiseGraphController(
+        worker,
+        profile,
+        ops,
+        recapture_bucket=recapture_bucket,
+        verify_replay=verify_replay,
+    )
+    cfg = VllmOmniConfig(
+        model="demo",
+        module_prefixes=(f"{pkg}.",),
+        dit_graph_profile=profile,
+    )
+    backend = SimpleNamespace(
+        validate_worker=lambda w, c: None,
+        device_context=lambda w: nullcontext(),
+        synchronize=lambda w: None,
+    )
+    identity = Identity("inst", "lease-dit", "stage0-rank0", 0, "act-0")
+    service = DiffusionWorkerService(worker, backend, cfg, identity, dit_graphs=ctrl)
+    return base, step_mod, profile, runner, ctrl, service, state
+
+
+def _install_dit_command(
+    service: DiffusionWorkerService,
+    module_name: str,
+    base_source: str,
+    new_source: str,
+    tx_id: str,
+    patch_id: str,
+) -> Command:
+    ident = service.endpoint.identity
+    patch = PatchSpec(
+        patch_id=patch_id,
+        module=module_name,
+        instance_id=ident.instance_id,
+        generation=ident.generation,
+        base_hash=source_hash(base_source),
+        targets=("denoise_step",),
+        source=new_source,
+    )
+    return Command.parse(
+        Command(
+            "install",
+            tx_id,
+            tx_id,
+            monotonic() + 30.0,
+            ident,
+            {**patch.payload(), "rebuild": ["recapture"]},
+        ).wire()
+    )
+
+
+def test_dit_graph_verified_rollback_restores_code_and_graphs(tmp_path, monkeypatch):
+    pkg = "omni_dit_verified_rb_pkg"
+    base, step_mod, profile, runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 7"), "tx-rb-1", "p-rb-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-rb-1"
+        state["fail_recapture_once"] = True
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "rebuild_failed"
+        assert commit_frame["result"] is None
+        assert step_mod.denoise_step(10) == 17
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] is None
+        rb_reply = decode(rb_frame["result"])
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["phase"] == "rolled_back"
+        assert rb_reply["details"]["restored_request_state"] is True
+        assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert ctrl.torn_down is False
+        assert service.endpoint._isolated is False
+        service.verify_runtime()
+        assert step_mod.denoise_step(10) == 11
+        assert runner.replay_step(profile.bucket.bucket_id) == 11
+
+        follow_cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 3"), "tx-rb-2", "p-rb-2"
+        )
+        assert service.prepare(follow_cmd)["authorized"] == "tx-rb-2"
+        assert decode(service.group_commit(follow_cmd))["code"] == "ok"
+        assert service.group_finalize(follow_cmd) is True
+        assert step_mod.denoise_step(10) == 13
+        assert runner.replay_step(profile.bucket.bucket_id) == 13
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_dit_graph_in_doubt_preserves_isolation_across_rollback_and_prepare(tmp_path, monkeypatch):
+    pkg = "omni_dit_in_doubt_iso_pkg"
+    base, step_mod, _profile, _runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 6"), "tx-iso-1", "p-iso-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-iso-1"
+
+        def _fail_in_doubt():
+            raise BoxError("in_doubt", "injected in_doubt during swap")
+
+        monkeypatch.setattr(service.state, "reset", _fail_in_doubt)
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "in_doubt"
+        assert commit_frame["result"] is None
+        assert service.endpoint._isolated is True
+        assert ctrl.torn_down is True
+        assert state["recapture_calls"] == 0
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] == "in_doubt"
+        assert rb_frame["result"] is None
+        assert service.endpoint._isolated is True
+        assert ctrl.torn_down is True
+        assert state["recapture_calls"] == 0
+
+        with pytest.raises(BoxError) as direct_rb_exc:
+            service.group_rollback(cmd)
+        assert direct_rb_exc.value.code == "in_doubt"
+        assert service.endpoint._isolated is True
+
+        next_cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 2"), "tx-iso-2", "p-iso-2"
+        )
+        prep_reply = service.prepare(next_cmd)
+        assert "rejection" in prep_reply
+        prep_receipt = decode(prep_reply["rejection"])
+        assert prep_receipt["code"] == "in_doubt"
+        assert prep_receipt["phase"] == "in_doubt"
+        assert service.endpoint._isolated is True
+
+        before_identity = service.endpoint.identity
+        with pytest.raises(BoxError) as settle_exc:
+            service.endpoint.settle_reversal(cmd, {"reason": "bypass"})
+        assert settle_exc.value.code == "in_doubt"
+        assert service.endpoint._isolated is True
+        assert service.endpoint.identity == before_identity
+        assert step_mod.denoise_step(10) == 11
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_dit_graph_rolled_back_swap_skips_commit_recapture_and_recovers_via_rollback(
+    tmp_path, monkeypatch
+):
+    pkg = "omni_dit_rolled_back_swap_pkg"
+    base, step_mod, profile, runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 8"), "tx-rbs-1", "p-rbs-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-rbs-1"
+
+        orig_reset = service.state.reset
+        failed_once = {"done": False}
+
+        def _fail_reset_once():
+            if not failed_once["done"]:
+                failed_once["done"] = True
+                raise RuntimeError("injected recoverable reset failure")
+            return orig_reset()
+
+        monkeypatch.setattr(service.state, "reset", _fail_reset_once)
+        captures_before = runner.captures
+
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "rebuild_failed"
+        assert commit_frame["result"] is None
+        assert state["recapture_calls"] == 0
+        assert runner.captures == captures_before
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+        assert step_mod.denoise_step(10) == 11
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] is None
+        rb_reply = decode(rb_frame["result"])
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["phase"] == "rolled_back"
+        assert rb_reply["details"]["restored_request_state"] is True
+        assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert state["recapture_calls"] == 1
+        assert runner.captures == captures_before + 1
+        assert ctrl.torn_down is False
+        assert service.endpoint._isolated is False
+        service.verify_runtime()
+        assert step_mod.denoise_step(10) == 11
+        assert runner.replay_step(profile.bucket.bucket_id) == 11
     finally:
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)
