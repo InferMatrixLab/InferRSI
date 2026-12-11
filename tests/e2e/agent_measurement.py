@@ -30,16 +30,17 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     original_prompt = prompt.read_text(encoding="utf-8")
     last_round_count = -1
     retried_without_progress = False
+    final_initiators = {}
 
     with log.open("wb") as output:
         while True:
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
-                deadline, timeout, cli, campaign, mailbox,
+                deadline, timeout, cli, campaign, mailbox, final_initiators,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
-                return
+                return None, final_initiators
 
             remaining = status["round_limit"] - status["allocated_rounds"]
             if status["blocked_action"]:
@@ -49,13 +50,17 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 stop_reason = "session time budget exhausted"
                 break
             if status["can_finalize"] and not status["no_candidate_selected"]:
-                subprocess.run(
+                completed = subprocess.run(
                     [*cli, "session", "final", "--directory", str(campaign),
                      "--reason=Independently retest the selected candidate after the agent exited"],
                     cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
-                    check=True,
+                    capture_output=True, encoding="utf-8", check=False,
                 )
-                return
+                _record_final_initiator(final_initiators, completed.stdout, "pytest_fallback")
+                print(completed.stdout, end="", flush=True)
+                if completed.stderr:
+                    print(completed.stderr, end="", flush=True)
+                return None, final_initiators
             if remaining <= 0:
                 stop_reason = "round budget exhausted"
                 break
@@ -100,7 +105,16 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     print(summary, flush=True)
     if returncode:
         raise subprocess.CalledProcessError(returncode, command)
-    return summary
+    return summary, final_initiators
+
+
+def _record_final_initiator(initiators, stdout, initiator):
+    try:
+        result = json.loads(stdout)
+    except json.JSONDecodeError:
+        return
+    if isinstance(result, dict) and (final := result.get("final")):
+        initiators.setdefault(final["attempt_id"], initiator)
 
 
 def _remaining(deadline, command, timeout):
@@ -132,7 +146,7 @@ def _unchanged_candidate(campaign, project):
 
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
-    cli, campaign, mailbox,
+    cli, campaign, mailbox, final_initiators,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
@@ -177,6 +191,8 @@ def _run_agent_turn(
                                 encoding="utf-8", errors="replace",
                                 timeout=_remaining(deadline, command, timeout), check=False,
                             )
+                            if action == "final":
+                                _record_final_initiator(final_initiators, completed.stdout, "agent")
                             result = {"returncode": completed.returncode,
                                       "stdout": completed.stdout, "stderr": completed.stderr}
                     with tempfile.NamedTemporaryFile(dir=mailbox, delete=False, mode="w",

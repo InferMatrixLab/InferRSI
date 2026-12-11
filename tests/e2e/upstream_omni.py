@@ -99,8 +99,8 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
     shim = bin_dir / "vllm"
     shim.write_text(
         f"#!{sys.executable}\nimport os, sys\n"
-        f"os.chdir({str(frozen)!r})\n"
-        f"os.environ['PYTHONPATH'] = {str(frozen)!r}\n"
+        f"os.chdir({str(runner)!r})\n"
+        f"os.environ['PYTHONPATH'] = {os.pathsep.join((str(snapshot), str(runner)))!r}\n"
         "os.execv(sys.executable, [sys.executable, '-m', "
         "'vllm_omni.entrypoints.cli.main', *sys.argv[1:]])\n",
         encoding="utf-8",

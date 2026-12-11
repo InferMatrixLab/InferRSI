@@ -4,6 +4,8 @@
 
 ### Changed
 
+- The Qwen Nightly relay rejects unchanged optimization submissions. General
+  project sessions continue to accept intentional A/A controls.
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace
   `cannbot read <locator>` with `read --locator <locator>` and
   `mindie explain --input FILE` with `read --input FILE`. Search results

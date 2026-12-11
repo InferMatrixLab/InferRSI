@@ -376,6 +376,25 @@ def test_agent_optimization(tmp_path):
             for name in ("intake.json", "acceptance.yaml"):
                 shutil.copyfile(tmp_path / name, artifact_directory / name)
         return
+    if artifacts and ci_rule:
+        artifact_directory = Path(artifacts)
+        artifact_directory.mkdir(parents=True, exist_ok=True)
+        plan = json.loads((campaign / "plan.json").read_text(encoding="utf-8"))
+        receipt = json.loads(
+            (campaign / plan["intake_receipt"]).read_text(encoding="utf-8"),
+        )
+        intake_bytes = (campaign / "intake.json").read_bytes()
+        assert hashlib.sha256(intake_bytes).hexdigest() == receipt["sha256"]
+        authorization = json.loads(intake_bytes)["ci_authorization"]
+        assert authorization["rule"] == ci_rule
+        (artifact_directory / "ci-authorization.json").write_text(
+            json.dumps({
+                "baseline_revision": source_revision,
+                "intake_sha256": receipt["sha256"],
+                "authorization": authorization,
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
     with _stream_upstream_logs(campaign, "baseline/attempt-*"):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
@@ -437,7 +456,7 @@ def test_agent_optimization(tmp_path):
         with _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
         ):
-            search_summary = run_agent(
+            search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
             )
@@ -454,12 +473,31 @@ def test_agent_optimization(tmp_path):
         env=environment,
         check=True,
     )
-    report = json.loads((export / "campaign-result.json").read_text(encoding="utf-8"))
+    report_bytes = (export / "campaign-result.json").read_bytes()
+    report = json.loads(report_bytes)
+    final = report["final"]
+    final_id = final["attempt_id"] if final else None
+    initiator = final_initiators.get(final_id)
+    if artifacts:
+        artifact_directory = Path(artifacts)
+        (artifact_directory / "final-retest.json").write_text(
+            json.dumps({
+                "baseline_revision": source_revision,
+                "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
+                "final_attempt_id": final_id,
+                "final_retest_initiator": initiator,
+                "attempt_initiators": final_initiators,
+                "binding_verified": bool(final and final["binding"]["verified"]),
+                "verdict": report["acceptance"]["verdict"],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
     selected = report["selected_candidate"]
     assert selected and selected.get("kind") == "candidate", (
         search_summary or "No optimized candidate was selected.", report["acceptance"],
     )
-    assert report["final"] and report["final"]["binding"]["verified"], report["acceptance"]
+    assert final and final["binding"]["verified"], report["acceptance"]
+    assert initiator in ("agent", "pytest_fallback"), "Final retest has no recorded initiator"
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(
         metric for metric in report["metrics"]
@@ -519,7 +557,8 @@ def test_agent_optimization(tmp_path):
                     "schema_version": 2,
                     "baseline_revision": source_revision,
                     "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
-                    "final_attempt_id": report["final"]["attempt_id"],
+                    "final_attempt_id": final_id,
+                    "final_retest_initiator": initiator,
                     "final_measurements": final_measurements,
                 }, indent=2) + "\n",
                 encoding="utf-8",

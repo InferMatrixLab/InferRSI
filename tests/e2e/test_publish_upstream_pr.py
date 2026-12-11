@@ -21,12 +21,14 @@ def test_publish_describes_verified_final_performance():
     }
     manifest = {
         "final_attempt_id": "a" * 32,
+        "final_retest_initiator": "pytest_fallback",
         "final_measurements": [{"receipt_sha256": "b" * 64, "comparison": comparisons}],
     }
     url = "https://buildkite.com/infermatrixlab/inferrsi/builds/28"
     body = validation(manifest, benchmark, url)
 
     assert "## Validation" in body
+    assert "(Pytest fallback)" in body
     assert "Mean E2E latency (ms) | 1000.000 | 980.000 | -2.00%" in body
     assert "Request throughput (req/s) | 1.000 | 0.990 | -1.00%" in body
     assert f"[Buildkite evidence]({url})" in body

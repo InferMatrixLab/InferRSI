@@ -82,6 +82,10 @@ def _validation_section(manifest, benchmark, build_url):
     measurements = manifest["final_measurements"]
     if not isinstance(measurements, list) or not measurements:
         raise ValueError("Publication requires verified final performance measurements")
+    initiators = {"agent": "Optimization agent", "pytest_fallback": "Pytest fallback"}
+    initiator = initiators.get(manifest.get("final_retest_initiator"))
+    if not initiator:
+        raise ValueError("Publication requires the recorded final retest initiator")
     concurrency = benchmark["concurrency"]
     workloads = {
         f"{case}.c{concurrency}" for case in benchmark["upstream_cases"]
@@ -97,7 +101,7 @@ def _validation_section(manifest, benchmark, build_url):
         "",
         f"Independent HTTP retest at concurrency {concurrency}. "
         "All configured benchmark requests completed.",
-        f"Final retest: `{attempt}`.",
+        f"Final retest: `{attempt}` ({initiator}).",
         "",
         "| Sample | Workload | Metric | Baseline | Candidate | Change |",
         "| --- | --- | --- | ---: | ---: | ---: |",

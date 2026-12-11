@@ -1,3 +1,5 @@
+from subprocess import CompletedProcess
+
 import agent_measurement
 import pytest
 from agent_measurement import _measurement_args
@@ -47,14 +49,54 @@ def test_round_budget_exhaustion_logs_retained_baseline(tmp_path, monkeypatch, c
         "round_limit": 4, "allocated_rounds": 4, "completed_rounds": 4,
         "best": {"kind": "baseline"},
     })
-    summary = agent_measurement.run_agent(
+    summary, initiators = agent_measurement.run_agent(
         ["agent"], prompt, tmp_path / "agent.log", tmp_path,
         {}, {}, 60, ["inferrsi"], tmp_path / "campaign",
     )
     assert "round budget exhausted" in summary
     assert "4 completed, 4/4 allocated" in summary
     assert "Selected code: baseline" in summary
+    assert initiators == {}
     assert summary in capsys.readouterr().out
+
+
+def test_final_retest_provenance_retains_original_initiator():
+    initiators = {}
+    agent_measurement._record_final_initiator(
+        initiators, '{"final": {"attempt_id": "first"}}', "agent",
+    )
+    agent_measurement._record_final_initiator(
+        initiators, '{"final": {"attempt_id": "first"}}', "pytest_fallback",
+    )
+    agent_measurement._record_final_initiator(
+        initiators, '{"final": {"attempt_id": "second"}}', "pytest_fallback",
+    )
+    assert initiators == {"first": "agent", "second": "pytest_fallback"}
+
+
+def test_run_agent_binds_pytest_fallback_to_final_attempt(tmp_path, monkeypatch):
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Optimize the project", encoding="utf-8")
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", lambda *args: 0)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
+        "state": "active", "blocked_action": None, "remaining_seconds": 60,
+        "can_finalize": True, "no_candidate_selected": False,
+        "round_limit": 4, "allocated_rounds": 1,
+    })
+    calls = []
+
+    def finalize(command, **kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 0, '{"final": {"attempt_id": "verified"}}', "")
+
+    monkeypatch.setattr(agent_measurement.subprocess, "run", finalize)
+    summary, initiators = agent_measurement.run_agent(
+        ["agent"], prompt, tmp_path / "agent.log", tmp_path,
+        {}, {}, 60, ["inferrsi"], tmp_path / "campaign",
+    )
+    assert summary is None
+    assert calls[0][:3] == ["inferrsi", "session", "final"]
+    assert initiators == {"verified": "pytest_fallback"}
 
 
 @pytest.mark.parametrize("parent_kind", ["baseline", "candidate"])
