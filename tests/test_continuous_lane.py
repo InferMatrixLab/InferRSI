@@ -482,12 +482,32 @@ class ContinuousLaneAPITests(unittest.TestCase):
             serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
             serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
             original = prim.read_tree_metric
+            # Deterministic overlap: both claim/measure on the same HEAD, then
+            # L_b's first measure blocks until L_a has promoted so L_b's settle
+            # observes a moved HEAD and takes the stale_remeasure path.
+            both_measuring = threading.Barrier(2, timeout=10)
+            first_measure_threads: set[int] = set()
+            first_lock = threading.Lock()
 
-            def _slow_metric(tree: Path, metric_file: str) -> float:
-                time.sleep(0.12)
+            def _gated_metric(tree: Path, metric_file: str) -> float:
+                tid = threading.get_ident()
+                with first_lock:
+                    first = tid not in first_measure_threads
+                    if first:
+                        first_measure_threads.add(tid)
+                if first:
+                    both_measuring.wait()
+                    y = tree / "lane_b" / "y.txt"
+                    if y.is_file() and "b-edit" in y.read_text():
+                        for _ in range(250):
+                            if json.loads((camp / "head.json").read_text()).get("gen", 0) >= 1:
+                                break
+                            time.sleep(0.02)
+                        else:
+                            raise AssertionError("L_a did not promote before L_b measure returned")
                 return original(tree, metric_file)
 
-            prim.read_tree_metric = _slow_metric  # type: ignore[assignment]
+            prim.read_tree_metric = _gated_metric  # type: ignore[assignment]
             results: list[dict] = []
             try:
 
@@ -498,7 +518,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 for thread in threads:
                     thread.start()
                 for thread in threads:
-                    thread.join(timeout=5)
+                    thread.join(timeout=15)
             finally:
                 prim.read_tree_metric = original
             promoted = [r for r in results if r.get("promoted")]
@@ -532,8 +552,29 @@ class ContinuousLaneAPITests(unittest.TestCase):
             def _fast_sum(tree: Path, metric_file: str) -> float:
                 return _sum_metric(tree, metric_file)
 
-            def _slow_sum(tree: Path, metric_file: str) -> float:
-                time.sleep(0.12)
+            both_measuring = threading.Barrier(2, timeout=10)
+            first_measure_threads: set[int] = set()
+            first_lock = threading.Lock()
+            first_pass_order: list[int] = []
+
+            def _gated_sum(tree: Path, metric_file: str) -> float:
+                tid = threading.get_ident()
+                with first_lock:
+                    first = tid not in first_measure_threads
+                    if first:
+                        first_measure_threads.add(tid)
+                if first:
+                    both_measuring.wait()
+                    with first_lock:
+                        first_pass_order.append(tid)
+                        ordinal = len(first_pass_order)
+                    if ordinal > 1:
+                        for _ in range(250):
+                            if json.loads((camp / "head.json").read_text()).get("gen", 0) >= 1:
+                                break
+                            time.sleep(0.02)
+                        else:
+                            raise AssertionError("first drain did not promote before second measure returned")
                 return _sum_metric(tree, metric_file)
 
             prim.read_tree_metric = _fast_sum  # type: ignore[assignment]
@@ -561,7 +602,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 Path(b["ticket"]["work_tree"], "lane_b", "y.txt").write_text("4\n")
                 serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
                 serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
-                prim.read_tree_metric = _slow_sum  # type: ignore[assignment]
+                prim.read_tree_metric = _gated_sum  # type: ignore[assignment]
                 results: list[dict] = []
 
                 def run_drain() -> None:
@@ -571,7 +612,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 for thread in threads:
                     thread.start()
                 for thread in threads:
-                    thread.join(timeout=5)
+                    thread.join(timeout=15)
                 promoted = [r for r in results if r.get("promoted")]
                 self.assertEqual(len(promoted), 2, results)
                 self.assertTrue(
