@@ -283,21 +283,40 @@ any successful promote still requires a receipt with
 
 ## Budget accounting
 
-Budget units replace "outer rounds":
+Budget units replace "outer rounds".
+
+**Attempt charge point (single durable event):** an attempt is charged
+**exactly once** when the ticket enters `serve+measure` — i.e. after the
+device lease is acquired and the worker records a durable
+`measure_budget_started` (or equivalent) event for that `attempt_id`,
+**before** the first serve/boot request is issued. Until that event exists:
+
+- claim + edit + cancel / release without starting serve+measure → **0**
+  attempt
+- crash before `measure_budget_started` → **0** attempt (retry may start
+  fresh)
+
+After `measure_budget_started` exists, boot fail / timeout / infra fail /
+RETAIN / PASS / later merge discard all stay **1** attempt for that
+`attempt_id` (no second count).
 
 | Event | Counts as |
 | --- | --- |
-| Ticket claim that reaches measure start | **1 attempt** |
-| Measure that fails to produce a metric (boot fail, timeout) | **1 attempt** (already counted at measure start; no second count) |
+| Durable `measure_budget_started` for `attempt_id` (lease held, about to serve/boot) | **1 attempt** |
+| Boot fail / timeout / infra after that event | **1 attempt** (already charged; no second count) |
+| Cancel / crash **before** `measure_budget_started` | **0** attempt |
 | PASS enqueued then discarded on merge re-measure | **1 attempt** (no extra); merge re-measure wall time is recorded but not a second attempt |
-| Apply conflict on merge (`apply_failed`) | **1 attempt** (already counted at measure start; no second count); merge receipt with `verdict: discard_members`, no `new_head_digest` |
+| Apply conflict on merge (`apply_failed`) | **1 attempt** (already charged at measure start); merge receipt with `verdict: discard_members`, no `new_head_digest` |
 | Successful HEAD promote | **1 merge** |
 | Duplicate submit of the same `attempt_id` | **0** additional (idempotent settle) |
 
+**CPU fixture:** recover twice after boot fail that follows
+`measure_budget_started` → assert attempt count **1**; cancel after lease
+but before `measure_budget_started` → assert attempt count **0**.
+
 Discarded post-rebase candidates therefore still consume attempt budget
-through their original measure. This keeps the ledger comparable to today's
-"every closed outer round counts" practice: work that burned devices is
-visible.
+once they burned devices under `measure_budget_started`. This keeps the
+ledger comparable to today's "every closed outer round counts" practice.
 
 Wall-clock deadline, if set, is an additional hard stop checked by the caller
 or a thin helper; the harness refuses new claims after the deadline.
