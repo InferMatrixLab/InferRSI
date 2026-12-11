@@ -504,7 +504,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
                                 break
                             time.sleep(0.02)
                         else:
-                            raise AssertionError("L_a did not promote before L_b measure returned")
+                            raise AssertionError("L_a did not promote before L_b returned")
                 return original(tree, metric_file)
 
             prim.read_tree_metric = _gated_metric  # type: ignore[assignment]
@@ -574,7 +574,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
                                 break
                             time.sleep(0.02)
                         else:
-                            raise AssertionError("first drain did not promote before second measure returned")
+                            raise AssertionError("first drain did not promote in time")
                 return _sum_metric(tree, metric_file)
 
             prim.read_tree_metric = _fast_sum  # type: ignore[assignment]
