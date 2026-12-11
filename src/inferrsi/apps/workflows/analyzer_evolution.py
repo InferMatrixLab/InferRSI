@@ -40,6 +40,8 @@ from inferrsi.harness.manager.search.analyzer_evolution import (
 )
 from inferrsi.harness.records.atomic_json import atomic_write_json
 
+from ..integrations.provider_http import chat_endpoint
+from ..integrations.provider_http import open_provider_request as _open_provider_request
 from .analyzer_comparison import (
     MAX_POLICY_BYTES,
     MAX_SUITE_BYTES,
@@ -47,7 +49,6 @@ from .analyzer_comparison import (
     _resolve_policy,
     compare_analyzer_policies,
 )
-from .indexer_evolution import _is_loopback_host, _open_provider_request
 
 
 def _canonical_sha256(payload: object) -> str:
@@ -119,32 +120,7 @@ def make_analyzer_openai_provider(
     unauthenticated loopback endpoints, refuses HTTP redirects, and never
     persists credentials into prompts, receipts or state files.
     """
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise ValueError("base_url must be a nonempty https:// or loopback http:// URL")
-    parsed = urllib.parse.urlsplit(base_url.strip())
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise ValueError("base_url must be a valid https:// or loopback http:// URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("base_url must not embed credentials in userinfo")
-    if parsed.query or parsed.fragment:
-        raise ValueError("base_url must not contain query parameters or fragments")
-    _ = parsed.port
-    if parsed.scheme == "http":
-        if not _is_loopback_host(parsed.hostname):
-            raise ValueError(
-                "Remote provider base_url must use https://; plaintext http:// is only "
-                "permitted for unauthenticated loopback endpoints (localhost, 127.0.0.1, ::1)"
-            )
-        if api_key_env is not None:
-            raise ValueError(
-                "Plaintext loopback http:// endpoints cannot send Bearer credentials"
-            )
-        env_var: str | None = None
-    else:
-        resolved_env = "OPENAI_API_KEY" if api_key_env is None else api_key_env
-        if not isinstance(resolved_env, str) or not resolved_env.strip():
-            raise ValueError("api_key_env must be a nonempty environment variable name")
-        env_var = resolved_env.strip()
+    endpoint, env_var = chat_endpoint(base_url, api_key_env)
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a nonempty string")
     if (
@@ -155,8 +131,7 @@ def make_analyzer_openai_provider(
         raise ValueError("call_budget_units must be finite and positive")
 
     fixed_units = float(call_budget_units)
-    endpoint = base_url.strip().rstrip("/") + "/chat/completions"
-    direct_only = parsed.scheme == "http"
+    direct_only = urllib.parse.urlsplit(endpoint).scheme == "http"
 
     def _submit(
         job_id: str, prompt_text: str, _delivery_receipt: Mapping, _round_index: int,
@@ -228,10 +203,7 @@ def _normalize_provider_base_url(base_url: str) -> str:
 
 
 def _resolved_provider_api_key_env(base_url: str, api_key_env: str | None) -> str | None:
-    parsed = urllib.parse.urlsplit(base_url.strip())
-    if parsed.scheme == "http":
-        return None
-    return "OPENAI_API_KEY" if api_key_env is None else api_key_env.strip()
+    return chat_endpoint(base_url, api_key_env)[1]
 
 
 def run_analyzer_evolution(
@@ -558,10 +530,9 @@ def run_analyzer_evolution(
             raise ValueError("Held-out suite has already been claimed (single-use gate)")
         elif view["status"] == "ready_for_holdout":
             assert hold_path is not None and hold_sha256 is not None
-            dev_eval_count = sum(1 for r in view["rounds"] if r.get("dev_evaluated"))
             controller.run_h0_control(
                 evaluate_h0_control=_eval_h0_control,
-                min_repeats=max(1, dev_eval_count),
+                min_repeats=controller.required_h0_control_repeats(),
             )
 
             def _eval_hold(cand_receipt: Mapping) -> dict:

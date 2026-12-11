@@ -1208,3 +1208,130 @@ def test_crash_after_settlement_before_round_state_recovers_idempotently_and_adv
     assert final_rec["budget"]["spent_units"] == pytest.approx(1.0)
     assert final_rec["budget"]["total_input_tokens"] == 250
     assert final_rec["budget"]["total_output_tokens"] == 70
+
+
+def test_crash_after_dev_report_before_round_state_preserves_h0_control_budget(
+    tmp_path, monkeypatch
+):
+    import inferrsi.harness.manager.search.analyzer_evolution as ctrl_mod
+
+    p1 = {"case": "dev02"}
+    ev1 = {
+        "evidence_id": "ev1",
+        "split": "development",
+        "payload": p1,
+        "expected_sha256": _sha256_payload(p1),
+    }
+    cfg = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 3.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 16384,
+        "h0_control_repeats": 1,
+    })
+    ctrl = AnalyzerEvolutionController(tmp_path / "evo-crash-after-dev-report")
+    ctrl.initialize(
+        evolver_mode="provider",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+        heldout_suite_sha256="h" * 64,
+    )
+
+    # Crash immediately after dev_report.json is persisted in round 1, before round state saves.
+    orig_atomic = ctrl_mod.atomic_write_json
+
+    def _crash_after_dev_report(path, value):
+        orig_atomic(path, value)
+        if Path(path).name == "dev_report.json":
+            raise RuntimeError("simulated crash after dev_report.json")
+
+    monkeypatch.setattr(ctrl_mod, "atomic_write_json", _crash_after_dev_report)
+    with pytest.raises(RuntimeError, match="simulated crash after dev_report.json"):
+        ctrl.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: _fake_report(
+                "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+            ),
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            provider=lambda *_a: {
+                "session_id": "sid-r1-dev",
+                "charged_units": 0.5,
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+                "proposal": _proposal_for("cand-r1-dev", 0.5, "ev1", ev1["expected_sha256"]),
+            },
+        )
+    monkeypatch.undo()
+
+    # Recovery must count round 1 as dev_evaluated=True and settle exactly once across retries.
+    s1 = ctrl.status()
+    s2 = ctrl.status()
+    assert s1 == s2
+    assert s1["current_round"] == 1
+    assert s1["rounds"][0]["outcome"] == "recovered_after_dev_evaluation"
+    assert s1["rounds"][0]["dev_evaluated"] is True
+    assert s1["budget"]["spent_units"] == pytest.approx(0.5)
+
+    # Round 2 runs a second development evaluation and freezes for holdout.
+    rec2 = ctrl.run_round(
+        evidence_items=[ev1],
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report(
+            "development", "improved", hit_rate=0.75, hits=3, suite_sha="d" * 64
+        ),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+        provider=lambda *_a: {
+            "session_id": "sid-r2-dev",
+            "charged_units": 0.5,
+            "usage": {"input_tokens": 120, "output_tokens": 30},
+            "proposal": _proposal_for("cand-r2-dev", 1.0, "ev1", ev1["expected_sha256"]),
+        },
+    )
+    assert rec2["round"] == 2
+    assert rec2["outcome"] == "frozen_for_holdout"
+    assert ctrl.required_h0_control_repeats() == 2
+
+    # Only 1 H0 control repeat must NOT satisfy equal-budget gate (2 dev evals ran).
+    ctrl.run_h0_control(
+        evaluate_h0_control=lambda _i: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+        ),
+        min_repeats=1,
+    )
+    with pytest.raises(ValueError, match="at least 2 consistent H0 repeat"):
+        ctrl.evaluate_holdout(
+            evaluate_heldout=lambda _c: _fake_report(
+                "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+            ),
+            evaluate_gate=evaluate_holdout_gate,
+        )
+
+    # Topping up to 2 consistent H0 repeats satisfies equal-budget control and passes holdout.
+    ctrl.run_h0_control(
+        evaluate_h0_control=lambda _i: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+        ),
+        min_repeats=2,
+    )
+    hold_res = ctrl.evaluate_holdout(
+        evaluate_heldout=lambda _c: _fake_report(
+            "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+        ),
+        evaluate_gate=evaluate_holdout_gate,
+    )
+    assert hold_res["gate"]["decision"] == "accept_h1"

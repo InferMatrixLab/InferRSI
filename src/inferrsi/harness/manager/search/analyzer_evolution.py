@@ -351,6 +351,51 @@ class AnalyzerEvolutionController:
             - self._reserved_total(budget)
         )
 
+    def _durable_dev_report_evaluated(self, plan: Mapping, round_dir: Path) -> bool:
+        """Check whether a round persisted a development evaluation report matching the plan."""
+        expected_sha = plan["dev_suite_sha256"]
+        found = False
+        for name in ("dev_report.json", "rerun_report.json"):
+            report_path = round_dir / name
+            if not report_path.is_file():
+                continue
+            try:
+                doc = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(
+                    f"Durable {round_dir.name}/{name} is unreadable or corrupt"
+                ) from exc
+            if not isinstance(doc, Mapping):
+                raise ValueError(f"Durable {round_dir.name}/{name} must be a JSON object")
+            meta = doc.get("metadata")
+            if isinstance(meta, Mapping) and "suite_sha256" in meta:
+                if meta.get("suite_sha256") != expected_sha:
+                    raise ValueError(
+                        f"Durable {round_dir.name}/{name} suite_sha256 disagrees with frozen plan"
+                    )
+            found = True
+        return found
+
+    def _evaluated_dev_round_count(self, plan: Mapping, state: Mapping) -> int:
+        """Count distinct development-evaluated rounds across state and durable round artifacts."""
+        evaluated_rounds: set[int] = set()
+        for rec in state.get("rounds", []):
+            if isinstance(rec, Mapping) and rec.get("dev_evaluated") and type(
+                rec.get("round")
+            ) is int:
+                evaluated_rounds.add(int(rec["round"]))
+        rounds_root = self.root / "rounds"
+        if rounds_root.is_dir():
+            for child in sorted(rounds_root.iterdir()):
+                if not child.is_dir() or not child.name.startswith("round-"):
+                    continue
+                suffix = child.name.removeprefix("round-")
+                if not suffix.isdigit():
+                    continue
+                if self._durable_dev_report_evaluated(plan, child):
+                    evaluated_rounds.add(int(suffix))
+        return len(evaluated_rounds)
+
     def _reconcile_durable_provider_job(self, plan: dict, state: dict) -> None:
         """Reconstruct a pending provider job and reservation if interrupted around dispatch."""
         if plan.get("evolver_mode") != "provider":
@@ -383,6 +428,7 @@ class AnalyzerEvolutionController:
                 state["pending_provider_job"] = None
                 changed = True
             if not any(rec.get("round") == next_round for rec in state["rounds"]):
+                dev_done = self._durable_dev_report_evaluated(plan, round_dir)
                 frozen = state.get("frozen_candidate")
                 if isinstance(frozen, Mapping) and frozen.get("round") == next_round:
                     rec = {
@@ -392,13 +438,21 @@ class AnalyzerEvolutionController:
                         "reason": "rerun_confirmed",
                         "dev_evaluated": True,
                     }
-                elif settlement.get("status") == "not_created":
+                elif settlement.get("status") == "not_created" and not dev_done:
                     rec = {
                         "round": next_round,
                         "job_id": job_id,
                         "outcome": "provider_not_created",
                         "reason": str(settlement.get("reason") or "recovered_not_created"),
                         "dev_evaluated": False,
+                    }
+                elif dev_done:
+                    rec = {
+                        "round": next_round,
+                        "job_id": job_id,
+                        "outcome": "recovered_after_dev_evaluation",
+                        "reason": str(settlement.get("reason") or "interrupted_after_dev_report"),
+                        "dev_evaluated": True,
                     }
                 else:
                     rec = {
@@ -601,6 +655,14 @@ class AnalyzerEvolutionController:
                 self._holdout_claim_path.is_file()
                 and not self._holdout_result_path.is_file()
             )
+
+    def required_h0_control_repeats(self) -> int:
+        """Return the minimum equal-budget H0 control repeats required before holdout."""
+        with self._lock():
+            plan, state = self._load()
+            self._reconcile_durable_frozen_candidate(plan, state)
+            self._reconcile_durable_provider_job(plan, state)
+            return max(1, self._evaluated_dev_round_count(plan, state))
 
     def status(self) -> dict:
         """Read current durable controller state and remaining budget."""
@@ -1275,7 +1337,7 @@ class AnalyzerEvolutionController:
                     f"(got {state['status']!r})"
                 )
 
-            dev_eval_count = sum(1 for rec in state["rounds"] if rec.get("dev_evaluated"))
+            dev_eval_count = self._evaluated_dev_round_count(plan, state)
             required_h0_repeats = max(1, dev_eval_count)
             ctrl = state["h0_control"]
             if (
