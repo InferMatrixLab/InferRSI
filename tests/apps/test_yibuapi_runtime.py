@@ -16,6 +16,7 @@ from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, setu
 from tools.skill_eval.compare import core as compare
 from tools.skill_eval.compare import verifier as verifier
 from tools.skill_eval.pr import core as integration
+from tools.skill_eval.pr import retained
 
 FAKE_KEY = "fake-provider-key-offline-only"
 
@@ -174,7 +175,7 @@ def test_configured_paired_execute_retained_feedback_and_one_shot(tmp_path, monk
     published = tmp_path / "publisher"
     integration.prepare(repo, mapping, identity, published, provider=p)
     api = SimulatedGitHub(plan, data)
-    integration.publish_retained(api, published, 10, 11, 1)
+    retained.publish_retained(api, published, 10, 11, 1)
     assert len(api.comments) == 1 and '"unchanged_correct":1' in api.comments[0]["body"]
     for path in output.rglob("*"):
         if path.is_file():
