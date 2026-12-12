@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import json
+import sqlite3
 import tarfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -408,3 +409,159 @@ def test_compare_manifest_reports_unavailable_for_oversized_family_size(tmp_path
         "family_size exceeds supported confidence precision"
     ]
     json.dumps(result, allow_nan=False)
+
+
+def _nsys_bytes(tmp_path, script):
+    path = tmp_path / "capture.sqlite"
+    if path.exists():
+        path.unlink()
+    with sqlite3.connect(path) as db:
+        db.executescript(script)
+    return path.read_bytes()
+
+
+def test_nsys_v2_correlates_24bit_pid_and_host_tid_while_v1_stays_unchanged(tmp_path):
+    global_pid = (0xAB << 48) | (1234 << 24)
+    global_tid = global_pid | 5678
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        INSERT INTO StringIds VALUES (1, 'gemm'), (2, 'cudaLaunchKernel');
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, 0, 1);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (1000, 2000, {global_tid}, 2);
+        CREATE TABLE NVTX_EVENTS
+            (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+        INSERT INTO NVTX_EVENTS VALUES (500, 7000, {global_tid}, 'stage', NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["decoder_version"] == "nsys-sqlite-v2"
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["host_lanes"] == [
+        {"pid": "1234", "tid": "5678", "busy_us": 1.0, "busy_share": 1.0}
+    ]
+    assert summary["scopes"] == [
+        {"domain": "host", "pid": "1234", "tid": "5678", "path": ["stage"], "total_us": 6.5}
+    ]
+    assert summary["coverage"]["lanes"] == [["1234", "2"], ["1234", "5678"]]
+
+    legacy = decode_bytes(raw, "nsys-sqlite-v1")
+    assert legacy["decoder_version"] == "nsys-sqlite-v1"
+    assert legacy["devices"][0]["pid"] == str(global_pid)
+
+
+def test_nsys_v2_degrades_null_host_global_tid_across_runtime_driver_and_nvtx(tmp_path):
+    global_pid = 1234 << 24
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        INSERT INTO StringIds VALUES (1, 'gemm');
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, 0, 1);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (1000, 2000, NULL, NULL);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_DRIVER VALUES (1500, 2500, NULL, NULL);
+        CREATE TABLE NVTX_EVENTS
+            (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+        INSERT INTO NVTX_EVENTS VALUES (1000, 7000, NULL, 'process_scope', NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["operators"] == [{"kind": "device", "name": "gemm", "self_us": 4.0, "calls": 1}]
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["coverage"]["incomplete_events"] == 3
+    assert summary["coverage"]["scopes_complete"] is False
+
+
+def test_nsys_v2_null_device_id_falls_back_to_decoded_pid(tmp_path):
+    global_pid = 1234 << 24
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, NULL, NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["devices"][0]["device"] == "1234"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES
+                (1000, 5000, 16777216, 2, 0, NULL),
+                ('bad', 5000, 16777216, 2, 0, NULL);
+            """,
+            id="mixed-valid-and-text-start",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 'bad', 16777216, 2, 0, NULL);
+            """,
+            id="text-end",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES ('a', 'b', 16777216, 2, 0, NULL);
+            """,
+            id="text-start-end",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 5000, NULL, 2, 0, NULL);
+            """,
+            id="null-global-pid",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 5000, 'bad', 2, 0, NULL);
+            """,
+            id="text-global-pid",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE NVTX_EVENTS
+                (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+            INSERT INTO NVTX_EVENTS VALUES (1000, 5000, 'bad', 'bad_nvtx', NULL);
+            """,
+            id="text-nvtx-global-tid",
+        ),
+    ],
+)
+def test_nsys_v2_rejects_malformed_row_values_as_value_error(tmp_path, script):
+    raw = _nsys_bytes(tmp_path, script)
+    with pytest.raises(ValueError):
+        decode_bytes(raw, "nsys-sqlite-v2")
