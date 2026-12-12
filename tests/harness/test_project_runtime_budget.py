@@ -143,3 +143,13 @@ def test_sequential_status_does_not_offer_an_unfinishable_final(one_shot, monkey
     assert status["final_block_reason"] == "insufficient_final_validation_budget"
     assert status["next_action"] == "insufficient_final_validation_budget"
     assert status["validation_budget"]["final_seconds"] == cost
+
+
+
+def test_invalid_budget_can_be_corrected_at_the_same_session_path(one_shot):  # noqa: F811
+    c = one_shot
+    with pytest.raises(ValueError, match="complete validation budget"):
+        _qualified_sequential(c, evaluation_timeout_seconds=8)
+    assert not c.root.exists()
+    _qualified_sequential(c, evaluation_timeout_seconds=20)
+    assert (c.root / "state.json").is_file()

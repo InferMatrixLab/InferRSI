@@ -161,10 +161,14 @@ def prepare(args):
     # The managed probe imports the actual scoring dependencies without generating
     # media or loading scoring models. It is also retained in the frozen resources.
     write_json(output / "quality.json", plan)
+    from . import quality_jobs
+
     plan["scoring_context"] = probe_context(
-        plan, output, output / "qualification", launch=execute_trial,
-        deadline=(prepared_at + budget["preflight_seconds"] if budget is not None
-                  else time.monotonic() + plan["worker_timeout_seconds"]))
+        plan, output, output / "qualification",
+        launch=quality_jobs.launch(execute_trial, cleanup_seconds=_cleanup_window(plan)),
+        deadline=_work_deadline(
+            plan, prepared_at + budget["preflight_seconds"] if budget is not None
+            else time.monotonic() + plan["worker_timeout_seconds"]))
     plan["resource_identity"] = vbench.protocol_resources_identity(output)
     write_json(output / "quality.json", plan)
     write_json(output / "resources.json", vbench.executable_files_identity(output))
@@ -226,15 +230,17 @@ def run(args, protocol):
             raise ValueError("A positive remaining quality timeout is required")
         seconds = min(plan["worker_timeout_seconds"], limit) if limit is not None else (
             plan["worker_timeout_seconds"])
-        lease = (quality_jobs.claim(plan, args.result, [args.result.parent, args.cache])
+        lease = (quality_jobs.claim(plan, args.result, [args.result.parent, args.cache],
+                                    cache=args.cache)
                  if "validation_budget" in plan else nullcontext())
-        with lease, file_lock(args.cache / ".quality.lock"):
+        with lease as job, file_lock(args.cache / ".quality.lock"):
             result = evaluate(
                 protocol, args.candidate.resolve(), args.baseline.resolve(),
                 args.result.parent.resolve(), args.cache.resolve(),
                 phase="baseline" if args.side == "baseline" else args.phase,
-                attempt=args.attempt, launch=execute_trial,
-                deadline=_operation_deadline(args, seconds, started),
+                attempt=args.attempt, launch=quality_jobs.launch(
+                    execute_trial, job, cleanup_seconds=_cleanup_window(plan)),
+                deadline=_work_deadline(plan, _operation_deadline(args, seconds, started)),
                 python=sys.executable,
                 allocate_risk=allocate,
                 force_full=getattr(args, "full_target", False),
@@ -272,8 +278,14 @@ def generation_main(factory):
     for name in ("candidate", "session", "result"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
+    from ...benchmark.validators.vbench import read
+    from . import quality_jobs
+
+    session = read(args.session)
+    plan = read(Path(session["protocol"]) / "quality.json")
     result = generate_side(args.session.resolve(), args.candidate.resolve(), factory,
-                           launch=execute_trial)
+                           launch=quality_jobs.launch(execute_trial,
+                                                      cleanup_seconds=_cleanup_window(plan)))
     write_json(args.result, result)
     return 0
 
@@ -404,9 +416,11 @@ def preflight(args):
     directory.mkdir(parents=True, exist_ok=True)
     deadline = _operation_deadline(args, plan["validation_budget"]["preflight_seconds"], started)
     try:
-        with quality_jobs.claim(plan, args.result, [directory]):
+        with quality_jobs.claim(plan, args.result, [directory]) as job:
             actual = probe_context(plan, protocol, directory / "scorer-probe",
-                                   launch=execute_trial, deadline=deadline)
+                                   launch=quality_jobs.launch(
+                                       execute_trial, job, cleanup_seconds=_cleanup_window(plan)),
+                                   deadline=_work_deadline(plan, deadline))
             if frozen_plan(protocol) != plan:
                 raise ValueError("Frozen quality inputs changed during preflight")
             retained = {"scorer-probe/" + name: checksum for name, checksum
@@ -436,6 +450,16 @@ def preflight_main():
     parser.add_argument("--deadline-utc", type=float)
     result = preflight(parser.parse_args())
     return 2 if result.get("reason") == "quality_execution_in_progress" else 0
+
+
+def _cleanup_window(plan):
+    budget = plan.get("validation_budget")
+    return budget["cleanup_seconds"] / 3 if budget is not None else None
+
+
+def _work_deadline(plan, hard_deadline):
+    window = _cleanup_window(plan)
+    return hard_deadline if window is None else hard_deadline - 2 * window
 
 
 def _operation_deadline(args, bound, started):

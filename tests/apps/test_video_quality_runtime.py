@@ -125,7 +125,7 @@ def test_preflight_quality_and_independent_final_keep_distinct_jobs(runtime_fixt
     from pathlib import Path
 
     jobs = Path(vbench.read(protocol / "quality.json")["execution_state_dir"])
-    previous = {p: p.read_bytes() for p in jobs.rglob("jobs/*.json")}
+    previous = {p: p.read_bytes() for p in jobs.rglob("jobs/*.json") if len(p.stem) == 32}
     assert len(previous) == 3  # preflight, reference quality, candidate quality.
     assert main(["session", "final", "--directory", str(root),
                  "--reason", "Independent complete validation control"]) == 0
@@ -134,7 +134,7 @@ def test_preflight_quality_and_independent_final_keep_distinct_jobs(runtime_fixt
 
     assert read_session_records(root)[1]["final"]["assessment"]["verdict"] == "PASS"
     assert all(path.read_bytes() == data for path, data in previous.items())
-    assert len(list(jobs.rglob("jobs/*.json"))) == 6
+    assert len([p for p in jobs.rglob("jobs/*.json") if len(p.stem) == 32]) == 6
 
 
 
@@ -181,3 +181,90 @@ def test_incomplete_prepare_budget_rejects_before_probe(quality_fixture, monkeyp
             vbench_root=root / "upstream", profile=root / "profile.json", metadata=None,
             prompt_count=2, seed_count=1, first_seed=42, selection_seed=19, max_loss_pct=1,
             scorer_python=sys.executable, scorer_runtime_root=[], project_runtime_contract=True))
+
+
+
+def test_managed_deadlines_leave_time_for_nested_cleanup(runtime_fixture, monkeypatch):
+    import time
+
+    from inferrsi.apps.workflows import quality_jobs
+    from inferrsi.apps.workflows.video_quality import _cleanup_window, _work_deadline
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    protocol = runtime_fixture[0][0]
+    plan = vbench.read(protocol / "quality.json")
+    end = time.monotonic() + 2
+    work = _work_deadline(plan, end)
+    window = _cleanup_window(plan)
+    assert work + window < end
+    captured = {}
+
+    def execute(*args, **options):
+        captured.update(options)
+        return options
+
+    quality_jobs.launch(execute, cleanup_seconds=window)((), protocol, protocol, work, None)
+    assert captured["cleanup_deadline"] == pytest.approx(work + window)
+    # Exercise the actual Harness port, including a worker that exceeds compute time.
+    record = execute_trial((sys.executable, "-c", "import time;time.sleep(30)"), protocol,
+                           protocol.parent / "drain", time.monotonic() + .2, None,
+                           include_cleanup=True, cleanup_deadline=time.monotonic() + 2)
+    assert record["status"] == "timeout" and record["cleanup_verified"]
+
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux nested process groups")
+def test_nested_screen_timeout_drains_before_the_outer_quality_deadline(
+    quality_fixture, monkeypatch,  # noqa: F811
+):
+    import os
+    import time
+    from pathlib import Path
+
+    from inferrsi.apps.workflows import quality_jobs
+    from inferrsi.benchmark.validators import video_rules
+    from inferrsi.harness.executor.trials.external import execute_trial
+    from tests.benchmark.test_video_quality_generation import GENERATOR
+
+    old, baseline, _, cache, output = quality_fixture
+    root = old.parent
+    monkeypatch.setenv("INFERRSI_QUALITY_STATE_DIR", str(root / "registry"))
+    adapter = root / "adapter"
+    (adapter / "generate.py").write_text(GENERATOR)
+    write_json(adapter / "generation-session.json", {"schema_version": 1, "lifecycle": "per_side"})
+    screen = root / "slow-screen.py"
+    marker = root / "screen-pid"
+    original = Path(__file__).parents[1] / "fixtures/video_screen.py"
+    screen.write_text("import os,time\nfrom pathlib import Path\nPath(" + repr(str(marker))
+                      + ").write_text(str(os.getpid()))\ntime.sleep(30)\n" + original.read_text())
+    monkeypatch.setattr(video_rules, "__file__", str(screen))
+    profile = vbench.read(root / "profile.json")
+    profile["validation_budget"] = {"measurement_seconds": 3, "preflight_seconds": 20,
+        "generation_seconds": 5, "screening_seconds": 5, "vbench_seconds": 5,
+        "context_seconds": 5, "cleanup_seconds": 6}
+    write_json(root / "profile.json", profile)
+    protocol = root / "nested-protocol"
+    prepare(Namespace(output=protocol, adapter=adapter, vbench_root=root / "upstream",
+        profile=root / "profile.json", metadata=None, prompt_count=2, seed_count=1, first_seed=42,
+        selection_seed=19, max_loss_pct=1, scorer_python=sys.executable, scorer_runtime_root=[],
+        project_runtime_contract=True, quality_mode="gates", generation_mode="per_side",
+        min_psnr_db=45, min_ssim=.995, min_sharpness_ratio=.2, max_style_distance=.25,
+        output_dtype="uint8"))
+    output.mkdir()
+    hard = time.monotonic() + 8
+    absolute = time.time() + 8
+    record = execute_trial((sys.executable, str(protocol / "quality.py"),
+        "--candidate", str(baseline), "--baseline", str(baseline), "--cache", str(cache),
+        "--result", "{result}", "--phase", "search", "--attempt", "nested-timeout",
+        "--side", "baseline", "--deadline-utc", str(absolute)), root, output,
+        hard, None, include_cleanup=True)
+    assert marker.is_file(), "The nested screen process never started"
+    assert record["status"] == "completed" and record["cleanup_verified"]
+    assert vbench.read(output / "result.json")["verdict"] == "INCONCLUSIVE"
+    state = quality_jobs.status(vbench.read(protocol / "quality.json"))
+    assert state["can_recover"]
+    assert len(state["launch_observations"]) >= 3  # probe, generator, screen.
+    assert all(row["observation"] == "recorded_empty" for row in state["launch_observations"])
+    with pytest.raises(ProcessLookupError):
+        os.killpg(int(marker.read_text()), 0)
+    assert time.monotonic() < hard

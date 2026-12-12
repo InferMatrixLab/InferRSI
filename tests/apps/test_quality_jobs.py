@@ -96,3 +96,76 @@ def test_changing_registry_environment_cannot_split_a_frozen_execution(registry,
             with jobs.claim(plan, root / "other.json", [root]):
                 pytest.fail("frozen coordination directory was bypassed")
         assert not (root / "other-registry").exists()
+
+
+
+@pytest.mark.parametrize("missing", ["receipt", "inventory"])
+def test_lost_launch_evidence_cannot_release_an_interrupted_job(registry, missing):
+    from pathlib import Path
+
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    work = root / "work"
+    work.mkdir()
+    receipt = work / "launch-score.json"
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [work]) as job:
+            record = jobs.launch(execute_trial, job)(
+                (sys.executable, "-c", "pass"), work, work / "score", time.monotonic() + 10,
+                None, include_cleanup=True, launch_path=receipt)
+            assert record["cleanup_verified"]
+            raise RuntimeError("owner interrupted after supervised work")
+    assert jobs.status(plan)["can_recover"]
+    lost = receipt if missing == "receipt" else Path(job["launch_inventory"])
+    lost.rename(root / "lost-evidence.json")
+    assert not jobs.status(plan)["can_recover"]
+    with pytest.raises(jobs.QualityJobBusy):
+        jobs.recover(plan)
+
+
+@pytest.mark.parametrize("interrupt_recovery", [False, True])
+def test_recovery_archives_failed_baseline_and_allows_fresh_work(
+    registry, monkeypatch, interrupt_recovery,
+):
+    from inferrsi.benchmark.video_quality import identity, run_stage
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    source, cache = root / "source", root / "cache"
+    source.mkdir()
+    cache.mkdir()
+    (source / "config.json").write_text("{}")
+    binding = identity(plan, source, phase="baseline_cache", attempt="immutable_baseline")
+    baseline = cache / ("a" * 64)
+    with pytest.raises(ValueError, match="confirmed cleanup"):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+            run_stage(source, binding, baseline, "score",
+                      (sys.executable, "-c", "import time;time.sleep(30)"), protocol=source,
+                      launch=jobs.launch(execute_trial, job, cleanup_seconds=1),
+                      deadline=time.monotonic() + .3, environment=dict(os.environ))
+    failed = (baseline / "steps/score/execution.json").read_bytes()
+    if interrupt_recovery:
+        original = jobs._write
+
+        def crash(root, record):
+            if record["state"] == "recovered":
+                raise RuntimeError("after archive, before final state write")
+            return original(root, record)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs, "_write", crash)
+            with pytest.raises(RuntimeError, match="after archive"):
+                jobs.recover(plan)
+    recovered = jobs.recover(plan)
+    assert recovered["can_start"] and not baseline.exists()
+    from pathlib import Path
+
+    archived = Path(recovered["archived_caches"][0])
+    assert (archived / "steps/score/execution.json").read_bytes() == failed
+    with jobs.claim(plan, root / "fresh.json", [cache], cache=cache) as fresh:
+        run_stage(source, binding, baseline, "score", (sys.executable, "-c", "pass"),
+                  protocol=source, launch=jobs.launch(execute_trial, fresh),
+                  deadline=time.monotonic() + 10, environment=dict(os.environ))
+    completed = json.loads((baseline / "steps/score/execution.json").read_bytes())
+    assert completed["status"] == "completed"

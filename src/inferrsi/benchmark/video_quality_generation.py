@@ -189,6 +189,9 @@ def run(session_path, source, factory, *, launch):
     ):
         raise ValueError("Invalid shared generation session")
     deadline = time.monotonic() + max(0, session["deadline_utc"] - time.time())
+    if budget := plan.get("validation_budget"):
+        # Nested screen workers finish and drain before their generator is stopped.
+        deadline -= budget["cleanup_seconds"] / 3
     if time.monotonic() >= deadline:
         raise ValueError("Shared generation deadline exhausted")
     generated, files = [], {}

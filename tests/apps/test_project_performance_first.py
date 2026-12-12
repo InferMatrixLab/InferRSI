@@ -100,8 +100,9 @@ def test_small_gains_accumulate_and_failed_attempts_keep_parent(
 
 @pytest.mark.parametrize(("direction", "value"), [("minimize", 9), ("maximize", 11)])
 def test_only_final_checks_total_goal(project, capsys, direction, value):  # noqa: F811
-    start(project, capsys, direction)
+    events = start(project, capsys, direction)
     _, view = submit(project, capsys, value)
+    before = events.read_bytes()
     assert view["latest_observation"]["assessment"]["verdict"] == "PASS"
     root = project[3]
     assert main(["session", "final", "--session", str(root),
@@ -111,7 +112,9 @@ def test_only_final_checks_total_goal(project, capsys, direction, value):  # noq
     final = state["final"]["assessment"]
     assert final["verdict"] == "FAIL"
     assert final["reason"] == "final_performance_target_not_met"
-    assert final["quality_passed"] is True
+    assert final["quality_passed"] is None
+    assert events.read_bytes() == before
+    assert state["final"]["execution"]["quality_skipped"] == "performance_not_passed"
 
 
 def test_skip_marker_cannot_accept_missing_quality(project, capsys):  # noqa: F811
@@ -139,5 +142,6 @@ def test_skip_marker_cannot_accept_missing_quality(project, capsys):  # noqa: F8
         performance_only=True,
         final_target={"target_kind": "relative_improvement_pct", "target_value": 40},
     )
-    assert prefilter["verdict"] == "PASS"
+    assert prefilter["verdict"] == "FAIL"
+    assert prefilter["reason"] == "final_performance_target_not_met"
     assert not prefilter["eligible"] and prefilter["quality_passed"] is None
