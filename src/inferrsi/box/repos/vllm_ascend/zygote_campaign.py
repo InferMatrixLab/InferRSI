@@ -1790,7 +1790,7 @@ class ZygoteCampaign:
         try:
             resolved_old = self._parent_root.resolve()
             resolved_new = Path(desired_parent_root).resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             return False
         if not resolved_old.is_dir() or not resolved_new.is_dir():
             return False
@@ -1810,7 +1810,7 @@ class ZygoteCampaign:
         for raw_file in self._preloaded_files:
             try:
                 resolved_file = Path(raw_file).resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 return False
             if resolved_file.is_relative_to(resolved_old):
                 live_under_old.add(resolved_file.relative_to(resolved_old).as_posix())
@@ -1824,7 +1824,7 @@ class ZygoteCampaign:
             cand = resolved_new / rel_path
             try:
                 resolved_cand = cand.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 return False
             if not resolved_cand.is_relative_to(resolved_new) or not resolved_cand.is_file():
                 return False
@@ -1835,14 +1835,12 @@ class ZygoteCampaign:
             if actual_digest != expected_digest:
                 return False
 
-        # Fail closed if desired_parent_root (or its src/ import root) newly shadows a
-        # preloaded module that was previously imported from outside self._parent_root.
         search_roots: list[Path] = [resolved_new]
         src_entry = resolved_new / "src"
         if src_entry.exists() or src_entry.is_symlink():
             try:
                 resolved_src = src_entry.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 return False
             if resolved_src.is_dir():
                 if not resolved_src.is_relative_to(resolved_new):
@@ -1882,7 +1880,7 @@ class ZygoteCampaign:
                         return False
                     try:
                         resolved_cand = cand.resolve()
-                    except OSError:
+                    except (OSError, RuntimeError):
                         return False
                     if (
                         not resolved_cand.is_relative_to(resolved_new)
@@ -1897,7 +1895,7 @@ class ZygoteCampaign:
             return False
         try:
             resolved_desired = Path(desired_parent_root).resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             return True
         return (
             resolved_desired != self._parent_root

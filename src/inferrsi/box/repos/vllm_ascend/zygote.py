@@ -109,14 +109,14 @@ def _hash_preloaded_parent_files(
         return None
     try:
         resolved_root = parent_root.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     hashes: dict[str, str] = {}
     for raw_file in preloaded_files:
         raw_path = Path(raw_file)
         try:
             resolved_file = raw_path.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             return None
         lexical_under = raw_path.is_relative_to(parent_root) or raw_path.is_relative_to(
             resolved_root
@@ -535,7 +535,7 @@ class AscendZygoteServer:
                 kept_sys_path: list[str] = []
                 for entry in sys.path:
                     resolved_entry = entry
-                    with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError, RuntimeError):
                         if entry:
                             resolved_entry = str(Path(entry).resolve())
                     entry_path = Path(resolved_entry) if resolved_entry else None

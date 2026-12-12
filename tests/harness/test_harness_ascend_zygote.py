@@ -1731,6 +1731,7 @@ def test_session_zygote_reuses_generation_on_content_identical_ephemeral_parent_
     res_shadow = tmp_path / "resident-shadow/launch/workspace"
     res_symlink_shadow = tmp_path / "resident-symlink-shadow/launch/workspace"
     res_escape = tmp_path / "resident-escape/launch/workspace"
+    res_loop = tmp_path / "resident-loop/launch/workspace"
     _write_checkout(res_a, 1, "hot-a")
     _write_checkout(res_b, 1, "hot-b")
     _write_checkout(res_c, 2, "hot-c")
@@ -1745,6 +1746,9 @@ def test_session_zygote_reuses_generation_on_content_identical_ephemeral_parent_
     outside_file.write_text("BASE_VER = 1\n", encoding="utf-8")
     (res_escape / "reuse_pkg").mkdir(parents=True)
     (res_escape / "reuse_pkg/__init__.py").symlink_to(outside_file)
+    (res_loop / "reuse_pkg").mkdir(parents=True)
+    (res_loop / "reuse_pkg/__init__.py").symlink_to(res_loop / "reuse_pkg/loop_b.py")
+    (res_loop / "reuse_pkg/loop_b.py").symlink_to(res_loop / "reuse_pkg/__init__.py")
 
     def _cfg(parent_root: Path) -> ZygoteCampaignConfig:
         return ZygoteCampaignConfig(
@@ -1782,6 +1786,8 @@ def test_session_zygote_reuses_generation_on_content_identical_ephemeral_parent_
         assert camp1.preloaded_under_matches(res_shadow) is False
         assert camp1.preloaded_under_matches(res_symlink_shadow) is False
         assert camp1.preloaded_under_matches(res_escape) is False
+        assert camp1.preloaded_under_matches(res_loop) is False
+        assert camp1.needs_promote_for(res_loop) is True
         saved_hashes = camp1._preload_summary.pop("preloaded_parent_hashes")
         assert camp1.preloaded_under_matches(res_b) is False
         camp1._preload_summary["preloaded_parent_hashes"] = saved_hashes

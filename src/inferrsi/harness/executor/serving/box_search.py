@@ -1954,8 +1954,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         ):
             remove_roots.append(campaign.parent_root)
             old_src = campaign.parent_root / "src"
-            if old_src.is_dir():
-                remove_roots.append(old_src.resolve())
+            with suppress(OSError, RuntimeError):
+                if old_src.is_dir():
+                    remove_roots.append(old_src.resolve())
         remove_sys_path = tuple(remove_roots)
 
         ws_import_roots: list[Path] = []
@@ -1965,10 +1966,11 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             and campaign.parent_root != resolved_ws
         ):
             ws_src = resolved_ws / "src"
-            if ws_src.is_dir():
-                resolved_ws_src = ws_src.resolve()
-                if resolved_ws_src.is_relative_to(resolved_ws):
-                    ws_import_roots.append(resolved_ws_src)
+            with suppress(OSError, RuntimeError):
+                if ws_src.is_dir():
+                    resolved_ws_src = ws_src.resolve()
+                    if resolved_ws_src.is_relative_to(resolved_ws):
+                        ws_import_roots.append(resolved_ws_src)
             if plan["candidate_root"] != resolved_ws:
                 ws_import_roots.append(resolved_ws)
         candidate_pythonpath = tuple(ws_import_roots)
