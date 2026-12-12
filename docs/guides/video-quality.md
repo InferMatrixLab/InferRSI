@@ -28,10 +28,14 @@ The ordered rules are:
    the whole target. A defect can stop future candidate generation immediately.
 4. Otherwise reuse those videos and run VBench once over the complete selected
    metadata on each side. Accept quality when relative aggregate loss is at most
-   the frozen budget (`--max-loss-pct`, gates default **1%**).
+   the frozen budget (`--max-loss-pct`, gates default **3%**).
 
-The numeric PSNR, SSIM, blur and appearance bars are explicit task inputs, frozen
-before search. They require task calibration and have no universal defaults.
+New gates protocols default to PSNR **30 dB**, SSIM **0.95**, minimum sharpness
+ratio **0.80**, and maximum appearance distance **0.10**. The VBench relative-loss
+budget defaults to **3%**. Each value can be overridden with its corresponding
+CLI option before preparation. The effective numbers are frozen into the new
+protocol before search; these defaults do not establish a quality guarantee for
+every workload. Existing frozen protocols continue to use their recorded bounds.
 Blur uses each frame's Laplacian-variance ratio to its baseline frame; a flat
 baseline cannot establish relative blur. Appearance drift uses the maximum
 normalized RGB Wasserstein distance across channels in a fixed 2×2 spatial grid.
@@ -345,10 +349,8 @@ inferrsi video-quality prepare \
   --scorer-python <prepared-scoring-python> \
   --profile <profile.json> --output <quality-protocol-directory> \
   --prompt-count <x> --selection-seed <selection-seed> \
-  --seed-count <s> --first-seed <first-seed> --max-loss-pct 1 \
-  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype> \
-  --min-psnr-db <task-psnr> --min-ssim <task-ssim> \
-  --min-sharpness-ratio <task-blur-ratio> --max-style-distance <task-appearance-distance>
+  --seed-count <s> --first-seed <first-seed> \
+  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype>
 ```
 
 `seed_count` defaults to one; actual seeds are the consecutive integers starting
@@ -408,7 +410,7 @@ The quality admission field is Boolean (`unit: boolean`); its supporting
 `relative_loss_pct` is reported in percent. The frozen quality command decides
 that Boolean from the explicitly chosen loss tolerance. The existing intake's
 Boolean bound must not reinterpret the percentage as an absolute quality score.
-The gates loss default is 1%, recorded as `threshold_source: rule_gates_default`;
+The gates loss default is 3%, recorded as `threshold_source: rule_gates_default`;
 an explicit override is recorded separately. No statistical risk is claimed.
 
 After necessary existing prechecks, warmups and performance measurements run first.
