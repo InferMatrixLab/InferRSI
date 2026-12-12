@@ -284,7 +284,7 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
     return _expand_npu_smi_devices(raw_entries, chip_header_has_phy_id)
 
 
-def _parse_npu_smi_phy_devices(stdout: str) -> list[dict]:
+def _parse_npu_smi_phy_devices(stdout: str, *, driver_version: str | None) -> list[dict]:
     raw_entries, chip_header_has_phy_id = _parse_npu_smi_entries(stdout)
     present = [
         entry for entry in raw_entries if entry["health"].casefold() in _NPU_HEALTH_VALUES
@@ -297,10 +297,14 @@ def _parse_npu_smi_phy_devices(stdout: str) -> list[dict]:
         return []
     return [
         {
+            "id": item["id"],
             "phy_id": item["id"],
             "npu_id": item["npu_id"],
             "chip_id": item["chip_id"],
+            "name": item["name"],
             "model": item["name"],
+            "health": item["health"],
+            "driver_version": driver_version,
             "bus_id": item["bus_id"],
             "memory_total_mb": item["memory_total_mb"],
         }
@@ -910,7 +914,7 @@ def inspect_devices(*, command, device_ids=(), device_model=None, **kwargs):
 
     stdout = probe.get("stdout", "")
     device["driver_version"] = _parse_npu_smi_driver_version(stdout)
-    phy_devices = _parse_npu_smi_phy_devices(stdout)
+    phy_devices = _parse_npu_smi_phy_devices(stdout, driver_version=device["driver_version"])
     device["phy_devices"] = phy_devices
     if phy_devices:
         _qualify_phy_selection(

@@ -98,6 +98,10 @@ def test_single_chip_910b_provenance_driver_bus_id_memory_and_identity_topo():
     ]
     assert device["phy_devices"] == [
         {
+            "id": "0",
+            "name": "910B4-1",
+            "health": "OK",
+            "driver_version": "26.0.rc1",
             "phy_id": "0",
             "npu_id": "0",
             "chip_id": "0",
@@ -106,6 +110,10 @@ def test_single_chip_910b_provenance_driver_bus_id_memory_and_identity_topo():
             "memory_total_mb": 65536,
         },
         {
+            "id": "6",
+            "name": "910B4-1",
+            "health": "OK",
+            "driver_version": "26.0.rc1",
             "phy_id": "6",
             "npu_id": "6",
             "chip_id": "0",
@@ -114,6 +122,10 @@ def test_single_chip_910b_provenance_driver_bus_id_memory_and_identity_topo():
             "memory_total_mb": 65536,
         },
         {
+            "id": "7",
+            "name": "910B4-1",
+            "health": "OK",
+            "driver_version": "26.0.rc1",
             "phy_id": "7",
             "npu_id": "7",
             "chip_id": "0",
@@ -134,8 +146,10 @@ def test_single_chip_910b_provenance_driver_bus_id_memory_and_identity_topo():
         },
     }
 
-    missing_banner_and_bus = A2_INFO.replace("Version: 26.0.rc1", "Version: NA").replace(
-        "0000:41:00.0", "NA          "
+    missing_banner_and_bus = (
+        A2_INFO.replace("Version: 26.0.rc1", "Version: NA")
+        .replace("0000:41:00.0", "NA          ")
+        .replace("OK", "Warning", 1)
     )
     partial = inspect_ascend(
         device_ids=("6",),
@@ -143,6 +157,8 @@ def test_single_chip_910b_provenance_driver_bus_id_memory_and_identity_topo():
         command=_ascend_command(missing_banner_and_bus, A2_TOPO),
     )
     assert partial["driver_version"] is None
+    assert all(item["driver_version"] is None for item in partial["phy_devices"])
+    assert partial["phy_devices"][0]["health"] == "WARNING"
     assert partial["phy_devices"][1]["bus_id"] is None
 
 
@@ -158,6 +174,10 @@ def test_dual_chip_a3_phy_devices_projected_sio_topology_and_row_order_invarianc
     assert device["topology_parsed"]["devices"] == ["0", "1", "2", "3"]
     assert len(device["phy_devices"]) == 8
     assert device["phy_devices"][0] == {
+        "id": "0",
+        "name": "910_9391",
+        "health": "OK",
+        "driver_version": "25.2.0",
         "phy_id": "0",
         "npu_id": "0",
         "chip_id": "0",
@@ -166,6 +186,10 @@ def test_dual_chip_a3_phy_devices_projected_sio_topology_and_row_order_invarianc
         "memory_total_mb": 65536,
     }
     assert device["phy_devices"][7] == {
+        "id": "7",
+        "name": "910_9391",
+        "health": "OK",
+        "driver_version": "25.2.0",
         "phy_id": "7",
         "npu_id": "3",
         "chip_id": "1",
@@ -224,6 +248,8 @@ def test_dual_chip_a3_phy_devices_projected_sio_topology_and_row_order_invarianc
         device_model="910_9391",
         command=_ascend_command(reordered, A3_TOPO),
     )
+    by_id = sorted(reordered_device["phy_devices"], key=lambda item: item["id"])
+    assert by_id == device["phy_devices"]
     assert reordered_device["phy_topology_parsed"] == phy_topo
 
 
