@@ -1639,8 +1639,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         effective_base_env = {
             **{k: v for k, v in base_env.items() if k not in prefix_unsets}, **prefix_env,
         }
+        injected_probe = getattr(self, "_zygote_hbm_probe", None)
+        injected_container_devices = getattr(self, "_zygote_container_devices", None)
+        if injected_probe is None:
+            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
+            container_devices = (
+                injected_container_devices
+                if injected_container_devices is not None
+                else discover_ascend_container_devices()
+            )
+
+            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
+                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
+        else:
+            observed, hbm_probe = None, injected_probe
+            container_devices = injected_container_devices
+
         zygote_env = {**effective_base_env, **native_env}
-        env_devices, env_err = parse_visible_device_env(zygote_env)
+        env_devices, env_err = parse_visible_device_env(
+            zygote_env, container_devices=container_devices
+        )
         if env_err is not None:
             return _deny(
                 env_err,
@@ -1664,22 +1682,6 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     if zcfg["explicit"] else None
                 ),
             )
-
-        injected_probe = getattr(self, "_zygote_hbm_probe", None)
-        injected_container_devices = getattr(self, "_zygote_container_devices", None)
-        if injected_probe is None:
-            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
-            container_devices = (
-                injected_container_devices
-                if injected_container_devices is not None
-                else discover_ascend_container_devices()
-            )
-
-            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
-                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
-        else:
-            observed, hbm_probe = None, injected_probe
-            container_devices = injected_container_devices
 
         physical_devices = resolve_ascend_physical_devices(
             self.profile.device, zygote_env, explicit_devices=zcfg["physical_devices"],
@@ -1737,10 +1739,11 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             ):
                 child_visible = tuple(mapped_devices.index(d) for d in authoritative_devices)
             visible_csv = ",".join(str(d) for d in child_visible)
+            physical_csv = ",".join(str(d) for d in authoritative_devices)
             child_device_env["ASCEND_RT_VISIBLE_DEVICES"] = visible_csv
             for alt_var in ("NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"):
                 if alt_var in zygote_env:
-                    child_device_env[alt_var] = visible_csv
+                    child_device_env[alt_var] = physical_csv
             effective_base_env.update(child_device_env)
             zygote_env.update(child_device_env)
         physical_devices = authoritative_devices
@@ -1778,7 +1781,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             "candidate_root": candidate_root, "effective_base_env": effective_base_env,
             "zygote_env": zygote_env, "prefix_env": prefix_env, "prefix_unsets": prefix_unsets,
             "child_device_env": child_device_env,
-            "physical_devices": physical_devices, "hbm_probe": hbm_probe,
+            "physical_devices": physical_devices,
+            "container_devices": mapped_devices,
+            "hbm_probe": hbm_probe,
         }
 
     def _ensure_zygote_campaign(
@@ -1829,6 +1834,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
                 hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
                 drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
+                container_devices=plan.get("container_devices"),
             )
             pending_camp = None
             try:
