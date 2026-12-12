@@ -160,6 +160,30 @@ def _staged_class_mro(definition):
     return tuple(mro)
 
 
+def _mark_attribute_lines(tree):
+    """Give attribute loads distinct line numbers in the validation-only AST."""
+    nodes = tuple(ast.walk(tree))
+    line = 1 + max(
+        getattr(node, "end_lineno", None) or getattr(node, "lineno", 0) for node in nodes
+    )
+    # Code lookup uses the original first decorator line for decorated definitions.
+    decorators = {
+        id(decorator)
+        for node in nodes
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+    }
+    for node in nodes:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and id(node) not in decorators
+        ):
+            node.lineno = node.end_lineno = line
+            node.col_offset = node.end_col_offset = 0
+            line += 1
+
+
 def _call_shapes(tree):
     """Index full attribute spans, including reads that are not direct calls."""
     shapes = {}
@@ -175,32 +199,23 @@ def _call_shapes(tree):
         if isinstance(node, ast.Attribute):
             start = node.lineno, node.col_offset
             end = node.end_lineno, node.end_col_offset
-            receiver = node.value.id if isinstance(node.value, ast.Name) else None
-            site = start, end, receiver, shapes.get(id(node))
+            site = start, end, shapes.get(id(node))
             for line in range(start[0], end[0] + 1):
                 sites.setdefault((line, node.attr), []).append(site)
     return sites
 
 
-def _direct_calls(sites_by_line, member, line, receiver, receiver_reads):
+def _direct_call(calls, member, line):
     positions = getattr(member, "positions", None)
-    sites = sites_by_line.get((getattr(positions, "lineno", None) or line, member.argval), ())
+    sites = calls.get((getattr(positions, "lineno", None) or line, member.argval), ())
     if positions and None not in positions:
         start = positions.lineno, positions.col_offset
         end = positions.end_lineno, positions.end_col_offset
-        for first, last, _, call in sites:
+        for first, last, call in sites:
             if first == start and last == end:
-                return (call,) if call is not None else ()
+                return call
         sites = [site for site in sites if site[0] <= start and end <= site[1]]
-    elif len(sites) > 1 and receiver is not None:
-        # Without columns, check all calls on this receiver if the source reads
-        # match the count in this code object. Other receivers may share the line.
-        matching = [site for site in sites if site[2] == receiver]
-        if len(matching) == receiver_reads:
-            return tuple(call for _, _, _, call in matching if call is not None)
-    if len(sites) == 1 and sites[0][3] is not None:
-        return (sites[0][3],)
-    return ()
+    return sites[0][2] if len(sites) == 1 else None
 
 
 def _declared_signature(args):
@@ -241,20 +256,20 @@ def _live_method_shape(value, signature=None):
     return callable(value), descriptor, signature
 
 
-def _accepts_method_calls(method, calls, on_instance):
+def _accepts_method_call(method, call, on_instance):
     callable_value, descriptor, signature = method
-    if not callable_value or signature is None:
+    if not callable_value or call is None or signature is None:
         return callable_value
+    arity, keywords = call
     implicit = descriptor is classmethod or (descriptor is FunctionType and on_instance)
-    for arity, keywords in calls:
-        try:
-            signature.bind(*((None,) * (arity + implicit)), **dict.fromkeys(keywords))
-        except TypeError:
-            return False
+    try:
+        signature.bind(*((None,) * (arity + implicit)), **dict.fromkeys(keywords))
+    except TypeError:
+        return False
     return True
 
 
-def _loses_method(mro, name, removed, planned, calls, on_instance):
+def _loses_method(mro, name, removed, planned, call, on_instance):
     before = next(
         (cls for cls in mro if isinstance(cls, type) and name in syntax.raw_namespace(cls)),
         None,
@@ -265,7 +280,7 @@ def _loses_method(mro, name, removed, planned, calls, on_instance):
     for cls in mro:
         methods = planned.get(id(cls), {})
         if name in methods:
-            return not _accepts_method_calls(methods[name], calls, on_instance)
+            return not _accepts_method_call(methods[name], call, on_instance)
         if isinstance(cls, ClassPlan):
             if name in cls.fields:
                 return True
@@ -274,7 +289,7 @@ def _loses_method(mro, name, removed, planned, calls, on_instance):
             continue
         value = syntax.raw_namespace(cls).get(name, MISSING)
         if value is not MISSING:
-            return not _accepts_method_calls(_live_method_shape(value), calls, on_instance)
+            return not _accepts_method_call(_live_method_shape(value), call, on_instance)
     return True
 
 
@@ -324,14 +339,6 @@ def _mro_after(mro, anchor):
     return next((mro[index + 1 :] for index, cls in enumerate(mro) if cls is anchor), ())
 
 
-def _member_loads(instructions):
-    line = None
-    for index, (base, member) in enumerate(pairwise(instructions)):
-        line = member.starts_line or base.starts_line or line
-        if member.opname in {"LOAD_METHOD", "LOAD_ATTR", "LOAD_SUPER_ATTR"}:
-            yield index, line, base, member
-
-
 def _reads_removed_method(
     code, owner, descriptor, namespace, removed, planned, class_mros, receiver_mros, calls
 ):
@@ -355,13 +362,11 @@ def _reads_removed_method(
                 receiver_units = captures
 
     def reads(instructions, *, receiver, lexical):
-        loads = tuple(_member_loads(instructions))
-        counts = Counter(
-            (line, base.argval, member.argval)
-            for _, line, base, member in loads
-            if base.opname in {"LOAD_GLOBAL", "LOAD_FAST", "LOAD_DEREF"}
-        )
-        for index, line, base, member in loads:
+        line = None
+        for index, (base, member) in enumerate(pairwise(instructions)):
+            line = member.starts_line or base.starts_line or line
+            if member.opname not in {"LOAD_METHOD", "LOAD_ATTR", "LOAD_SUPER_ATTR"}:
+                continue
             anchor = None
             fixed_class = False
             if member.opname == "LOAD_SUPER_ATTR" or base.opname in {"CALL", "CALL_FUNCTION"}:
@@ -383,13 +388,10 @@ def _reads_removed_method(
                 mros = (own_mro,)
             if anchor is not None:
                 mros = (_mro_after(mro, anchor) for mro in mros)
-            receiver_name = base.argval if anchor is None else None
-            shapes = _direct_calls(
-                calls, member, line, receiver_name, counts[line, receiver_name, member.argval]
-            )
+            call = _direct_call(calls, member, line)
             on_instance = not fixed_class and descriptor is not classmethod
             if any(
-                _loses_method(mro, member.argval, removed, planned, shapes, on_instance)
+                _loses_method(mro, member.argval, removed, planned, call, on_instance)
                 for mro in mros
             ):
                 return True
@@ -501,6 +503,9 @@ def validate_method_removals(entries):
 
     for module, locations, namespace, tree in views:
         # Unchanged live functions can still have line positions from an earlier source layout.
+        if sys.version_info < (3, 11):
+            # CPython 3.10 reports lines for member loads but has no bytecode columns.
+            _mark_attribute_lines(tree)
         compiled = _compile(tree, str(module.path))
         calls = _call_shapes(tree)
         for target, (owner, name) in locations.items():

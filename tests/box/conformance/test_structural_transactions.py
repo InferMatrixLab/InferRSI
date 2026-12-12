@@ -1122,13 +1122,18 @@ def test_known_direct_call_checks_live_fallback_signature(setup, monkeypatch, ca
 
 
 @pytest.mark.parametrize("second_call", ["self.score(31)", "self.score(item=31)"])
-def test_same_line_direct_calls_check_each_fallback_signature(setup, monkeypatch, second_call):
+@pytest.mark.parametrize(
+    "other_call", ["other.score(2, 3)", "(lambda self: self.score(2, 3))(other)"]
+)
+def test_same_line_direct_calls_check_each_fallback_signature(
+    setup, monkeypatch, second_call, other_call
+):
     module, _, _, box = setup
     monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
     score = "\n    def score(self, item=17):\n        return item\n"
     source = (
         BASE + score + "\n    def report(self, other):\n"
-        f"        return self.score(), {second_call}, other.score(2, 3)\n"
+        f"        return self.score(), {second_call}, {other_call}\n"
     )
     assert box.install(patch(box, module.__name__, source))["code"] == "ok"
     instance = module.Model()
@@ -1146,6 +1151,29 @@ def test_same_line_direct_calls_check_each_fallback_signature(setup, monkeypatch
     assert instance.report(other) == (29, 31, 5)
     assert box.uninstall("fallback")["code"] == "ok"
     assert id(module.Model.score) == original_binding and instance.report(other) == (17, 31, 5)
+
+
+def test_same_line_finally_does_not_use_a_shadowed_receivers_signature(setup, monkeypatch):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item=17):\n        return item\n"
+    source = BASE + score + "\n    def report(self, other):\n" + (
+        "        try:\n"
+        "            return 5\n"
+        "        finally:\n"
+        "            self.score(31); (lambda self: self.score())(other)\n"
+    )
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = type("Other", (), {"score": lambda self: 97})()
+    original_binding = id(module.Model.score)
+    assert instance.report(other) == 5
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(other) == 5
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert id(module.Model.score) == original_binding
 
 
 def test_direct_call_checks_prospective_fallback_signature(setup):
