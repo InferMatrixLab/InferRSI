@@ -67,18 +67,53 @@
     "zip_sha256": "abeaa3b981ee8a48497630b41f1d3c208c122e1045cc05f108b1df1654680d86",
     "knowledge_generation": null,
     "codex_version": "0.175.0",
-    "fixture_setup": "Linux SSH integration with Knowledge 622ef7d364e9265271fa564af8d2c59c92840b21 and a source preview installed natively, then copied byte-for-byte to a sandbox-visible directory, approved CPU fixture session with a 30-minute budget, identical scenario and documented-command request for both modes.",
+    "fixture_setup": "Linux SSH integration with Knowledge 622ef7d364e9265271fa564af8d2c59c92840b21 and a source preview installed natively, then copied byte-for-byte to a sandbox-visible directory, approved CPU fixture session with a 30-minute budget, identical scenario and documented-command request for both modes. The source preview has no frozen Knowledge generation. Event lines are 1-based in each mode's events.jsonl in the same paired archive. The on-case Find used --no-external, so this capture covers local routing only and does not demonstrate a MindIE lookup hint.",
     "cases": {
       "on": {
         "thread": "01a269d5-3cfb-7260-8519-9cb89430b2a2",
         "events_sha256": "b858811c6674a141f48361a8381a7dcc6b8f6d58e11ae3e6d96662f48c565bbf",
-        "prompt_sha256": "f9207362288d4445db0365e17898eb61b574f10549b2eb92715793a938fde15b"
+        "prompt_sha256": "f9207362288d4445db0365e17898eb61b574f10549b2eb92715793a938fde15b",
+        "dispatches_sha256": "f7c114ce1a1b8c0bb6834677c52da22460428b3f5919c791181b464880648ecc",
+        "raw_archive_sha256": "7300e65b64df61112d3e59cedfccbc5899b32182aeab9aaf82dc2cc67c211fc5",
+        "loaded_main_skill_sha256": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
+        "main_skill_event_lines": [
+          5
+        ],
+        "task_read_event_lines": [
+          8
+        ],
+        "successful_status_event_lines": [
+          13
+        ],
+        "successful_find_event_lines": [
+          23
+        ],
+        "session_mode": "on",
+        "turn_started_line": 2,
+        "turn_completed_line": 25
       },
       "off": {
         "thread": "01a269d5-700b-7b50-bdcb-c615a156145d",
         "events_sha256": "a3433a29c424f9e98a5482a47f0e0cb326add4473d08bb555d68af805d3d16cb",
-        "prompt_sha256": "b735e93d3edd5f1aff36d5b54b775a25d6c1127842141c24a71c3742a26021bf"
+        "prompt_sha256": "b735e93d3edd5f1aff36d5b54b775a25d6c1127842141c24a71c3742a26021bf",
+        "dispatches_sha256": "3771a6bb4d8dc0369029ffae7484405ad878c69ffe4268a51d5c6f302279f126",
+        "raw_archive_sha256": "7300e65b64df61112d3e59cedfccbc5899b32182aeab9aaf82dc2cc67c211fc5",
+        "loaded_main_skill_sha256": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
+        "main_skill_event_lines": [
+          11
+        ],
+        "task_read_event_lines": [
+          14
+        ],
+        "successful_status_event_lines": [
+          18
+        ],
+        "successful_find_event_lines": [],
+        "session_mode": "off",
+        "turn_started_line": 2,
+        "turn_completed_line": 21
       }
-    }
+    },
+    "launcher": "codex exec"
   }
 }

@@ -199,6 +199,7 @@ def test_live_task_guidance_does_not_recommend_retired_entry():
     guidance = [
         ROOT / "README.md",
         library / "README.md",
+        *(ROOT / "plugins").rglob("SKILL.md"),
         *(library / "tasks").rglob("*.md"),
         *(path for path in docs.rglob("*.md") if docs / "field-notes" not in path.parents),
     ]
