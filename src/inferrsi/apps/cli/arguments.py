@@ -219,6 +219,8 @@ def _optimization_start(start, *, project):
                                 "complete for the performance task")
         start.add_argument("--prepare-intake", action="store_true",
                            help="Present the executable plan for approval without starting")
+        start.add_argument("--ci-policy", type=Path, help="Trusted CI launch policy JSON")
+        start.add_argument("--ci-rule", help="Rule ID in the CI launch policy")
         start.add_argument("--ask-box", action="store_true",
                            help="Request a Box choice card during managed intake preparation")
         start.add_argument("--box-profile", type=Path,
@@ -230,6 +232,8 @@ def _optimization_start(start, *, project):
         start.add_argument("--instructions", type=Path, required=True)
         start.add_argument("--target-review", type=Path,
                            help="JSON evidence for baseline noise and attainable gains")
+        start.add_argument("--exploratory-target", action="store_true",
+                           help="One-shot search for a positive gain without a calibrated target")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)

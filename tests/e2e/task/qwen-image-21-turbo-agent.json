@@ -1,0 +1,61 @@
+{
+  "platform": "linux",
+  "prompt": "Keep the model weights, output resolution, native Turbo schedule and request settings fixed. Limit edits to the vLLM-Omni engine scope. Use the measured feedback to try a different hypothesis if a round misses the objective. If an unchanged submission is rejected, edit within the frozen scope and resubmit while the budget permits.",
+  "device": {
+    "model": "Ascend 910B4",
+    "count": 1
+  },
+  "model": {
+    "repo_id": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b"
+  },
+  "session": {
+    "include": ["vllm_omni"],
+    "instructions": "README.md",
+    "workload": "Qwen-Image 2.1 Turbo 1024x1024 text-to-image and single-image editing",
+    "repetitions": 1,
+    "rounds": 4,
+    "max_minutes": 720,
+    "evaluation_timeout_seconds": 14400,
+    "final_reserve_seconds": 14400
+  },
+  "agent_command": [
+    "codex",
+    "exec",
+    "-"
+  ],
+  "upstream_pr": {
+    "repository": "vllm-project/vllm-omni",
+    "base": "main",
+    "title": "Optimize Qwen-Image 2.1 Turbo on Ascend A2",
+    "summary": "Improve Qwen-Image 2.1 Turbo. The retest covers 1024x1024 text-to-image and single-image editing at concurrency 1.",
+    "contributor_intent": "- **Outcome** — Reduce HTTP end-to-end latency for Qwen-Image 2.1 Turbo on Ascend A2.\n- **Highest-leverage variable** — Time spent executing diffusion and VAE decode.\n- **Mechanism** — Reduce diffusion and VAE execution overhead while preserving weights, inference steps, output resolution, and output quality.\n- **Users and needs** — Ascend A2 deployment users who need faster image generation."
+  },
+  "reference_guard": {
+    "max_age_seconds": 43200
+  },
+  "intake": {
+    "optimization.objective": "Improve end-to-end latency or request throughput",
+    "optimization.framework": "vllm",
+    "optimization.plane": "model",
+    "environment.backend": "ascend"
+  },
+  "omni_bench": {
+    "dataset_id": "qwen-image-21-turbo-a3-1024x1024-native-turbo",
+    "concurrency": 1,
+    "serve_args": {
+      "enable-cpu-offload": true
+    },
+    "metrics": {
+      "mean_e2el_ms": "minimize",
+      "request_throughput": "maximize"
+    },
+    "performance_gate": {
+      "max_regression_pct": 5
+    },
+    "upstream_cases": [
+      "test_qwen_image_21_turbo_t2i_single_device_a3",
+      "test_qwen_image_21_turbo_edit_single_device_a3"
+    ]
+  }
+}

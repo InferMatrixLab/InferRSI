@@ -1,0 +1,55 @@
+steps:
+  - group: "Nightly · Real agent optimization"
+    if: build.env("NIGHTLY") == "1"
+    steps:
+      - label: "Build Qwen E2E image · Ascend A2"
+        key: build-qwen-image-agent-a2
+        depends_on: upload-nightly-pipeline
+        mirror_hardwares: cpu
+        timeout_in_minutes: 90
+        command: bash .buildkite/build_image.sh
+      - label: "Qwen-Image 2.1 Turbo · Ascend A2"
+        key: qwen-image-agent-a2
+        secrets:
+          HF_TOKEN: HF_TOKEN
+          YIBU_API_KEY: YIBU_API_KEY
+          INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
+        env:
+          INFERRSI_E2E_CI_RULE: qwen-a2-nightly
+          INFERRSI_TEST_AGENT_TASK: &qwen_task tests/e2e/task/qwen-image-21-turbo-agent.json
+        depends_on: build-qwen-image-agent-a2
+        mirror_hardwares: 910B4_1
+        timeout_in_minutes: 780
+        command: >-
+          python3 -m pytest -sv -p no:cacheprovider
+          --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
+        artifact_paths:
+          - "buildkite-artifacts/*"
+      - label: "Qwen-Image 2.1 Turbo · Publish PR"
+        key: qwen-image-agent-a2-publish
+        if: >-
+          build.env("INFERRSI_E2E_PREPARE_INTAKE") != "1" &&
+          build.env("INFERRSI_E2E_PR_FORK") != null &&
+          build.env("INFERRSI_E2E_PR_FORK") != ""
+        depends_on: qwen-image-agent-a2
+        mirror_hardwares: cpu
+        timeout_in_minutes: 30
+        secrets:
+          GH_TOKEN: GH_TOKEN
+          INFERRSI_PR_GIT_NAME: INFERRSI_PR_GIT_NAME
+          INFERRSI_PR_GIT_EMAIL: INFERRSI_PR_GIT_EMAIL
+        env:
+          INFERRSI_TEST_AGENT_TASK: *qwen_task
+        command: >-
+          buildkite-agent artifact download 'buildkite-artifacts/publication.json'
+          . --step qwen-image-agent-a2;
+          buildkite-agent artifact download 'buildkite-artifacts/vllm-omni-optimization.patch'
+          . --step qwen-image-agent-a2;
+          PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
+          GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          python3 .buildkite/publish_upstream_pr.py
+          --task "$$INFERRSI_TEST_AGENT_TASK"
+          --artifacts buildkite-artifacts
+          --output buildkite-artifacts/upstream-pr-url.txt
+        artifact_paths:
+          - "buildkite-artifacts/upstream-pr-url.txt"
