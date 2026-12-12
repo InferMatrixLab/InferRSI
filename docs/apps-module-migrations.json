@@ -665,7 +665,9 @@
       "tools/skill_eval/compare/improve.py",
       "tools/skill_eval/compare/local.py",
       "tools/skill_eval/compare/pilot.py",
-      "tools/skill_eval/pr/core.py"
+      "tools/skill_eval/pr/__main__.py",
+      "tools/skill_eval/pr/core.py",
+      "tools/skill_eval/pr/retained.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
