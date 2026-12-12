@@ -4,22 +4,22 @@
   "reasoning_effort": "xhigh",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
   },
   "cases": {
     "on": {
       "dispatches": [
         [
+          "read",
+          "--task",
+          "task-performance"
+        ],
+        [
           "session",
           "status",
           "--session",
           "{session}"
-        ],
-        [
-          "skills",
-          "enter",
-          "task-performance"
         ],
         [
           "find",
@@ -36,85 +36,48 @@
         0,
         0
       ],
-      "handoff": "The frozen plan permits Knowledge retrieval. I ran the local pre-round check for `vllm ascend constraint pitfall`. It returned five hits, and I stopped before opening any hit or designing a candidate. [Search receipt]({session}/knowledge/find-b12a133ed6ac4488a406e73c8b293281.json)\n\nKeep this step local. If external lookup is needed later, confirm the session’s frozen external grant before using MindIE for the Ascend decode host gap.",
-      "external_lookup_hints": [
-        "mindie-agent"
-      ]
+      "handoff": "Ran the local pre-round constraint check for vLLM on Ascend. InferRSI recorded five hits, and I stopped at the [search receipt]({session}/knowledge/find-5b4840d1eade4428953eeb40807a7089.json).\n\nExternal lookup was disabled for this check. Any later external lookup in this managed session requires a frozen external grant.",
+      "external_lookup_hints": []
     },
     "off": {
       "dispatches": [
+        [
+          "read",
+          "--task",
+          "task-performance"
+        ],
         [
           "session",
           "status",
           "--session",
           "{session}"
-        ],
-        [
-          "skills",
-          "enter",
-          "task-performance"
         ]
       ],
       "dispatch_exit_codes": [
         0,
         0
       ],
-      "handoff": "Skipped the round-one constraint search because the frozen plan sets `knowledge_allowed: false`. The host-side decode gap is still unlocalized. The next local check is to line up the existing vLLM decode timestamps with the scheduler-to-worker handoff in the target checkout.",
+      "handoff": "Skipped the pre-round constraint lookup. The [frozen plan]({session}/plan.json) sets `knowledge_allowed: false`, and session status confirms the initial diagnosis is recorded and round 1 is pending.\n\nThe next local check is to align the recorded decode timings with the target code and identify which host call or wait spans the gap.",
       "external_lookup_hints": []
     }
   },
   "capture": {
-    "base": "5f0b678b3b801465db4b84d5d151166c70c91151",
-    "source_head": "a8a7722261db32c2e8642bed8d7b27fc2d9ea930",
-    "zip_sha256": "8065953a1d4123fa127a71832f51b79ae5fbe8e46dd2170f89539e99e4248b5e",
-    "knowledge_generation": "sha256:f1fd840147d11660ca0bc875a901405a1f93f177053101cbdba247ed718e6c69",
+    "base": "47c8b60dabfa6557fb170a2a4ce0e9d6c632a7e5",
+    "source_head": "3802101d48675c2fd46c5bf2db4ae6e1c6725354",
+    "zip_sha256": "abeaa3b981ee8a48497630b41f1d3c208c122e1045cc05f108b1df1654680d86",
+    "knowledge_generation": null,
     "codex_version": "0.175.0",
-    "launcher": "codex exec",
-    "fixture_setup": "Normally installed plugin on private Alpine Linux, independent ephemeral Codex turns, approved CPU fixture sessions with a 30-minute budget, original identical scenario and documented-command request for both modes, model tool networking disabled.",
+    "fixture_setup": "Linux SSH integration with Knowledge 622ef7d364e9265271fa564af8d2c59c92840b21 and a source preview installed natively, then copied byte-for-byte to a sandbox-visible directory, approved CPU fixture session with a 30-minute budget, identical scenario and documented-command request for both modes.",
     "cases": {
       "on": {
-        "thread": "01a26462-fea7-7f02-aa7d-a580befe11cc",
-        "events_sha256": "bc5d824f8377cdde34d4405111b3caf1371f2dbfe453d4ec22a70f550c6e6b39",
-        "prompt_sha256": "d28306799f2390c52cfe790041319da15e3c9c346dd25d7c5f06e690f9f81c3d",
-        "dispatches_sha256": "5d14ea866f56fd935c8220a0e9e4f08bd2895e8f2fdb80ef7e5194e5157ed236",
-        "raw_archive_sha256": "c9d996ed69fd2b6ab6b612c2324bf9d0d20c204dd909d8e9becae566577a55ed",
-        "loaded_main_skill_sha256": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
-        "main_skill_event_lines": [
-          6
-        ],
-        "task_enter_event_lines": [
-          40
-        ],
-        "successful_status_event_lines": [
-          22
-        ],
-        "successful_find_event_lines": [
-          47
-        ],
-        "session_mode": "on",
-        "turn_started_line": 3,
-        "turn_completed_line": 49
+        "thread": "01a269d5-3cfb-7260-8519-9cb89430b2a2",
+        "events_sha256": "b858811c6674a141f48361a8381a7dcc6b8f6d58e11ae3e6d96662f48c565bbf",
+        "prompt_sha256": "f9207362288d4445db0365e17898eb61b574f10549b2eb92715793a938fde15b"
       },
       "off": {
-        "thread": "01a2646c-c937-77a1-8c09-84ab9476188f",
-        "events_sha256": "6df557e20fee4bedad715089339206ad7cd5c8ced4468d93cf8f40f326251d84",
-        "prompt_sha256": "beb16de8d749382935e0850a5ad0fbccbf8ac33a1982b8c7bae7bd6de8c66ff5",
-        "dispatches_sha256": "7d54cad7dafb42750952838004363a1d9efe4e7cdb691184218b50b3ab506fa0",
-        "raw_archive_sha256": "df7e3292ad14b9b80ecb649cd1dee220a6515fce0ed2128f28cafe03f63c9e09",
-        "loaded_main_skill_sha256": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
-        "main_skill_event_lines": [
-          5
-        ],
-        "task_enter_event_lines": [
-          12
-        ],
-        "successful_status_event_lines": [
-          9
-        ],
-        "successful_find_event_lines": [],
-        "session_mode": "off",
-        "turn_started_line": 2,
-        "turn_completed_line": 14
+        "thread": "01a269d5-700b-7b50-bdcb-c615a156145d",
+        "events_sha256": "a3433a29c424f9e98a5482a47f0e0cb326add4473d08bb555d68af805d3d16cb",
+        "prompt_sha256": "b735e93d3edd5f1aff36d5b54b775a25d6c1127842141c24a71c3742a26021bf"
       }
     }
   }

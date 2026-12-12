@@ -58,7 +58,7 @@ current turn ends after local inspection or reading the implementation guide.
    the missing evidence and stay in read-only preparation. For an ordinary
    local turn with retrieval allowed, enter the Task from that checkout
    through the installed launcher using
-   `skills enter task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
+   `read --task task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
    Keep an explicit target revision from the request across preflight and
    retries. Use the inspected commit only when the request leaves the target
    revision open. The command checks the checkout against the confirmed root
@@ -72,7 +72,7 @@ current turn ends after local inspection or reading the implementation guide.
    target and the observed checkout. Ask for the matching checkout or an
    explicit target change before proceeding. For other failures, report the
    missing preflight input and keep source files unchanged.
-3. For a managed or frozen turn, enter with `skills enter task-performance`
+3. For a managed or frozen turn, enter with `read --task task-performance`
    and follow the assigned Knowledge condition. When allowed, use the
    [session-scoped Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
    and complete its pinned Reads before editing. With retrieval disabled,
@@ -114,14 +114,14 @@ If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `skills enter task-performance` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `read --task task-performance` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload, acceptance criteria and authorized scope.
 Follow the Task's directions to load supporting material only as needed. Frozen

@@ -37,7 +37,7 @@ Put `pnpm` on `PATH` for plugin management. For DSH and Node.js setup, see the
 [DeepSeek Harness bundle guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md).
 
 Python 3.10+ must be available to the session's terminal. Core InferRSI
-operations and `skills enter <task-id>` run from the bundled runtime with the base
+operations and `read --task <task-id>` run from the bundled runtime with the base
 interpreter. Install PyYAML for commands that parse skill frontmatter, including
 explicit checkout-skill sources. Comparisons also require Git and a prepared target.
 
@@ -266,7 +266,7 @@ the launcher is `scripts/inferrsi.py`.
   `package.json` `version` and `plugin_version` are `0.0.0+source`, which marks
   it as not a release.
 - For an inference engineering task, select the primary skill by the requested
-  outcome. For example, load `skills enter task-performance` for a performance
+  outcome. For example, load `read --task task-performance` for a performance
   goal and read its returned procedure. Record the actual workload, device,
   engine and benchmark before choosing a supporting query.
 - Use `find "<question>"` to search supporting Cases, Skills and Records. Follow the

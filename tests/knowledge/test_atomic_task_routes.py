@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from zipfile import ZipFile
@@ -143,39 +144,71 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
 
 
 @pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
-def test_read_task_preserves_enter_output(generation, monkeypatch, capsys, name):
+def test_read_task_delivers_primary_program(generation, monkeypatch, capsys, name):
     skills, installed, _ = generation
     monkeypatch.setattr(atomic_generation, "__file__",
                         str(skills.parents[1] / "knowledge/atomic/generation.py"))
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", installed.generation)
 
     checkout = ROOT / LIBRARY
-    for root, enter_root, read_root in (
-        (skills, [], []),
-        (checkout, ["--root", str(checkout)], ["--root", str(checkout)]),
-    ):
-        assert main(["skills", *enter_root, "enter", name]) == 0
-        previous = capsys.readouterr()
-        assert main(["read", "--task", name, *read_root]) == 0
-        assert capsys.readouterr() == previous
-        assert json.loads(previous.out) == {
+    for root, options in ((skills, []), (checkout, ["--root", str(checkout)])):
+        assert main(["read", "--task", name, *options]) == 0
+        assert json.loads(capsys.readouterr().out) == {
             "name": name, "instructions": primary_task_instructions(root, name),
         }
 
 
 @pytest.mark.parametrize("name", [ROUTER, "nonexistent-task"])
-def test_read_task_preserves_enter_rejection(capsys, name):
+def test_read_task_rejects_non_primary(capsys, name):
     root = str(ROOT / LIBRARY)
-    for argv in (
-        ["skills", "--root", root, "enter", name],
-        ["read", "--task", name, "--root", root],
-    ):
-        with pytest.raises(SystemExit) as rejection:
-            main(argv)
-        assert rejection.value.code == 2
-        output = capsys.readouterr()
-        assert output.out == ""
-        assert name in output.err
+    with pytest.raises(SystemExit) as rejection:
+        main(["read", "--task", name, "--root", root])
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert name in output.err
+
+
+@pytest.mark.parametrize("argv", [
+    ["skills", "enter", "task-debug"],
+    ["skills", "--root", "missing", "enter", "task-debug"],
+    ["skills", "--root=missing", "enter", "task-debug"],
+    ["skills", "enter", "task-performance", "--native"],
+    ["skills", "--root", "missing", "enter", "task-performance", "--native", "cann"],
+    [
+        "skills", "enter", "task-performance", "--native", "vllm-ascend",
+        "--target-revision", "v1.0", "--target-checkout", "checkout", "--target-context", "test",
+    ],
+])
+def test_retired_entry_only_reports_migration(argv, capsys):
+    with pytest.raises(SystemExit) as rejection:
+        main(argv)
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "skills enter has retired. Use inferrsi read --task NAME" in output.err
+    for arg in argv:
+        if arg.startswith("--"):
+            assert arg.partition("=")[0] in output.err
+
+
+def test_live_task_guidance_does_not_recommend_retired_entry():
+    # Frozen revisions and past rollout reports intentionally retain their original commands.
+    docs = ROOT / "docs"
+    library = ROOT / LIBRARY
+    guidance = [
+        ROOT / "README.md",
+        library / "README.md",
+        *(library / "tasks").rglob("*.md"),
+        *(path for path in docs.rglob("*.md") if docs / "field-notes" not in path.parents),
+    ]
+    retired = re.compile(r"\bskills\s+(?:--root(?:=|\s+)\S+\s+)?enter\b")
+    stale = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(guidance)
+        if retired.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not stale, "Retired Task command in current guidance: " + ", ".join(stale)
 
 
 @pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
@@ -332,3 +365,17 @@ def test_public_intake_uses_the_selected_schema(generation, monkeypatch, tmp_pat
     with pytest.raises(IntakeError) as refusal:
         task_intake.load_spec("task-debug")
     assert refusal.value.code == "unavailable_spec"
+
+
+@pytest.mark.parametrize("argv", [
+    ["read", "--native", "cann"],
+    ["read", "--target-revision", "v1"],
+    ["read", "--task", "task-debug", "--revision", "v1"],
+])
+def test_read_task_and_knowledge_options_are_exclusive(argv, capsys):
+    with pytest.raises(SystemExit) as rejection:
+        main(argv)
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "--task" in output.err

@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Breaking change targeted for v0.5.0** (Refs #1244). Replace
+  `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
+  [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
+  The retired command exits 2 with migration guidance. Update the CLI and
+  navigation together and use `task_read_args` in place of `enter_args`.
+
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace
   `cannbot read <locator>` with `read --locator <locator>` and
   `mindie explain --input FILE` with `read --input FILE`. Search results

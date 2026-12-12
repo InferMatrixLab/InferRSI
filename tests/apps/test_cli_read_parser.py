@@ -113,7 +113,7 @@ def test_main_output_and_effect_count_match_full_parser(argv, read_calls, monkey
 def test_read_task_refuses_knowledge_options(options):
     outcome = _capture(["read", "--task", "task-day-0", *options])
     assert outcome[:3] == ("exit", 2, "")
-    assert "--task only supports --root" in outcome[3]
+    assert "--task cannot be combined with Knowledge read options" in outcome[3]
 
 
 def test_implicit_argv_matches_explicit_read(read_calls, monkeypatch):
