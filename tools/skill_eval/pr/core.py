@@ -45,6 +45,8 @@ MAX_ARCHIVE = 100 * 1024 * 1024
 SHA = r"[0-9a-f]{40}"
 LIBRARY_PATH = "src/inferrsi/knowledge/data/skill_library"
 PROJECTION_PATH = LIBRARY_PATH + "/_compiled"
+# Author guidance only. A frozen PR head may predate the tools cutover.
+INDEX_BUILDERS = ("tools/knowledge/build_skill_index.py", "tools/build_skill_index.py")
 
 
 def canonical(value):
@@ -166,7 +168,13 @@ def projection_check(repo, identity, changes):
                 raw = projection_blob(repo, revision, registry["path"], max_bytes=16 * 1024 * 1024)
                 if hashlib.sha256(raw).hexdigest() != registry["sha256"]:
                     return unavailable
-        return {"status": "ready", "source_revision": pin, "declared_in": declared_in}
+        # The author checks out the head, not the source pin or controller revision.
+        entry = git(repo, "ls-tree", identity["head"], "--", *INDEX_BUILDERS).decode().split()
+        if len(entry) != 4 or entry[:2] != ["100644", "blob"] or entry[3] not in INDEX_BUILDERS:
+            return {"status": "unavailable", "reason":
+                    "No unique regular index builder at the planned PR head"}
+        return {"status": "ready", "source_revision": pin, "declared_in": declared_in,
+                "builder": entry[3]}
     except (subprocess.CalledProcessError, UnicodeError, ValueError, RecursionError):
         return unavailable
 
@@ -666,21 +674,22 @@ def author_actions(plan):
     check = plan.get("projection_check")
     if isinstance(check, dict):
         revision = check.get("source_revision")
-        if (check.get("status") == "ready" and isinstance(revision, str)
-                and re.fullmatch(SHA, revision)):
+        builder = check.get("builder")
+        if (check.get("status") == "ready" and builder in INDEX_BUILDERS
+                and isinstance(revision, str) and re.fullmatch(SHA, revision)):
             lines += ["2. **Check source/index consistency.** At that PR checkout, using the "
                       "reviewed repository tool and its documented development dependencies, run:",
-                      "```bash", "python tools/knowledge/build_skill_index.py --source-revision "
-                      + revision + " --check", "```",
+                      "```bash", f"python {builder} --source-revision {revision} --check", "```",
                       "The declared source pin matches this head's canonical library bytes. "
                       "The command has **not run**: retain its exit code and full "
                       "drift/success output. "
                       "It checks the generated projection, not claim truth or skill efficacy."]
         else:
-            lines += ["2. **Resolve the index source pin before checking.** "
-                      + safe_text(check.get("reason")) + ". Identify the committed source matching "
-                      "the canonical inputs and record why it applies; do not substitute HEAD "
-                      "or label the projection verified."]
+            lines += ["2. **Index command unavailable.** "
+                      + safe_text(check.get("reason", "Missing or invalid check metadata"))
+                      + ". Review the builder at this PR head and identify the committed source "
+                      "matching the canonical inputs. Record why it applies. Do not substitute "
+                      "HEAD or label the projection verified."]
     else:
         lines += ["2. **Choose an applicable check.** Match each changed behavior to the task "
                   "below or a source/content check; a path match alone does not establish "

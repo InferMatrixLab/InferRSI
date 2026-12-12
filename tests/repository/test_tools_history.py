@@ -67,12 +67,16 @@ def test_history_check_detects_new_consumers_and_changes():
         assert_frozen("plan", "changed", "retained")
 
 
-# The changelog records earlier invocations. Only the retained bridge and its
-# offline fixtures still need literal version-one module names.
+# Pin only changelog entries, retained replay, read-only builder lookup for
+# pre-cutover PR heads, and their offline fixtures.
 FRAGMENTS = {
     "CHANGELOG.md": "ac3f38c7d34609d79acaa841ce953aaa33477cfa90ad3b6fae6a46e5d36dca44",
+    "tests/skill_eval/test_skill_eval_planned_guidance.py":
+        "68706a7990792ebbbdca7deec0ae428596afa2eae4bb74ca161b07354fd72277",
     "tests/skill_eval/test_skill_eval_retained.py":
         "dc6ba6155ff4af6f5f68e1f83154c259b856637566bc9c69f51670c45f456e52",
+    "tools/skill_eval/pr/core.py":
+        "e751b2d55890e55bb72f81681e14fdaa36aff337d4f32df4d0276045d4423550",
     "tools/skill_eval/pr/retained.py":
         "c1b66d0b0483e0bee394a6e6033fc526fddbf6b837f8dc0aa7d8798b26617725",
 }

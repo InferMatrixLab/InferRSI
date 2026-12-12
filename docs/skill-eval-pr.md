@@ -87,8 +87,12 @@ with an **actual** immutable pin. It reads the declared pin as bounded Git data 
 the generated `_provenance.json` snapshot, or from the generated README when no
 snapshot exists, requires that source commit in the frozen head's ancestor closure,
 and checks that the entire canonical library has identical Git bytes/modes at that
-pin and the PR head. It does not
-execute the generator or establish that generated records are correct. Plan and
+pin and the PR head. The planner reads the Git tree at that exact PR head to
+select the builder path. For a head predating the tools move, the command names
+the builder at its original location. Exactly one of the two fixed paths must be
+present as a `100644` blob. Otherwise the check is `unavailable` and the planner
+withholds the command. Planning never runs the candidate builder or establishes
+that the generated records are correct. Plan and
 publish both fetch full history before preparing the same fingerprint; a shallow
 boundary must not make a declared ancestor disappear in only one job. At the
 identified PR checkout, with the reviewed tool and documented development/skills
