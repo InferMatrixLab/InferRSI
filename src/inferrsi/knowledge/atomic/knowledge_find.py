@@ -209,12 +209,26 @@ class Document:
     backend_locator: str = "backend"
     requires_decision: bool = False
     decision: DecisionView | None = None
-    refresh_decision: Callable[[], DecisionView] | None = field(default=None, repr=False)
+    refresh_decisions: Callable[[list[DecisionView]], list[DecisionView]] | None = field(
+        default=None, repr=False,
+    )
 
     def current_decision(self) -> DecisionView:
         if self.decision is None:
             raise ValueError("Record v2 requires a scoped decision view")
-        return self.refresh_decision() if self.refresh_decision else self.decision
+        if self.refresh_decisions is None:
+            return self.decision
+        return self.refresh_decisions([self.decision])[0]
+
+    def _decision_hit(self, score: float, decision: DecisionView) -> dict:
+        if not decision.receipt["delivered"]:
+            raise ValueError("Record v2 requires a scoped decision view")
+        # A caller cannot attach a raw material command to this result.
+        return {
+            "id": self.identity, "kind": self.kind, "authority": "package",
+            "score": round(score, 2), "decision_view": json.loads(decision.body),
+            "decision_receipt": deepcopy(decision.receipt),
+        }
 
     def unverified(self) -> bool:
         return self.locally_verified is False or any(
@@ -285,15 +299,7 @@ class Document:
         read_args: tuple[str, ...] = (), unreadable: str | None = None,
     ) -> dict:
         if self.requires_decision:
-            decision = self.current_decision()
-            if not decision.receipt["delivered"]:
-                raise ValueError("Record v2 requires a scoped decision view")
-            # A caller cannot attach a raw material command to this result.
-            return {
-                "id": self.identity, "kind": self.kind, "authority": "package",
-                "score": round(score, 2), "decision_view": json.loads(decision.body),
-                "decision_receipt": deepcopy(decision.receipt),
-            }
+            return self._decision_hit(score, self.current_decision())
         record = {
             "id": self.identity,
             "kind": self.kind,
@@ -1207,9 +1213,38 @@ def _eligible_matches(corpus, scored, limit):
     return eligible, warnings, scanned
 
 
-def _project_warnings(documents):
-    return [warning for document in documents
-            for warning in json.loads(document.current_decision().body)["warnings"]]
+class _PendingDecision(NamedTuple):
+    document: Document
+    score: float
+
+
+def _complete_find(result, warnings):
+    """Open current grants after potentially slow previews, channels and staging.
+
+    Keep the original order and refresh a warning and its hit together. A service
+    may need to retry publication, so leave the pending inputs intact.
+    """
+    documents = {id(hit.document): hit.document for hit in result["items"]
+                 if isinstance(hit, _PendingDecision)}
+    documents.update((id(doc), doc) for doc in warnings)
+    if not documents:
+        return result
+    # Each reader binds one refresh to a particular target, purpose and clock.
+    groups, projected = {}, {}
+    for key, doc in documents.items():
+        groups.setdefault(doc.refresh_decisions, {})[key] = doc.decision
+    for refresh, views in groups.items():
+        if refresh is None:
+            projected.update(views)
+        else:
+            projected.update(zip(views, refresh(list(views.values())), strict=True))
+    items = [
+        hit.document._decision_hit(hit.score, projected[id(hit.document)])
+        if isinstance(hit, _PendingDecision) else hit for hit in result["items"]
+    ]
+    notices = [notice for doc in warnings
+               for notice in json.loads(projected[id(doc)].body)["warnings"]]
+    return {**result, "items": items, **({"warnings": notices} if notices else {})}
 
 
 def _project_hits(
@@ -1221,7 +1256,7 @@ def _project_hits(
         document = corpus.documents[position]
         if document.requires_decision:
             # Never invoke a legacy material preview, including via --explain.
-            yield document.view(score=value)
+            yield _PendingDecision(document, value)
             continue
         if render is not None:
             view = render(document, value, query_tokens, decision_cards)
@@ -1311,25 +1346,21 @@ def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSo
         return query_tokens, applied, eligible
 
     def project_matches(query_tokens, applied, matched, selected):
-        # Even a warning can carry restricted citations. Validate before
-        # project() publishes any retained sources.
-        notices = _project_warnings(warnings)
-        result = project(query_tokens, applied, matched, selected)
+        result = project(query_tokens, applied, matched, selected, warnings)
         if scanned is not None:
             result["candidates_scanned"] = scanned
-        if notices:
-            result["warnings"] = notices
         return result
 
     return FindSource(eligible_rank, project_matches)
 
 
 def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
-    def project(query_tokens, applied, matched, selected):
+    def project(query_tokens, applied, matched, selected, warnings):
         items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
                                    pin_material=True, render=render))
-        return _find_result(query, corpus, query_tokens, applied, matched, items,
-                            pin_material=True, ranking_policy=ranking_policy)
+        result = _find_result(query, corpus, query_tokens, applied, matched, items,
+                              pin_material=True, ranking_policy=ranking_policy)
+        return _complete_find(result, warnings)
 
     return _ranked_find_source(query, corpus, limit, ranking_policy, project)
 
@@ -1397,8 +1428,6 @@ def find(
                           pin_material=pin_material, ranking_policy=ranking_policy)
     if scanned is not None:
         result["candidates_scanned"] = scanned
-    if warnings:
-        result["warnings"] = _project_warnings(warnings)
     if index is not None:
         if items:
             index.require_current()
@@ -1406,10 +1435,11 @@ def find(
             result["searchspace_source"] = index.source
     if searchspace_coordinate is not None:
         result["searchspace_filter"] = searchspace_coordinate.view()
-    return _with_channels(
+    result = _with_channels(
         result, query, registry=registry, backend=backend, platform=platform,
         external_limit=external_limit, external_timeout=external_timeout,
     )
+    return _complete_find(result, warnings)
 
 
 def _with_channels(

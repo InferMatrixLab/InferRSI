@@ -526,7 +526,7 @@ def read_page(view, requested, *, source_hash=None, source_ranges=None):
     view["content"] = text
 
 
-def _retain_service_sources(destination, selections, decisions, required):
+def _retain_service_sources(destination, selections, decisions, required, complete):
     """Publish only complete, byte-consistent source sets before their search receipt."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A failed dependency check can leave earlier sources read-only on
@@ -560,20 +560,29 @@ def _retain_service_sources(destination, selections, decisions, required):
                 target.chmod(target.stat().st_mode & ~0o222)
         # A Windows file scanner can briefly hold a just-written source.
         # Retry the same atomic rename, never replace a competing snapshot.
-        for delay in (0.02, 0.08, 0.2):
+        for delay in (0.02, 0.08, 0.2, None):
+            # Include warning-only hits in the final grant check. A deadline
+            # can also be crossed while waiting for a temporary lock.
+            result = complete()
             try:
                 temporary.rename(destination)
-                return
+                return result
             except PermissionError as exc:
-                if getattr(exc, "winerror", None) not in (5, 32) or destination.exists():
+                if (delay is None or getattr(exc, "winerror", None) not in (5, 32)
+                        or destination.exists()):
                     raise
                 sleep(delay)
-        temporary.rename(destination)
 
 
 def _service_find_source(query, destination, *, kinds, backend, repo, tier, scenario,
                          limit, explain, policy, decisions, reviewed, replaced) -> FindSource:
-    from .knowledge_find import Corpus, _ranked_find_source, require_find_limit
+    from .knowledge_find import (
+        Corpus,
+        _complete_find,
+        _PendingDecision,
+        _ranked_find_source,
+        require_find_limit,
+    )
 
     if not query:
         raise ValueError("Service-reuse Find requires a question")
@@ -599,16 +608,15 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
     if reviewed:
         corpus = Corpus([*corpus.documents, *reviewed])
 
-    def project(_tokens, _expanded, matched, selected):
+    def project(_tokens, _expanded, matched, selected, warnings):
         items = []
         selections = []
         required = {}
         for score, _, index, components in selected:
             document = corpus.documents[index]
             if document.requires_decision:
-                view = document.view(score=score)
-                items.append(view)
-                for source in view["decision_receipt"]["sources"]:
+                items.append(_PendingDecision(document, score))
+                for source in document.decision.receipt["sources"]:
                     required[source["ref"]] = source
                 continue
             record = records[index]
@@ -625,9 +633,11 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
                 "body_resource": path, "material_read_args": ["read", ref, "--revision", revision],
                 **({"matched": components} if explain else {}),
             })
-        _retain_service_sources(destination, selections, decisions, required)
-        return {"query": query, "matched": matched, "no_match": not matched, "items": items,
-                "ranking_policy": policy.configuration(), "sources": ["package"]}
+        result = {"query": query, "matched": matched, "no_match": not matched, "items": items,
+                  "ranking_policy": policy.configuration(), "sources": ["package"]}
+        return _retain_service_sources(
+            destination, selections, decisions, required, lambda: _complete_find(result, warnings),
+        )
 
     return _ranked_find_source(query, corpus, limit, policy, project)
 

@@ -328,6 +328,32 @@ def test_find_refuses_changed_inputs_between_ranking_and_publication(
     assert not list(tmp_path.iterdir())
 
 
+def test_service_rechecks_deadlines_after_staging_before_a_second_publish_attempt(
+    clock, tmp_path, monkeypatch,
+):
+    auth, _ = authority(*shared())
+    reader = KnowledgeReader(decisions=auth)
+    root = tmp_path / "session"
+    original = Path.rename
+
+    def publish(path, destination):
+        if clock[0] == NOW:
+            error = PermissionError("temporary lock")
+            error.winerror = 32
+            raise error
+        return original(path, destination)
+
+    def wait(delay):
+        clock[0] = END
+
+    monkeypatch.setattr(Path, "rename", publish)
+    monkeypatch.setattr(knowledge_operations, "sleep", wait)
+    with pytest.raises(ValueError, match="Repeat Find"):
+        reader.find("cache", retained_source=root, **OPTIONS)
+    assert clock[0] == END
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("winerror,attempts,success", [
     (5, 2, True), (32, 4, True), (32, 4, False), (None, 1, False),
 ])

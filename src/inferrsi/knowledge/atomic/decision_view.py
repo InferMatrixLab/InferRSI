@@ -251,17 +251,17 @@ class DecisionReader:
     # having to keep the live source tree mounted.
     authorize_retained: Callable[[str, RecordPin], bool] | None = None
 
-    def _open(self, ref: str | None = None) -> _Inputs:
+    def _open(self, *refs: str) -> _Inputs:
         pins, records, index = {}, {}, {}
         verified, measured, unscoped = set(), set(), set()
         if not self.generation:
             raise ValueError("Missing Record generation")
-        # Find needs the whole authorized ranking. A direct Read only follows
-        # edges from the requested Record, opening each source at most once.
+        # Ranking needs the whole authorized snapshot. Projection and Read
+        # only follow edges from the requested Records, once per source.
         available = {pin.ref: pin for pin in self.pins}
         if len(available) != len(self.pins):
             raise ValueError("Duplicate Record pin")
-        pending = deque(available if ref is None else [ref])
+        pending = deque(refs or available)
         while pending:
             pin = available.pop(pending.popleft(), None)
             if pin is None:
@@ -285,7 +285,7 @@ class DecisionReader:
                 if item.key in index:
                     raise ValueError("Duplicate Record item")
                 index[item.key] = item
-                if ref is not None:
+                if refs:
                     pending.extend(key[0] for key in _dependencies(item))
                 if not _has_limits(record, item):
                     unscoped.add(item.key)
@@ -335,25 +335,34 @@ class DecisionReader:
         return inputs.project(ref, selected, binding, as_of, max_bytes)
 
     def _refresh(
-        self, initial: DecisionView, target: dict, clock: Callable[[], datetime | None],
-    ) -> DecisionView:
-        """A deferred Find can cross a deadline or lose a grant after ranking."""
-        binding = initial.receipt["binding"]
+        self, target: dict, purpose: str, clock: Callable[[], datetime | None],
+        previous: list[DecisionView],
+    ) -> list[DecisionView]:
+        """Refresh one Find together, after reopening hits and warning dependencies."""
+        refs = [view.receipt["binding"]["ref"] for view in previous]
         try:
-            current = self.read(
-                binding["ref"], target=target, purpose=binding["purpose"],
-                as_of=clock(), registered=binding,
+            inputs = self._open(*refs)
+            now = clock()
+            selected = select_ranked(
+                inputs.snapshot, refs, target, purpose, now, limit=len(refs),
             )
         except ValueError as exc:
             raise ValueError("Record changed during Find. Repeat Find") from exc
-        # Any other change can alter the selected set, warnings or order.
-        # Re-rank instead of publishing a partial result against the old scores.
-        if current is None or (
-            dict(json.loads(initial.body), as_of=current.receipt["as_of"])
-            != json.loads(current.body)
-        ):
-            raise ValueError("Record changed during Find. Repeat Find")
-        return current
+        refreshed = []
+        for ref, initial in zip(refs, previous, strict=True):
+            if ref not in inputs.pins:
+                raise ValueError("Record changed during Find. Repeat Find")
+            binding = inputs.binding(ref, target, purpose)
+            current = inputs.project(ref, selected, binding, now, None)
+            # Only the clock may advance. A different binding, selected set,
+            # warning or dependency can invalidate the original ranking.
+            if current is None or current.receipt["sources"] != initial.receipt["sources"] or (
+                dict(json.loads(initial.body), as_of=current.receipt["as_of"])
+                != json.loads(current.body)
+            ):
+                raise ValueError("Record changed during Find. Repeat Find")
+            refreshed.append(current)
+        return refreshed
 
     def documents(
         self, *, target: dict, purpose: str, as_of: datetime | None,
@@ -372,6 +381,7 @@ class DecisionReader:
             inputs.snapshot, inputs.records, target, purpose, as_of, limit=len(inputs.records),
         )
         documents = []
+        refresh = partial(self._refresh, target, purpose, clock) if clock is not None else None
         eligible, _ = _scoped_records(
             records=inputs.records.values(), repo=repo, tier=tier,
             scenario=scenario, backend=backend,
@@ -392,7 +402,7 @@ class DecisionReader:
             doc, = load_documents(kinds=("record",), records=[record], capture_sources=False)
             binding = inputs.binding(ref, target, purpose)
             doc.decision = inputs.project(ref, selected, binding, as_of, None)
-            if clock is not None and doc.decision is not None:
-                doc.refresh_decision = partial(self._refresh, doc.decision, target, clock)
+            if doc.decision is not None:
+                doc.refresh_decisions = refresh
             documents.append(doc)
         return documents

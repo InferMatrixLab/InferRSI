@@ -7,6 +7,7 @@ from hashlib import sha256
 
 import pytest
 
+from inferrsi.knowledge.atomic.channels import ChannelRegistry
 from inferrsi.knowledge.atomic.decision_cards import DecisionSource
 from inferrsi.knowledge.atomic.decision_view import DecisionReader, RecordPin
 from inferrsi.knowledge.atomic.json import stable_json
@@ -223,6 +224,84 @@ def test_rank_then_filter_for_both_pinned_and_direct_mixed_search():
             assert actual["matched"] == 2
             assert actual["candidates_scanned"] == limit + 1
             assert b"material_read_args" not in stable_json(actual)
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("change", ["expired", "revoked"])
+def test_mixed_find_checks_earlier_hits_after_rendering_the_last_preview(pinned, change):
+    row, basis = shared()
+    row["title"] = "Cache"
+    reader, sources = authority(row, basis)
+    clock = [NOW]
+    docs = reader.documents(target=TARGET, purpose="action", as_of=NOW, clock=lambda: clock[0])
+    case = Document("slow", "case", "approved", None, "Case", "", {"body": "cache"})
+    corpus = Corpus([*docs, case])
+    ordered = [corpus.documents[r[2]].identity for r in rank("cache", corpus)[2]]
+    assert ordered == [row["id"], case.identity]
+
+    def render(document, score, tokens, cards):
+        assert document is case
+        if change == "revoked":
+            del sources[key(basis)[0]]
+        else:
+            clock[0] = END
+        return document.view(score=score)
+
+    with pytest.raises(ValueError, match="Repeat Find"):
+        if pinned:
+            source = pinned_find_source("cache", corpus, limit=2, explain=True,
+                                        ranking_policy=DEFAULT_RANKING_POLICY, render=render)
+            tokens, expanded, ranked = source.rank()
+            source.project(tokens, expanded, len(ranked), ranked)
+        else:
+            find("cache", corpus, limit=2, render=render)
+
+
+def test_find_rechecks_warning_only_results_after_external_lookup(monkeypatch):
+    row, basis = shared()
+    row["recommendations"] = row["recommendations"][1:2]
+    reader, sources = authority(row, basis)
+    corpus = Corpus(reader.documents(target=TARGET, purpose="action", as_of=END, clock=lambda: END))
+
+    def lookup(*args, **kwargs):
+        del sources[key(basis)[0]]
+        return []
+
+    monkeypatch.setattr("inferrsi.knowledge.atomic.channels.search_channels", lookup)
+    registry = ChannelRegistry([object()], declared_backend="ascend")
+    with pytest.raises(ValueError, match="Repeat Find"):
+        find("stale", corpus, registry=registry)
+    assert key(basis)[0] not in sources
+
+
+def test_find_reopens_shared_sources_once_and_dates_all_hits_after_the_last_open():
+    row, basis = shared()
+    other = record("other")
+    other["recommendations"] = [dict(action(edge(basis)), text="Cache")]
+    reader, sources = authority(row, other, basis)
+    clock, opened = [NOW], []
+    expire = False
+
+    def checked(generation, pin):
+        opened.append(pin.ref)
+        if expire and len(opened) == 3:
+            clock[0] = END
+        return sources[pin.ref]
+
+    reader = replace(reader, open_record=checked)
+    corpus = Corpus(reader.documents(
+        target=TARGET, purpose="action", as_of=NOW, clock=lambda: clock[0],
+    ))
+    opened.clear()
+    hits = find("cache", corpus, limit=2)["items"]
+    assert {hit["id"] for hit in hits} == {row["id"], other["id"]}
+    assert len(opened) == 3 and set(opened) == set(sources)
+    opened.clear()
+    expire = True
+    with pytest.raises(ValueError, match="Repeat Find"):
+        find("cache", corpus, limit=2)
+    assert clock[0] == END
+    assert len(opened) == 3 and set(opened) == set(sources)
 
 
 def test_deferred_find_retries_when_the_last_action_or_its_warning_disappears():
