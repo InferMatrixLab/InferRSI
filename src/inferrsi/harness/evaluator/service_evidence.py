@@ -280,8 +280,8 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     steps = {item["id"]: item for item in execution["steps"]}
     for stage in stages:
         name = stage["stage"]
-        if name.startswith("profile"):
-            continue  # Profiling is supplemental to the formal verdict.
+        if name.startswith(("profile", "screening-")):
+            continue
         audit = steps[name]["box_request_audit"]
         if native_http:
             if (
