@@ -296,7 +296,7 @@ def test_packaged_cases_declare_known_outcomes():
             assert finding["direction"].strip() and finding["reason"].strip()
             assert finding["keywords"]
             total += 1
-    assert total == 37
+    assert total == 42
 
 
 def test_result_carries_a_reference_the_caller_can_open(corpus):
