@@ -10,8 +10,8 @@ from tools import direction_alpha_replay as replay
 
 def test_bonus_table_reports_the_bonus_and_the_alpha_matching_a_gain():
     rows = replay.bonus_table((0.05, 1.0), (6, 9, 20, 1), arms=3)
-    # One attempt cannot try every mechanism; the others spread 2, 3 and 6 pulls per arm.
-    assert [(row["attempts"], row["pulls_per_mechanism"], row["untried_mechanisms"])
+    # With 20 attempts all three get six pulls, and two mechanisms get a seventh.
+    assert [(row["attempts"], row["pulls_per_mechanism"], row["mechanisms_with_extra_pull"])
             for row in rows] == [(6, 2, 0), (9, 3, 0), (20, 6, 2)]
     root = math.sqrt(2 * math.log(7) / 2)
     assert rows[0]["bonus"] == {"0.05": pytest.approx(0.05 * root), "1.0": pytest.approx(root)}
@@ -76,7 +76,9 @@ def test_cli_prints_settings_bonus_and_scenario_rows(monkeypatch, capsys):
     assert all(sum(row["mean_pulls"]) == pytest.approx(6) for row in report["rows"])
     assert len(report["published"]) == len(replay.PUBLISHED) == 5
     assert all(row["matches_published"] for row in report["published"])
-    for arguments in (["--alphas", "0"], ["--repeats", "1"], ["--attempts", "0"]):
+    for arguments in (["--alphas", "0"], ["--alphas", "1.79e308"], ["--repeats", "1"],
+                      ["--attempts", "0"], ["--attempts", "2"]):
         monkeypatch.setattr("sys.argv", ["direction_alpha_replay.py", *arguments])
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as stopped:
             replay.main()
+        assert stopped.value.code == 2

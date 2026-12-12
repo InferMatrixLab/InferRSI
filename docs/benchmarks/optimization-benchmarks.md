@@ -152,10 +152,10 @@ chooses which declared mechanism each later round tests. Start with
 `--direction-policy <policy.json>` and `--round-mode up_to`. While the policy is
 `armed`, rounds proceed as above. Once `session status` reports it `active`, each
 `session round` must cite the current decision with `--direction-receipt` and
-declare the mechanism it implements with `--mechanism-id`; one decision admits
-one attempt. A direction that cannot be implemented is recorded with
-`session exclude-mechanism --mechanism-id ... --reason ...`; the policy then
-reselects without spending an attempt. After the declared attempt cap only
+declare the mechanism it implements with `--mechanism-id`. If the direction is
+infeasible, pass both flags and a supporting `--reason` to
+`session exclude-mechanism`. The policy then reselects without spending an
+attempt. After the declared attempt cap only
 `final` remains. See the
 [direction policy guide](../guides/optimization-direction-policy.md).
 

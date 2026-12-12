@@ -13,8 +13,8 @@ from functools import partial
 from pathlib import Path
 
 from ..records import service_io
+from . import _direction_policy as direction_policy
 from ._requests import (
-    ExcludeSessionMechanism,
     ScreenServiceCandidates,
     SessionRequest,
     StartBenchmarkSession,
@@ -32,15 +32,8 @@ class MissingManagedReferenceGuard(ValueError):
     """A managed launch has not declared its required guard."""
 
 
-def _declares_direction(request) -> bool:
-    return any(getattr(request, key, None) is not None
-               for key in ("mechanism_id", "direction_receipt"))
-
-
 def _frozen_direction_policy(request) -> dict | None:
     """Validate a declared direction policy against the start budget before anything is written."""
-    from . import _direction_policy as direction_policy
-
     path = getattr(request, "direction_policy", None)
     if path is None:
         return None
@@ -363,8 +356,6 @@ def run_session(
         if project and request.allow_final_continuation:
             plan["allow_final_continuation"] = True
         if direction is not None:
-            from . import _direction_policy as direction_policy
-
             plan[direction_policy.POLICY_KEY] = direction
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
@@ -400,12 +391,16 @@ def run_session(
                 "each round must cite the current decision with --direction-receipt and "
                 "declare the mechanism it implements with --mechanism-id; one decision "
                 "admits one attempt. If the selected direction cannot be implemented, record "
-                "the evidence with session exclude-mechanism instead of submitting."
+                "the evidence with session exclude-mechanism using the same two flags."
             )
         return result
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
+    if plan.get("task_source") != "benchmark" and (
+            getattr(request, "mechanism_id", None) is not None
+            or getattr(request, "direction_receipt", None) is not None):
+        raise ValueError("Direction declarations apply to packaged benchmark rounds only")
     if service_io.is_service_record(plan) or service_io.is_service_record(manifest):
         if getattr(request, "confirm_domain_empty", False):
             raise ValueError("Service instance cleanup requires --cleanup-receipt")
@@ -436,10 +431,6 @@ def run_session(
             raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
         if getattr(request, "mechanism_file", None) is not None:
             raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
-        if _declares_direction(request):
-            raise ValueError("Direction declarations apply to packaged benchmark rounds only")
-        if isinstance(request, ExcludeSessionMechanism):
-            raise ValueError("Mechanism exclusions apply to packaged benchmark rounds only")
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
@@ -457,10 +448,6 @@ def run_session(
 
         if getattr(request, "mechanism_file", None) is not None:
             raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
-        if _declares_direction(request):
-            raise ValueError("Direction declarations apply to packaged benchmark rounds only")
-        if isinstance(request, ExcludeSessionMechanism):
-            raise ValueError("Mechanism exclusions apply to packaged benchmark rounds only")
         if request.action not in ("diagnose", "knowledge-read"):
             result = sequential.run_command(root, request, ranking_policy_for=ranking_policy_for)
             if request.action in ("round", "recover"):
@@ -505,7 +492,8 @@ def run_session(
     if request.action == "status":
         return state.status(root)
     if request.action == "exclude-mechanism":
-        return state.exclude_mechanism(root, request.mechanism_id, request.reason)
+        return state.exclude_mechanism(
+            root, request.mechanism_id, request.direction_receipt, request.reason)
     if request.action == "diagnose":
         return state.record_diagnosis(root, request.bottleneck, request.evidence,
                                       request.step_results)
@@ -546,8 +534,6 @@ def run_session(
                 f"{len(mechanism['expect'])} expectations need {needed} repetitions under "
                 f"--require-explanation; the campaign froze {settings['repetitions']}. "
                 "Declare fewer expectations")
-    if _declares_direction(request) and plan.get("task_source") != "benchmark":
-        raise ValueError("Direction declarations apply to packaged benchmark rounds only")
     result = state.evaluate_round(
         root, candidate=None if final else request.candidate,
         hypothesis="Independent final of the selected candidate" if final else request.hypothesis,

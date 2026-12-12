@@ -153,6 +153,7 @@ class ExcludeSessionMechanism(_Session):
 
     action: ClassVar[str] = "exclude-mechanism"
     mechanism_id: str
+    direction_receipt: str
     reason: str
 
 

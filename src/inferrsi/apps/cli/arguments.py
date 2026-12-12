@@ -360,9 +360,13 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 help="Shared host-local directory for exclusive Box DeviceLease locks "
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
+        if name in ("round", "exclude-mechanism") and not (historical and project):
+            stage.add_argument("--mechanism-id", metavar="ID", required=name == "exclude-mechanism",
+                               help="The mechanism selected by the current direction policy")
+            stage.add_argument("--direction-receipt", metavar="ID",
+                               required=name == "exclude-mechanism",
+                               help="Cite the current decision from session status")
         if name == "exclude-mechanism":
-            stage.add_argument("--mechanism-id", metavar="ID", required=True,
-                               help="The selected direction that cannot be implemented")
             stage.add_argument("--reason", required=True,
                                help="Evidence that the direction is infeasible; the policy "
                                     "reselects without spending an attempt")
@@ -383,12 +387,6 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                      "a local Read receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
-            stage.add_argument("--mechanism-id", metavar="ID",
-                               help="Declare the mechanism this round implements (every round "
-                                    "of a session with an active direction policy)")
-            stage.add_argument("--direction-receipt", metavar="ID",
-                               help="Cite the current decision of session status; one decision "
-                                    "admits one attempt")
             if project:
                 stage.add_argument("--continue-after-final", metavar="ATTEMPT_ID",
                                    help="Reopen a project campaign after this failed final")

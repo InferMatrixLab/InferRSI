@@ -62,7 +62,7 @@ PUBLISHED = (
 
 
 def bonus_table(alphas, attempts, arms):
-    """The UCB bonus once every mechanism is tried equally often after N conclusive attempts."""
+    """The UCB bonus for a least-pulled mechanism under balanced round-robin allocation."""
     rows = []
     for total in attempts:
         per_arm, rest = divmod(total, arms)
@@ -70,7 +70,7 @@ def bonus_table(alphas, attempts, arms):
             continue
         root = math.sqrt(2 * math.log(1 + total) / per_arm)
         rows.append({
-            "attempts": total, "pulls_per_mechanism": per_arm, "untried_mechanisms": rest,
+            "attempts": total, "pulls_per_mechanism": per_arm, "mechanisms_with_extra_pull": rest,
             "bonus": {str(alpha): round(alpha * root, 6) for alpha in alphas},
             # The alpha at which the bonus equals a gain of this size.
             "alpha_for_gain": {str(gain): round(gain / root, 6) for gain in GAIN_SCALES},
@@ -191,14 +191,20 @@ def main():
     parser.add_argument("--alphas", type=float, nargs="+", default=DEFAULT_ALPHAS,
                         help="UCB exploration coefficients to compare")
     parser.add_argument("--attempts", type=int, nargs="+", default=DEFAULT_ATTEMPTS,
-                        help="attempt budgets after the plateau")
+                        help=f"attempt budgets after the plateau (at least {ARMS})")
     parser.add_argument("--repeats", type=int, default=2000,
                         help="independent simulated budgets per table row")
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
-    if (args.repeats < 2 or any(value < 1 for value in args.attempts)
-            or any(not math.isfinite(alpha) or alpha <= 0 for alpha in args.alphas)):
-        parser.error("need at least two repeats, positive attempts and positive alphas")
+    if args.repeats < 2:
+        parser.error("need at least two repeats")
+    # Validate every requested policy before starting the simulations.
+    try:
+        for attempts in args.attempts:
+            for alpha in args.alphas:
+                _policy(alpha, attempts)
+    except ValueError as error:
+        parser.error(str(error))
     rows = [simulate(name, arms, alpha, attempts, args.repeats, args.seed)
             for attempts in args.attempts for name, arms in SCENARIOS.items()
             for alpha in args.alphas]
@@ -207,7 +213,7 @@ def main():
         "bonus": bonus_table(args.alphas, args.attempts, ARMS),
         "rows": rows,
         "published": published_table(),
-    }, indent=2))
+    }, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

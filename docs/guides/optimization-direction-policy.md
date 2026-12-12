@@ -40,7 +40,7 @@ a resumed session rebuilds the rule from the plan and never from the file.
 | `mechanisms` | At least one, each once, with a lowercase `id` and a list of distinct `skills` ids. The list order breaks ties and sequences the first attempts. `skills` is shown to the Agent in each decision; the policy does not resolve it. |
 | `plateau` | `window` (integer ≥ 1) and `epsilon` (0 ≤ ε < 1) of the rule that hands the search to the policy. |
 | `attempt_cap` | Positive integer: attempts admitted under the policy before only `final` remains. At least one per declared mechanism. |
-| `alpha` | Finite positive exploration coefficient. |
+| `alpha` | Positive exploration coefficient that keeps the bonus finite through the attempt cap. |
 
 A policy takes these six fields and no other. A missing one, an extra one, or a
 boolean where a number is required is refused before the session directory is
@@ -75,8 +75,8 @@ round the controller evaluates the plateau rule on the conclusive rounds
 neither members nor extensions of the window). The gain compares the verified
 best with the incumbent immediately before the last `window` conclusive rounds:
 
-- `minimize`: `1 - best / incumbent_before_window`
-- `maximize`: `1 - incumbent_before_window / best`
+- `minimize` uses `(incumbent_before_window - best) / incumbent_before_window`
+- `maximize` uses `(best - incumbent_before_window) / best`
 
 A packaged task scores a speedup, so a gain is the relative speedup over that
 incumbent, not the difference of two ratios. The policy becomes **active** when
@@ -89,16 +89,16 @@ implements it and cites it when submitting:
 
 ```bash
 inferrsi session status --session ./outputs/qwen-rsi
-# direction_policy.receipt = {"id": "direction-001", "kind": "initialization",
-#                             "mechanism_id": "operator-fusion", ...}
+# Copy direction_policy.receipt.id into RECEIPT and use the returned mechanism_id.
+RECEIPT='<receipt-id-from-session-status>'
 inferrsi session round --session ./outputs/qwen-rsi \
   --candidate ./outputs/qwen-rsi/work/candidate.py \
   --hypothesis 'Fuse the RMS norm and linear projection of each decoder layer' \
-  --direction-receipt direction-001 --mechanism-id operator-fusion
+  --direction-receipt "$RECEIPT" --mechanism-id operator-fusion
 ```
 
-A decision is bound to its round number, the current diagnosis, the condition
-epoch and the incumbent's digest. One decision admits one attempt: admission
+A decision is bound to its session, round number, current diagnosis, reference
+epoch and incumbent digest. One decision admits one attempt. Admission
 consumes it before anything is retained or run. A missing declaration, a
 replayed or superseded receipt, or a mechanism the decision did not select is
 refused, and a refusal consumes nothing.
@@ -124,10 +124,12 @@ interrupted round or a round stopped before runtime evaluation earns nothing and
 is not a pull of the mechanism, but the admitted attempt still counts against
 the cap.
 
-A new `session diagnose` starts a new epoch: statistics return to zero, the
-outstanding decision is superseded, and the reset is recorded under `epoch_resets`
-with its reason and its evidence (`reason`, `diagnosis_id`, `reference_epoch`). An
-ordinary improvement of the incumbent keeps the statistics.
+Each `session diagnose` replaces the outstanding receipt. A change in the
+declared bottleneck or reference epoch resets the statistics and available
+mechanisms. The controller compares the trimmed `--bottleneck` text exactly.
+Reuse the same wording when adding evidence for the same bottleneck. Each
+reset records `reason`, `diagnosis_id` and `reference_epoch` under `epoch_resets`.
+An ordinary improvement of the incumbent keeps the statistics.
 
 Each round record carries its `direction_policy` binding: `receipt`, `epoch`,
 `kind`, the declared `mechanism_id`, the `available` and `excluded` mechanisms,
@@ -141,8 +143,8 @@ with:
   choice between already-tried feasible mechanisms. Initialization and singleton
   attempts are reported beside it and never counted in it.
 - `epoch_resets`, per-mechanism `arms`, the directed `sequence`, and a
-  `round_robin_replay` of the same rounds under each round's available set, kept
-  as a diagnostic.
+  `round_robin_replay` under each round's available set. The replay counts its
+  own choices on conclusive rounds and starts fresh in each epoch.
 
 On every load the controller recomputes attempts, exposures and statistics from
 the retained records, and checks each round against the decision it cites. A
@@ -160,7 +162,7 @@ of submitting a round:
 
 ```bash
 inferrsi session exclude-mechanism --session ./outputs/qwen-rsi \
-  --mechanism-id operator-fusion \
+  --direction-receipt "$RECEIPT" --mechanism-id operator-fusion \
   --reason 'The fused kernel is unavailable for this sequence length on this build'
 ```
 
@@ -168,8 +170,8 @@ The exclusion spends the outstanding decision, not an attempt: the controller
 records the mechanism, the decision and the reason, then issues a new decision
 from the remaining mechanisms. Only the selected direction of the outstanding
 decision can be excluded, and only with a nonempty reason. An excluded mechanism
-keeps its statistics. A new diagnosis starts an epoch in which every declared
-mechanism is available again; the exclusion stays in the log.
+keeps its statistics. At the next epoch every declared mechanism becomes
+available again. The exclusion stays in the log.
 
 When no declared mechanism remains, the policy stops with
 `stop.reason = no_available_mechanism`. `final` is then the next action, and the
@@ -191,8 +193,8 @@ python tools/direction_alpha_replay.py --attempts 8 12 20 --alphas 0.02 0.05 0.1
 ```
 
 The tool prints three tables computed with the session's own rule. `bonus` gives
-the bonus for each coefficient once every mechanism has been tried equally
-often, and `alpha_for_gain` the coefficient at which the bonus equals a gain of
+the bonus for a least-pulled mechanism under balanced round-robin allocation,
+and `alpha_for_gain` the coefficient at which the bonus equals a gain of
 2%, 5% or 10%. `rows` compare each coefficient on synthetic success-and-gain
 scenarios: mean collected reward with its Monte Carlo error, the pull pattern to
 expect (`mean_pulls` per mechanism beside the pulls of the round-robin

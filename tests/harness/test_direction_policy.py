@@ -84,6 +84,9 @@ def test_configuration_rejects_unknown_fields_and_unaccepted_policies():
         {**_document(), "attempt_cap": 2.0},
         {**_document(), "alpha": 0},
         {**_document(), "alpha": True},
+        _document(alpha=1.79e308),
+        _document(alpha=10**350),
+        _document(plateau={"window": 3, "epsilon": 10**350}),
     ]
     for document in invalid:
         with pytest.raises(ValueError):
@@ -149,7 +152,7 @@ def test_equal_scores_break_ties_in_declaration_order():
         policy_module.attribute(direction, mechanism, 0.0)
     decision = policy_module.decide(policy, direction, 4, _ties(_state(), 4))
     assert decision["kind"] == "score_based" and decision["mechanism_id"] == "reuse"
-    assert decision["id"] == "direction-001" and decision["availability"] == "all_declared"
+    assert decision["availability"] == "all_declared"
 
 
 def test_selection_stream_is_reproducible_and_scoped_to_seed_epoch_and_round():
@@ -235,6 +238,11 @@ def test_plateau_compares_the_incumbent_before_the_window_with_the_current_best(
     # A minimize gain divides by the incumbent before the window, a maximize one by the new best.
     faster = policy_module.plateau(policy, slower, 79.5, "minimize")
     assert faster["improvement"] == pytest.approx(1 - 79.5 / 80) and faster["denominator"] == 80.0
+    # Subtract before division so 100 -> 95 lands on the inclusive 5% boundary.
+    rule = _frozen(plateau={"window": 1, "epsilon": 0.05})
+    for metric, before, after in (("minimize", 100, 95), ("maximize", 95, 100)):
+        record = _record(1, "reuse", before=before, score=after)
+        assert policy_module.plateau(rule, [record], after, metric)["improvement"] == 0.05
 
 
 @pytest.mark.parametrize("metric,before,score,expected", [
@@ -280,7 +288,8 @@ def test_sync_keeps_a_valid_receipt_and_reissues_for_a_new_diagnosis():
     assert len(direction["decisions"]) == 1
     direction["attempts"] = 1
     policy_module.attribute(direction, "reuse", 0.2)
-    # A new diagnosis starts fresh statistics; the outstanding decision is stale.
+    # A different bottleneck starts fresh statistics.
+    state["diagnoses"].append({"id": "diagnosis-2", "bottleneck": "memory"})
     direction = policy_module.sync(direction, policy, _ties(state, 1, "diagnosis-2"))
     assert direction["epoch"] == 1
     # The reset records its evidence: the diagnosis that started the epoch.
@@ -336,7 +345,7 @@ def _drive(policy, direction, state, plan, outcomes):
         policy_module.advance(direction, policy, state, plan, "diagnosis-1")
         receipt = direction["receipt"]
         record = _record(number, receipt["mechanism_id"], status, outcome,
-                         state["best"]["score"], score, kind=receipt["kind"])
+                         state["best"]["score"], score, kind=receipt["kind"], receipt=receipt["id"])
         direction["attempts"] += 1
         direction["receipt"] = None
         state["rounds"].append(record)
@@ -366,6 +375,11 @@ def test_verify_recomputes_statistics_from_retained_records():
         lambda copy, tied: policy_module.attribute(tied, "reuse", 0.05),
         lambda copy, tied: tied.update(attempts=2),
         lambda copy, tied: tied["decisions"].pop(),
+        lambda copy, tied: tied["decisions"][0].update(round=29),
+        lambda copy, tied: tied["stop"].update(reason="no_available_mechanism"),
+        lambda copy, tied: copy["rounds"].reverse(),
+        lambda copy, tied: (copy["rounds"][0][policy_module.STATE_KEY].update(reward=0.7),
+                            tied["arms"]["reuse"].update(reward=0.7)),
         lambda copy, tied: tied["arms"].update(unknown={"pulls": 0, "reward": 0.0}),
         lambda copy, tied: tied.update(config_sha256="0" * 64),
         lambda copy, tied: tied.update(arms=[]),
@@ -399,7 +413,7 @@ def test_verify_counts_an_in_flight_and_an_unrun_attempt_without_a_reward():
     outstanding = direction["receipt"]
     admitted = outstanding["mechanism_id"]
     pending = {key: value for key, value
-               in _record(2, admitted, kind=outstanding["kind"]).items()
+               in _record(2, admitted, kind=outstanding["kind"], receipt=outstanding["id"]).items()
                if key not in ("assessment", "selection")}
     # Admission consumes the receipt before execution; the attempt is journalled as pending.
     direction["attempts"] += 1
@@ -412,6 +426,7 @@ def test_verify_counts_an_in_flight_and_an_unrun_attempt_without_a_reward():
     state["pending"] = None
     state["unrun_attempts"] = [
         {**pending, "assessment": {"status": "not_started", "score": None}}]
+    policy_module.advance(direction, policy, state, plan, "diagnosis-1")
     policy_module.verify(state, plan)
     assert direction["attempts"] == 2 and admitted == "fusion"
     assert direction["arms"]["reuse"]["pulls"] == 1 and direction["arms"][admitted]["pulls"] == 0
@@ -421,6 +436,21 @@ def test_verify_counts_an_in_flight_and_an_unrun_attempt_without_a_reward():
     dropped["unrun_attempts"] = []
     with pytest.raises(ValueError, match="Direction attempts differ"):
         policy_module.verify(dropped, plan)
+
+
+def test_round_robin_counts_its_own_choices_when_ucb_favors_one_mechanism():
+    policy = _frozen(alpha=0.01, attempt_cap=6)
+    state = _state()
+    plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
+            "round_limit": 6}
+    direction = _drive(policy, policy_module.initial(policy, state, policy_module.ACTIVE),
+                       state, plan, [("completed", "adopted", 2.0)]
+                       + [("completed", "not_better_than_best", 1.0)] * 5)
+    policy_module.verify(state, plan)
+    assert direction["stop"] == {"reason": "attempt_cap", "round": 7}
+    report = policy_module.report(direction, policy, state)
+    assert [row["mechanism_id"] for row in report["sequence"]] == IDS + ["reuse"] * 3
+    assert [row["mechanism_id"] for row in report["round_robin_replay"]] == IDS * 2
 
 
 def test_report_replays_round_robin_under_the_observed_available_sets():
@@ -519,6 +549,7 @@ def test_exclusions_reselect_without_an_attempt_and_stop_when_nothing_remains():
     restarted = policy_module.initial(policy, _state(), policy_module.ACTIVE)
     restarted.update(attempts=2, exclusions=[{
         "mechanism_id": "reuse", "receipt": "direction-001", "epoch": 0, "reason": "x"}])
+    state["diagnoses"].append({"id": "diagnosis-2", "bottleneck": "memory"})
     direction = policy_module.sync(restarted, policy, _ties(state, 4, "diagnosis-2"))
     assert direction["exclusions"][0]["epoch"] == 0 and direction["attempts"] == 2
     assert direction["receipt"]["available"] == IDS and direction["receipt"]["excluded"] == []
@@ -535,7 +566,7 @@ def test_verify_replays_exclusions_and_refuses_a_decision_consumed_twice():
     direction = policy_module.sync(direction, policy, _ties(state, 1))
     state[policy_module.STATE_KEY] = direction
     record = _record(1, "fusion", kind="initialization", available=["fusion", "rope"],
-                     receipt="direction-002")
+                     receipt=direction["receipt"]["id"])
     direction["attempts"] += 1
     direction["receipt"] = None
     state["rounds"].append(record)
@@ -550,7 +581,11 @@ def test_verify_replays_exclusions_and_refuses_a_decision_consumed_twice():
         lambda copy, tied: tied["exclusions"][0].update(mechanism_id="unknown"),
         lambda copy, tied: tied["exclusions"][0].update(reason=" "),
         # The same decision cannot admit an attempt and an exclusion.
-        lambda copy, tied: tied["exclusions"][0].update(receipt="direction-002"),
+        lambda copy, tied: tied["exclusions"][0].update(receipt=tied["decisions"][1]["id"]),
+        lambda copy, tied: tied.update(receipt=None),
+        lambda copy, tied: tied["receipt"].update(id=tied["decisions"][1]["id"]),
+        lambda copy, tied: tied["receipt"].update(mechanism_id="reuse"),
+        lambda copy, tied: tied["receipt"].update(incumbent="stale"),
         # A decision cannot hide or invent an exclusion.
         lambda copy, tied: tied["decisions"][1]["excluded"].append("rope"),
         lambda copy, tied: tied["decisions"][0]["excluded"].append("rope"),

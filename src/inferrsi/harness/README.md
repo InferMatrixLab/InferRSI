@@ -78,7 +78,7 @@ The agent chooses a hypothesis and edits a candidate between rounds.
   `plan.json["direction_policy"]` with its rule version and configuration digest. Manager
   stays its only writer: the round controller admits a round against the outstanding
   one-time decision, settles the reward of a conclusive round, records an excluded infeasible
-  direction and reselects, starts a new statistics epoch with each new diagnosis, and
+  direction and reselects, resets statistics when the diagnosed bottleneck changes, and
   recomputes the statistics from the retained records on every
   load. See the
   [direction policy guide](../../../docs/guides/optimization-direction-policy.md).

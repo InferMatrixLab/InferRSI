@@ -16,6 +16,8 @@ import json
 import math
 import random
 import re
+import sys
+import uuid
 from pathlib import Path
 
 from ..records.artifact_primitives import digest
@@ -23,7 +25,6 @@ from ..records.artifact_primitives import digest
 POLICY_KEY = "direction_policy"
 STATE_KEY = "direction_policy"
 VERSION = 1
-POLICIES = ("ucb",)
 CONCLUSIVE = ("completed", "candidate_failure")
 KINDS = ("initialization", "score_based", "singleton")
 ARMED = "armed"
@@ -31,7 +32,8 @@ ACTIVE = "active"
 EXHAUSTED = "exhausted"
 _FIELDS = {"schema_version", "id", "mechanisms", "alpha", "plateau", "attempt_cap"}
 _IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_BINDING = ("round", "diagnosis_id", "reference_epoch", "incumbent")
+_DECISION = ("id", "round", "epoch", "kind", "mechanism_id", "available", "excluded",
+             "availability")
 
 
 def read(path: Path) -> dict:
@@ -57,9 +59,8 @@ def validate(document) -> dict:
                          "plateau and attempt_cap, and no other field")
     if type(document["schema_version"]) is not int or document["schema_version"] != 1:
         raise ValueError("Unsupported direction policy schema")
-    name = document["id"]
-    if name not in POLICIES:
-        raise ValueError("Choose a direction policy among " + ", ".join(POLICIES))
+    if document["id"] != "ucb":
+        raise ValueError("Only the ucb direction policy is supported")
     mechanisms = document["mechanisms"]
     if not isinstance(mechanisms, list) or not mechanisms:
         raise ValueError("Declare at least one mechanism")
@@ -79,7 +80,7 @@ def validate(document) -> dict:
     if (not isinstance(plateau, dict) or set(plateau) != {"window", "epsilon"}
             or type(plateau["window"]) is not int or plateau["window"] < 1
             or type(plateau["epsilon"]) not in (int, float)
-            or not math.isfinite(plateau["epsilon"]) or not 0 <= plateau["epsilon"] < 1):
+            or not 0 <= plateau["epsilon"] < 1):
         raise ValueError("The plateau rule needs a positive integer window and an epsilon "
                          "between 0 and 1")
     cap = document["attempt_cap"]
@@ -87,14 +88,16 @@ def validate(document) -> dict:
         raise ValueError("The attempt cap must be a positive integer")
     if cap < len(ids):
         raise ValueError("The attempt cap must allow at least one attempt per declared mechanism")
-    config = {"schema_version": 1, "id": name,
+    config = {"schema_version": 1, "id": "ucb",
               "mechanisms": [{"id": item["id"], "skills": list(item["skills"])}
                              for item in mechanisms],
               "plateau": {"window": plateau["window"], "epsilon": float(plateau["epsilon"])},
               "attempt_cap": cap}
     alpha = document["alpha"]
-    if type(alpha) not in (int, float) or not math.isfinite(alpha) or alpha <= 0:
-        raise ValueError("UCB needs a finite positive exploration coefficient alpha")
+    # Even a once-tried mechanism must have a finite, JSON-serializable bonus at the cap.
+    if (type(alpha) not in (int, float) or not 0 < alpha <= sys.float_info.max
+            or not math.isfinite(alpha * math.sqrt(2 * math.log(1 + cap)))):
+        raise ValueError("UCB needs a positive alpha with a finite exploration bonus")
     config["alpha"] = float(alpha)
     return config
 
@@ -126,8 +129,8 @@ def initial(policy: dict, state: dict, phase: str) -> dict:
     diagnoses = state.get("diagnoses") or []
     return {
         "schema_version": 1, "config_sha256": policy["config_sha256"], "phase": phase,
-        "attempts": 0, "epoch": 0,
-        "diagnosis_id": diagnoses[-1]["id"] if diagnoses else None,
+        "session_id": uuid.uuid4().hex, "attempts": 0, "epoch": 0,
+        "bottleneck": diagnoses[-1].get("bottleneck") if diagnoses else None,
         "reference_epoch": state.get("reference_epoch"),
         "resets": [], "plateau": None, "receipt": None, "exclusions": [], "stop": None,
         "arms": {mechanism["id"]: {"pulls": 0, "reward": 0.0}
@@ -141,7 +144,7 @@ def improvement(metric: str, before, after) -> float | None:
     if (type(before) not in (int, float) or type(after) not in (int, float)
             or not math.isfinite(before) or not math.isfinite(after) or before <= 0 or after <= 0):
         return None
-    return 1 - after / before if metric == "minimize" else 1 - before / after
+    return (before - after) / before if metric == "minimize" else (after - before) / after
 
 
 def plateau(policy: dict, rounds, best, metric: str) -> dict | None:
@@ -166,17 +169,14 @@ def plateau(policy: dict, rounds, best, metric: str) -> dict | None:
     # The hit names its comparison base and the divisor, so the gain can be recomputed.
     return {"round": len(rounds), "window": window, "improvement": gain, "epsilon": epsilon,
             "incumbent_before_window": before, "best": best,
-            "denominator": _denominator(metric, before, best)}
-
-
-def _denominator(metric: str, before, best):
-    """The divisor of a relative gain: the new best when maximizing, the incumbent otherwise."""
-    return best if metric == "maximize" else before
+            "denominator": best if metric == "maximize" else before}
 
 
 def binding(state: dict, number: int, diagnosis_id) -> dict:
     """What a decision is bound to: the next round, the current diagnosis and incumbent."""
+    diagnoses = state.get("diagnoses")
     return {"round": number, "diagnosis_id": diagnosis_id,
+            "bottleneck": diagnoses[-1].get("bottleneck") if diagnosis_id and diagnoses else None,
             "reference_epoch": state.get("reference_epoch"),
             "incumbent": state["best"]["sha256"]}
 
@@ -214,10 +214,12 @@ def decide(policy: dict, direction: dict, number: int, ties=None, available=None
     """
     order = {mechanism["id"]: index for index, mechanism in enumerate(policy["mechanisms"])}
     available = list(order) if available is None else list(available)
-    excluded = [item for item in order if item not in available]
+    available_ids = set(available)
+    excluded = [item for item in order if item not in available_ids]
     arms = direction["arms"]
     decision = {
-        "id": f"direction-{len(direction['decisions']) + 1:03d}", "round": number,
+        "id": f"direction-{direction['session_id']}-{len(direction['decisions']) + 1:03d}",
+        "round": number,
         "epoch": direction["epoch"], **(ties or {}), "available": available, "excluded": excluded,
         "availability": "declared_minus_exclusions" if excluded else "all_declared",
         "kind": None, "mechanism_id": None,
@@ -237,26 +239,19 @@ def decide(policy: dict, direction: dict, number: int, ties=None, available=None
     return decision
 
 
-def current(receipt, ties, epoch: int) -> bool:
-    """Whether an outstanding decision still matches the session it was issued for."""
-    return bool(receipt) and receipt["epoch"] == epoch and all(
-        receipt[key] == ties[key] for key in _BINDING)
-
-
 def sync(direction: dict, policy: dict, ties: dict) -> dict:
     """Bring the outstanding decision up to date with the session; the caller persists it."""
     if direction["config_sha256"] != policy["config_sha256"]:
         raise ValueError("Direction policy state differs from the frozen plan")
     if direction["phase"] != ACTIVE:
         return direction
-    if (direction["diagnosis_id"] != ties["diagnosis_id"]
+    if (direction["bottleneck"] != ties["bottleneck"]
             or direction["reference_epoch"] != ties["reference_epoch"]):
-        # A new diagnosis or reference epoch starts fresh statistics; an ordinary
-        # incumbent improvement does not.
+        # Re-recording the same bottleneck renews the receipt but preserves the evidence.
         reason = ("reference_epoch" if direction["reference_epoch"] != ties["reference_epoch"]
                   else "diagnosis")
         direction["epoch"] += 1
-        direction.update(diagnosis_id=ties["diagnosis_id"],
+        direction.update(bottleneck=ties["bottleneck"],
                          reference_epoch=ties["reference_epoch"], receipt=None, stop=None)
         for arm in direction["arms"].values():
             arm.update(pulls=0, reward=0.0)
@@ -265,11 +260,12 @@ def sync(direction: dict, policy: dict, ties: dict) -> dict:
             "epoch": direction["epoch"], "round": ties["round"],
             "attempts": direction["attempts"], "reason": reason,
             "diagnosis_id": ties["diagnosis_id"], "reference_epoch": ties["reference_epoch"]})
-    if current(direction["receipt"], ties, direction["epoch"]):
-        return direction
-    direction["receipt"] = None
     if direction["attempts"] >= policy["attempt_cap"]:
-        direction.update(phase=EXHAUSTED, stop={"reason": "attempt_cap", "round": ties["round"]})
+        direction.update(phase=EXHAUSTED, receipt=None,
+                         stop={"reason": "attempt_cap", "round": ties["round"]})
+        return direction
+    receipt = direction["receipt"]
+    if receipt and all(receipt[key] == value for key, value in ties.items()):
         return direction
     # Exclusions are an append-only log; only those of the current epoch apply.
     excluded = {item["mechanism_id"] for item in direction["exclusions"]
@@ -277,13 +273,11 @@ def sync(direction: dict, policy: dict, ties: dict) -> dict:
     available = [item for item in order_of(policy) if item not in excluded]
     if not available:
         # Nothing declared remains feasible: stop the search rather than invent an arm.
-        direction.update(phase=EXHAUSTED,
+        direction.update(phase=EXHAUSTED, receipt=None,
                          stop={"reason": "no_available_mechanism", "round": ties["round"]})
         return direction
     decision = decide(policy, direction, ties["round"], ties, available)
-    direction["decisions"].append({key: decision[key] for key in (
-        "id", "round", "epoch", "kind", "mechanism_id", "available", "excluded",
-        "availability")})
+    direction["decisions"].append({key: decision[key] for key in _DECISION})
     direction["receipt"] = decision
     return direction
 
@@ -332,24 +326,27 @@ def settle(direction: dict, record: dict, metric: str) -> None:
     record[STATE_KEY].update(conclusive=conclusive, reward=value)
 
 
+def _can_issue(state, plan):
+    # A cleanup gate can be released. Keep the decision available when that happens.
+    return (len(state["rounds"]) < plan["round_limit"] and state.get("state") != "completed"
+            and not state.get("integrity_error") and not state.get("pending"))
+
+
 def advance(direction: dict, policy: dict, state: dict, plan: dict, diagnosis_id) -> None:
     """Re-evaluate the policy after the round records or the diagnosis changed."""
     best = state["best"]["score"]
+    ties = binding(state, len(state["rounds"]) + 1, diagnosis_id)
     if direction["phase"] == ARMED and best is not None:
         hit = plateau(policy, state["rounds"], best, plan["selection"]["direction"])
         if hit is not None:
-            direction.update(phase=ACTIVE, plateau=hit, diagnosis_id=diagnosis_id,
-                             reference_epoch=state.get("reference_epoch"))
+            direction.update(phase=ACTIVE, plateau=hit,
+                             bottleneck=ties["bottleneck"], reference_epoch=ties["reference_epoch"])
     if direction["phase"] != ACTIVE:
         return
-    rounds = len(state["rounds"])
-    # No further round can be admitted against a decision issued now. A session held at
-    # a cleanup gate still gets its decision: it stays valid once the gate is released.
-    if (rounds >= plan["round_limit"] or state.get("pending")
-            or state.get("state") == "completed" or state.get("integrity_error")):
+    if not _can_issue(state, plan) and direction["attempts"] < policy["attempt_cap"]:
         direction["receipt"] = None
         return
-    sync(direction, policy, binding(state, rounds + 1, diagnosis_id))
+    sync(direction, policy, ties)
 
 
 def attributed(state: dict) -> list:
@@ -383,6 +380,8 @@ def verify(state: dict, plan: dict) -> None:
     exclusions = direction.get("exclusions")
     resets = direction.get("resets")
     if (direction.get("schema_version") != 1
+            or not isinstance(direction.get("session_id"), str)
+            or not re.fullmatch("[0-9a-f]{32}", direction["session_id"])
             or direction.get("config_sha256") != policy["config_sha256"]
             or direction.get("phase") not in (ARMED, ACTIVE, EXHAUSTED)
             or (direction.get("stop") is None) != (direction.get("phase") != EXHAUSTED)
@@ -398,18 +397,22 @@ def verify(state: dict, plan: dict) -> None:
             or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
                    or type(item.get("epoch")) is not int
                    or item.get("kind") not in KINDS for item in decisions)
-            or any(not isinstance(item, dict) or item.get("mechanism_id") not in arms
+            or any(not isinstance(item, dict) or not isinstance(item.get("mechanism_id"), str)
+                   or item["mechanism_id"] not in arms
                    or type(item.get("epoch")) is not int
                    or not isinstance(item.get("reason"), str) or not item["reason"].strip()
                    for item in exclusions)):
         raise ValueError("Direction policy state differs from the frozen plan")
     records = attributed(state)
-    issued = [item["id"] for item in decisions]
+    issued = {item["id"] for item in decisions}
     if (type(direction.get("attempts")) is not int or len(records) != direction["attempts"]
-            or issued != [f"direction-{number:03d}" for number in range(1, len(issued) + 1)]
+            or len(records) > policy["attempt_cap"]
+            or (direction["phase"] == ARMED and decisions)
             or any(not isinstance(record[STATE_KEY], dict)
-                   or record[STATE_KEY].get("receipt") not in issued for record in records)
-            or any(item.get("receipt") not in issued for item in exclusions)):
+                   or not isinstance(record[STATE_KEY].get("receipt"), str)
+                   or record[STATE_KEY]["receipt"] not in issued for record in records)
+            or any(not isinstance(item.get("receipt"), str) or item["receipt"] not in issued
+                   for item in exclusions)):
         raise ValueError("Direction attempts differ from the retained decisions")
     # One decision admits one attempt or one exclusion: never both, never twice.
     consumed = [record[STATE_KEY]["receipt"] for record in records] + [
@@ -417,40 +420,73 @@ def verify(state: dict, plan: dict) -> None:
     if len(consumed) != len(set(consumed)) or len(
             {(item["epoch"], item["mechanism_id"]) for item in exclusions}) != len(exclusions):
         raise ValueError("Direction decisions were consumed more than once")
-    declared, by_id = order_of(policy), {item["id"]: item for item in decisions}
-    excluded, epoch = set(), None
+    # Replay in issuance order. An unrun attempt or exclusion leaves the round number open.
+    attempts = {record[STATE_KEY]["receipt"]: record for record in records}
+    removed = {item["receipt"]: item for item in exclusions}
+    declared, excluded = order_of(policy), set()
+    replay = {"session_id": direction["session_id"], "epoch": 0, "decisions": [],
+              "arms": {key: {"pulls": 0, "reward": 0.0} for key in declared}}
+    hit = direction.get("plateau")
+    if hit is not None:
+        if (not isinstance(hit, dict) or type(hit.get("round")) is not int
+                or not 0 < hit["round"] <= len(state["rounds"])
+                or hit != plateau(policy, state["rounds"][:hit["round"]],
+                                  state["rounds"][hit["round"] - 1]["best_after"]["score"],
+                                  plan["selection"]["direction"])):
+            raise ValueError("Direction plateau differs from the retained rounds")
+    number = hit["round"] + 1 if hit else 1
+    decision = None
     for item in decisions:
-        if item["epoch"] != epoch:
-            epoch, excluded = item["epoch"], set()
-        # Every decision logs the fallback and the exclusions recorded before it.
-        if (item.get("available") != [name for name in declared if name not in excluded]
-                or item.get("excluded") != [name for name in declared if name in excluded]
-                or item.get("availability") != (
-                    "declared_minus_exclusions" if excluded else "all_declared")):
-            raise ValueError("Direction decisions differ from the recorded exclusions")
-        excluded.update(other["mechanism_id"] for other in exclusions
-                        if other["receipt"] == item["id"])
-    if any(by_id[item["receipt"]]["epoch"] != item["epoch"] for item in exclusions):
-        raise ValueError("Direction exclusions differ from the retained decisions")
-    # A retained round may only claim the mechanism, epoch and available set of its decision.
-    if any(any(record[STATE_KEY].get(key) != by_id[record[STATE_KEY]["receipt"]].get(key)
-               for key in ("epoch", "kind", "mechanism_id", "available", "excluded"))
-           for record in records):
+        if item["epoch"] == replay["epoch"] + 1:
+            replay["epoch"] += 1
+            excluded.clear()
+            for arm in replay["arms"].values():
+                arm.update(pulls=0, reward=0.0)
+        available = [key for key in declared if key not in excluded]
+        if not available:
+            raise ValueError("Direction decision has no available mechanism")
+        decision = decide(policy, replay, number, available=available)
+        if item != {key: decision[key] for key in _DECISION}:
+            raise ValueError("Direction decision differs from the replayed selection")
+        replay["decisions"].append(item)
+        if exclusion := removed.get(item["id"]):
+            if any(exclusion[key] != item[key] for key in ("epoch", "mechanism_id")):
+                raise ValueError("Direction exclusion differs from the retained decision")
+            excluded.add(item["mechanism_id"])
+        if record := attempts.get(item["id"]):
+            tied = record[STATE_KEY]
+            if any(tied.get(key) != item[key] for key in (
+                    "epoch", "kind", "mechanism_id", "available", "excluded")):
+                raise ValueError("Direction round differs from the retained decision")
+            if record.get("assessment", {}).get("status") not in (None, "not_started"):
+                if number > len(state["rounds"]) or state["rounds"][number - 1] is not record:
+                    raise ValueError("Direction decision bound to the wrong round")
+                feedback = {"mechanism_id": item["mechanism_id"]}
+                settle(replay, {**record, STATE_KEY: feedback}, plan["selection"]["direction"])
+                if any(tied.get(key) != value for key, value in feedback.items()):
+                    raise ValueError("Direction feedback differs from the retained round")
+                number += 1
+    if replay["epoch"] != direction["epoch"] or replay["arms"] != arms:
+        raise ValueError("Direction statistics differ from the retained rounds")
+    if direction["phase"] != ARMED and number != len(state["rounds"]) + 1:
         raise ValueError("Direction rounds differ from the retained decisions")
-    if any(not isinstance(arm, dict) for arm in arms.values()):
-        raise ValueError("Direction statistics differ from the retained rounds")
-    totals = {key: [0, 0.0] for key in arms}
-    for record in records:
-        tied = record[STATE_KEY]
-        if (type(tied.get("epoch")) is int and tied["epoch"] == direction["epoch"]
-                and (record.get("assessment") or {}).get("status") in CONCLUSIVE):
-            if (tied.get("mechanism_id") not in totals
-                    or type(tied.get("reward")) not in (int, float)):
-                raise ValueError("Direction statistics differ from the retained rounds")
-            totals[tied["mechanism_id"]][0] += 1
-            totals[tied["mechanism_id"]][1] += tied["reward"]
-    if any(totals[key] != [arm.get("pulls"), arm.get("reward")] for key, arm in arms.items()):
-        raise ValueError("Direction statistics differ from the retained rounds")
+    stop = None
+    if (len(records) == policy["attempt_cap"]
+            and (state.get("pending") or {}).get("kind") != "round"):
+        stop = {"reason": "attempt_cap", "round": number}
+    elif len(excluded) == len(declared):
+        stop = {"reason": "no_available_mechanism", "round": number}
+    if direction.get("stop") != stop:
+        raise ValueError("Direction stop differs from the retained decisions")
+    expected = None
+    if direction["phase"] == ACTIVE and _can_issue(state, plan):
+        if not decision or decision["id"] in consumed:
+            raise ValueError("Direction policy has no outstanding decision")
+        diagnoses = state.get("diagnoses")
+        latest = diagnoses[-1]["id"] if diagnoses else None
+        expected = {**decision, **binding(state, number, latest)}
+    if "receipt" not in direction or direction["receipt"] != expected:
+        raise ValueError("Direction receipt differs from the replayed decision")
 
 
 def _arms(direction: dict, policy: dict) -> list:
@@ -504,15 +540,16 @@ def report(direction: dict, policy: dict, state: dict) -> dict:
             continue
         if tied["epoch"] != epoch:
             epoch, pulls = tied["epoch"], {}
+        chosen = round_robin(tied["available"], pulls, order)
         replay.append({"round": number, "available": list(tied["available"]),
-                       "mechanism_id": round_robin(tied["available"], pulls, order)})
+                       "mechanism_id": chosen})
         sequence.append({
             "round": number, "receipt": tied["receipt"], "epoch": tied["epoch"],
             "mechanism_id": tied["mechanism_id"], "kind": tied["kind"],
             "status": record["assessment"]["status"], "reward": tied.get("reward"),
         })
         if record["assessment"]["status"] in CONCLUSIVE:
-            pulls[tied["mechanism_id"]] = pulls.get(tied["mechanism_id"], 0) + 1
+            pulls[chosen] = pulls.get(chosen, 0) + 1
     return {
         "policy": policy["id"], "config_sha256": policy["config_sha256"],
         "phase": direction["phase"], "stop": direction["stop"],

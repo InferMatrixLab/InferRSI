@@ -223,6 +223,10 @@ def _load(root, *, read_only=False):
                            "selection_reason", "static_check", "pre_check",
                            "continuation", "selected_at_final", direction_policy.STATE_KEY)):
             raise ValueError("Round submission differs from the retained observation")
+        if direction_policy.POLICY_KEY in plan and any(
+                observation.get(key) != record.get(key)
+                for key in ("assessment", "selection", "best_after")):
+            raise ValueError("Direction feedback differs from the retained observation")
         if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
         if observation.get("knowledge_refs"):
@@ -457,11 +461,8 @@ def _ordinary_status(root, plan, state):
 
 
 def _direction(plan, state):
-    """The frozen direction policy and its statistics, when the session carries a policy."""
-    policy = direction_policy.frozen(plan)
-    if policy is None:
-        return None, None
-    return policy, state[direction_policy.STATE_KEY]
+    """The policy and statistics already verified at initialization or load."""
+    return plan.get(direction_policy.POLICY_KEY), state.get(direction_policy.STATE_KEY)
 
 
 def _advance_direction(plan, state):
@@ -473,7 +474,7 @@ def _advance_direction(plan, state):
                                  diagnosis["id"] if diagnosis else None)
 
 
-def _admit_direction(plan, state, number, mechanism_id, receipt_id):
+def _admit_direction(plan, state, mechanism_id, receipt_id):
     """Bind one submission to the outstanding decision before anything is retained or run."""
     policy, direction = _direction(plan, state)
     declared = mechanism_id is not None or receipt_id is not None
@@ -491,15 +492,7 @@ def _admit_direction(plan, state, number, mechanism_id, receipt_id):
     if any(not isinstance(value, str) or not value.strip() for value in (mechanism_id, receipt_id)):
         raise ValueError("Declare the selected mechanism with --mechanism-id and cite the "
                          "current decision with --direction-receipt")
-    diagnosis = _diagnosis(state)
-    receipt = direction["receipt"]
-    diagnosis_id = diagnosis["id"] if diagnosis else None
-    if receipt is None or receipt["id"] != receipt_id or not direction_policy.current(
-            receipt, direction_policy.binding(state, number, diagnosis_id), direction["epoch"]):
-        raise ValueError("Stale direction receipt; read session status for the current decision")
-    if mechanism_id != receipt["mechanism_id"]:
-        raise ValueError(f"Declared mechanism {mechanism_id} is not the direction of receipt "
-                         f"{receipt_id}")
+    receipt = _check_direction(direction, mechanism_id, receipt_id)
     direction["attempts"] += 1
     direction["receipt"] = None  # One decision admits one attempt.
     return {"receipt": receipt_id, "epoch": direction["epoch"], "kind": receipt["kind"],
@@ -507,7 +500,18 @@ def _admit_direction(plan, state, number, mechanism_id, receipt_id):
             "excluded": list(receipt["excluded"])}
 
 
-def exclude_mechanism(root: Path, mechanism_id: str, reason: str) -> dict:
+def _check_direction(direction, mechanism_id, receipt_id):
+    """Match the caller's declaration to the decision verified by _load under the lock."""
+    receipt = direction["receipt"]
+    if receipt is None or receipt["id"] != receipt_id:
+        raise ValueError("Stale direction receipt; read session status for the current decision")
+    if mechanism_id != receipt["mechanism_id"]:
+        raise ValueError(f"Declared mechanism {mechanism_id} is not the direction of receipt "
+                         f"{receipt_id}")
+    return receipt
+
+
+def exclude_mechanism(root: Path, mechanism_id: str, receipt_id: str, reason: str) -> dict:
     """Record a verified infeasible direction; the policy reselects within the same budgets."""
     with _locked(root):
         plan, state = _load(root)
@@ -515,12 +519,9 @@ def exclude_mechanism(root: Path, mechanism_id: str, reason: str) -> dict:
         if policy is None:
             raise ValueError("Mechanism exclusions require a session with a direction policy")
         _active(state, reserve=plan["final_reserve_seconds"])
-        receipt = direction["receipt"]
-        if direction["phase"] != direction_policy.ACTIVE or receipt is None:
+        if direction["receipt"] is None:
             raise ValueError("No outstanding direction decision; read session status")
-        if mechanism_id != receipt["mechanism_id"]:
-            raise ValueError(f"Mechanism {mechanism_id} is not the direction of receipt "
-                             f"{receipt['id']}")
+        _check_direction(direction, mechanism_id, receipt_id)
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("Record the evidence that makes the direction infeasible")
         direction_policy.exclude(direction, mechanism_id, reason, time.time())
@@ -1258,9 +1259,6 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
                                "score": assessment["score"], "best_score_before": best_score}
         record["best_after"] = dict(state["best"])
         state["rounds"].append(record)
-        if record.get(direction_policy.STATE_KEY) is not None:
-            direction_policy.settle(state[direction_policy.STATE_KEY], record,
-                                    plan["selection"]["direction"])
     else:
         if plan.get("allow_final_continuation"):
             state.setdefault("final_attempts", []).append(record)
@@ -1292,6 +1290,9 @@ def _publish_attempt(root, plan, state, record):
     if state["state"] in ("completed", "blocked"):
         state["settled_at"] = time.time()
     state["pending"] = None
+    if record.get(direction_policy.STATE_KEY) is not None:
+        direction_policy.settle(state[direction_policy.STATE_KEY], record,
+                                plan["selection"]["direction"])
     # The round records are final, so the next decision is issued in the same state write.
     _advance_direction(plan, state)
     observation = root / record["path"] / "observation.json"
@@ -2016,7 +2017,7 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             _validate_knowledge_refs(root, state["contexts"], knowledge_refs)
         # An opt-in direction policy binds the submission before anything is retained or run.
         direction = None if final else _admit_direction(
-            plan, state, count + 1, mechanism_id, direction_receipt)
+            plan, state, mechanism_id, direction_receipt)
         source = root / state["best"]["path"] if final else Path(candidate)
         if (source.is_symlink() or (plan["candidate_kind"] == "file"
                 and (not source.is_file() or source.suffix != ".py"))
@@ -2068,6 +2069,7 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             state.pop("stop_reason", None)
         state["pending"] = pending
         if final:
+            _advance_direction(plan, state)
             state["stop_reason"] = reason or "fixed_round_budget_completed"
             if plan.get("allow_final_continuation"):
                 pending["selected_at_final"] = dict(state["best"])
@@ -2217,10 +2219,6 @@ def _interrupted(root, plan, state, pending, reference):
                       "score": None, "best_score_before": state["best"]["score"]},
         "best_after": dict(state["best"]),
     })
-    if record.get(direction_policy.STATE_KEY) is not None:
-        # The admitted attempt consumed its decision and budget without a conclusive result.
-        record[direction_policy.STATE_KEY] = {
-            **record[direction_policy.STATE_KEY], "conclusive": False, "reward": None}
     if pending["kind"] == "round":
         state["rounds"].append(record)
     else:

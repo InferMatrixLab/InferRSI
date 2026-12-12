@@ -82,9 +82,12 @@ def _round(root, factor, *, receipt=None, mechanism=None):
     return args
 
 
-def _exclude(root, mechanism, reason):
-    return ["benchmarks", "session", "exclude-mechanism", "--session", str(root),
+def _exclude(root, mechanism, reason, receipt=None):
+    args = ["benchmarks", "session", "exclude-mechanism", "--session", str(root),
             "--mechanism-id", mechanism, "--reason", reason]
+    if receipt is not None:
+        args += ["--direction-receipt", receipt]
+    return args
 
 
 def _run(args, capsys):
@@ -105,8 +108,11 @@ def _status(root, capsys):
     return _run(["benchmarks", "session", "status", "--session", str(root)], capsys)
 
 
-def _diagnose(root, capsys):
-    _run(diagnosis_args(root, "benchmarks", "session"), capsys)
+def _diagnose(root, capsys, bottleneck=None):
+    args = diagnosis_args(root, "benchmarks", "session")
+    if bottleneck is not None:
+        args[args.index("--bottleneck") + 1] = bottleneck
+    _run(args, capsys)
 
 
 def _directed(root, factor, capsys, mechanism=None):
@@ -132,7 +138,7 @@ def _records(root):
 
 def _arm(identifier, pulls=0, reward=None):
     return {"id": identifier, "skills": [], "pulls": pulls,
-            "mean_reward": reward / pulls if pulls else None}
+            "mean_reward": pytest.approx(reward / pulls) if pulls else None}
 
 
 def test_start_validates_the_policy_against_the_budget_before_writing(task, tmp_path, capsys):
@@ -192,22 +198,27 @@ def test_a_settled_selection_is_reproduced_from_the_retained_records(task, tmp_p
         "available": IDS, "excluded": [], "conclusive": True,
         "reward": pytest.approx(1 - 1.5 / 1.6)}
     following = _status(root, capsys)["direction_policy"]
-    assert (following["receipt"]["id"], following["receipt"]["kind"],
-            following["receipt"]["mechanism_id"]) == ("direction-002", "initialization", "fusion")
+    assert following["receipt"]["id"] != first["id"]
+    assert (following["receipt"]["kind"], following["receipt"]["mechanism_id"]) == (
+        "initialization", "fusion")
     assert _status(root, capsys)["direction_policy"]["receipt"] == following["receipt"]
     assert following["exposures"] == {**NO_EXPOSURE, "initialization": 1}
     assert following["effective_exposures"] == 0
 
 
 def test_rounds_cite_the_outstanding_decision_once_the_policy_is_active(task, tmp_path, capsys):
+    other = _armed(task, tmp_path, capsys)
+    foreign = _status(other, capsys)["direction_policy"]["receipt"]
     root = tmp_path / "session"
-    _run(_start(task, root, _policy(tmp_path)), capsys)
+    # The primary session entry and the benchmarks entry share the same admission rules.
+    start = _start(task, root, _policy(tmp_path))
+    _run(["session", "start", "benchmark", *start[3:]], capsys)
     _diagnose(root, capsys)
     for factor in (1.5, 1.5):
         assert _run(_round(root, factor), capsys)["direction_policy"]["phase"] == "armed"
     # While the policy is armed, a declaration names a decision that does not exist.
     assert "not active for this round" in _refused(
-        _round(root, 1.5, receipt="direction-001", mechanism="reuse"), capsys)
+        _round(root, 1.5, receipt=foreign["id"], mechanism="reuse"), capsys)
     view = _run(_round(root, 1.5), capsys)
     policy = view["direction_policy"]
     assert policy["phase"] == "active" and policy["attempts"] == 0
@@ -219,26 +230,31 @@ def test_rounds_cite_the_outstanding_decision_once_the_policy_is_active(task, tm
     assert policy["window"] == {
         "conclusive_rounds": 3, "window": 2, "incumbent_before_window": 1.5,
         "improvement": 0.0, "epsilon": 0.01}
-    assert (policy["receipt"]["id"], policy["receipt"]["kind"],
-            policy["receipt"]["mechanism_id"]) == ("direction-001", "initialization", "reuse")
-    assert policy["receipt"]["round"] == view["completed_rounds"] + 1
+    first = policy["receipt"]
+    assert first["kind"] == "initialization"
+    assert first["mechanism_id"] == foreign["mechanism_id"] == "reuse"
+    assert first["round"] == foreign["round"] == view["completed_rounds"] + 1
+    assert first["id"] != foreign["id"]
     assert "Declare the selected mechanism" in _refused(_round(root, 1.5), capsys)
     assert "Stale direction receipt" in _refused(
-        _round(root, 1.5, receipt="direction-999", mechanism="reuse"), capsys)
+        _round(root, 1.5, receipt=foreign["id"], mechanism="reuse"), capsys)
+    assert "Stale direction receipt" in _refused(
+        _exclude(root, "reuse", "not applicable", foreign["id"]), capsys)
     assert "is not the direction of receipt" in _refused(
-        _round(root, 1.5, receipt="direction-001", mechanism="fusion"), capsys)
+        _round(root, 1.5, receipt=first["id"], mechanism="fusion"), capsys)
     # Refusals consume nothing.
     policy = _status(root, capsys)["direction_policy"]
-    assert policy["attempts"] == 0 and policy["receipt"]["id"] == "direction-001"
-    view = _directed(root, 1.5, capsys)
+    assert policy["attempts"] == 0 and policy["receipt"] == first
+    args = _round(root, 1.5, receipt=first["id"], mechanism="reuse")
+    view = _run(args[1:], capsys)
     assert view["latest_observation"]["direction_policy"] == {
-        "receipt": "direction-001", "epoch": 0, "kind": "initialization", "mechanism_id": "reuse",
+        "receipt": first["id"], "epoch": 0, "kind": "initialization", "mechanism_id": "reuse",
         "available": IDS, "excluded": [], "conclusive": True, "reward": 0.0}
     # A replayed receipt is stale: one decision admits one attempt.
     assert "Stale direction receipt" in _refused(
-        _round(root, 1.5, receipt="direction-001", mechanism="reuse"), capsys)
+        _round(root, 1.5, receipt=first["id"], mechanism="reuse"), capsys)
     policy = _status(root, capsys)["direction_policy"]
-    assert policy["attempts"] == 1 and policy["receipt"]["id"] == "direction-002"
+    assert policy["attempts"] == 1 and policy["receipt"]["id"] != first["id"]
 
 
 def test_attempt_cap_ends_the_search_before_the_round_budget(task, tmp_path, capsys):
@@ -252,7 +268,8 @@ def test_attempt_cap_ends_the_search_before_the_round_budget(task, tmp_path, cap
     assert policy["phase"] == "exhausted" and policy["receipt"] is None
     assert (view["completed_rounds"], view["round_limit"], view["next_action"]) == (6, 8, FINAL)
     assert "Direction policy stopped: attempt_cap" in _refused(
-        _round(root, 1.5, receipt="direction-004", mechanism="reuse"), capsys)
+        _round(root, 1.5, receipt=view["latest_observation"]["direction_policy"]["receipt"],
+               mechanism="rope"), capsys)
     # An up_to final needs its explicit stop reason, exactly as any other early final does.
     assert "Record why search stopped" in _refused(
         ["benchmarks", "session", "final", "--session", str(root)], capsys)
@@ -358,7 +375,7 @@ def test_interrupted_round_consumes_budget_without_a_reward(task, tmp_path, caps
         "available": IDS, "excluded": [], "conclusive": False, "reward": None}
     policy = view["direction_policy"]
     assert policy["attempts"] == 1 and policy["arms"] == [_arm(item) for item in IDS]
-    assert policy["receipt"]["id"] == "direction-002"
+    assert policy["receipt"]["id"] != receipt["id"]
     assert "9" not in (root / "calls.log").read_text().splitlines()
     assert _directed(root, 1.5, capsys)["direction_policy"]["attempts"] == 2
 
@@ -368,15 +385,16 @@ def test_new_diagnosis_resets_the_statistics_and_the_receipt(task, tmp_path, cap
     view = _directed(root, 1.6, capsys)
     assert view["best"]["score"] == 1.6
     assert view["direction_policy"]["arms"][0] == _arm("reuse", 1, 1 - 1.5 / 1.6)
-    _diagnose(root, capsys)
+    previous = view["direction_policy"]["receipt"]
+    _diagnose(root, capsys, "Host scheduling")
     status = _status(root, capsys)
     policy = status["direction_policy"]
     assert (policy["epoch"], policy["epoch_resets"], policy["attempts"]) == (1, 1, 1)
     assert [arm["pulls"] for arm in policy["arms"]] == [0, 0, 0]
     # The decision issued for the old diagnosis was invalidated with its statistics.
-    assert (policy["receipt"]["id"], policy["receipt"]["epoch"]) == ("direction-003", 1)
+    assert policy["receipt"]["id"] != previous["id"] and policy["receipt"]["epoch"] == 1
     assert "Stale direction receipt" in _refused(
-        _round(root, 1.6, receipt="direction-001", mechanism="reuse"), capsys)
+        _round(root, 1.6, receipt=previous["id"], mechanism=previous["mechanism_id"]), capsys)
     _directed(root, 1.5, capsys)
     report = json.loads((root / "summary.json").read_text(encoding="utf-8"))["direction_policy"]
     # The reset record keeps its evidence: the diagnosis that started the new epoch.
@@ -396,9 +414,9 @@ def test_declarations_need_a_policy_and_tampered_statistics_are_refused(task, tm
     _run(_start(task, root), capsys)
     _diagnose(root, capsys)
     assert "Direction declarations require a session with a direction policy" in _refused(
-        _round(root, 2, receipt="direction-001", mechanism="reuse"), capsys)
+        _round(root, 2, receipt="unknown", mechanism="reuse"), capsys)
     assert "Mechanism exclusions require a session with a direction policy" in _refused(
-        _exclude(root, "reuse", "not applicable"), capsys)
+        _exclude(root, "reuse", "not applicable", "unknown"), capsys)
     assert _status(root, capsys)["completed_rounds"] == 0
     assert _run(_round(root, 2), capsys)["best"]["score"] == 2
 
@@ -407,6 +425,12 @@ def test_tampered_statistics_are_refused_on_load(task, tmp_path, capsys):
     root = _armed(task, tmp_path, capsys)
     _directed(root, 1.5, capsys)
     state = _records(root)
+    hit = state["direction_policy"]["plateau"]
+    hit["denominator"] = 9
+    (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert "Direction plateau differs" in _refused(
+        ["session", "status", "--session", str(root)], capsys)
+    hit["denominator"] = 1.5
     state["direction_policy"]["arms"]["reuse"]["pulls"] = 0
     (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
     assert "Direction statistics differ from the retained rounds" in _refused(
@@ -418,17 +442,18 @@ def test_an_infeasible_direction_is_recorded_and_reselected_without_an_attempt(
 ):
     root = _armed(task, tmp_path, capsys, attempt_cap=4)
     first = _status(root, capsys)["direction_policy"]["receipt"]
-    assert (first["id"], first["mechanism_id"]) == ("direction-001", "reuse")
+    assert first["mechanism_id"] == "reuse"
     # Only the selected direction can leave the available set, and only with evidence.
+    assert "--direction-receipt" in _refused(_exclude(root, "reuse", "missing receipt"), capsys)
     assert "is not the direction of receipt" in _refused(
-        _exclude(root, "fusion", "not selected"), capsys)
-    assert "Record the evidence" in _refused(_exclude(root, "reuse", "  "), capsys)
-    assert _status(root, capsys)["direction_policy"]["receipt"]["id"] == "direction-001"
-    view = _run(_exclude(root, "reuse", "operator missing from this graph"), capsys)
+        _exclude(root, "fusion", "not selected", first["id"]), capsys)
+    assert "Record the evidence" in _refused(_exclude(root, "reuse", "  ", first["id"]), capsys)
+    assert _status(root, capsys)["direction_policy"]["receipt"] == first
+    args = _exclude(root, "reuse", "operator missing from this graph", first["id"])
+    view = _run(args[1:], capsys)
     policy = view["direction_policy"]
     assert (policy["attempts"], policy["phase"]) == (0, "active")
-    assert (policy["receipt"]["id"], policy["receipt"]["mechanism_id"]) == (
-        "direction-002", "fusion")
+    assert policy["receipt"]["id"] != first["id"] and policy["receipt"]["mechanism_id"] == "fusion"
     assert policy["receipt"]["available"] == ["fusion", "rope"]
     assert policy["receipt"]["excluded"] == ["reuse"]
     assert policy["receipt"]["availability"] == "declared_minus_exclusions"
@@ -436,15 +461,27 @@ def test_an_infeasible_direction_is_recorded_and_reselected_without_an_attempt(
                                    "reason": "operator missing from this graph"}]
     # The excluded mechanism keeps its statistics, and the spent decision is stale.
     assert "Stale direction receipt" in _refused(
-        _round(root, 1.5, receipt="direction-001", mechanism="reuse"), capsys)
+        _round(root, 1.5, receipt=first["id"], mechanism="reuse"), capsys)
     view = _directed(root, 1.6, capsys)
     tied = view["latest_observation"]["direction_policy"]
     assert (tied["mechanism_id"], tied["available"], tied["excluded"]) == (
         "fusion", ["fusion", "rope"], ["reuse"])
     assert view["best"]["score"] == 1.6
     assert view["direction_policy"]["arms"][0]["pulls"] == 0
-    # A new diagnosis starts an epoch in which every declared mechanism is available again.
+    # Reconfirming the same bottleneck renews the receipt and keeps the epoch's history.
+    previous = view["direction_policy"]
     _diagnose(root, capsys)
+    refreshed = _status(root, capsys)["direction_policy"]
+    for key in ("epoch", "epoch_resets", "arms", "excluded", "attempts"):
+        assert refreshed[key] == previous[key]
+    old = previous["receipt"]
+    assert refreshed["receipt"]["mechanism_id"] == old["mechanism_id"] == "rope"
+    assert refreshed["receipt"]["id"] != old["id"]
+    assert "Stale direction receipt" in _refused(
+        _round(root, 1.5, receipt=old["id"], mechanism="rope"), capsys)
+    assert "Stale direction receipt" in _refused(
+        _exclude(root, "rope", "unsupported", old["id"]), capsys)
+    _diagnose(root, capsys, "Host scheduling")
     policy = _status(root, capsys)["direction_policy"]
     assert (policy["epoch"], policy["excluded"], policy["attempts"]) == (1, [], 1)
     assert policy["receipt"]["available"] == IDS and policy["receipt"]["excluded"] == []
@@ -456,8 +493,11 @@ def test_excluding_every_mechanism_stops_the_search_and_keeps_the_incumbent(
 ):
     root = _armed(task, tmp_path, capsys)
     reasons = {mechanism: f"{mechanism} infeasible on this device" for mechanism in IDS}
+    receipts = {}
+    view = _status(root, capsys)
     for mechanism in IDS:
-        view = _run(_exclude(root, mechanism, reasons[mechanism]), capsys)
+        receipts[mechanism] = view["direction_policy"]["receipt"]["id"]
+        view = _run(_exclude(root, mechanism, reasons[mechanism], receipts[mechanism]), capsys)
     policy = view["direction_policy"]
     # An empty available set stops the search instead of inventing an arm.
     assert policy["phase"] == "exhausted" and policy["receipt"] is None
@@ -467,9 +507,9 @@ def test_excluding_every_mechanism_stops_the_search_and_keeps_the_incumbent(
     assert policy["excluded"] == [{"mechanism_id": mechanism, "reason": reasons[mechanism]}
                                   for mechanism in IDS]
     assert "Direction policy stopped: no_available_mechanism" in _refused(
-        _round(root, 1.5, receipt="direction-003", mechanism="rope"), capsys)
+        _round(root, 1.5, receipt=receipts["rope"], mechanism="rope"), capsys)
     assert "No outstanding direction decision" in _refused(
-        _exclude(root, "rope", "again"), capsys)
+        _exclude(root, "rope", "again", receipts["rope"]), capsys)
     final = _run(["benchmarks", "session", "final", "--session", str(root), "--reason",
                   "no declared mechanism remains feasible"], capsys)
     assert final["state"] == "completed" and final["delivery"]["status"] == "published"
@@ -477,8 +517,8 @@ def test_excluding_every_mechanism_stops_the_search_and_keeps_the_incumbent(
     assert report["sequence"] == [] and report["stop"] == policy["stop"]
     assert [{key: row[key] for key in ("mechanism_id", "receipt", "epoch", "reason")}
             for row in report["exclusions"]] == [
-        {"mechanism_id": mechanism, "receipt": f"direction-{number:03d}", "epoch": 0,
-         "reason": reasons[mechanism]} for number, mechanism in enumerate(IDS, 1)]
+        {"mechanism_id": mechanism, "receipt": receipts[mechanism], "epoch": 0,
+         "reason": reasons[mechanism]} for mechanism in IDS]
     # No attempt was admitted, so the three decisions spent on exclusions are no exposure.
     assert report["exposures"] == NO_EXPOSURE and report["effective_exposures"] == 0
     # The final retested the verified incumbent.
@@ -518,7 +558,6 @@ def test_a_single_declared_mechanism_runs_to_a_valid_final_without_effective_exp
                   "single declared mechanism exercised"], capsys)
     assert final["state"] == "completed" and final["delivery"]["status"] == "published"
     report = json.loads((root / "summary.json").read_text(encoding="utf-8"))["direction_policy"]
-    # A singleton choice is not an effective UCB exposure: nothing is ranked.
     # A singleton choice is not an effective UCB exposure: nothing is ranked. The one
     # admitted attempt is the exposure; the decision left outstanding by `final` is not.
     assert report["exposures"] == {**NO_EXPOSURE, "singleton": 1}
