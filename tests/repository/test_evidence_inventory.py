@@ -145,6 +145,6 @@ def test_checked_in_inventory():
     repo = Path(__file__).resolve().parents[2]
     result = validate_inventory(repo)
     assert result["errors"] == []
-    assert len(result["bundles"]) == 34
-    assert result["checked_hashes"] >= 485  # Submitted records add hashes independently.
+    assert len(result["bundles"]) == 35
+    assert result["checked_hashes"] >= 521  # Submitted records add hashes independently.
     assert result["unavailable"]  # Historical raw artifacts are not in this checkout.
