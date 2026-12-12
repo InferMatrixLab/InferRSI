@@ -27,7 +27,7 @@ from inferrsi.box.repos.vllm_omni import (
     inspect_denoise_graph_load_state,
     validate_eager_diffusion_worker,
 )
-from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
+from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService, group_frame
 
 
 class _FakeGraph:
@@ -638,7 +638,6 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         assert chk_reply["details"]["dit_graph_witness"]["state"] == "graph_replayed"
         assert chk_reply["details"]["dit_graph_witness"]["passed"] is True
 
-        # Rolled-back receipt from apply_prepared recaptures on a fresh pool without isolating.
         rb_base_id = service.endpoint.identity
         patch_rb_receipt = PatchSpec(
             patch_id="p-dit-rb-receipt",
@@ -659,6 +658,7 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
         )
         assert service.prepare(cmd_rb_receipt)["authorized"] == "tx-rb-receipt"
         orig_apply = service.endpoint.apply_prepared
+        captures_before = runner.captures
 
         def _apply_returning_rolled_back(cmd, plan, *, checkpoint):
             from inferrsi.box.protocol import encode
@@ -676,16 +676,25 @@ def test_worker_service_dit_graph_lifecycle_rollback_and_isolation(tmp_path, mon
 
         service.endpoint.apply_prepared = _apply_returning_rolled_back
         try:
-            rb_commit = decode(service.group_commit(cmd_rb_receipt))
+            with pytest.raises(BoxError) as rb_commit_exc:
+                service.group_commit(cmd_rb_receipt)
         finally:
             service.endpoint.apply_prepared = orig_apply
-        assert rb_commit["code"] == "rolled_back"
-        assert rb_commit["details"]["dit_graph"]["fresh_pool_allocated"] is True
-        assert service.group_finalize(cmd_rb_receipt) is True
+        assert rb_commit_exc.value.code == "rebuild_failed"
+        assert runner.captures == captures_before
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+
+        rb_receipt_reply = decode(service.group_rollback(cmd_rb_receipt))
+        assert rb_receipt_reply["code"] == "rolled_back"
+        assert rb_receipt_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_receipt_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert runner.captures == captures_before + 1
         assert ctrl.torn_down is False
         assert service.endpoint._isolated is False
         service.verify_runtime()
         assert step_mod.denoise_step(10) == 15
+        assert runner.replay_step(profile.bucket.bucket_id) == 15
 
         # Recoverable rollback: commit recapture fails -> rollback restores code & fresh pool.
         current = service.endpoint.identity
@@ -1397,6 +1406,580 @@ def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_pat
         assert rb_reply["code"] == "rolled_back"
         assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
         assert step_mod.denoise_step(2) == 3
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def _z_image_call_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+    """Exact shape of the Z-Image GraphedForward.__call__ key observed on device.
+
+    ``kwargs_signature`` renders the denoise kwargs as ``('dict', ((name, sig), ...))``
+    with no height/width/num_frames/steps field: the only bucket-size evidence inside
+    the key is the ``latents`` tensor shape.
+    """
+    return (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                (
+                    "latents",
+                    ("list", (("tensor", latents_shape, "torch.bfloat16", "npu"),)),
+                ),
+                (
+                    "prompt_embeds",
+                    ("list", (("tensor", (prompt_tokens, 2560), "torch.bfloat16", "npu"),)),
+                ),
+                ("timestep", ("tensor", (1,), "torch.float32", "npu")),
+            ),
+        ),
+    )
+
+
+def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypatch):
+    """#1139 PR-2: an expected cache key from another bucket must not enroll."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    key_512 = _z_image_call_key((16, 1, 64, 64), 10)
+    key_256 = _z_image_call_key((16, 1, 32, 32), 25)
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+
+    # Profile round-trips the declared key shapes through the Box config.
+    cfg = VllmOmniConfig(model="demo-z", dit_graph_profile=declared)
+    assert VllmOmniConfig.from_dict(cfg.to_dict()) == cfg
+    assert declared.to_dict()["key_shapes"] == [{"field": "latents", "shape": [16, 1, 32, 32]}]
+    assert "key_shapes" not in _z_image_profile().to_dict()
+
+    # Malformed declarations are refused at profile construction.
+    with pytest.raises(ValueError, match="key_shapes"):
+        DitGraphProfile(
+            pipeline_kind="z_image", bucket=declared.bucket, key_shapes=[declared.key_shapes[0]]
+        )
+    with pytest.raises(ValueError, match="same field twice"):
+        DitGraphProfile(
+            pipeline_kind="z_image",
+            bucket=declared.bucket,
+            key_shapes=(declared.key_shapes[0], declared.key_shapes[0]),
+        )
+    with pytest.raises(ValueError, match="positive integers"):
+        DitGraphKeyShape(field="latents", shape=(16, 0, 32, 32))
+
+    # Both entries are live: the engine-startup 512x512 profile graph (least recently
+    # used, first in iteration order) and the real 256x256 denoise graph (most recent).
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    # A refused key leaves no enrollment side effects on the runner.
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # A declared field the key does not carry at all is refused too.
+    with pytest.raises(BoxError) as missing_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(
+                pipeline_kind="z_image",
+                bucket=declared.bucket,
+                key_shapes=(DitGraphKeyShape(field="hidden_states", shape=(1, 16, 5, 60, 104)),),
+            ),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert missing_exc.value.code == "restart_required"
+
+    # Without a declared shape contract an unprovenanced shape-less key cannot enroll.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # The most-recently-used key for the declared bucket enrolls and replays.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert ctrl.describe()["bucket_id"] == "256x256x1@4"
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    witness = ctrl.finish_replay_window(window)
+    assert witness.state == "graph_replayed"
+    assert witness.passed is True
+    assert witness.replays == 1
+
+    # Canonical keys keep their existing behaviour: dimensions are still compared.
+    with pytest.raises(BoxError) as canonical_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key="512x512x1@4",
+        )
+    assert canonical_exc.value.code == "restart_required"
+
+
+def test_controller_refuses_partial_bucket_dimensions_with_signature_mismatch(monkeypatch):
+    """#1381 review: partial bucket dimensions must not skip the declared key shapes."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    def _partial_dim_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+        """A Z-Image call key that additionally states only one bucket dimension."""
+        variant, kwargs = _z_image_call_key(latents_shape, prompt_tokens)
+        return (variant, ("dict", (*kwargs[1], ("num_frames", ("int", 1)))))
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    key_512 = _partial_dim_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_key((16, 1, 32, 32), 25)
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    # Partial dimensions plus a tensor signature from another bucket must fail closed.
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # Partial dimensions with no declared shape contract cannot prove the bucket either.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # Partial dimensions plus a matching declared signature still enroll and replay.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    assert ctrl.finish_replay_window(window).passed is True
+
+
+def _partial_dim_z_image_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+    """A Z-Image call key that states only one of the four bucket dimensions."""
+    variant, kwargs = _z_image_call_key(latents_shape, prompt_tokens)
+    return (variant, ("dict", (*kwargs[1], ("num_frames", ("int", 1)))))
+
+
+def test_replay_witness_refuses_partial_dim_key_from_another_bucket(monkeypatch):
+    """#1381 review: a caller-supplied witness key must prove the declared bucket."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    key_512 = _partial_dim_z_image_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_z_image_key((16, 1, 32, 32), 25)
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    def _window(key):
+        entry = runner._entries[key]
+        entry.replays = 0
+        return {"bucket_replays": 0, "entry_id": id(entry), "pool_id": [1, 0]}
+
+    # The 512x512 entry really replayed inside the window, but it states only num_frames,
+    # so under the 256x256 profile it must not attest that graph.
+    before_512 = _window(key_512)
+    assert runner.replay_step(key_512) == "512"
+    runner._entries[key_512].replays = 1
+    wrong = evaluate_dit_replay_witness(
+        worker, declared, before=before_512, expected_cache_key=key_512
+    )
+    assert wrong.state == "no_graph_replay"
+    assert wrong.passed is False
+    assert wrong.replays == 0
+    assert wrong.bucket_id == "256x256x1@4"
+    assert "latents" in (wrong.reason or "")
+
+    # The same kind of key for the declared bucket still attests a real replay.
+    before_256 = _window(key_256)
+    assert runner.replay_step(key_256) == "256"
+    runner._entries[key_256].replays = 1
+    right = evaluate_dit_replay_witness(
+        worker, declared, before=before_256, expected_cache_key=key_256
+    )
+    assert right.state == "graph_replayed"
+    assert right.passed is True
+    assert right.replays == 1
+
+
+def test_caller_bound_partial_dim_key_is_refused_while_capture_binds(monkeypatch):
+    """#1381 review: only a capture this adapter ran may bind an unprovenanced key."""
+    from inferrsi.box.repos.vllm_omni import (
+        DitGraphKeyShape,
+        bind_dit_profile_cache_key,
+        capture_dit_profile_key,
+    )
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    undeclared = DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket)
+    key_512 = _partial_dim_z_image_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_z_image_key((16, 1, 32, 32), 25)
+    plain_key = _z_image_call_key((16, 1, 32, 32), 25)
+    canonical_key = "256x256x1@4"
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    runner.capture(plain_key, "g-plain", lambda: "plain")
+    runner.capture(canonical_key, "g-canonical", lambda: "canonical")
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    # A caller-bound key from another bucket is refused and binds nothing.
+    with pytest.raises(BoxError) as wrong_exc:
+        bind_dit_profile_cache_key(runner, declared, key_512)
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+
+    # Without a declared shape contract a partial-dimension key proves nothing either.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        bind_dit_profile_cache_key(runner, undeclared, key_256)
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+
+    # Dimension-free and complete keys keep their existing caller-bound behaviour.
+    assert bind_dit_profile_cache_key(runner, undeclared, plain_key) == plain_key
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": plain_key}
+    assert bind_dit_profile_cache_key(runner, declared, canonical_key) == canonical_key
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": canonical_key}
+
+    # The same partial-dimension key under the same contract-less profile binds when it
+    # came from a capture this adapter ran for the declared frozen request.
+    cap_runner = _FakeGraphedForward(enabled=True, pool=(2, 0))
+    cap_worker = _graph_worker(cap_runner)
+    _install_fake_upstream_graph_module(monkeypatch, [cap_runner])
+
+    def _capture_256(w, _p):
+        w.model_runner.pipeline._denoise_graph_runner.capture(key_256, "g-cap", lambda: "256")
+
+    assert capture_dit_profile_key(cap_worker, undeclared, _capture_256) == key_256
+    assert cap_runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+
+
+def _dit_worker_fixture(tmp_path, monkeypatch, pkg: str):
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base = "def denoise_step(x):\n    return x + 1\n"
+    (pkg_dir / "step.py").write_text(base, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    step_mod = importlib.import_module(f"{pkg}.step")
+
+    profile = _z_image_profile()
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 1))
+    runner.capture(profile.bucket.bucket_id, "g0", lambda: step_mod.denoise_step(10))
+    worker = _graph_worker(runner)
+    ops = _FakeNpuDeviceOps()
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    state = {"fail_recapture_once": False, "recapture_calls": 0}
+
+    def recapture_bucket(w, prof):
+        state["recapture_calls"] += 1
+        if state["fail_recapture_once"]:
+            state["fail_recapture_once"] = False
+            raise RuntimeError("injected recapture failure")
+        ops.capturing = True
+        try:
+            step_mod.denoise_step(10)
+            w.model_runner.pipeline._denoise_graph_runner.capture(
+                prof.bucket.bucket_id,
+                f"g-{runner.captures + 1}",
+                lambda: step_mod.denoise_step(10),
+            )
+        finally:
+            ops.capturing = False
+
+    def verify_replay(w, prof):
+        w.model_runner.pipeline._denoise_graph_runner.replay_step(prof.bucket.bucket_id)
+
+    ctrl = DitDenoiseGraphController(
+        worker,
+        profile,
+        ops,
+        recapture_bucket=recapture_bucket,
+        verify_replay=verify_replay,
+    )
+    cfg = VllmOmniConfig(
+        model="demo",
+        module_prefixes=(f"{pkg}.",),
+        dit_graph_profile=profile,
+    )
+    backend = SimpleNamespace(
+        validate_worker=lambda w, c: None,
+        device_context=lambda w: nullcontext(),
+        synchronize=lambda w: None,
+    )
+    identity = Identity("inst", "lease-dit", "stage0-rank0", 0, "act-0")
+    service = DiffusionWorkerService(worker, backend, cfg, identity, dit_graphs=ctrl)
+    return base, step_mod, profile, runner, ctrl, service, state
+
+
+def _install_dit_command(
+    service: DiffusionWorkerService,
+    module_name: str,
+    base_source: str,
+    new_source: str,
+    tx_id: str,
+    patch_id: str,
+) -> Command:
+    ident = service.endpoint.identity
+    patch = PatchSpec(
+        patch_id=patch_id,
+        module=module_name,
+        instance_id=ident.instance_id,
+        generation=ident.generation,
+        base_hash=source_hash(base_source),
+        targets=("denoise_step",),
+        source=new_source,
+    )
+    return Command.parse(
+        Command(
+            "install",
+            tx_id,
+            tx_id,
+            monotonic() + 30.0,
+            ident,
+            {**patch.payload(), "rebuild": ["recapture"]},
+        ).wire()
+    )
+
+
+def test_dit_graph_verified_rollback_restores_code_and_graphs(tmp_path, monkeypatch):
+    pkg = "omni_dit_verified_rb_pkg"
+    base, step_mod, profile, runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 7"), "tx-rb-1", "p-rb-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-rb-1"
+        state["fail_recapture_once"] = True
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "rebuild_failed"
+        assert commit_frame["result"] is None
+        assert step_mod.denoise_step(10) == 17
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] is None
+        rb_reply = decode(rb_frame["result"])
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["phase"] == "rolled_back"
+        assert rb_reply["details"]["restored_request_state"] is True
+        assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert ctrl.torn_down is False
+        assert service.endpoint._isolated is False
+        service.verify_runtime()
+        assert step_mod.denoise_step(10) == 11
+        assert runner.replay_step(profile.bucket.bucket_id) == 11
+
+        follow_cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 3"), "tx-rb-2", "p-rb-2"
+        )
+        assert service.prepare(follow_cmd)["authorized"] == "tx-rb-2"
+        assert decode(service.group_commit(follow_cmd))["code"] == "ok"
+        assert service.group_finalize(follow_cmd) is True
+        assert step_mod.denoise_step(10) == 13
+        assert runner.replay_step(profile.bucket.bucket_id) == 13
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_dit_graph_in_doubt_preserves_isolation_across_rollback_and_prepare(tmp_path, monkeypatch):
+    pkg = "omni_dit_in_doubt_iso_pkg"
+    base, step_mod, _profile, _runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 6"), "tx-iso-1", "p-iso-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-iso-1"
+
+        def _fail_in_doubt():
+            raise BoxError("in_doubt", "injected in_doubt during swap")
+
+        monkeypatch.setattr(service.state, "reset", _fail_in_doubt)
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "in_doubt"
+        assert commit_frame["result"] is None
+        assert service.endpoint._isolated is True
+        assert ctrl.torn_down is True
+        assert state["recapture_calls"] == 0
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] == "in_doubt"
+        assert rb_frame["result"] is None
+        assert service.endpoint._isolated is True
+        assert ctrl.torn_down is True
+        assert state["recapture_calls"] == 0
+
+        with pytest.raises(BoxError) as direct_rb_exc:
+            service.group_rollback(cmd)
+        assert direct_rb_exc.value.code == "in_doubt"
+        assert service.endpoint._isolated is True
+
+        next_cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 2"), "tx-iso-2", "p-iso-2"
+        )
+        prep_reply = service.prepare(next_cmd)
+        assert "rejection" in prep_reply
+        prep_receipt = decode(prep_reply["rejection"])
+        assert prep_receipt["code"] == "in_doubt"
+        assert prep_receipt["phase"] == "in_doubt"
+        assert service.endpoint._isolated is True
+
+        before_identity = service.endpoint.identity
+        with pytest.raises(BoxError) as settle_exc:
+            service.endpoint.settle_reversal(cmd, {"reason": "bypass"})
+        assert settle_exc.value.code == "in_doubt"
+        assert service.endpoint._isolated is True
+        assert service.endpoint.identity == before_identity
+        assert step_mod.denoise_step(10) == 11
+    finally:
+        for name in (pkg, f"{pkg}.step"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_dit_graph_rolled_back_swap_skips_commit_recapture_and_recovers_via_rollback(
+    tmp_path, monkeypatch
+):
+    pkg = "omni_dit_rolled_back_swap_pkg"
+    base, step_mod, profile, runner, ctrl, service, state = _dit_worker_fixture(
+        tmp_path, monkeypatch, pkg
+    )
+    try:
+        cmd = _install_dit_command(
+            service, f"{pkg}.step", base, base.replace("+ 1", "+ 8"), "tx-rbs-1", "p-rbs-1"
+        )
+        assert service.prepare(cmd)["authorized"] == "tx-rbs-1"
+
+        orig_reset = service.state.reset
+        failed_once = {"done": False}
+
+        def _fail_reset_once():
+            if not failed_once["done"]:
+                failed_once["done"] = True
+                raise RuntimeError("injected recoverable reset failure")
+            return orig_reset()
+
+        monkeypatch.setattr(service.state, "reset", _fail_reset_once)
+        captures_before = runner.captures
+
+        commit_frame = group_frame(service, "commit", cmd.wire())
+        assert commit_frame["error"] == "rebuild_failed"
+        assert commit_frame["result"] is None
+        assert state["recapture_calls"] == 0
+        assert runner.captures == captures_before
+        assert ctrl.torn_down is True
+        assert service.endpoint._isolated is False
+        assert step_mod.denoise_step(10) == 11
+
+        rb_frame = group_frame(service, "rollback", cmd.wire())
+        assert rb_frame["error"] is None
+        rb_reply = decode(rb_frame["result"])
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["phase"] == "rolled_back"
+        assert rb_reply["details"]["restored_request_state"] is True
+        assert rb_reply["details"]["dit_graph"]["rollback_fresh_pool_recaptured"] is True
+        assert rb_reply["details"]["dit_graph"]["fresh_pool_allocated"] is True
+        assert state["recapture_calls"] == 1
+        assert runner.captures == captures_before + 1
+        assert ctrl.torn_down is False
+        assert service.endpoint._isolated is False
+        service.verify_runtime()
+        assert step_mod.denoise_step(10) == 11
+        assert runner.replay_step(profile.bucket.bucket_id) == 11
     finally:
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)

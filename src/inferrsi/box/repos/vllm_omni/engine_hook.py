@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from importlib.abc import Loader, MetaPathFinder
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 _DIFFUSION_ENGINE_MODULE = "vllm_omni.diffusion.diffusion_engine"
 _DIFFUSION_DATA_MODULE = "vllm_omni.diffusion.data"
+_NPU_PLATFORM_MODULE = "vllm_omni.platforms.npu.platform"
 SOCKET_ENV = "INFERRSI_OMNI_BOX_SOCKET"
 
 
@@ -86,40 +89,68 @@ def _patch_diffusion_engine(module) -> None:
     cls._inferrsi_omni_box_hook = True
 
 
+def _patch_npu_platform(module) -> None:
+    """Install the Box NPU denoise-graph class before any pipeline is built.
+
+    ``NPUOmniPlatform`` at the pinned revision overrides ``get_graph_wrapper_cls``
+    (the LLM decode wrapper) but not ``get_graphed_forward_cls``, so the DiT
+    denoise runner is built from the CUDA class and refuses ``npu``.
+    """
+    from .npu_graphed_forward import install_npu_graphed_forward
+
+    install_npu_graphed_forward(module)
+
+
 class _Loader(Loader):
-    def __init__(self, original):
+    def __init__(self, original, patch: Callable[[Any], None]):
         self.original = original
+        self.patch = patch
 
     def create_module(self, spec):
         return self.original.create_module(spec)
 
     def exec_module(self, module):
         self.original.exec_module(module)
-        _patch_diffusion_engine(module)
+        self.patch(module)
 
     def __getattr__(self, name):
         return getattr(self.original, name)
 
 
 class _AfterImport(MetaPathFinder):
+    """Patch ``fullname`` right after it is imported, or now when it already is."""
+
+    def __init__(self, fullname: str, patch: Callable[[Any], None]):
+        self.fullname = fullname
+        self.patch = patch
+
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != _DIFFUSION_ENGINE_MODULE:
+        if fullname != self.fullname:
             return None
         for finder in sys.meta_path:
             if finder is self:
                 continue
             spec = finder.find_spec(fullname, path, target)
             if spec is not None and spec.loader is not None:
-                spec.loader = _Loader(spec.loader)
+                spec.loader = _Loader(spec.loader, self.patch)
                 return spec
         return None
+
+
+def _install_after_import(fullname: str, patch: Callable[[Any], None]) -> None:
+    module = sys.modules.get(fullname)
+    if module is not None:
+        patch(module)
+        return
+    if not any(
+        isinstance(finder, _AfterImport) and finder.fullname == fullname
+        for finder in sys.meta_path
+    ):
+        sys.meta_path.insert(0, _AfterImport(fullname, patch))
 
 
 def install() -> None:
     if not os.environ.get(SOCKET_ENV):
         return
-    module = sys.modules.get(_DIFFUSION_ENGINE_MODULE)
-    if module is not None:
-        _patch_diffusion_engine(module)
-    elif not any(isinstance(finder, _AfterImport) for finder in sys.meta_path):
-        sys.meta_path.insert(0, _AfterImport())
+    _install_after_import(_DIFFUSION_ENGINE_MODULE, _patch_diffusion_engine)
+    _install_after_import(_NPU_PLATFORM_MODULE, _patch_npu_platform)
