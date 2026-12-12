@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from ..records import service_io
+from . import _direction_policy as direction_policy
 from ._requests import (
     ScreenServiceCandidates,
     SessionRequest,
@@ -29,6 +30,22 @@ _PROJECT_OPTIONS = (
 
 class MissingManagedReferenceGuard(ValueError):
     """A managed launch has not declared its required guard."""
+
+
+def _frozen_direction_policy(request) -> dict | None:
+    """Validate a declared direction policy against the start budget before anything is written."""
+    path = getattr(request, "direction_policy", None)
+    if path is None:
+        return None
+    if request.round_mode != "up_to":
+        raise ValueError("A direction policy requires --round-mode up_to: its attempt cap ends "
+                         "the search before the round budget")
+    policy = direction_policy.freeze(direction_policy.read(path))
+    needed = policy["plateau"]["window"] + len(policy["mechanisms"])
+    if request.rounds < needed or policy["attempt_cap"] > request.rounds:
+        raise ValueError(f"Declare at least {needed} rounds for the plateau window and one attempt "
+                         f"per mechanism, and an attempt_cap of at most {request.rounds}")
+    return policy
 
 
 def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict | None]:
@@ -169,6 +186,7 @@ def run_session(
             raise ValueError("The session time budget must be finite in seconds")
         if request.round_mode not in ("exact", "up_to") or request.knowledge not in ("on", "off"):
             raise ValueError("Choose a supported round mode and knowledge setting")
+        direction = _frozen_direction_policy(request)
         comparison, lifetime, guard = resolve_project_start(request) if project else (
             "task_protocol", "task_protocol", None,
         )
@@ -337,6 +355,8 @@ def run_session(
         plan["service_lifetime"] = {"scope": "task_protocol"}
         if project and request.allow_final_continuation:
             plan["allow_final_continuation"] = True
+        if direction is not None:
+            plan[direction_policy.POLICY_KEY] = direction
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
             plan["external_knowledge_project"] = external_project
@@ -364,10 +384,23 @@ def run_session(
                 " Use the returned read_args for external hits. Cite the delivered "
                 "item or read receipt with --knowledge-ref when submitting a candidate."
             )
+        if direction is not None:
+            result["instructions"] += (
+                " A direction policy is frozen for this session. Rounds proceed as usual "
+                "while its phase is armed. Once session status reports the policy active, "
+                "each round must cite the current decision with --direction-receipt and "
+                "declare the mechanism it implements with --mechanism-id; one decision "
+                "admits one attempt. If the selected direction cannot be implemented, record "
+                "the evidence with session exclude-mechanism using the same two flags."
+            )
         return result
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
+    if plan.get("task_source") != "benchmark" and (
+            getattr(request, "mechanism_id", None) is not None
+            or getattr(request, "direction_receipt", None) is not None):
+        raise ValueError("Direction declarations apply to packaged benchmark rounds only")
     if service_io.is_service_record(plan) or service_io.is_service_record(manifest):
         if getattr(request, "confirm_domain_empty", False):
             raise ValueError("Service instance cleanup requires --cleanup-receipt")
@@ -458,6 +491,9 @@ def run_session(
     resolve_frozen_analysis_policy(plan, service_mode=False)
     if request.action == "status":
         return state.status(root)
+    if request.action == "exclude-mechanism":
+        return state.exclude_mechanism(
+            root, request.mechanism_id, request.direction_receipt, request.reason)
     if request.action == "diagnose":
         return state.record_diagnosis(root, request.bottleneck, request.evidence,
                                       request.step_results)
@@ -510,5 +546,7 @@ def run_session(
         mechanism=mechanism,
         continue_after_final=getattr(request, "continue_after_final", None),
         continuation_reason=getattr(request, "continuation_reason", None),
+        mechanism_id=getattr(request, "mechanism_id", None),
+        direction_receipt=getattr(request, "direction_receipt", None),
     )
     return state.continue_static_round(root, result, assess) if not final else result

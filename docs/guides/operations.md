@@ -675,3 +675,9 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   execution Agent owns the optimization lifecycle without redelegating. An
   explicit current-conversation request uses the same workflow directly.
   `benchmarks run` measures one candidate within that workflow.
+- **Hand later rounds to a direction policy after a plateau.** Start a packaged session with
+  `--direction-policy` and `--round-mode up_to`. Pass `--direction-receipt` and
+  `--mechanism-id` to `round` or, for an infeasible direction, to
+  `exclude-mechanism` with a supporting `--reason`. `tools/direction_alpha_replay.py`
+  shows the scale of the UCB coefficient on synthetic rewards. See the
+  [direction policy guide](optimization-direction-policy.md).

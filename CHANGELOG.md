@@ -12,6 +12,12 @@
 
 ### Added
 
+- Packaged tasks can opt into [UCB direction selection](docs/guides/optimization-direction-policy.md)
+  after a search plateau (Refs #947). Use `session start benchmark --direction-policy policy.json
+  --round-mode up_to`. Both `session round` and `session exclude-mechanism` cite the current
+  `--direction-receipt` and `--mechanism-id`. An exclusion requires evidence and costs no
+  attempt. The summary reports effective UCB exposures and an independent round-robin replay.
+  `tools/direction_alpha_replay.py` compares exploration coefficients on synthetic rewards.
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
   tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
   in an isolated run directory, retries unfinished arms on `--resume`, and
