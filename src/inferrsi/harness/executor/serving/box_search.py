@@ -1882,13 +1882,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 raise BoxSearchError(f"Ascend Zygote startup failed: {exc}") from exc
             self._zygote_campaign = campaign
             self._zygote_parent_root = campaign.parent_root
-        elif (
-            desired_parent_root is not None
-            and campaign.parent_root is not None
-            and campaign.parent_root != desired_parent_root
-            and campaign.has_preloaded_under(campaign.parent_root)
-            and not campaign.preloaded_under_matches(desired_parent_root)
-        ):
+        elif campaign.needs_promote_for(desired_parent_root):
             try:
                 campaign.promote(desired_parent_root, env=plan["zygote_env"])
             except BaseException as exc:
@@ -1954,20 +1948,30 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         resolved_ws = Path(workspace).resolve()
-        remove_sys_path = (
-            (campaign.parent_root,)
-            if campaign.parent_root is not None
-            and (not include_workspace or campaign.parent_root != resolved_ws)
-            else ()
-        )
-        candidate_pythonpath = (
-            (resolved_ws,)
-            if include_workspace
+        remove_roots: list[Path] = []
+        if campaign.parent_root is not None and (
+            not include_workspace or campaign.parent_root != resolved_ws
+        ):
+            remove_roots.append(campaign.parent_root)
+            old_src = campaign.parent_root / "src"
+            if old_src.is_dir():
+                remove_roots.append(old_src.resolve())
+        remove_sys_path = tuple(remove_roots)
+
+        ws_import_roots: list[Path] = []
+        if (
+            include_workspace
             and campaign.parent_root is not None
             and campaign.parent_root != resolved_ws
-            and plan["candidate_root"] != resolved_ws
-            else ()
-        )
+        ):
+            ws_src = resolved_ws / "src"
+            if ws_src.is_dir():
+                resolved_ws_src = ws_src.resolve()
+                if resolved_ws_src.is_relative_to(resolved_ws):
+                    ws_import_roots.append(resolved_ws_src)
+            if plan["candidate_root"] != resolved_ws:
+                ws_import_roots.append(resolved_ws)
+        candidate_pythonpath = tuple(ws_import_roots)
         extra_child_env: dict[str, str | None] = {
             **plan["prefix_env"],
             **{k: None for k in plan["prefix_unsets"]},

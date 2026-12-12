@@ -1835,43 +1835,75 @@ class ZygoteCampaign:
             if actual_digest != expected_digest:
                 return False
 
-        # Fail closed if desired_parent_root newly shadows a preloaded module that was
-        # previously imported from outside self._parent_root (e.g. site-packages).
-        suffixes = tuple(importlib.machinery.all_suffixes())
-        top_stems: set[str] = set()
-        try:
-            with os.scandir(resolved_new) as entries:
-                for entry in entries:
-                    name = entry.name
-                    top_stems.add(name)
-                    for suf in suffixes:
-                        if name.endswith(suf) and len(name) > len(suf):
-                            top_stems.add(name[: -len(suf)])
-        except OSError:
-            return False
+        # Fail closed if desired_parent_root (or its src/ import root) newly shadows a
+        # preloaded module that was previously imported from outside self._parent_root.
+        search_roots: list[Path] = [resolved_new]
+        src_entry = resolved_new / "src"
+        if src_entry.exists() or src_entry.is_symlink():
+            try:
+                resolved_src = src_entry.resolve()
+            except OSError:
+                return False
+            if resolved_src.is_dir():
+                if not resolved_src.is_relative_to(resolved_new):
+                    return False
+                search_roots.append(resolved_src)
 
-        for mod_name in self._preloaded_modules:
-            parts = mod_name.split(".")
-            if not parts or parts[0] not in top_stems:
-                continue
-            pkg_dir = resolved_new.joinpath(*parts)
-            parent_dir = resolved_new.joinpath(*parts[:-1]) if len(parts) > 1 else resolved_new
-            leaf = parts[-1]
-            candidates = [pkg_dir / f"__init__{suf}" for suf in suffixes]
-            candidates.extend(parent_dir / f"{leaf}{suf}" for suf in suffixes)
-            for cand in candidates:
-                if not cand.exists() and not cand.is_symlink():
+        suffixes = tuple(importlib.machinery.all_suffixes())
+        for import_root in search_roots:
+            top_stems: set[str] = set()
+            try:
+                with os.scandir(import_root) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        top_stems.add(name)
+                        for suf in suffixes:
+                            if name.endswith(suf) and len(name) > len(suf):
+                                top_stems.add(name[: -len(suf)])
+            except OSError:
+                return False
+
+            for mod_name in self._preloaded_modules:
+                parts = mod_name.split(".")
+                if not parts or parts[0] not in top_stems:
                     continue
-                logical_rel = cand.relative_to(resolved_new).as_posix()
-                if logical_rel not in recorded:
-                    return False
-                try:
-                    resolved_cand = cand.resolve()
-                except OSError:
-                    return False
-                if not resolved_cand.is_relative_to(resolved_new) or not resolved_cand.is_file():
-                    return False
+                pkg_dir = import_root.joinpath(*parts)
+                parent_dir = (
+                    import_root.joinpath(*parts[:-1]) if len(parts) > 1 else import_root
+                )
+                leaf = parts[-1]
+                candidates = [pkg_dir / f"__init__{suf}" for suf in suffixes]
+                candidates.extend(parent_dir / f"{leaf}{suf}" for suf in suffixes)
+                for cand in candidates:
+                    if not cand.exists() and not cand.is_symlink():
+                        continue
+                    logical_rel = cand.relative_to(resolved_new).as_posix()
+                    if logical_rel not in recorded:
+                        return False
+                    try:
+                        resolved_cand = cand.resolve()
+                    except OSError:
+                        return False
+                    if (
+                        not resolved_cand.is_relative_to(resolved_new)
+                        or not resolved_cand.is_file()
+                    ):
+                        return False
         return True
+
+    def needs_promote_for(self, desired_parent_root: Path | None) -> bool:
+        """Return True iff switching to ``desired_parent_root`` requires ``promote()``."""
+        if desired_parent_root is None or self._parent_root is None:
+            return False
+        try:
+            resolved_desired = Path(desired_parent_root).resolve()
+        except OSError:
+            return True
+        return (
+            resolved_desired != self._parent_root
+            and self.has_preloaded_under(self._parent_root)
+            and not self.preloaded_under_matches(resolved_desired)
+        )
 
     def verify_post_consumer_hbm(self) -> tuple[dict[str, float] | None, bool, str | None]:
         """Verify reserved physical devices returned to resident-ready HBM baseline.
@@ -2009,13 +2041,7 @@ class ZygoteCampaign:
                     )
 
         if attached is not None:
-            if (
-                desired_parent_root is not None
-                and attached._parent_root is not None
-                and desired_parent_root != attached._parent_root
-                and attached.has_preloaded_under(attached._parent_root)
-                and not attached.preloaded_under_matches(desired_parent_root)
-            ):
+            if attached.needs_promote_for(desired_parent_root):
                 attached.promote(desired_parent_root, env=config.env)
             return attached, True
 
