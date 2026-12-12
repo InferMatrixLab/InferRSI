@@ -68,6 +68,16 @@ def repo(tmp_path):
     return root
 
 
+def test_ignoring_environment_blocks_shadow_package(repo):
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", "-m", "tools.doc_navigation", "--head", "HEAD"],
+        capture_output=True, text=True, cwd=repo,
+        env={**os.environ, "PYTHONPATH": str(repo.parent / "shadow")},
+    )
+    assert result.returncode != 0 and "RuntimeError: shadow" in result.stderr
+    assert run(repo)["status"] == "complete"
+
+
 def test_local_and_ready_see_different_trees(repo, tmp_path):
     ancestor = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-qb", "topic")
@@ -100,6 +110,10 @@ def test_local_and_ready_see_different_trees(repo, tmp_path):
     run(root, "--ready", "--base", "HEAD^1", parents=(tip, base), fail=True)
     run(root, "--ready", "--base", "HEAD^1", parents=(base, ancestor), fail=True)
     assert not list(clone.rglob("*.pyc"))
+    single = tmp_path / "depth one"
+    git(tmp_path, "clone", "-q", "--depth=1", repo.as_uri(), str(single))
+    report = run(single, "--ready", "--base", "HEAD^1", parents=(base, tip), fail=True)
+    assert "ordered event parents" in report["reason"]
 
 
 def test_missing_base_unrelated_histories_and_missing_blob(repo):
@@ -147,6 +161,19 @@ def test_local_anchors_and_unsupported_syntax(repo):
     assert run(repo)["findings"] == []
     commit(repo, **{"README.md": "[x][ref]\n[ref]: absent\n"})
     run(repo, fail=True)
+
+
+def test_custom_anchors_do_not_renumber_headings():
+    text = "<a id='start'></a>\n\n## Start\n<a name='start-1'></a>\n\n## Start\n"
+    doc = parse("README.md", text)
+    assert doc.anchors == {"start", "start-1"}
+    assert [line.section for line in doc.lines if line.text == "## Start"] == ["start", "start-1"]
+
+
+def test_block_comment_ends_after_the_whole_line_but_inline_comment_does_not():
+    text = "<!-- note --> [raw](other.md)\nprefix <!-- note --> [link](target.md)"
+    (line, target, _), = links("README.md", parse("README.md", text))
+    assert (line.number, target) == (2, "target.md")
 
 
 def test_commenting_out_only_the_target_breaks_an_unchanged_link(repo):
