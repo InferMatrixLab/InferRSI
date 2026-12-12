@@ -4,7 +4,7 @@ import io
 import json
 import sqlite3
 import tarfile
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -374,6 +374,41 @@ def test_torch_npu_rejects_unhashable_event_pid_as_value_error(event):
     ]
     with pytest.raises(ValueError):
         decode_bytes(json.dumps(trace).encode(), "torch-npu-trace-v1")
+
+
+@pytest.mark.parametrize(
+    "family_size",
+    [10**15, 10**18, 10**400],
+    ids=["1e15", "1e18", "1e400"],
+)
+def test_compare_manifest_reports_unavailable_for_oversized_family_size(tmp_path, family_size):
+    base = _captures(tmp_path, "base", 20)
+    candidate = _captures(tmp_path, "candidate", 10)
+    plan = _frozen_plan(tmp_path)
+    plan["manifest"].rename(tmp_path / "profile-evidence" / "diagnostic-bindings.json")
+    doc = {
+        "baseline": [asdict(c) for c in base],
+        "candidate": [asdict(c) for c in candidate],
+        "baseline_revision": "base",
+        "candidate_revision": "candidate",
+        "repetitions": list(range(MIN_PAIRS)),
+        "scopes": ["stage"],
+        "family_size": family_size,
+        "mechanism": _MECHANISM,
+    }
+    result = analyzer_profiles.compare_manifest(
+        tmp_path, doc, bindings_sha256=plan["manifest_sha256"], include_analysis=True
+    )
+    assert result["evidence"] == {
+        "status": "unavailable",
+        "reason": "family_size exceeds supported confidence precision",
+    }
+    assert result["mechanism"]["status"] == "unverifiable"
+    assert result["analysis_report"]["status"] == "unavailable"
+    assert result["analysis_report"]["coverage_gaps"] == [
+        "family_size exceeds supported confidence precision"
+    ]
+    json.dumps(result, allow_nan=False)
 
 
 def _nsys_bytes(tmp_path, script):

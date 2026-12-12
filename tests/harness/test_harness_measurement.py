@@ -3,6 +3,7 @@
 import json
 import math
 import random
+from fractions import Fraction
 from statistics import median
 
 import pytest
@@ -131,6 +132,16 @@ def test_exact_ranks_and_minimum_pairs():
     assert [interval_rank(n) for n in (6, 7, 8, 9, 12, 13, 20)] == [1, 1, 1, 2, 3, 3, 6]
     # Bonferroni over k expectations needs a tail of 0.025 / k on each side.
     assert [min_pairs(1 - 0.05 / k) for k in (1, 2, 3, 4, 6, 7)] == [6, 7, 7, 8, 8, 9]
+    assert min_pairs(Fraction(19, 20)) == 6
+
+
+@pytest.mark.parametrize(
+    "confidence",
+    [0, 0.0, -0.1, 1, 1.0, 1.5, math.nan, math.inf, -math.inf, True, False, "0.95", None],
+)
+def test_min_pairs_rejects_invalid_confidence(confidence):
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        min_pairs(confidence)
 
 
 def test_many_pairs_use_exact_arithmetic_without_overflow():
@@ -355,6 +366,21 @@ def test_evidence_adjusted_for_fewer_expectations_is_not_trusted():
     assert evidence["family_size"] == 1
     assert explain(mechanism, evidence)["status"] == "unverifiable"
     assert profile_evidence([STEP_B], [STEP_C], family_size=0)["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "family_size",
+    [900_719_925_474_100, 10**15, 10**18, 10**400],
+    ids=["threshold", "1e15", "1e18", "1e400"],
+)
+def test_profile_evidence_rejects_family_size_past_confidence_precision(family_size):
+    evidence = profile_evidence([STEP_B] * MIN_PAIRS, [STEP_C] * MIN_PAIRS, family_size=family_size)
+    assert evidence == {
+        "status": "unavailable",
+        "reason": "family_size exceeds supported confidence precision",
+    }
+    assert explain(validate_mechanism(MECHANISM), evidence)["status"] == "unverifiable"
+    json.dumps(evidence, allow_nan=False)
 
 
 @pytest.mark.parametrize("document", [

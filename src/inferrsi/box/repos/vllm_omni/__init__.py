@@ -17,6 +17,7 @@ from .dit_graph import (
     DenoiseGraphDeviceOps,
     DitDenoiseGraphController,
     DitGraphBucket,
+    DitGraphKeyShape,
     DitGraphProfile,
     DitReplayWindowStart,
     DitReplayWitness,
@@ -36,6 +37,7 @@ from .graphs import (
 from .multistage import (
     FROZEN_MULTISTAGE_PIPELINE,
     MINIMAX_H3_ADMITTED_HTTP_ROUTES,
+    PIPELINE_RESET_ITEMS,
     ConnectorChunk,
     MultiStageCoordinator,
     MultiStagePipelineProfile,
@@ -47,6 +49,7 @@ from .multistage import (
     compare_residency_witnesses,
     minimax_h3_disaggregated_profile,
 )
+from .multistage_lab import MultiStageOmniLab, RemoteStageService, StageControlChannel
 from .server_lab import NativeOmniServeLab, encode_multipart_form
 from .worker import (
     AscendDiffusionWorkerExtension,
@@ -70,6 +73,7 @@ __all__ = [
     "DiffusionWorkerService",
     "DitDenoiseGraphController",
     "DitGraphBucket",
+    "DitGraphKeyShape",
     "DitGraphProfile",
     "DitReplayWindowStart",
     "DitReplayWitness",
@@ -80,7 +84,11 @@ __all__ = [
     "NativeOmniServeLab",
     "OmniBoxAdmissionMiddleware",
     "PINNED_VLLM_OMNI_REVISION",
+    "PIPELINE_RESET_ITEMS",
+    "MultiStageOmniLab",
+    "RemoteStageService",
     "ResidencyWitness",
+    "StageControlChannel",
     "StageParticipant",
     "StageResetState",
     "StageSpec",

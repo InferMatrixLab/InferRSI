@@ -59,7 +59,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [Indexer guide](indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
+| Verify whether RSI knowledge, Indexer or Analyzer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
 | Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
@@ -178,9 +178,13 @@ in a selected checkout or store.
 ### Browse the installed Knowledge directory
 
 Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
-generation. The JSON includes the generation ID, each Task's `enter_args`, and
-each supporting entry's pinned `read_args`. Use `skills enter` for the full Task
-procedure. Use `find` to rank supporting material for a question, or opt into
+generation. The JSON includes the generation ID, each Task's `task_read_args`
+and `enter_args`, and each supporting entry's pinned `read_args`. Use
+`inferrsi read --task task-performance` for the full Task procedure as JSON
+with `name` and `instructions`. In a checkout, pass `--root <skill-library>`
+to read from that library. For an older CLI without `read --task`, use
+`enter_args`, which runs `inferrsi skills enter <task>` with the same output.
+Use `find` to rank supporting material for a question, or opt into
 `catalog-select` for Agent selection over a frozen catalog.
 
 ### List and inspect catalog records
@@ -239,6 +243,21 @@ once and identify both questions in the research notes.
 - **Side effects:** none. `resource`/`reference` do not load or execute the target.
 - **Failure behavior:** missing skill, undeclared reference or path escape is an error.
 - **Example:** `inferrsi skills show weight-loading-optimization`
+
+For an ordinary local Ascend operator task with retrieval enabled, use
+`inferrsi skills enter task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit>`.
+Run it from the intended Git checkout. Confirm the checkout independently of
+the revision, for example from the task's recorded checkout or local package
+metadata. A local fork or offline checkout can use the same command.
+Use `--target-context` to include the operator, SoC and toolchain versions in
+the Find query. The read-only preflight verifies the checkout root and requested
+revision, searches installed Knowledge locally and returns the pinned
+implementation and verification guide. It exits nonzero when the checkout or
+guide cannot be verified and returns `next_action` for read-only preparation.
+Continue when `native_preflight.status` is `guide_ready` for the requested
+revision, the guide applies and the requested work is authorized. If the
+checkout or revision cannot be confirmed, report the request and the observed
+checkout and wait for the matching checkout or a confirmed target change.
 
 Reading instructions does not authorize their commands. The catalog links full
 packaged bodies; the two matrices remain authoritative.

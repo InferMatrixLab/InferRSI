@@ -13,6 +13,7 @@ from ...protocol import (
     Command,
     Identity,
     decode,
+    fields,
     identifier,
     is_sha256,
     receipt,
@@ -21,6 +22,8 @@ from ...protocol import (
 )
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
+# Every state a whole-pipeline reset must clear before a new generation runs.
+PIPELINE_RESET_ITEMS = ("requests", "stage_buffers", "connectors", "rng")
 MINIMAX_H3_ADMITTED_HTTP_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/v1/videos/sync"),
@@ -236,7 +239,15 @@ class ConnectorChunk:
 
 
 class VersionedStageConnector:
-    """Inter-stage connector enforcing generation matching and drain/reset."""
+    """Inter-stage connector enforcing generation matching and drain/reset.
+
+    ``transport`` is optional. Without it the connector buffers payloads in this
+    object, which is the CPU contract. With it, ``send`` publishes through the
+    real inter-stage connector's ``put``, ``receive`` reads through its ``get``
+    after the generation guard has passed, and ``reset`` releases every
+    still-pending transfer through its ``cleanup``. The guard therefore runs on
+    the real connector's payload path rather than on a private dict.
+    """
 
     def __init__(
         self,
@@ -246,12 +257,14 @@ class VersionedStageConnector:
         dst_stage_id: int,
         connector_kind: str = "SharedMemoryConnector",
         generation: int = 0,
+        transport: Any | None = None,
     ):
         self.connector_id = identifier(connector_id)
         self.src_stage_id = src_stage_id
         self.dst_stage_id = dst_stage_id
         self.connector_kind = identifier(connector_kind)
         self.generation = generation
+        self.transport = transport
         self._buffered: dict[str, ConnectorChunk] = {}
         self._next_transfer_seq: int = 0
         self._in_flight: int = 0
@@ -271,6 +284,15 @@ class VersionedStageConnector:
             payload=payload,
             transfer_id=transfer_id,
         )
+        if self.transport is not None:
+            published = self.transport.put(
+                self.src_stage_id, self.dst_stage_id, transfer_id, payload
+            )
+            if not published["ok"]:
+                raise BoxError(
+                    "in_doubt",
+                    f"connector {self.connector_id!r} did not publish {transfer_id!r}",
+                )
         self._buffered[transfer_id] = chunk
         return chunk
 
@@ -288,7 +310,18 @@ class VersionedStageConnector:
             )
         if chunk.transfer_id:
             self._buffered.pop(chunk.transfer_id, None)
-        return chunk.payload
+        if self.transport is None:
+            return chunk.payload
+        received = self.transport.get(
+            self.src_stage_id, self.dst_stage_id, chunk.transfer_id
+        )
+        if received is None:
+            raise BoxError(
+                "in_doubt",
+                f"connector {self.connector_id!r} published no payload for "
+                f"{chunk.transfer_id!r}",
+            )
+        return received["data"]
 
     def drain(self, deadline: float) -> None:
         if monotonic() >= deadline:
@@ -300,7 +333,14 @@ class VersionedStageConnector:
             )
 
     def reset(self, new_generation: int) -> dict[str, Any]:
-        dropped = len(self._buffered)
+        if self.transport is None:
+            dropped = len(self._buffered)
+        else:
+            dropped = sum(
+                1
+                for transfer_id in list(self._buffered)
+                if self.transport.cleanup(transfer_id)
+            )
         self._buffered.clear()
         self.generation = new_generation
         return {
@@ -417,7 +457,7 @@ class MultiStageCoordinator:
         self._baseline_residency: dict[tuple[int, str, int], ResidencyWitness] = {}
         self._applied_stages_by_patch: dict[str, tuple[tuple[int, str], ...]] = {}
         self._patch_stack: list[str] = []
-        self._reset_items: tuple[str, ...] = ("requests", "stage_buffers", "connectors", "rng")
+        self._reset_items: tuple[str, ...] = PIPELINE_RESET_ITEMS
 
     @property
     def allow_compound(self) -> bool:
@@ -550,6 +590,60 @@ class MultiStageCoordinator:
         if not self._baseline_residency:
             raise BoxError("in_doubt", "multi-stage coordinator has not completed boot")
         return compare_residency_witnesses(self._baseline_residency, self._collect_residency())
+
+    def execute_source(self, command: Command) -> dict[str, Any]:
+        """Read one stage-addressed module's registered source, bindings and structure.
+
+        The payload module key must name its stage (``stage<id>:<model_role>:worker:<module>``);
+        an unaddressed module key cannot be resolved to one enrolled stage and is refused.
+        """
+        started = monotonic()
+        try:
+            self._require_pipeline_identity(command)
+            name = identifier(fields(command.payload, {"module"})["module"])
+            address, _role, module = self._parse_manifest_key(name)
+            lead = self._stage_participants(address)[0]
+            log = getattr(getattr(lead.service, "endpoint", None), "log", None)
+            if log is None:
+                raise BoxError("in_doubt", f"stage participant {lead.key} has no endpoint log")
+            registered = module in log.modules
+            proof = log.modules[module] if registered else log.inspect_module(module)
+        except BoxError as exc:
+            receipt_identity = command.expected if exc.code == "stale_instance" else self.identity
+            details: dict[str, Any] = {
+                "reason": str(exc),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            }
+            if exc.code == "stale_instance":
+                details["active_generation"] = self.identity.generation
+                details["active_instance_id"] = self.identity.instance_id
+            return receipt(
+                command,
+                receipt_identity,
+                exc.code,
+                phase="rejected",
+                details=details,
+            )
+        source = proof.source
+        return receipt(
+            command,
+            self.identity,
+            "ok",
+            phase="observed",
+            details={
+                "module": name,
+                "source": source,
+                "source_hash": source_hash(source),
+                "structure_hash": proof.fingerprint(),
+                "bindings": {
+                    target: binding.describe() for target, binding in proof.bindings.items()
+                },
+                "patch_stack": list(self._patch_stack),
+                "registered": registered,
+                "stage": list(address),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            },
+        )
 
     def admit_public_request(self, scope_type: str, method: str, path: str) -> tuple[bool, int]:
         """Apply route admission and drain/isolation gating for public traffic."""
@@ -1744,6 +1838,7 @@ __all__ = [
     "MINIMAX_H3_ADMITTED_HTTP_ROUTES",
     "MultiStageCoordinator",
     "MultiStagePipelineProfile",
+    "PIPELINE_RESET_ITEMS",
     "ResidencyWitness",
     "StageParticipant",
     "StageResetState",

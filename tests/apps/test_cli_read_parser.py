@@ -83,6 +83,8 @@ EDGE_ARGV = [
     ["read", "--session", "session", "--skill-root", "skills", "--installed-library"],
     ["read", "--session", "session", "--", "one", "two"],
     ["read", "--page", "1"], ["read", "item", "--locator", "external"],
+    ["read", "--task", "task-day-0", "--revision", "pinned"],
+    ["read", "--root", "skills"],
     ["campaign"], ["campaign", "start"], ["knowledge", "search"],
     ["knowledge", "research"], ["benchmarks", "session", "knowledge"],
     ["cannbot", "search"], ["mindie", "query"], ["find", "--help"],
@@ -102,6 +104,16 @@ def test_main_output_and_effect_count_match_full_parser(argv, read_calls, monkey
     assert actual == reference
     assert read_calls == actual_calls
     assert len(actual_calls) <= 1
+
+
+@pytest.mark.parametrize("options", [
+    ["item"], ["--session", "session"], ["--locator", "external"],
+    ["--revision", "pinned"], ["--compact"], ["--installed-library"],
+])
+def test_read_task_refuses_knowledge_options(options):
+    outcome = _capture(["read", "--task", "task-day-0", *options])
+    assert outcome[:3] == ("exit", 2, "")
+    assert "--task only supports --root" in outcome[3]
 
 
 def test_implicit_argv_matches_explicit_read(read_calls, monkeypatch):

@@ -309,13 +309,18 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
     lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
-    find_instruction = lookup.index('find "<question>" --json')
-    assert find_instruction < lookup.index("`read_args` exactly as returned")
     assert "skills enter" not in lookup
-    search_ref = "references/knowledge-search.md"
-    if f"]({search_ref})" in lookup:
-        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
-    assert "`next_read_args`" in lookup
+    if (distribution / "manifest.json").is_file():
+        assert lookup.index("`inferrsi_find`") < lookup.index("`inferrsi_read`")
+        assert "`read.target`" in lookup and "`next_read.target`" in lookup
+        assert "inferrsi_runtime_info" not in lookup and "<launcher>" not in lookup
+    else:
+        find_instruction = lookup.index('find "<question>" --json')
+        assert find_instruction < lookup.index("`read_args` exactly as returned")
+        search_ref = "references/knowledge-search.md"
+        if f"]({search_ref})" in lookup:
+            lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+        assert "`next_read_args`" in lookup
 
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
@@ -326,7 +331,17 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
                            before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
-    assert len(rows) == len(required)
+    expected_row_count = len(required)
+    if (distribution / "plugin.json").is_file():
+        native_operator = (
+            "Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend"
+        )
+        performance = "Meet a performance target on a working baseline"
+        assert rows[native_operator] == rows[performance] == "skills enter task-performance"
+        task_goals = list(rows)
+        assert task_goals.index(native_operator) < task_goals.index(performance)
+        expected_row_count += 1
+    assert len(rows) == expected_row_count
     assert {command.split()[-1] for command in rows.values()} == required
     assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):

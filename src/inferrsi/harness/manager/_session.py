@@ -182,6 +182,15 @@ def run_session(
             {} if isinstance(request.ranking_policy, str)
             else {"ranking_policy_source": "configuration"}
         )
+        from ..analyzer.analysis_policy import managed_analysis_policy
+
+        if not isinstance(request.analysis_policy, (str, Mapping)):
+            raise ValueError("Choose an analysis policy name or a candidate configuration")
+        analysis_policy = managed_analysis_policy(request.analysis_policy)
+        analysis_source = (
+            {} if isinstance(request.analysis_policy, str)
+            else {"analysis_policy_source": "configuration"}
+        )
         reserve = (request.final_reserve_seconds if request.final_reserve_seconds is not None
                    else request.evaluation_timeout_seconds)
         if type(reserve) not in (int, float) or not 0 < reserve < max_seconds:
@@ -224,6 +233,8 @@ def run_session(
                     "knowledge_allowed": request.knowledge == "on",
                     "ranking_policy": ranking_policy.configuration(),
                     **ranking_source,
+                    "analysis_policy": analysis_policy.configuration(),
+                    **analysis_source,
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
@@ -312,6 +323,7 @@ def run_session(
                 "round_mode": request.round_mode, "final_reserve_seconds": reserve,
                 "knowledge_allowed": request.knowledge == "on",
                 "ranking_policy": ranking_policy.receipt(), **ranking_source,
+                "analysis_policy": analysis_policy.receipt(), **analysis_source,
                 "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
@@ -413,6 +425,9 @@ def run_session(
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+        resolve_frozen_analysis_policy(plan, service_mode=False)
         if request.action == "diagnose":
             return state.record_diagnosis(
                 root, request.bottleneck, request.evidence, request.step_results,
@@ -438,6 +453,9 @@ def run_session(
     indexer_ranking.resolve_frozen_ranking(
         plan, ranking_policy_for, read_only=request.action == "status",
     )
+    from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+    resolve_frozen_analysis_policy(plan, service_mode=False)
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":

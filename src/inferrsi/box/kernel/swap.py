@@ -977,11 +977,34 @@ def _functions_with_code(code, namespace):
     ]
 
 
-def _live_nested(pairs, namespace):
+def _functions_by_code(codes):
+    unique = []
+    seen = set()
+    for code in codes:
+        key = id(code)
+        if key not in seen:
+            seen.add(key)
+            unique.append(code)
+    if not unique:
+        return {}
+    found: dict[int, list[FunctionType]] = {}
+    for value in gc.get_referrers(*unique):
+        if isinstance(value, FunctionType):
+            key = id(value.__code__)
+            if key in seen:
+                found.setdefault(key, []).append(value)
+    return found
+
+
+def _live_nested(pairs, namespace, by_code=None):
+    if by_code is None:
+        by_code = _functions_by_code(previous for previous, _, _ in pairs if previous is not None)
     for previous, candidate, compatible in pairs:
         if previous is None:
             continue
-        for function in _functions_with_code(previous, namespace):
+        for function in by_code.get(id(previous), ()):
+            if function.__code__ is not previous or function.__globals__ is not namespace:
+                continue
             if not compatible:
                 syntax.reject("a live nested function has an incompatible signature or closure")
             yield ref(function), candidate
@@ -993,39 +1016,71 @@ class LocalCapture:
     candidate: tuple
     retained: dict
     namespace: dict
+    armed_refcounts: dict[int, int] | None = None
 
     def verify(self, *, undo=False):
-        failure = "in_doubt" if undo else "restart_required"
-        if sys.implementation.name != "cpython" or gc.get_freeze_count():
-            raise BoxError(failure, "cannot enumerate nested objects on this heap")
-        codes = {id(code) for code in (self.candidate if undo else self.previous)}
-        if not undo and any(
-            (function := reference()) is not None and function.__code__ is not expected
-            for reference, expected in self.retained.items()
-        ):
-            raise BoxError(failure, "a prepared nested function changed")
-        if not codes:
-            return
-        # Suspended frames are absent from sys._current_frames(), including on Python 3.10.
-        for obj in gc.get_objects():
-            kind = type(obj)
-            if kind is FunctionType and id(obj.__code__) in codes:
-                if obj.__globals__ is not self.namespace or (
-                    not undo and ref(obj) not in self.retained
-                ):
-                    raise BoxError(failure, "cannot verify a live nested function")
-            elif (
-                kind is GeneratorType
-                and id(obj.gi_code) in codes
-                and obj.gi_frame is not None
-                or kind is CoroutineType
-                and id(obj.cr_code) in codes
-                and obj.cr_frame is not None
-                or kind is AsyncGeneratorType
-                and id(obj.ag_code) in codes
-                and obj.ag_frame is not None
+        verify_captures((self,), undo=undo)
+
+
+def verify_captures(captures, *, undo=False, changes=None):
+    if not captures:
+        return
+    failure = "in_doubt" if undo else "restart_required"
+    if sys.implementation.name != "cpython" or gc.get_freeze_count():
+        raise BoxError(failure, "cannot enumerate nested objects on this heap")
+    if not undo:
+        for capture in captures:
+            if any(
+                (function := reference()) is not None and function.__code__ is not expected
+                for reference, expected in capture.retained.items()
             ):
-                raise BoxError(failure, "a nested generator or coroutine has a suspended frame")
+                raise BoxError(failure, "a prepared nested function changed")
+    live_refs = _plan_code_refcounts(changes) if undo and changes is not None else None
+    owners_by_code: dict[int, list[LocalCapture]] = {}
+    suspect: list[CodeType] = []
+    for capture in captures:
+        codes = capture.candidate if undo else capture.previous
+        armed = capture.armed_refcounts if undo else None
+        for i in range(len(codes)):
+            cid = id(codes[i])
+            if armed is not None and live_refs is not None:
+                expected = armed.get(cid)
+                if (
+                    expected is not None
+                    and live_refs.get(cid) == expected
+                    and sys.getrefcount(codes[i]) - 1 == expected
+                ):
+                    continue
+            owners = owners_by_code.get(cid)
+            if owners is None:
+                owners_by_code[cid] = [capture]
+                suspect.append(codes[i])
+            else:
+                owners.append(capture)
+    if not suspect:
+        return
+    for obj in gc.get_referrers(*suspect):
+        kind = type(obj)
+        if kind is FunctionType:
+            targets = owners_by_code.get(id(obj.__code__))
+            if targets is not None:
+                for capture in targets:
+                    if obj.__globals__ is not capture.namespace or (
+                        not undo and ref(obj) not in capture.retained
+                    ):
+                        raise BoxError(failure, "cannot verify a live nested function")
+        elif (
+            kind is GeneratorType
+            and id(obj.gi_code) in owners_by_code
+            and obj.gi_frame is not None
+            or kind is CoroutineType
+            and id(obj.cr_code) in owners_by_code
+            and obj.cr_frame is not None
+            or kind is AsyncGeneratorType
+            and id(obj.ag_code) in owners_by_code
+            and obj.ag_frame is not None
+        ):
+            raise BoxError(failure, "a nested generator or coroutine has a suspended frame")
 
 
 @dataclass
@@ -1034,21 +1089,148 @@ class ClosureReversal:
     before: CodeType | None
     namespace: dict
     migrated: frozenset
-    scan_escaped: bool = False
-    baseline: int = 0
+    armed_refcount: int | None = None
 
     def arm(self):
-        self.baseline = sys.getrefcount(self.code)
+        self.armed_refcount = None
 
     def restore(self, journal, ownership):
-        if not self.scan_escaped and sys.getrefcount(self.code) <= self.baseline:
-            return
-        for function in _functions_with_code(self.code, self.namespace):
-            if ref(function) in self.migrated:
+        restore_closures((self,), journal, ownership)
+
+
+def _plans_code_refcounts(plans):
+    counts: Counter[int] = Counter()
+    seen: set[int] = set()
+    stack: list[CodeType] = []
+    for plan in plans:
+        if isinstance(plan.created_code, CodeType):
+            stack.append(plan.created_code)
+        for _, unit_code in plan.units:
+            if isinstance(unit_code, CodeType):
+                stack.append(unit_code)
+        for compiled in (*plan.codes.values(), *plan.additions.values()):
+            for root in (compiled.canonical, compiled.live, compiled.constructed, compiled.stub):
+                if isinstance(root, CodeType):
+                    stack.append(root)
+            for _, code in compiled.nested:
+                counts[id(code)] += 1
+            for first, second in compiled.construction_nested:
+                counts[id(first)] += 1
+                counts[id(second)] += 1
+        for capture in plan.captures.values():
+            for code in capture.candidate:
+                counts[id(code)] += 1
+        for reversal in plan.reversals:
+            counts[id(reversal.code)] += 1
+            if reversal.before is not None:
+                counts[id(reversal.before)] += 1
+    while stack:
+        node = stack.pop()
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        for item in node.co_consts:
+            if isinstance(item, CodeType):
+                counts[id(item)] += 1
+                if id(item) not in seen:
+                    stack.append(item)
+    return counts
+
+
+def _plan_code_refcounts(changes):
+    return _plans_code_refcounts(change.plan for change in changes)
+
+
+def _previous_and_migrated_code_ids(changes):
+    previous_ids: set[int] = set()
+    migrated_ids: set[int] = set()
+    for change in changes:
+        for binding in change.module.bindings.values():
+            for root in (binding.canonical_code, binding.live_code, binding.function.__code__):
+                previous_ids.add(id(root))
+                previous_ids.update(map(id, _nested_codes(root)))
+        plan = change.plan
+        for capture in plan.captures.values():
+            previous_ids.update(map(id, capture.previous))
+        for reversal in plan.reversals:
+            if reversal.before is not None:
+                previous_ids.add(id(reversal.before))
+            if reversal.migrated:
+                migrated_ids.add(id(reversal.code))
+        for compiled in (*plan.codes.values(), *plan.additions.values()):
+            for _, code in compiled.nested:
+                migrated_ids.add(id(code))
+    return previous_ids, migrated_ids
+
+
+def arm_closures(changes):
+    can_arm = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+    if not can_arm:
+        for change in changes:
+            for capture in change.plan.captures.values():
+                capture.armed_refcounts = None
+            for closure in change.plan.reversals:
+                closure.armed_refcount = None
+        return
+    previous_ids, migrated_ids = _previous_and_migrated_code_ids(changes)
+    internal_refs = _plan_code_refcounts(changes)
+    for change in changes:
+        plan = change.plan
+        for capture in plan.captures.values():
+            armed: dict[int, int] = {}
+            candidates = capture.candidate
+            for i in range(len(candidates)):
+                cid = id(candidates[i])
+                if cid in previous_ids or cid in migrated_ids:
+                    continue
+                expected = internal_refs.get(cid)
+                if expected is not None and sys.getrefcount(candidates[i]) - 1 == expected:
+                    armed[cid] = expected
+            capture.armed_refcounts = armed
+        for closure in plan.reversals:
+            cid = id(closure.code)
+            if not closure.migrated and cid not in previous_ids and cid not in migrated_ids:
+                expected = internal_refs.get(cid)
+                if expected is not None and sys.getrefcount(closure.code) - 1 == expected:
+                    closure.armed_refcount = expected
+                    continue
+            closure.armed_refcount = None
+
+
+def restore_closures(closures, journal, ownership, *, changes=None):
+    if not closures:
+        return
+    can_skip = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+    live_refs = _plan_code_refcounts(changes) if can_skip and changes is not None else None
+    suspect = []
+    for closure in closures:
+        if (
+            can_skip
+            and live_refs is not None
+            and closure.armed_refcount is not None
+            and live_refs.get(id(closure.code)) == closure.armed_refcount
+            and sys.getrefcount(closure.code) - 1 == closure.armed_refcount
+        ):
+            continue
+        suspect.append(closure)
+    if not suspect:
+        return
+    by_code = _functions_by_code(closure.code for closure in suspect)
+    for closure in suspect:
+        functions = by_code.get(id(closure.code))
+        if not functions:
+            continue
+        for function in functions:
+            if (
+                function.__code__ is not closure.code
+                or function.__globals__ is not closure.namespace
+            ):
                 continue
-            if self.before is not None:
-                journal.attr(function, "__code__", self.before)
-            # Exclude the function list, loop variable and getrefcount argument.
+            if ref(function) in closure.migrated:
+                continue
+            if closure.before is not None:
+                journal.attr(function, "__code__", closure.before)
             elif ownership().escaped(id(function), sys.getrefcount(function) - 3):
                 raise BoxError("in_doubt", "an escaped nested function has no old code")
 
@@ -1213,6 +1395,7 @@ class ManagedModule:
         self._removed = set()
         self._instrumented = False
         self._witness_targets: frozenset[str] | None = None
+        self._enrolled_additions: list[str] | None = None
 
     @classmethod
     def inspect(
@@ -1791,6 +1974,8 @@ class ManagedModule:
                 repair.instrument()
             paths = {target: entry[0] for target, entry in python.items()}
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
+            staged = []
+            all_old_codes = []
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
                 if self._witness_targets is not None and any(
@@ -1850,7 +2035,17 @@ class ManagedModule:
                         for pair in pairs_from(previous.canonical_code)
                         if pair[0] is not None and id(pair[0]) not in live_ids
                     )
-                nested = tuple(_live_nested(old_pairs, namespace))
+                all_old_codes.extend(a for a, _, _ in old_pairs if a is not None)
+                staged.append((
+                    target, path, canonical, stub, before, replacement,
+                    old_signatures, new_signatures, capture_edit, pairs, old_pairs,
+                ))
+            live_by_code = _functions_by_code(all_old_codes)
+            for (
+                target, path, canonical, stub, before, replacement,
+                old_signatures, new_signatures, capture_edit, pairs, old_pairs,
+            ) in staged:
+                nested = tuple(_live_nested(old_pairs, namespace, by_code=live_by_code))
                 if capture_edit:
                     plan.captures[target] = LocalCapture(
                         tuple(a for a, _, _ in old_pairs if a is not None),
@@ -1860,7 +2055,7 @@ class ManagedModule:
                     )
                 migrated = frozenset(reference for reference, _ in nested)
                 plan.reversals.extend(
-                    ClosureReversal(b, a if compatible else None, namespace, migrated, capture_edit)
+                    ClosureReversal(b, a if compatible else None, namespace, migrated)
                     for a, b, compatible in pairs
                     if b is not None
                 )
@@ -1946,9 +2141,14 @@ class ManagedModule:
             if function is None:
                 raise BoxError("restart_required", "decorator did not retain its source function")
             journal.attr(function, "__code__", compiled.live)
-            for previous, replacement in compiled.construction_nested:
-                for nested in _functions_with_code(previous, namespace):
-                    journal.attr(nested, "__code__", replacement)
+            batch = getattr(self, "_enrolled_additions", None)
+            if batch is not None:
+                if compiled.construction_nested:
+                    batch.append(name)
+            else:
+                for previous, replacement in compiled.construction_nested:
+                    for nested in _functions_with_code(previous, namespace):
+                        journal.attr(nested, "__code__", replacement)
         else:
             function = kernel.fn
         binding = _Binding.from_function(
@@ -2059,8 +2259,46 @@ class ManagedModule:
                         journal.mapping(namespace, "__annotations__", {})
                     journal.mapping(namespace["__annotations__"], name, annotations[name])
                 del scratch, annotations
-        for name, compiled in plan.additions.items():
-            self._enroll(name, compiled, journal)
+        enrolled_additions: list[str] = []
+        self._enrolled_additions = enrolled_additions
+        try:
+            for name, compiled in plan.additions.items():
+                self._enroll(name, compiled, journal)
+        finally:
+            self._enrolled_additions = None
+        if enrolled_additions:
+            can_skip = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+            live_refs = _plans_code_refcounts((plan,)) if can_skip else None
+            armed_by_code = {
+                id(rev.code): rev.armed_refcount
+                for rev in plan.reversals
+                if rev.armed_refcount is not None
+            }
+            suspect_slots: list[tuple[str, int]] = []
+            for name in enrolled_additions:
+                pairs = plan.additions[name].construction_nested
+                for i in range(len(pairs)):
+                    cid = id(pairs[i][0])
+                    expected = armed_by_code.get(cid)
+                    if (
+                        can_skip
+                        and live_refs is not None
+                        and expected is not None
+                        and live_refs.get(cid) == expected
+                        and sys.getrefcount(pairs[i][0]) - 1 == expected
+                    ):
+                        continue
+                    suspect_slots.append((name, i))
+            if suspect_slots:
+                by_code = _functions_by_code(
+                    plan.additions[name].construction_nested[i][0]
+                    for name, i in suspect_slots
+                )
+                for name, i in suspect_slots:
+                    previous, replacement = plan.additions[name].construction_nested[i]
+                    for nested in by_code.get(id(previous), ()):
+                        if nested.__code__ is previous and nested.__globals__ is namespace:
+                            journal.attr(nested, "__code__", replacement)
         for repair, _ in plan.repairs.values():
             if isinstance(repair, DataclassRepair):
                 repair.verify_imports()

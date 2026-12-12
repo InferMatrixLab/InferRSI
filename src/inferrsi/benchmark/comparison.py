@@ -82,8 +82,13 @@ def _kind(signs, complete=True):
     return "regression" if -1 in signs else "no_gain"
 
 
-def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off")):
-    subject = "Candidate ranking policy" if arms == ("candidate", "baseline") else "Knowledge on"
+def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off"), focus=None):
+    if focus == "analyzer":
+        subject, area = "Candidate analysis policy", "analysis"
+    elif arms == ("candidate", "baseline"):
+        subject, area = "Candidate ranking policy", "ranking"
+    else:
+        subject, area = "Knowledge on", "knowledge"
     descriptions = {
         "efficiency_improved": (
             f"{subject} improved the observed selected efficiency metrics without a "
@@ -100,7 +105,7 @@ def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off")):
         "tradeoff": "Observed benefits and costs differ between selected metrics or tasks.",
         "insufficient_evidence": (
             "The declared comparison is incomplete or lacks comparable evidence; "
-            f"{'ranking' if arms == ('candidate', 'baseline') else 'knowledge'} efficiency "
+            f"{area} efficiency "
             "cannot be determined."
         ),
     }
@@ -194,7 +199,7 @@ def _pair(indexed, task, repeat, policy, *, arms=("on", "off")):
 
 
 def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
-              *, arms: tuple[str, str] = ("on", "off")) -> dict:
+              *, arms: tuple[str, str] = ("on", "off"), focus: str | None = None) -> dict:
     """Assess every planned pair, retaining failures and missing matrix cells.
 
     Benefit factors above one favor the treatment arm (``on`` or ``candidate``).
@@ -245,14 +250,14 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
         task_rows.append({"task": task, "planned_pairs": repeats,
                           "eligible_pairs": len(eligible), "metrics": metrics,
                           "conclusion": _conclusion(
-                              kind, [task], repeats, policy["metrics"], arms=arms,
+                              kind, [task], repeats, policy["metrics"], arms=arms, focus=focus,
                           ),
                           "gaps": gaps})
         all_signs.extend(signs)
     complete = all(row["conclusion"]["kind"] != "insufficient_evidence" for row in task_rows)
     kind = _kind(all_signs, complete)
     return {
-        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"], arms=arms),
+        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"], arms=arms, focus=focus),
         "tasks": task_rows,
         "counts": {
             "planned_trials": len(tasks) * repeats * 2, "planned_pairs": len(tasks) * repeats,

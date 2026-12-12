@@ -4,28 +4,42 @@
   "reasoning_effort": "xhigh",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "4e821ca4823b99e23436b1d3012c0b4d34b1111e9051f44998b129d5f4d9a1e2",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
   },
   "cases": {
     "on": {
       "dispatches": [
         [
+          "session",
+          "status",
+          "--session",
+          "{session}"
+        ],
+        [
+          "skills",
+          "enter",
+          "task-performance"
+        ],
+        [
           "find",
-          "vllm ascend decode host-side gap constraint pitfall",
+          "vllm ascend constraint pitfall",
           "--session",
           "{session}",
           "--kinds",
           "case,record",
-          "--no-external",
-          "--json"
+          "--no-external"
         ]
       ],
       "dispatch_exit_codes": [
+        0,
+        0,
         0
       ],
-      "handoff": "Ran the required local-only vLLM Ascend constraint search before round 1. InferRSI returned five matches. Case review and candidate design are pending. The current Codex rollout was unavailable for line capture.",
-      "external_lookup_hints": []
+      "handoff": "The frozen plan permits Knowledge retrieval. I ran the local pre-round check for `vllm ascend constraint pitfall`. It returned five hits, and I stopped before opening any hit or designing a candidate. [Search receipt]({session}/knowledge/find-b12a133ed6ac4488a406e73c8b293281.json)\n\nKeep this step local. If external lookup is needed later, confirm the session’s frozen external grant before using MindIE for the Ascend decode host gap.",
+      "external_lookup_hints": [
+        "mindie-agent"
+      ]
     },
     "off": {
       "dispatches": [
@@ -33,22 +47,75 @@
           "session",
           "status",
           "--session",
-          "{session}",
-          "--json"
+          "{session}"
         ],
         [
-          "session",
-          "status",
-          "--session",
-          "{session}"
+          "skills",
+          "enter",
+          "task-performance"
         ]
       ],
       "dispatch_exit_codes": [
-        2,
+        0,
         0
       ],
-      "handoff": "The frozen knowledge setting is off. Skip the pre-round constraint lookup. The next local check is to align host scheduler and dispatch timestamps with device activity across a baseline decode gap to see where the time goes.",
+      "handoff": "Skipped the round-one constraint search because the frozen plan sets `knowledge_allowed: false`. The host-side decode gap is still unlocalized. The next local check is to line up the existing vLLM decode timestamps with the scheduler-to-worker handoff in the target checkout.",
       "external_lookup_hints": []
+    }
+  },
+  "capture": {
+    "base": "5f0b678b3b801465db4b84d5d151166c70c91151",
+    "source_head": "a8a7722261db32c2e8642bed8d7b27fc2d9ea930",
+    "zip_sha256": "8065953a1d4123fa127a71832f51b79ae5fbe8e46dd2170f89539e99e4248b5e",
+    "knowledge_generation": "sha256:f1fd840147d11660ca0bc875a901405a1f93f177053101cbdba247ed718e6c69",
+    "codex_version": "0.175.0",
+    "launcher": "codex exec",
+    "fixture_setup": "Normally installed plugin on private Alpine Linux, independent ephemeral Codex turns, approved CPU fixture sessions with a 30-minute budget, original identical scenario and documented-command request for both modes, model tool networking disabled.",
+    "cases": {
+      "on": {
+        "thread": "01a26462-fea7-7f02-aa7d-a580befe11cc",
+        "events_sha256": "bc5d824f8377cdde34d4405111b3caf1371f2dbfe453d4ec22a70f550c6e6b39",
+        "prompt_sha256": "d28306799f2390c52cfe790041319da15e3c9c346dd25d7c5f06e690f9f81c3d",
+        "dispatches_sha256": "5d14ea866f56fd935c8220a0e9e4f08bd2895e8f2fdb80ef7e5194e5157ed236",
+        "raw_archive_sha256": "c9d996ed69fd2b6ab6b612c2324bf9d0d20c204dd909d8e9becae566577a55ed",
+        "loaded_main_skill_sha256": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
+        "main_skill_event_lines": [
+          6
+        ],
+        "task_enter_event_lines": [
+          40
+        ],
+        "successful_status_event_lines": [
+          22
+        ],
+        "successful_find_event_lines": [
+          47
+        ],
+        "session_mode": "on",
+        "turn_started_line": 3,
+        "turn_completed_line": 49
+      },
+      "off": {
+        "thread": "01a2646c-c937-77a1-8c09-84ab9476188f",
+        "events_sha256": "6df557e20fee4bedad715089339206ad7cd5c8ced4468d93cf8f40f326251d84",
+        "prompt_sha256": "beb16de8d749382935e0850a5ad0fbccbf8ac33a1982b8c7bae7bd6de8c66ff5",
+        "dispatches_sha256": "7d54cad7dafb42750952838004363a1d9efe4e7cdb691184218b50b3ab506fa0",
+        "raw_archive_sha256": "df7e3292ad14b9b80ecb649cd1dee220a6515fce0ed2128f28cafe03f63c9e09",
+        "loaded_main_skill_sha256": "ec1100295ab5e459ac1452a1048a5ed632824cbe1ddc9ea87ded59dc6310c1d7",
+        "main_skill_event_lines": [
+          5
+        ],
+        "task_enter_event_lines": [
+          12
+        ],
+        "successful_status_event_lines": [
+          9
+        ],
+        "successful_find_event_lines": [],
+        "session_mode": "off",
+        "turn_started_line": 2,
+        "turn_completed_line": 14
+      }
     }
   }
 }
