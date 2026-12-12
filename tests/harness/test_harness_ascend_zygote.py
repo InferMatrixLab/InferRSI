@@ -1543,6 +1543,42 @@ def test_resolve_ascend_physical_devices_container_davinci_mapping():
         )
         == (7,)
     )
+    assert (
+        resolve_ascend_physical_devices(
+            "npu-0",
+            {"ASCEND_VISIBLE_DEVICES": "5"},
+            observed_devices={4: 4750.0},
+            container_devices=(4, 5),
+        )
+        == (5,)
+    )
+    assert (
+        resolve_ascend_physical_devices(
+            "npu-0",
+            {"ASCEND_VISIBLE_DEVICES": "4"},
+            observed_devices={5: 4750.0},
+            container_devices=(4, 5),
+        )
+        == (4,)
+    )
+    assert (
+        resolve_ascend_physical_devices(
+            "npu-0",
+            {"NPU_VISIBLE_DEVICES": "5"},
+            observed_devices={4: 4750.0},
+            container_devices=(4, 5),
+        )
+        == (5,)
+    )
+    assert (
+        resolve_ascend_physical_devices(
+            "npu-0",
+            {"ASCEND_RT_VISIBLE_DEVICES": "1"},
+            observed_devices={4: 4750.0},
+            container_devices=(4, 5),
+        )
+        == (5,)
+    )
     with pytest.raises(ValueError, match="container_devices"):
         resolve_ascend_physical_devices("npu-0", {}, container_devices=(-1,))
     with pytest.raises(ValueError, match="container_devices"):
@@ -1653,6 +1689,8 @@ def test_resolve_zygote_plan_container_single_and_subset_mapping(
     #    not container topology under-provisioning.
     with pytest.raises(BoxSearchError, match="Ascend HBM probe"):
         _plan(container_devs=(4, 5), tp=2, obs={4: 4750.0})
+    with pytest.raises(BoxSearchError, match="Ascend HBM probe"):
+        _plan(container_devs=(4, 5), env={"ASCEND_VISIBLE_DEVICES": "5"}, obs={4: 4750.0})
 
     # 7. Insufficient container cards for TP=2 fails closed instead of grabbing host cards 0,1.
     with pytest.raises(BoxSearchError, match="at least world_size physical devices"):

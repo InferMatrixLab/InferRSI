@@ -287,10 +287,13 @@ def resolve_ascend_physical_devices(
        host card 0. Note: single-card non-zero ``/dev/davinci<N>`` containers are
        verified on live Ascend Docker runs; multi-card non-zero subset translation
        is CPU unit-tested against mocked DCMI snapshots and not yet live-verified.
-    4. For single-device topologies (``target_count == 1``): trailing integer in
-       ``device_id`` (or ``(0,)``); inside a single-mapped container exposing only
-       one card in ``container_devices`` or ``observed_devices``, remaps an
-       unresolved single index to that sole mapped/observed device.
+    4. For single-device topologies (``target_count == 1``) without explicit or
+       env devices: trailing integer in ``device_id`` (or ``(0,)``); inside a
+       single-mapped container exposing only one card in ``container_devices``,
+       or during auto-discovery with a single ``observed_devices`` entry when
+       ``container_devices`` is absent, remaps an unresolved single index to
+       that sole mapped/observed device. Explicitly named devices are never
+       substituted by a partial single-card ``observed_devices`` snapshot.
     5. For multi-device topologies (``target_count > 1``) without explicit or env
        devices: uses up to ``target_count`` sorted IDs from ``container_devices``
        (when present) or ``observed_devices`` (returning a short tuple if fewer
@@ -344,14 +347,12 @@ def resolve_ascend_physical_devices(
             if 0 <= candidate[0] < len(mapped):
                 return (mapped[candidate[0]],)
             return candidate
-
-    if (
-        observed_devices is not None
-        and len(candidate) == 1
-        and len(observed_devices) == 1
-        and candidate[0] not in observed_devices
-    ):
-        return (next(iter(observed_devices)),)
+        if (
+            observed_devices is not None
+            and len(observed_devices) == 1
+            and candidate[0] not in observed_devices
+        ):
+            return (next(iter(observed_devices)),)
     return candidate
 
 
