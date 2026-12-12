@@ -1553,9 +1553,11 @@ def _read_arguments(commands) -> None:
     """Register the same Read grammar for complete and command-specific parsers."""
     read = commands.add_parser(
         "read",
-        help="Read local knowledge or follow an external knowledge result",
+        help="Read a primary Task, local knowledge, or an external knowledge result",
     )
     read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
+    read.add_argument("--task", help="Read the full procedure for a primary Task")
+    read.add_argument("--root", type=Path, help="Skill library root for --task in a checkout")
     read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
     read.add_argument("--search-ref", help="Search receipt returned by find --session")
     read.add_argument("--locator", help="External hit locator returned by find")
