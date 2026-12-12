@@ -1075,19 +1075,24 @@ def main(
                         )
                     preflight = native_operator_preflight(
                         atomic, target=args.native, revision=args.target_revision,
-                        context=args.target_context or "",
+                        context=args.target_context or "", target_checkout=args.target_checkout,
                     )
                     result["native_preflight"] = preflight
                     if preflight["status"] != "guide_ready":
                         result["next_action"] = (
                             "Report the failed preflight and stay in read-only preparation. "
-                            "Keep the requested target revision. Wait for the matching checkout "
-                            "or for the user to confirm any change to the target revision."
+                            "Keep the requested target revision. Confirm the intended checkout "
+                            "and use it at the requested revision, or obtain an explicit "
+                            "target change."
                         )
                         _print(result)
                         return 2
-                elif args.target_revision is not None or args.target_context is not None:
-                    raise ValueError("--target-revision and --target-context require --native")
+                elif any(value is not None for value in (
+                    args.target_revision, args.target_checkout, args.target_context,
+                )):
+                    raise ValueError(
+                        "--target-revision, --target-checkout and --target-context require --native"
+                    )
                 result["instructions"] = primary_task_instructions(root, args.name)
                 _print(result)
             elif args.skills_action == "show":

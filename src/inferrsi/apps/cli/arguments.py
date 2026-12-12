@@ -1323,6 +1323,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="Preflight a native operator against local packaged Knowledge",
     )
     enter.add_argument("--target-revision", help="Exact Git tag or full commit ID for --native")
+    enter.add_argument(
+        "--target-checkout", type=Path, help="Previously confirmed Git checkout root for --native",
+    )
     enter.add_argument("--target-context", help="Operator, SoC and toolchain versions for --native")
     show = actions.add_parser("show", help="Load one skill's instructions and resource names")
     show.add_argument("name")

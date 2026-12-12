@@ -28,18 +28,29 @@ def _git(cwd: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "--no-optional-locks", "--no-replace-objects", *args],
         cwd=cwd, env=env, capture_output=True, timeout=10, check=False,
-        encoding="ascii", errors="replace",
+        encoding="utf-8", errors="surrogateescape",
     )
-    return result.stdout.strip() if result.returncode == 0 else ""
+    return result.stdout.removesuffix("\n") if result.returncode == 0 else ""
 
 
 def native_operator_preflight(
     knowledge: AtomicKnowledgeCLI | None, *, target: str, revision: str, context: str,
+    target_checkout: Path | None = None,
 ) -> dict:
     """Return a read-only preflight result, including the pinned guide when delivered."""
     result = {"target": target, "target_revision": revision}
+    if target_checkout is None:
+        return {**result, "status": "target_checkout_unconfirmed"}
     cwd = Path.cwd()
     try:
+        root = _git(cwd, "rev-parse", "--show-toplevel")
+        if not root:
+            return {**result, "status": "checkout_unavailable"}
+        if not Path(root).samefile(target_checkout):
+            return {
+                **result, "status": "target_checkout_mismatch",
+                "checkout_root": root, "target_checkout": str(target_checkout),
+            }
         head = _git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
         if not head:
             return {**result, "status": "checkout_unavailable"}
