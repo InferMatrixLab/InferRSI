@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from zipfile import ZipFile
@@ -173,6 +174,11 @@ def test_read_task_rejects_non_primary(capsys, name):
     ["skills", "--root", "missing", "enter", "task-debug"],
     ["skills", "--root=missing", "enter", "task-debug"],
     ["skills", "enter", "task-performance", "--native"],
+    ["skills", "--root", "missing", "enter", "task-performance", "--native", "cann"],
+    [
+        "skills", "enter", "task-performance", "--native", "vllm-ascend",
+        "--target-revision", "v1.0", "--target-checkout", "checkout", "--target-context", "test",
+    ],
 ])
 def test_retired_entry_only_reports_migration(argv, capsys):
     with pytest.raises(SystemExit) as rejection:
@@ -181,6 +187,24 @@ def test_retired_entry_only_reports_migration(argv, capsys):
     output = capsys.readouterr()
     assert output.out == ""
     assert "skills enter has retired. Use inferrsi read --task NAME" in output.err
+    for arg in argv:
+        if arg.startswith("--"):
+            assert arg.partition("=")[0] in output.err
+
+
+def test_live_task_guidance_does_not_recommend_retired_entry():
+    # Frozen revisions and past rollout reports intentionally retain their original commands.
+    guidance = (
+        Path("docs/knowledge-base.md"),
+        Path("docs/knowledge-operations.md"),
+        LIBRARY / "README.md",
+        LIBRARY / "tasks" / ROUTER / "SKILL.md",
+    )
+    retired = re.compile(r"\bskills\s+(?:--root(?:=|\s+)\S+\s+)?enter\b")
+    stale = [
+        str(path) for path in guidance if retired.search((ROOT / path).read_text(encoding="utf-8"))
+    ]
+    assert not stale, "Retired Task command in current guidance: " + ", ".join(stale)
 
 
 @pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))

@@ -914,12 +914,16 @@ def main(
         build_parser = _session_parser
     argument_parser = build_parser(entry_protocol=entry_protocol)
     if argv[:1] == ["skills"] and (
-        (argv[1:2] == ["--root"] and argv[3:4] == ["enter"])
+        argv[1:2] == ["enter"]
+        or (argv[1:2] == ["--root"] and argv[3:4] == ["enter"])
         or (len(argv) > 2 and argv[1].startswith("--root=") and argv[2] == "enter")
     ):
-        argument_parser.error("skills enter has retired. Use inferrsi read --task NAME --root DIR")
+        argument_parser.error(
+            "skills enter has retired. Use inferrsi read --task NAME [--root DIR]. "
+            "For native preflight keep --native, --target-revision, --target-checkout "
+            "and --target-context as applicable."
+        )
     replacements = {
-        ("skills", "enter"): "inferrsi read --task NAME",
         ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
         ("knowledge", "research"): "find QUERY for each research question",
         ("benchmarks", "session", "knowledge"): "find QUERY --session DIR",
