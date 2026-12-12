@@ -41,6 +41,15 @@ def test_only_cases_requires_all_sibling_pages(compare):
     assert not compare(old, new)["findings"]
 
 
+def test_unchanged_tools_index_flags_removed_tool(compare):
+    page = "tools/README.md"
+    tool = "tools/governance/check_pr_references.py"
+    files = {page: "[Check PR references](governance/check_pr_references.py)", tool: ""}
+    report = compare(files, {page: files[page]})
+    issue, = report["findings"]
+    assert issue["rule"] == "missing-target" and issue["target"] == tool
+
+
 def test_two_links_from_unmodified_agents_page(compare):
     path = "docs/contributing.md"
     ref = "[validation](docs/contributing.md#validation-levels)"

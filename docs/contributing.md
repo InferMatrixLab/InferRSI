@@ -140,6 +140,33 @@ points, regenerate affected indexes, check incoming links and anchors, and
 try the documented entry point.
 Record any hardware, external service or historical run that was not verified.
 
+### Checking documentation navigation
+
+Run the offline check from the repository root with Python 3.10+ and Git 2.45+.
+Authors use the first command after committing changes. Maintainers can use
+the second to audit all findings at one revision.
+
+```bash
+python -B -E -S -m tools.doc_navigation --base origin/main --head HEAD
+python -B -E -S -m tools.doc_navigation --head origin/main --report json
+```
+
+The first command compares the merge base with the committed head. It cannot
+tell whether the remote has advanced. Pass `--expected-base <full-sha>` to
+check the local base tip against a known commit. Fix new findings in the PR.
+Existing and fixed findings have separate counts. Reviewers can reuse the
+reported commits and tree IDs. For a CLI change, check the named section even
+when it says `section touched`. An edit alone cannot confirm the example works.
+An `unchecked` result (exit 2) gives the reason, such as a missing Git object.
+
+When adding a navigation page, register its path, dependencies, coverage and
+owner in the [entry list](../tools/doc_navigation/navigation.py) in the same PR.
+Add a regression test and ask the module maintainer to check that scope. Only
+the [Cases section](guides/prompt-cases/README.md#cases) must list every sibling
+case. The report flags new unregistered READMEs as outside the pilot. Checks
+cover local links, headings, tables and selected registry and CLI facts.
+Review prose and external links separately.
+
 ## Acceptance checklist
 
 Assess the feasibility of every new project performance target, including a value
@@ -327,6 +354,20 @@ including a standalone closing line or a negated sentence. Use `Refs #N` and
 follow the [closure rules](agent-collaboration.md#closure-authorization) for the
 separate Issue closure. This advisory job reads the body at the triggering
 event. The integrator rechecks the live body and GitHub closing links at merge.
+
+The same job runs the [navigation check](#checking-documentation-navigation)
+once per Ready PR event, including code-only changes. Body edits alone and
+merge groups do not trigger it. With a successful checkout, the check runs
+even if the reference step fails. Its result is advisory. Closing syntax
+still fails the job and A9 contract scope still produces a warning.
+
+Ready compares the event base with the simulated merge. To reproduce it at
+that merge checkout, set `PR_BASE_SHA` and `PR_HEAD_SHA` from the event and run
+`python3 -B -E -S -m tools.doc_navigation --ready --base HEAD^1 --head HEAD`.
+Both parents must match in that order. The job summary reports an incomplete
+check on error, a one-minute step timeout or a missing completion marker.
+Cancelling the job or reaching its five-minute limit can prevent the summary.
+
 The nightly `safety-net` job compares the repository labels with
 [`labels.json`](../.github/labels.json) and fails on drift
 ([labels](agent-collaboration.md#labels)). It reads labels with `issues: read` and never

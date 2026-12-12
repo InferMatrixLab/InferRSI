@@ -201,6 +201,11 @@ different agent or a human. Before merging, verify two distinct eligible
 approvals on the current head, resolved blockers and green required checks.
 The [main ruleset](https://github.com/InferMatrixLab/InferRSI/rules/25528020)
 requires two approvals and dismisses stale votes after reviewable changes.
+No bypass is authorized: every merge to `main` meets the same two approvals and
+checks, including a merge by a repository administrator. Changing the ruleset is
+a policy change under the high-risk requirements, not a merge exemption. A PR
+into a scratch or handoff branch is outside this rule; the later PR that lands
+that branch on `main` is inside it.
 Apply the additional [high-risk requirements](#high-risk-changes) when relevant.
 
 Resolve a blocking **Request changes** with the reviewer's **Approve** on the
