@@ -169,3 +169,28 @@ def test_recovery_archives_failed_baseline_and_allows_fresh_work(
                   deadline=time.monotonic() + 10, environment=dict(os.environ))
     completed = json.loads((baseline / "steps/score/execution.json").read_bytes())
     assert completed["status"] == "completed"
+
+
+
+def test_completed_launch_without_execution_receipt_is_archived(registry):
+    from pathlib import Path
+
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    cache = root / "cache"
+    baseline = cache / ("b" * 64)
+    baseline.mkdir(parents=True)
+    (baseline / "media-completed.json").write_text("{}")
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+            jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
+                baseline / "steps/score", time.monotonic() + 10, None, include_cleanup=True,
+                launch_path=baseline / "launch-score.json")
+            # The supervisor can finish before the execution receipt is persisted.
+            (baseline / "steps/score/execution.json").unlink()
+            raise RuntimeError("execution persistence interrupted")
+    result = jobs.recover(plan)
+    assert result["can_start"] and not baseline.exists()
+    archive = Path(result["archived_caches"][0])
+    assert json.loads((archive / "launch-score.json").read_text())["status"] == "completed"
