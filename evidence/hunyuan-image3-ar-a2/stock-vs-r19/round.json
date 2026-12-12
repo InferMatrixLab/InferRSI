@@ -1,0 +1,51 @@
+{
+  "round": "stock-vs-r19",
+  "scope": "warm text-only full AR stage total measurement of the accepted R19 stack against unmodified Omni",
+  "baseline": "0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa",
+  "candidate": "4edda9e1c5192b386d467a21da2edd287880824b",
+  "change": "R3 shared RoPE + R6 packed rotary + R14 FP32 MoE router + R19 full decode ACL graph on the same upstream revision as stock",
+  "inferrsi": "7e25f449215e76fde51f2d037b9134a6aea81976",
+  "run": "20261130T102802Z-fe6e9fb3a7",
+  "devices": "0,1,2,3",
+  "baseline_tps": 39.770275535849315,
+  "candidate_tps": 103.34668014249512,
+  "gain_pct": 159.8591001697673,
+  "paired_pct": [
+    195.4596474487838,
+    139.20163231058768,
+    156.41149452921766
+  ],
+  "baseline_spread_pct": 8.816069680332129,
+  "candidate_spread_pct": 13.154327899504398,
+  "exact": true,
+  "qualified": true,
+  "verdict": "PASS",
+  "decision": "measured \u2014 keep as the stock-versus-accepted-stack total. Tokens match the stock A/A anchor, every pair is positive, and the 159.86% median gain is above the 8.82% baseline spread. Do not add earlier round percentages to this number.",
+  "pairs": [
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-1",
+      "baseline": 36.79883543292072,
+      "candidate": 108.72570943536569,
+      "change_pct": 195.4596474487838
+    },
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-2",
+      "baseline": 39.770275535849315,
+      "candidate": 95.13114825616988,
+      "change_pct": 139.20163231058768
+    },
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-3",
+      "baseline": 40.305010636221276,
+      "candidate": 103.34668014249512,
+      "change_pct": 156.41149452921766
+    }
+  ],
+  "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f",
+  "omni_prs": [
+    "https://github.com/vllm-project/vllm-omni/pull/11295",
+    "https://github.com/vllm-project/vllm-omni/pull/11309",
+    "https://github.com/vllm-project/vllm-omni/pull/11328",
+    "https://github.com/vllm-project/vllm-omni/pull/11390"
+  ]
+}

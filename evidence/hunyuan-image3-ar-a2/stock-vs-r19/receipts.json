@@ -1,0 +1,40 @@
+{
+  "run": "20261130T102802Z-fe6e9fb3a7",
+  "baseline_rev": "0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa",
+  "candidate_rev": "4edda9e1c5192b386d467a21da2edd287880824b",
+  "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f",
+  "token_exact": true,
+  "verdict": "PASS",
+  "pairs": [
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-1",
+      "order": "A/B",
+      "baseline_tps": 36.79883543292072,
+      "candidate_tps": 108.72570943536569,
+      "change_pct": 195.4596474487838,
+      "baseline_revision": "0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    },
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-2",
+      "order": "B/A",
+      "baseline_tps": 39.770275535849315,
+      "candidate_tps": 95.13114825616988,
+      "change_pct": 139.20163231058768,
+      "baseline_revision": "0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    },
+    {
+      "pair_id": "20261130T102802Z-fe6e9fb3a7/pair-3",
+      "order": "A/B",
+      "baseline_tps": 40.305010636221276,
+      "candidate_tps": 103.34668014249512,
+      "change_pct": 156.41149452921766,
+      "baseline_revision": "0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    }
+  ]
+}
