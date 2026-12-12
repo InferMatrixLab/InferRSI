@@ -143,6 +143,42 @@ is not promoted by import, translation, a passing reader test or matrix placemen
 External/internal origin and Skill/Knowledge/Case kind are attributes; contribution,
 dependency and peer remain independent repository relationships.
 
+### Reviewed Record items (authoring and build validation)
+
+The [Record lifecycle RFC](https://github.com/InferMatrixLab/InferRSI/issues/1393)
+introduces `schema_version: 2` for authored Records. The current whole-record
+catalog withholds these rows and the generation builder rejects their publication.
+The stored Skill projection also uses the integer 2 and has a separate decoder.
+Existing v1 Records keep their source commit and explicit verification state.
+
+Give each source a local `id`, HTTPS URL, `locator` and a full `commit` or
+`content_sha256`. Keep observation and porting revisions separate. Each claim
+keeps its original `kind` and `description` and names the local sources in
+`evidence_refs`. Choose `use` from `observation`, `mechanism`, `effect`, `quality`
+or `procedure`. Each action in `recommendations` has `text` and an explicit
+`requires` list of claim keys, for example
+`[{"ref":"package:vllm_omni.ascend.diffusion.layout","id":"kv"}]`.
+An independent action has `requires: []` and its own `evidence_refs`.
+
+Claims and actions share a local `id` namespace. Both the Record and each item
+declare `when` using the documented condition fields. The backend and all
+applicable clauses constrain the item together. An unknown range cannot
+establish a conflict. Each item's `review` includes a `reason`, nonempty
+`revisit_when` events, `checked_through` and a `state` of `active`, `disputed`,
+`withdrawn` or `superseded`. Only the last requires `replaced_by`, a single
+same-type key pointing to an active or disputed item. Set `time_sensitive`
+inside `review` for additional deadline-sensitive items. These items, effects
+and quality claims require `recheck_by`. Both times use UTC seconds such as
+`2026-12-12T10:00:00Z`. A build never advances these dates.
+
+The [index and transition checks](../src/inferrsi/knowledge/atomic/record_contract.py)
+resolve a whole snapshot before comparing revisions. An active action losing
+a prerequisite or relying on a changed claim use needs a new review reason
+and `review.binding_revision` computed by `binding_revision` over the reviewed
+keys and claim revisions. Removing the final dependency requires retiring the
+old action and reviewing any independent action under its own ID. Rebuilding
+a fixed snapshot does not need a live upstream or a previous release.
+
 ### Applicability keys and recommendations
 
 Sidecar `applicability` keys follow the contract settled in
