@@ -1887,6 +1887,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             and campaign.parent_root is not None
             and campaign.parent_root != desired_parent_root
             and campaign.has_preloaded_under(campaign.parent_root)
+            and not campaign.preloaded_under_matches(desired_parent_root)
         ):
             try:
                 campaign.promote(desired_parent_root, env=plan["zygote_env"])
@@ -1959,6 +1960,14 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             and (not include_workspace or campaign.parent_root != resolved_ws)
             else ()
         )
+        candidate_pythonpath = (
+            (resolved_ws,)
+            if include_workspace
+            and campaign.parent_root is not None
+            and campaign.parent_root != resolved_ws
+            and plan["candidate_root"] != resolved_ws
+            else ()
+        )
         extra_child_env: dict[str, str | None] = {
             **plan["prefix_env"],
             **{k: None for k in plan["prefix_unsets"]},
@@ -1968,6 +1977,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             cold_launch=cold_launch_domain,
             changed_files=plan["changed_files"],
             candidate_root=plan["candidate_root"],
+            candidate_pythonpath=candidate_pythonpath,
             remove_sys_path=remove_sys_path,
             cwd=resolved_ws,
             base_env=plan["effective_base_env"],

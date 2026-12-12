@@ -26,6 +26,7 @@ import contextlib
 import ctypes
 import errno
 import gc
+import hashlib
 import importlib
 import json
 import os
@@ -98,6 +99,34 @@ _PRELOAD_THREAD_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("NUMEXPR_NUM_THREADS", "1"),
     ("TOKENIZERS_PARALLELISM", "false"),
 )
+
+
+def _hash_preloaded_parent_files(
+    preloaded_files: Sequence[str],
+    parent_root: Path | None,
+) -> dict[str, str] | None:
+    if parent_root is None:
+        return None
+    try:
+        resolved_root = parent_root.resolve()
+    except OSError:
+        return None
+    hashes: dict[str, str] = {}
+    for raw_file in preloaded_files:
+        try:
+            resolved_file = Path(raw_file).resolve()
+        except OSError:
+            return None
+        if not resolved_file.is_relative_to(resolved_root):
+            continue
+        if not resolved_file.is_file():
+            return None
+        rel = resolved_file.relative_to(resolved_root).as_posix()
+        try:
+            hashes[rel] = hashlib.sha256(resolved_file.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return hashes
 
 
 def _thread_count() -> int:
@@ -344,6 +373,9 @@ class AscendZygoteServer:
         excluded_prefix_leaks = sorted(
             mod_name for mod_name in self._preloaded_modules if self.policy.is_excluded(mod_name)
         )
+        preloaded_parent_hashes = _hash_preloaded_parent_files(
+            self._preloaded_files, self.parent_root
+        )
 
         self._preload_summary = {
             "preload_s": round(time.perf_counter() - t0, 4),
@@ -360,6 +392,7 @@ class AscendZygoteServer:
             "excluded_prefix_leaks": excluded_prefix_leaks,
             "excluded_prefix_leak_count": len(excluded_prefix_leaks),
             "parent_root": str(self.parent_root) if self.parent_root is not None else None,
+            "preloaded_parent_hashes": preloaded_parent_hashes,
             "timings": timings,
         }
         return dict(self._preload_summary)

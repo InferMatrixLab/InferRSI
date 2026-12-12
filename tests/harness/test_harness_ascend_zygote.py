@@ -1695,3 +1695,175 @@ def test_resolve_zygote_plan_container_single_and_subset_mapping(
     # 7. Insufficient container cards for TP=2 fails closed instead of grabbing host cards 0,1.
     with pytest.raises(BoxSearchError, match="at least world_size physical devices"):
         _plan(container_devs=(7,), tp=2)
+
+
+@POSIX_ONLY
+def test_session_zygote_reuses_generation_on_content_identical_ephemeral_parent_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Identical ephemeral resident workspaces reuse the warm Zygote generation without
+    calling promote(), while content changes, newly shadowed preloaded modules, symlink
+    escapes, missing preload hashes, or a deleted prior parent_root fail closed to promote().
+    """
+    from inferrsi.box.repos.vllm_ascend import zygote_rpc
+
+    session_root = tmp_path / "sess_reuse"
+    session_root.mkdir()
+    lease = DeviceLease(tmp_path / "leases_reuse")
+    hbm = _hbm_const()
+
+    def _write_checkout(root: Path, base_ver: int, hot_tag: str) -> None:
+        pkg = root / "reuse_pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(f"BASE_VER = {base_ver}\n", encoding="utf-8")
+        (pkg / "hot_sub.py").write_text(
+            f"import json, sys\nimport reuse_pkg\n"
+            f"if __name__ == '__main__':\n"
+            f"    open(sys.argv[1], 'w', encoding='utf-8').write(\n"
+            f"        json.dumps({{'base': reuse_pkg.BASE_VER, 'hot': {hot_tag!r}}})\n"
+            f"    )\n",
+            encoding="utf-8",
+        )
+
+    res_a = tmp_path / "resident-aaa/launch/workspace"
+    res_b = tmp_path / "resident-bbb/launch/workspace"
+    res_c = tmp_path / "resident-ccc/launch/workspace"
+    res_shadow = tmp_path / "resident-shadow/launch/workspace"
+    res_symlink_shadow = tmp_path / "resident-symlink-shadow/launch/workspace"
+    res_escape = tmp_path / "resident-escape/launch/workspace"
+    _write_checkout(res_a, 1, "hot-a")
+    _write_checkout(res_b, 1, "hot-b")
+    _write_checkout(res_c, 2, "hot-c")
+    _write_checkout(res_shadow, 1, "hot-shadow")
+    (res_shadow / "colorsys.py").write_text("# shadow\n", encoding="utf-8")
+    _write_checkout(res_symlink_shadow, 1, "hot-sym-shadow")
+    (res_symlink_shadow / "colorsys.py").symlink_to(
+        res_symlink_shadow / "reuse_pkg/__init__.py"
+    )
+
+    outside_file = tmp_path / "outside_init.py"
+    outside_file.write_text("BASE_VER = 1\n", encoding="utf-8")
+    (res_escape / "reuse_pkg").mkdir(parents=True)
+    (res_escape / "reuse_pkg/__init__.py").symlink_to(outside_file)
+
+    def _cfg(parent_root: Path) -> ZygoteCampaignConfig:
+        return ZygoteCampaignConfig(
+            campaign_dir=session_root / "zygote",
+            device_id="npu-0",
+            purpose="round",
+            policy=ZygotePreloadPolicy(
+                base_modules=("colorsys", "reuse_pkg"),
+                excluded_prefixes=("reuse_pkg.hot_sub",),
+                enable_forksafe_npu=False,
+            ),
+            parent_root=parent_root,
+            use_watchdog_pipe=False,
+            idle_timeout_seconds=120.0,
+            lease_dir=str(lease.directory.resolve()),
+            startup_timeout_seconds=30.0,
+        )
+
+    promote_calls: list[Path | None] = []
+    orig_promote = ZygoteCampaign.promote
+
+    def _spy_promote(self, new_parent_root=None, *args, **kwargs):
+        promote_calls.append(new_parent_root)
+        return orig_promote(self, new_parent_root, *args, **kwargs)
+
+    monkeypatch.setattr(ZygoteCampaign, "promote", _spy_promote)
+
+    try:
+        camp1, reused1 = ZygoteCampaign.attach_or_start(_cfg(res_a), hbm_probe=hbm)
+        assert reused1 is False
+        assert camp1.has_preloaded_under(res_a) is True
+        assert camp1.preloaded_under_matches(res_b) is True
+
+        assert camp1.preloaded_under_matches(res_c) is False
+        assert camp1.preloaded_under_matches(res_shadow) is False
+        assert camp1.preloaded_under_matches(res_symlink_shadow) is False
+        assert camp1.preloaded_under_matches(res_escape) is False
+        saved_hashes = camp1._preload_summary.pop("preloaded_parent_hashes")
+        assert camp1.preloaded_under_matches(res_b) is False
+        camp1._preload_summary["preloaded_parent_hashes"] = saved_hashes
+
+        camp2, reused2 = ZygoteCampaign.attach_or_start(_cfg(res_b), hbm_probe=hbm)
+        assert reused2 is True
+        assert camp2.generation == camp1.generation
+        assert promote_calls == []
+
+        out_file = tmp_path / "hot_out.json"
+        resp = zygote_rpc(
+            camp2.socket_path,
+            {
+                "cmd": "spawn",
+                "entrypoint": "python_module",
+                "module": "reuse_pkg.hot_sub",
+                "argv": [str(out_file)],
+                "cwd": str(res_b),
+                "env": {**os.environ, "PYTHONPATH": f"{res_b}{os.pathsep}{SRC_DIR}"},
+                "remove_sys_path": [str(camp2.parent_root)],
+                "prepend_sys_path": [str(res_b)],
+                "stdout_path": str(tmp_path / "hot.stdout"),
+                "stderr_path": str(tmp_path / "hot.stderr"),
+            },
+            timeout_s=15.0,
+        )
+        assert resp.get("ok") is True
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not out_file.is_file():
+            time.sleep(0.05)
+        assert out_file.is_file(), (tmp_path / "hot.stderr").read_text(encoding="utf-8")
+        assert json.loads(out_file.read_text(encoding="utf-8")) == {"base": 1, "hot": "hot-b"}
+
+        launcher_calls: list[dict[str, object]] = []
+        orig_launcher = camp2.launcher
+
+        def _capture_launcher(*args, **kwargs):
+            launcher_calls.append(dict(kwargs))
+            return orig_launcher(*args, **kwargs)
+
+        monkeypatch.setattr(camp2, "launcher", _capture_launcher)
+        spec_b = _standin_spec(res_b, tmp_path / "state_b")
+        search_b = NativeVllmBoxSearch(
+            tmp_path / "resident-bbb",
+            spec_b,
+            _zygote_settings(
+                enabled=True,
+                base_modules=["colorsys", "reuse_pkg"],
+                excluded_prefixes=["reuse_pkg.hot_sub"],
+                enable_forksafe_npu=False,
+            ),
+            None,
+            session_root=session_root,
+            lease_dir=lease.directory,
+        )
+        search_b._zygote_hbm_probe = hbm
+        search_b._zygote_campaign = camp2
+        search_b._prepare_zygote_launcher(
+            res_b, {}, {}, "fake-vllm", True, {}, lambda *a, **k: None
+        )
+        assert len(launcher_calls) == 1
+        assert launcher_calls[0]["remove_sys_path"] == (res_a.resolve(),)
+        assert launcher_calls[0]["candidate_pythonpath"] == (res_b.resolve(),)
+
+        camp_shadow, reused_shadow = ZygoteCampaign.attach_or_start(_cfg(res_shadow), hbm_probe=hbm)
+        assert reused_shadow is True
+        assert camp_shadow.generation != camp1.generation
+        assert len(promote_calls) == 1
+
+        camp_c, reused_c = ZygoteCampaign.attach_or_start(_cfg(res_c), hbm_probe=hbm)
+        assert reused_c is True
+        assert camp_c.generation != camp_shadow.generation
+        assert len(promote_calls) == 2
+
+        res_c_clone = tmp_path / "resident-ccc-clone/launch/workspace"
+        _write_checkout(res_c_clone, 2, "hot-c-clone")
+        shutil.rmtree(res_c)
+        camp_after_del, reused_del = ZygoteCampaign.attach_or_start(
+            _cfg(res_c_clone), hbm_probe=hbm
+        )
+        assert reused_del is True
+        assert camp_after_del.generation != camp_c.generation
+        assert len(promote_calls) == 3
+    finally:
+        _cleanup_zygote(session_root, hbm)

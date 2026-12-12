@@ -27,6 +27,8 @@ Addresses the Ascend Zygote campaign ownership and crash-recovery contract:
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import importlib.machinery
 import json
 import math
 import os
@@ -1775,6 +1777,102 @@ class ZygoteCampaign:
                 continue
         return False
 
+    def preloaded_under_matches(self, desired_parent_root: Path | None) -> bool:
+        """Return True iff ``desired_parent_root`` matches every file preloaded under parent_root.
+
+        Fails closed (returns ``False``, triggering ``promote()``) whenever the prior
+        ``parent_root`` no longer exists, preload-time hashes are absent or incomplete,
+        any preloaded parent file differs in bytes or escapes ``desired_parent_root``,
+        or ``desired_parent_root`` introduces a file shadowing another preloaded module.
+        """
+        if desired_parent_root is None or self._parent_root is None:
+            return False
+        try:
+            resolved_old = self._parent_root.resolve()
+            resolved_new = Path(desired_parent_root).resolve()
+        except OSError:
+            return False
+        if not resolved_old.is_dir() or not resolved_new.is_dir():
+            return False
+
+        recorded = self._preload_summary.get("preloaded_parent_hashes")
+        if (
+            not isinstance(recorded, dict)
+            or not recorded
+            or any(
+                not isinstance(rel, str) or not rel or not isinstance(digest, str) or not digest
+                for rel, digest in recorded.items()
+            )
+        ):
+            return False
+
+        live_under_old: set[str] = set()
+        for raw_file in self._preloaded_files:
+            try:
+                resolved_file = Path(raw_file).resolve()
+            except OSError:
+                return False
+            if resolved_file.is_relative_to(resolved_old):
+                live_under_old.add(resolved_file.relative_to(resolved_old).as_posix())
+        if not live_under_old or set(recorded.keys()) != live_under_old:
+            return False
+
+        for rel, expected_digest in recorded.items():
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or ".." in rel_path.parts:
+                return False
+            cand = resolved_new / rel_path
+            try:
+                resolved_cand = cand.resolve()
+            except OSError:
+                return False
+            if not resolved_cand.is_relative_to(resolved_new) or not resolved_cand.is_file():
+                return False
+            try:
+                actual_digest = hashlib.sha256(resolved_cand.read_bytes()).hexdigest()
+            except OSError:
+                return False
+            if actual_digest != expected_digest:
+                return False
+
+        # Fail closed if desired_parent_root newly shadows a preloaded module that was
+        # previously imported from outside self._parent_root (e.g. site-packages).
+        suffixes = tuple(importlib.machinery.all_suffixes())
+        top_stems: set[str] = set()
+        try:
+            with os.scandir(resolved_new) as entries:
+                for entry in entries:
+                    name = entry.name
+                    top_stems.add(name)
+                    for suf in suffixes:
+                        if name.endswith(suf) and len(name) > len(suf):
+                            top_stems.add(name[: -len(suf)])
+        except OSError:
+            return False
+
+        for mod_name in self._preloaded_modules:
+            parts = mod_name.split(".")
+            if not parts or parts[0] not in top_stems:
+                continue
+            pkg_dir = resolved_new.joinpath(*parts)
+            parent_dir = resolved_new.joinpath(*parts[:-1]) if len(parts) > 1 else resolved_new
+            leaf = parts[-1]
+            candidates = [pkg_dir / f"__init__{suf}" for suf in suffixes]
+            candidates.extend(parent_dir / f"{leaf}{suf}" for suf in suffixes)
+            for cand in candidates:
+                if not cand.exists() and not cand.is_symlink():
+                    continue
+                logical_rel = cand.relative_to(resolved_new).as_posix()
+                if logical_rel not in recorded:
+                    return False
+                try:
+                    resolved_cand = cand.resolve()
+                except OSError:
+                    return False
+                if not resolved_cand.is_relative_to(resolved_new) or not resolved_cand.is_file():
+                    return False
+        return True
+
     def verify_post_consumer_hbm(self) -> tuple[dict[str, float] | None, bool, str | None]:
         """Verify reserved physical devices returned to resident-ready HBM baseline.
 
@@ -1916,6 +2014,7 @@ class ZygoteCampaign:
                 and attached._parent_root is not None
                 and desired_parent_root != attached._parent_root
                 and attached.has_preloaded_under(attached._parent_root)
+                and not attached.preloaded_under_matches(desired_parent_root)
             ):
                 attached.promote(desired_parent_root, env=config.env)
             return attached, True
