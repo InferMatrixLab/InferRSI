@@ -239,9 +239,13 @@ def _optimization_start(start, *, project):
                                 "by the quality script")
         start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
                            default="before_performance",
-                           help="AB/BA only: skip expensive quality when performance cannot pass")
+                           help="One-shot projects: skip quality when the candidate has no "
+                                "required gain over its comparison reference")
         start.add_argument("--direction", choices=("minimize", "maximize"))
-        start.add_argument("--min-improvement-pct", type=float)
+        start.add_argument("--min-improvement-pct", type=float,
+                           help="Candidate retention gain over its comparison reference; "
+                                "0 still requires positive improvement. The final campaign "
+                                "target is a separate intake input")
         start.add_argument("--repetitions", type=int)
         start.add_argument("--warmups", type=int)
         start.add_argument("--decision", choices=("point", "paired"), default="point",

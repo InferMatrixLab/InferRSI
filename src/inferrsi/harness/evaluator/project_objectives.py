@@ -78,7 +78,9 @@ def _assess(objective, goal, calibration):
         spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
     if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
-    elif spread > 0 and threshold <= spread:
+    elif spread > 0 and threshold <= spread and not (
+        target == 0 and objective.get("role") == "candidate_retention"
+    ):
         verdict = "indistinguishable_from_baseline"
     else:
         verdict = "supported"
@@ -162,6 +164,8 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
         "unit": settings["metric_unit"],
         "direction": settings["direction"], "threshold_type": "relative_percent",
         "aggregate": "median", "gain_threshold": settings["min_improvement_pct"],
+        # Zero is a strict-positive retention rule, not a measurable gain claim.
+        "role": "candidate_retention" if comparison == "reference_then_candidate" else "goal",
     }
     return review_targets(path, context, [objective])
 

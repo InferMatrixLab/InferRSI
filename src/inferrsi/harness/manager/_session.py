@@ -50,8 +50,8 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
     managed = request.evaluation_config is not None
     if request.quality_order not in ("before_performance", "after_performance"):
         raise ValueError("Choose a supported quality order")
-    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
-        raise ValueError("Quality after performance currently requires one-shot AB/BA")
+    if request.quality_order == "after_performance" and managed:
+        raise ValueError("Quality after performance requires one-shot project commands")
     if managed and request.device_scope is not None:
         raise ValueError("Declare device scope in the evaluation config conditions")
     if comparison == "abba" and managed:
@@ -289,6 +289,17 @@ def run_session(
                 )
                 if retain(repo, frozen / "baseline", request.include) != baseline:
                     raise ValueError("Reviewed baseline changed during campaign freeze")
+                from ..evaluator.project_runtime import validate
+
+                preview = {**settings, **static_settings, "comparison": {"protocol": comparison},
+                           "round_limit": request.rounds, "round_mode": request.round_mode,
+                           "max_seconds": max_seconds, "final_reserve_seconds": reserve,
+                           "evaluation_timeout_seconds": request.evaluation_timeout_seconds}
+                if guard is not None:
+                    preview["comparison"]["reference_guard"] = guard
+                validate(preview)
+                if "validation_budget" in preview:
+                    settings["validation_budget"] = preview["validation_budget"]
                 settings["frozen_files"].update({
                     p.relative_to(frozen).as_posix(): sha256(p)
                     for p in (frozen / "baseline").rglob("*") if p.is_file()

@@ -4,11 +4,17 @@ Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
 For lossy video candidates, [fixed-target video quality](video-quality.md)
-connects `video-quality prepare|run|assess|replay` to the existing project session,
+connects `video-quality prepare|preflight|run|status|recover|assess|replay` to the existing project session,
 including optional performance-first evaluation and independent final execution.
 `prepare` and `run` are experiment-executing: they launch managed scoring-context
 probes; `run` also generates and scores media, optionally stopping between batches.
 `assess` and full-result `replay` are read-only and offline.
+
+`video-quality preflight` executes scoring qualification before performance;
+`status` reads the active job without device work; `recover` records confirmed
+cleanup before a retry and starts no inference. New protocols attach complete
+validation budgets to project sessions. See
+[execution and recovery](video-quality.md#preflight-complete-budgets-and-execution-recovery).
 
 Effect classes used below:
 

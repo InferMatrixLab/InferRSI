@@ -1,4 +1,4 @@
-"""Order AB/BA checks, interpret each receipt and judge the frozen project contract."""
+"""Order project checks, interpret each receipt and judge the frozen project contract."""
 
 import json
 import math
@@ -25,8 +25,10 @@ def project_steps(settings: dict) -> list[dict]:
                                "phase": phase, "side": side,
                                "argv": settings["measure_command"]})
     if settings.get("quality_order") == "after_performance":
-        return result[2:] + result[:2]
-    return result
+        result = result[2:] + result[:2]
+    from .project_runtime import preflight
+
+    return preflight(settings) + result
 
 
 def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[dict]:
@@ -36,7 +38,11 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
                          ("measurement", settings["repetitions"])):
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
-    return steps
+    if settings.get("quality_order") == "after_performance":
+        steps = steps[1:] + steps[:1]
+    from .project_runtime import preflight
+
+    return preflight(settings, side, prefix) + steps
 
 
 def _value(document, key):
@@ -127,6 +133,10 @@ def inspect_project_step(
     if (definition["phase"] == "quality" and benchmark is not None and not rejected
             and document.get("dataset") != benchmark):
         return {**failure, "reason": "quality_benchmark_mismatch", "evidence_files": evidence}
+    if definition["phase"] == "preflight":
+        if document.get("qualified") is not True:
+            return {**failure, "reason": "quality_preflight_rejected", "evidence_files": evidence}
+        return {"status": "completed", "value": None, "profile": {}, "evidence_files": evidence}
     quality = _value(document, settings["quality_key"])
     bound = settings.get("quality_bound")
     if definition["phase"] == "quality" and bound and quality is True:
@@ -166,13 +176,17 @@ def inspect_project_step(
 
 
 def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
-                            side: str = "baseline", prefix: str = "") -> dict:
+                            side: str = "baseline", prefix: str = "",
+                            performance_only: bool = False) -> dict:
     """Assess a single version without substituting samples from another attempt."""
     expected = project_side_steps(settings, side, prefix=prefix)
+    ignored = {step["id"] for step in expected if performance_only and step["phase"] == "quality"}
+    expected = [step for step in expected if step["id"] not in ignored]
     actual = [step for step in execution.get("steps", ())
-              if step["id"].startswith("parent-") == bool(prefix)]
+              if step["id"].startswith("parent-") == bool(prefix) and step["id"] not in ignored]
     checks = [check for check in execution.get("source_checks", ())
-              if check["step"].startswith("parent-") == bool(prefix)]
+              if check["step"].startswith("parent-") == bool(prefix)
+              and check["step"] not in ignored]
     result = {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
               "reason": "incomplete_execution", "score": None, "quality_passed": None,
               "evidence_files": {}}
@@ -215,9 +229,15 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
 def assess_project_sequential(directory: Path, settings: dict, execution: dict, *,
                               parent_value: float | None, initial_value: float,
                               cumulative_regression_limit: float,
-                              final_target: dict | None = None) -> dict:
+                              final_target: dict | None = None,
+                              performance_only: bool = False) -> dict:
     """Judge one candidate against the frozen parent and initial measurements."""
-    result = assess_project_baseline(directory, settings, execution, side="candidate")
+    skipped = (settings.get("quality_order") == "after_performance"
+               and execution.get("quality_skipped") == "performance_not_passed")
+    result = assess_project_baseline(directory, settings, execution, side="candidate",
+                                    performance_only=performance_only or skipped)
+    if performance_only or skipped:
+        result.update(quality_status="not_performed", quality_passed=None)
     if result["verdict"] != "PASS":
         return result
     value = result["score"]
@@ -233,7 +253,8 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
             or (parent_change is not None and not math.isfinite(parent_change))):
         return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
                 "reason": "nonfinite_derived_metric", "score": None,
-                "quality_passed": True, "evidence_files": result["evidence_files"]}
+                "quality_passed": result["quality_passed"],
+                "evidence_files": result["evidence_files"]}
     verdict, reason = "PASS", "fixed_checks_satisfied"
     if parent_change is not None and (
         parent_change <= 0 or parent_change < settings["min_improvement_pct"]
@@ -248,7 +269,10 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
             verdict, reason = "INCONCLUSIVE", "final_target_evidence_unavailable"
         elif not passed:
             verdict, reason = "FAIL", "final_performance_target_not_met"
-    return {**result, "verdict": verdict, "reason": reason, "eligible": verdict == "PASS",
+    if skipped and verdict == "PASS":
+        verdict, reason = "INCONCLUSIVE", "quality_skipped_without_failed_performance"
+    return {**result, "verdict": verdict, "reason": reason,
+            "eligible": verdict == "PASS" and not performance_only,
             "baseline_score": initial_value, "improvement_pct": parent_change,
             "speedup": speedup, "metrics": {**result["metrics"], "baseline": initial_value},
             "performance": {**result["performance"], "parent_change": parent_change,

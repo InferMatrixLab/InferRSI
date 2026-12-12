@@ -28,10 +28,13 @@ VERSION = "vbench-fixed-target-v1"
 def evaluator_identity():
     root = Path(__file__).parents[1]
     return {name: sha256(root / name) for name in (
-        "validators/vbench.py", "validators/vbench_context.py", "validators/video.py",
+        "validators/vbench.py", "validators/vbench_context.py", "validators/vbench_device.py",
+        "validators/video.py",
         "video_quality.py",
         "confidence_sequence.py", "validators/vbench_sequential.py", "video_quality_sequential.py",
         "video_quality_qualification.py",
+        "validators/video_rules.py", "validators/vbench_color.py", "video_quality_gates.py",
+        "video_quality_generation.py",
     )}
 
 
@@ -103,7 +106,8 @@ def finite(value):
 
 
 def make_plan(metadata, scoring, *, prompt_count, seed_count=1, first_seed=0,
-              selection_seed, max_loss_pct, generation, media_contract, provenance):
+              selection_seed, max_loss_pct, generation, media_contract, provenance,
+              allow_missing_dimensions=False):
     if (type(prompt_count) is not int or prompt_count < 1
             or type(seed_count) is not int or seed_count < 1
             or type(first_seed) is not int or first_seed < 0
@@ -127,7 +131,8 @@ def make_plan(metadata, scoring, *, prompt_count, seed_count=1, first_seed=0,
     random.Random(selection_seed).shuffle(prompts)
     prompts = prompts[:prompt_count]
     selected = [entry for entry in metadata if entry["prompt_en"] in set(prompts)]
-    if set().union(*(set(e["dimension"]) for e in selected)) != set(DIMENSIONS):
+    if (not allow_missing_dimensions
+            and set().union(*(set(e["dimension"]) for e in selected)) != set(DIMENSIONS)):
         raise ValueError("Selected target does not cover all 16 dimensions; increase prompt_count")
     seeds = list(range(first_seed, first_seed + seed_count))
     requests = []
@@ -143,7 +148,9 @@ def make_plan(metadata, scoring, *, prompt_count, seed_count=1, first_seed=0,
             requests.append({"id": f"{ordinal:06d}", "ordinal": ordinal, "prompt": prompt,
                              "seed": seed, "slot": slot,
                              "media": f"media/{ordinal:06d}/{name}"})
-    return {"schema_version": 1, "protocol": VERSION,
+    return {**({"missing_dimension_policy": "baseline_available"}
+               if allow_missing_dimensions else {}),
+            "schema_version": 1, "protocol": VERSION,
             "evaluator_identity": evaluator_identity(),
             "evaluation_scope": "custom_vbench_target", "official_standard": False,
             "source_metadata_sha256": digest(metadata), "metadata": selected,
@@ -156,14 +163,24 @@ def make_plan(metadata, scoring, *, prompt_count, seed_count=1, first_seed=0,
             "statistical_risk": {"status": "not_used", "spent": 0}}
 
 
-def aggregate(plan, results):
+def aggregate(plan, results, *, dimensions=None):
     if set(results) != set(DIMENSIONS):
         raise ValueError("Missing or extra VBench dimensions")
     scoring = plan["scoring"]
+    partial = plan.get("missing_dimension_policy") == "baseline_available"
+    selected = set(DIMENSIONS if dimensions is None else dimensions)
+    if not selected <= set(DIMENSIONS):
+        raise ValueError("Unknown comparison dimension")
     normalized = {}
     for dimension, result in results.items():
-        if not isinstance(result, list) or len(result) != 2 or not finite(result[0]):
+        if not isinstance(result, list) or len(result) != 2:
             raise ValueError("Invalid upstream dimension score")
+        if result[0] is None and partial and dimensions is None:
+            continue
+        if dimension not in selected:
+            continue
+        if not finite(result[0]):
+            raise ValueError("Unavailable comparison dimension: " + dimension)
         name = dimension.replace("_", " ")
         bounds = scoring["NORMALIZE_DIC"][name]
         normalized[name] = ((result[0] - bounds["Min"]) / (bounds["Max"] - bounds["Min"])
@@ -171,15 +188,51 @@ def aggregate(plan, results):
     groups = {}
     for group in ("QUALITY", "SEMANTIC"):
         dimensions = scoring[group + "_LIST"]
-        groups[group.lower()] = (sum(normalized[name] for name in dimensions)
-                                 / sum(scoring["DIM_WEIGHT"][name] for name in dimensions))
-    total = sum(groups[name.lower()] * scoring[name + "_WEIGHT"]
-                for name in ("QUALITY", "SEMANTIC")) / (
-                    scoring["QUALITY_WEIGHT"] + scoring["SEMANTIC_WEIGHT"])
-    if not all(finite(value) for value in (*groups.values(), total)):
+        available = [name for name in dimensions if name in normalized]
+        groups[group.lower()] = (sum(normalized[name] for name in available)
+                                 / sum(scoring["DIM_WEIGHT"][name] for name in available)
+                                 if available else None)
+    active = [name for name in ("QUALITY", "SEMANTIC") if groups[name.lower()] is not None]
+    total = (sum(groups[name.lower()] * scoring[name + "_WEIGHT"] for name in active)
+             / sum(scoring[name + "_WEIGHT"] for name in active) if active else None)
+    if not all(finite(value) for value in (*groups.values(), total) if value is not None):
         raise ValueError("Nonfinite aggregate")
     return {**groups, "total": total, "dimensions": {name: value[0]
-                                                     for name, value in results.items()}}
+                                                     for name, value in results.items()},
+            **({"available_dimensions": [d for d in DIMENSIONS
+                                         if d.replace("_", " ") in normalized],
+                "omitted_dimensions": [d for d in DIMENSIONS
+                                       if d.replace("_", " ") not in normalized]}
+               if partial else {})}
+
+
+def compare_aggregates(plan, baseline, candidate):
+    """Use the immutable baseline's available dimensions on BOTH sides."""
+    if plan.get("missing_dimension_policy") == "baseline_available":
+        mask = baseline["available_dimensions"]
+        if not mask:
+            return {"verdict": "INCONCLUSIVE", "quality_passed": None,
+                    "reason": "no_comparable_dimensions", "comparison_dimensions": []}
+        missing = [d for d in mask if not finite(candidate["dimensions"].get(d))]
+        if missing:
+            return {"verdict": "INCONCLUSIVE", "quality_passed": None,
+                    "reason": "candidate_dimension_unavailable", "missing_dimensions": missing,
+                    "comparison_dimensions": mask}
+        candidate = aggregate(plan, {d: [candidate["dimensions"][d], []] for d in DIMENSIONS},
+                              dimensions=mask)
+    if not finite(baseline["total"]) or baseline["total"] <= 0:
+        raise ValueError("Relative quality loss requires a positive baseline aggregate")
+    loss = ((Decimal(str(baseline["total"])) - Decimal(str(candidate["total"])))
+            / Decimal(str(baseline["total"])) * 100)
+    if not loss.is_finite():
+        raise ValueError("Nonfinite relative quality loss")
+    passed = loss <= Decimal(str(plan["max_loss_pct"]))
+    return {"verdict": "PASS" if passed else "FAIL", "quality_passed": passed,
+            "reason": "relative_loss_within_gate" if passed else "relative_loss_exceeds_gate",
+            "baseline": baseline, "candidate": candidate, "relative_loss_pct": float(loss),
+            "max_loss_pct": plan["max_loss_pct"],
+            **({"comparison_dimensions": baseline["available_dimensions"]}
+               if "available_dimensions" in baseline else {})}
 
 
 def expected_dimension_requests(plan, dimension):
@@ -227,6 +280,17 @@ def canonical_observations(plan, directory, identity):
         rows = results[dimension][1]
         if not isinstance(rows, list):
             raise ValueError("Invalid dimension observation list")
+        if (dimension == "color" and plan.get("missing_dimension_policy")
+                and "color" in scored.get("conditional_coverage", {})):
+            from . import vbench_color
+
+            expected = expected_dimension_requests(plan, dimension)
+            values = vbench_color.validate(results[dimension], scored["conditional_coverage"][
+                "color"], outputs, expected)
+            dimensions[dimension] = [key for key, _, _ in values]
+            continue
+        if results[dimension][0] is None and expected_dimension_requests(plan, dimension):
+            raise ValueError("Missing required observations for undefined dimension")
         try:
             ids = [outputs[row["video_path"]] for row in rows]
         except (KeyError, TypeError) as error:
@@ -253,12 +317,27 @@ def inspect_run(plan, directory, identity):
         if (path.is_symlink() or not path.resolve().is_relative_to(directory.resolve())
                 or sha256(path) != expected):
             raise ValueError("Quality evidence changed")
+    from .vbench_device import validate_generation
+
     for request in plan["requests"]:
+        validate_generation(plan, read(directory / "steps" /
+                                       ("generate-" + request["id"]) / "result.json"))
         media = request["media"]
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):
             raise ValueError("Missing target media or generation request")
-    stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
+    if plan.get("generation_mode") == "per_side":
+        from ..video_quality_generation import inspect
+
+        required_generation = {"generation-session.json", "steps/generation/result.json"}
+        required_generation.update("steps/generate-" + r["id"] + "/result.json"
+                                   for r in plan["requests"])
+        if not required_generation <= expected_files.keys():
+            raise ValueError("Missing shared-generation evidence")
+        inspect(plan, directory, identity, [r["id"] for r in plan["requests"]])
+        stages = ["generation", "score"]
+    else:
+        stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
     for stage in stages:
         relative = "steps/" + stage + "/execution.json"
         execution = read(directory / relative)
@@ -281,6 +360,11 @@ def inspect_run(plan, directory, identity):
 
 
 def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_identity):
+    if plan.get("quality_mode") == "gates":
+        from ..video_quality_gates import assess as assess_gates
+
+        return assess_gates(plan, baseline_dir, candidate_dir,
+                            baseline_identity, candidate_identity)
     try:
         if (candidate_dir / "completed.json").is_file():
             record = read(candidate_dir / "completed.json")
@@ -302,13 +386,7 @@ def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
             raise ValueError("Quality evaluator differs from the frozen implementation")
         baseline = inspect_run(plan, baseline_dir, baseline_identity)
         candidate = inspect_run(plan, candidate_dir, candidate_identity)
-        if baseline["total"] <= 0:
-            raise ValueError("Relative quality loss requires a positive baseline aggregate")
-        loss = ((Decimal(str(baseline["total"])) - Decimal(str(candidate["total"])))
-                / Decimal(str(baseline["total"])) * 100)
-        if not loss.is_finite():
-            raise ValueError("Nonfinite relative quality loss")
-        passed = loss <= Decimal(str(plan["max_loss_pct"]))
+        comparison = compare_aggregates(plan, baseline, candidate)
         allocation = candidate_dir / "risk-allocation.json"
         risk = {"status": "not_used", "spent": 0}
         if allocation.is_file():
@@ -318,11 +396,9 @@ def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
             allocation_check(plan, candidate_identity, risk)
             if "risk-allocation.json" not in read(candidate_dir / "completed.json")["evidence"]:
                 raise ValueError("Missing committed risk allocation evidence")
-        return {**base, "verdict": "PASS" if passed else "FAIL", "quality_passed": passed,
+        return {**base, **comparison,
                 "statistical_risk": risk,
-                "reason": "relative_loss_within_gate" if passed else "relative_loss_exceeds_gate",
-                "completed": base["planned"], "baseline": baseline, "candidate": candidate,
-                "relative_loss_pct": float(loss), "max_loss_pct": plan["max_loss_pct"],
+                "completed": base["planned"],
                 "baseline_identity": baseline_identity, "candidate_identity": candidate_identity}
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         return {**base, "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error)}

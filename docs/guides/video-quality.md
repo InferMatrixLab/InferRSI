@@ -6,14 +6,180 @@ relative VBench aggregate loss. It supplies a quality command to the existing
 project session; that session still owns candidate snapshots, performance,
 budgets, process supervision, selection and independent final execution.
 
-The default measures the **entire selected target**. An explicit `--risk-pct`
-opts into the sequential execution described below. Both paths use the original
-VBench aggregate and add no local operator-distance gate. The existing paired
-performance decision, when selected, is separate from video quality.
+New CLI preparations default to `--quality-mode gates`: performance first,
+then output checks, then VBench only when necessary. This path uses no confidence
+sequence, risk allocation or statistical early acceptance. It judges the frozen
+selected target; it does not claim a confidence level about unselected prompts.
+The existing project session still owns real performance measurements and the
+candidate retention rule. A direct `video-quality run` judges quality only.
+
+The ordered rules are:
+
+1. Measure the candidate against its comparison reference. In the default sequential
+   project session this is the currently retained parent, before the attempt.
+   A candidate without the required positive gain skips quality; a failed attempt
+   leaves the parent unchanged. The final campaign target is checked separately.
+2. Check every generated output for defects. NaN/Inf, shape/dtype mismatch,
+   whole-black output, excessive relative blur or appearance drift give FAIL.
+   These checks take precedence over pixel acceptance.
+3. If **every frame of every selected request** meets both the minimum PSNR and
+   minimum SSIM, quality passes without running either baseline or candidate VBench.
+   Higher PSNR/SSIM mean smaller differences. One similar prefix cannot accept
+   the whole target. A defect can stop future candidate generation immediately.
+4. Otherwise reuse those videos and run VBench once over the complete selected
+   metadata on each side. Accept quality when relative aggregate loss is at most
+   the frozen budget (`--max-loss-pct`, gates default **3%**).
+
+New gates protocols default to PSNR **30 dB**, SSIM **0.95**, minimum sharpness
+ratio **0.80**, and maximum appearance distance **0.10**. The VBench relative-loss
+budget defaults to **3%**. Each value can be overridden with its corresponding
+CLI option before preparation. The effective numbers are frozen into the new
+protocol before search; these defaults do not establish a quality guarantee for
+every workload. Existing frozen protocols continue to use their recorded bounds.
+Blur uses each frame's Laplacian-variance ratio to its baseline frame; a flat
+baseline cannot establish relative blur. Appearance drift uses the maximum
+normalized RGB Wasserstein distance across channels in a fixed 2×2 spatial grid.
+This is a palette/layout proxy, **not a complete semantic style detector**.
+VBench fallback assesses its applicable appearance/temporal-style dimensions.
+Pixel passing is a task-authorized similarity rule, not proof of perceptual equivalence.
+
+`--quality-mode full` retains the previous full-scoring entry for compatibility;
+historical explicit sequential protocols are described at the end. They are not
+used by the new gates mode. Combining gates with `--risk-pct` is rejected.
 
 Evaluator source files are part of the frozen protocol identity. Protocols
 prepared before this implementation must be prepared again, with a new baseline;
 existing recordings are not silently migrated to the new evaluator.
+
+## One generator initialization per source
+
+New CLI preparations default to `--generation-mode per_side`. Baseline and
+candidate code stay isolated: each source opens one model context, generates its
+selected requests in order, and closes before VBench scoring. The immutable
+baseline can subsequently be reused from its verified cache. This is one cold
+start per source, not one shared model across different candidate revisions.
+
+In gates mode each output is screened before the next request is generated.
+The first hard defect stops remaining generation; pixel acceptance still needs
+every selected request. VBench fallback reuses these exact outputs and never
+reopens the generator. The complete generator lifetime is one Harness trial;
+screens have their own real trial receipts. Per-request output records bind to
+that shared receipt, without fabricated per-request process/cleanup receipts.
+Timeout, missing results or unconfirmed cleanup cannot establish acceptance.
+
+The adapter supplies `generation-session.json`:
+
+```json
+{"schema_version": 1, "lifecycle": "per_side"}
+```
+
+Its `generate.py` uses the Apps entry below. `load_declared_model` and
+`encode_if_valid` are task-owned functions, illustrated here rather than supplied
+by InferRSI:
+
+```python
+from contextlib import contextmanager
+from inferrsi.apps.workflows.video_quality import generation_main
+from inferrsi.benchmark.validators.video_rules import observe_output
+
+@contextmanager
+def open_generator(candidate):
+    model = load_declared_model(candidate)
+    try:
+        def generate(request):
+            # Reset request-local state and honor the exact frozen seed/settings.
+            frames = model.generate(request)
+            observation = observe_output(frames)  # Before encoding or dtype casts.
+            encode_if_valid(frames, request["output"])
+            return {"identity": request["identity"], "output_observation": observation,
+                    "inference_device": str(model.device)}
+        yield generate
+    finally:
+        model.close()
+
+if __name__ == "__main__":
+    raise SystemExit(generation_main(open_generator))
+```
+
+The callback returns each raw-output observation and writes its video to the
+supplied output path. It must reset random generators and request-local caches
+so reuse preserves the declared model/output contract. Model reuse does not
+relax quality gates. The enclosing Harness trial owns descendant cleanup even
+when a timeout prevents normal context teardown.
+
+Missing lifecycle declarations fail during preparation. Existing frozen
+protocols without `generation_mode` retain their old per-request behavior; use a
+new protocol to adopt reuse. Explicit `--generation-mode per_request` supports
+legacy CLI adapters and the existing sequential-scoring entry. Programmatic
+preparation callers without the new option retain legacy behavior as well.
+
+## Preflight, complete budgets and execution recovery
+
+New CLI protocols require `validation_budget` in the profile. Programmatic
+preparation enables the same contract with `project_runtime_contract=True` or an
+explicit profile budget; older frozen protocols retain their existing behavior.
+The values are task-specific wall-time bounds, not inference metrics or acceptance
+thresholds. Measure/calibrate them before freezing. `measurement_seconds` covers
+one complete measure invocation, including its startup/warmup/encoding/cleanup.
+The generation, screening, VBench, context and cleanup bounds cover the **entire
+quality invocation**, including both sides when an uncached baseline is possible,
+all selected videos/frames and the fallback path. Include scoring model loads and
+before/after context checks; do not supply a per-video/per-dimension timeout as
+the whole-task bound. Their sum must fit `worker_timeout_seconds`.
+
+`prepare` emits `project-runtime.json` and the matching `quality_command`. Use
+that returned command unchanged when starting the project session. Harness loads
+the contract, prepends a managed scoring preflight before performance, and retains
+its actual subprocess/context receipts. This exercises the scoring interpreter
+and environment used by quality without generating video or accepting its quality.
+An initial context mismatch stops before the first formal baseline measurement.
+The normal hard-defect/pixel/VBench gates remain after performance.
+
+Before a new session starts, Harness checks that the complete evaluation fits its
+timeout, that final reserve covers the independent final, and that the total
+budget covers the initial sequential baseline (when used), planned search and
+final reserve. `up_to` needs capacity for at least one complete search attempt;
+`exact` counts every requested round. Warmups/repetitions, AB/BA's two sides,
+reference-check timeouts and configured pre-check bounds are included. Runtime
+admission checks remaining time again before allocating an attempt. The steps
+share their parent's absolute deadline; inner quality processes cannot restart
+the timeout clock or exceed a smaller parent bound. The cleanup budget reserves
+three successive windows for nested screen cleanup, generator cleanup and
+controller finalization. Computation stops before these windows. Insufficient budgets block
+before expensive work and require a new approved plan. Infrastructure timeouts
+remain INCONCLUSIVE and cannot become a quality FAIL or acceptance PASS.
+
+The preflight bound also limits protocol preparation's managed qualification;
+source/asset freezing in preparation consumes that bound. Session budgets begin
+at session initialization; preparation/calibration time is reported separately
+and must also fit the operator's overall task deadline.
+
+New protocols freeze a host-shared execution-state directory, defaulting to the
+user's InferRSI cache; set `INFERRSI_QUALITY_STATE_DIR` **before preparation** when
+controllers need an explicitly shared location. Changing output/cache/temp
+directories does not create a second execution identity. A second invocation
+returns the original job/result reference without launching another scorer.
+The state path is frozen; a later conflicting override is rejected. This
+coordination applies to cooperating new-protocol CLI executions on the shared
+state filesystem, not to unrelated hosts or historical private runner scripts.
+
+```bash
+inferrsi video-quality status --protocol <frozen-quality-protocol>
+inferrsi video-quality recover --protocol <frozen-quality-protocol>
+```
+
+Status is read-only and launches no device work. Recovery starts no scoring: it
+checks the original retained Harness launch domains and only clears an interrupted
+claim when every known domain is confirmed empty. A pre-spawn inventory retains
+every expected launch path independently of the work directories. Missing
+inventory or launch evidence blocks recovery. Failed baseline caches move to
+a retained `.interrupted/<job-id>/` archive before a fresh baseline attempt.
+Recovery can resume if interrupted during this archive operation. A live/unobservable process or
+unconfirmed launch intent stays blocked. Investigate the original job, then use
+the existing Harness cleanup/recovery path; do not start `score.py` or another
+output directory to fill a missing result. A completed serial independent final
+still gets fresh candidate work and a new execution ID; this coordination never
+substitutes search-candidate scores for independent-final evidence.
 
 ## Prepare the task inputs
 
@@ -30,7 +196,8 @@ particularly [dimension loading](https://github.com/Vchitect/VBench/blob/fd18b3d
 and [final scoring](https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/scripts/cal_final_score.py).
 VBench 2.0 and distributed scorer layouts are outside this adapter's scope.
 
-Provide an adapter directory with these trusted, task-specific scripts:
+Provide an adapter directory with these trusted, task-specific scripts
+(the single-request form below applies to explicit legacy mode):
 
 - `measure.py <candidate_directory> <result_path>` measures a complete request
   under the approved performance protocol and writes its numeric metric. The
@@ -42,6 +209,23 @@ Provide an adapter directory with these trusted, task-specific scripts:
   only on completion. Runtime dependencies belong in the declared project
   inputs or the qualified task environment.
 
+In gates mode, its result must include the request's `identity` and
+`output_observation = observe_output(actual_rgb_frames)`, using
+`inferrsi.benchmark.validators.video_rules.observe_output` **before** any encoding
+or cast that could hide NaNs or change dtype. Supply a CPU NumPy array with layout
+`[frames, height, width, 3]`; convert a device tensor without changing its dtype.
+Freeze the expected output dtype with `--output-dtype`; this is the generator's
+RGB output contract, not its internal computation dtype. For a detected output
+contract defect, retain the observation and finish the adapter result even if
+there is no encodable video. A failed worker or missing observation gives
+INCONCLUSIVE, never acceptance. The trusted frozen adapter owns this observation.
+Encoded video alone cannot establish absence of pre-encoding NaNs.
+
+The scoring environment needs the `image` extra (NumPy and scikit-image), ffmpeg
+and ffprobe for RGB PSNR/SSIM screening. Every frame is decoded without resizing
+or rotation. Screen worker results, pre-encoding observations, media hashes and
+supervised execution receipts are retained for offline reassessment.
+
 The managed generator/scorer working directory is the frozen protocol directory.
 Keep outputs at the supplied paths and temporary/model-cache writes outside that
 directory; a write to protocol resources invalidates the evaluation. A manual
@@ -52,24 +236,68 @@ and normalization are copied and hashed. Source and executable-resource identiti
 include POSIX execute bits as well as content hashes. Sealing's write-bit changes
 do not alter that execution identity. The complete worker/resource identity is
 also part of the frozen protocol, so an executable-bit or scorer change cannot
-reuse the previous baseline cache. The profile must contain exactly:
+reuse the previous baseline cache. A new profile requires `generation.device` and
+contains:
 
 ```json
 {
-  "generation": {"model": "<model-id>", "steps": "<task-value>", "layout": "batch1"},
+  "generation": {"model": "<model-id>", "steps": "<task-value>", "layout": "batch1",
+                 "device": "npu:0"},
   "media_contract": {"width": 512, "height": 512, "frames": 81, "fps": "16/1"},
   "provenance": {"model_revision": "<revision>", "scorer_environment": "<environment-id>"},
-  "device": "cuda",
   "worker_timeout_seconds": 3600,
+  "validation_budget": {
+    "measurement_seconds": 120,
+    "preflight_seconds": 120,
+    "generation_seconds": 1200,
+    "screening_seconds": 300,
+    "vbench_seconds": 1200,
+    "context_seconds": 600,
+    "cleanup_seconds": 60
+  },
   "assets": ["<absolute-model-weight-path>"],
   "scorer_cache": "<absolute-prepared-vbench-cache-directory>"
 }
 ```
 
-These media/timeout values illustrate a task profile, not repository acceptance
+These media/timeout/budget values illustrate a task profile, not repository acceptance
 defaults. List external generator weights and configuration files in `assets`;
 their byte digests are checked before and after evaluation, including cache reuse.
 The generator remains responsible for loading those declared inputs.
+
+VBench uses the frozen inference device from `generation.device`: `cpu`,
+`cuda[:index]` or `npu[:index]`. Omitted indices mean logical device zero within
+the inherited device visibility environment; a multi-device generator declares
+the logical device used for single-process scoring. The optional legacy top-level
+`device` must be `inference` or match `generation.device`; a CPU override for an
+accelerator generator is rejected. The adapter must honor the declared device
+and return `inference_device` in **each** generation result, including the shared
+`generation_main` path. This is the adapter's runtime device report, checked
+against the frozen device during generation and offline evidence inspection.
+
+The scoring interpreter must have the matching PyTorch backend and scoring
+dependencies. NPU workers import `torch_npu` before importing VBench, select the
+requested logical device and run an allocation/execution probe. GPU/NPU absence,
+invalid indices, missing bridge packages or scoring errors stop qualification or
+produce incomplete evidence; there is no automatic CPU fallback. The runtime
+identity records the selected device, accelerator name, PyTorch/bridge versions
+and CUDA/Ascend visibility fields, so a changed scoring context cannot reuse a
+CPU baseline cache. Protocols frozen before this policy keep their original
+device and receipt semantics; replay them with their original evaluator.
+
+Only dimensions covered by the frozen target are imported; full targets still
+require every dimension. Upstream models and compiled extensions must support
+the selected backend; this device routing does not translate CUDA-only kernels.
+For new accelerator protocols, an audited adapter removes classic VBench Swin
+`PatchEmbed.forward`'s hardcoded CPU convolution round trip. Projection, flattening,
+transpose and normalization stay unchanged, on the model/input device. Unknown
+method bodies fail preparation and require a fresh audit. The adapter is included
+in evaluator identity and recorded in the actual scoring-device context; frozen
+upstream files and historical results are unchanged.
+Video decoding, pixel gates and some upstream preprocessing/reductions use CPU.
+Backend routing alone does not establish score equivalence between CPU, GPU and
+NPU. Qualify numerical behavior for the task in a new protocol before making
+quality claims; historical CPU scores are not retroactively NPU results.
 
 `scorer_cache` must be a fully prepared classic VBench cache, including DINO's
 local code checkout, all scoring weights and any dependency model caches. Its
@@ -83,8 +311,8 @@ derived caches, and blocks implicit downloads/fetch subprocesses. Missing files
 fail qualification; prepare dependencies and weights before freezing the protocol.
 An explicitly different `VBENCH_CACHE_DIR` is rejected before cache lookup.
 
-`prepare` runs a managed CPU qualification probe using `--scorer-python` (default:
-the current interpreter). The probe imports all scoring dimensions without
+`prepare` runs a managed qualification probe on the declared scoring device,
+using `--scorer-python` (default: the current interpreter). The probe imports the selected scoring dimensions without
 generating media or loading their scoring models. It binds the actual interpreter,
 import search order, standard-library/dependency file trees, ffmpeg/ffprobe
 binaries and execution environment fields. Editable source roots come from the
@@ -121,16 +349,33 @@ inferrsi video-quality prepare \
   --scorer-python <prepared-scoring-python> \
   --profile <profile.json> --output <quality-protocol-directory> \
   --prompt-count <x> --selection-seed <selection-seed> \
-  --seed-count <s> --first-seed <first-seed> --max-loss-pct <loss-percent>
+  --seed-count <s> --first-seed <first-seed> \
+  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype>
 ```
 
 `seed_count` defaults to one; actual seeds are the consecutive integers starting
 at `first_seed` (default zero). Selection shuffles sorted, case-sensitive unique
 prompts using the explicit selection seed, then freezes the actual list.
-All metadata entries for a selected prompt are retained. The target must cover
-all 16 dimensions; too small a selection is rejected rather than silently
-changing the scoring definition. Increase x if necessary. There are x × s
-generation requests; one video may serve several applicable dimensions.
+All metadata entries for a selected prompt are retained. A gates target can use
+`--prompt-count 50` or another explicit size without covering all 16 dimensions.
+There are x × s generation requests; one video may serve several applicable dimensions.
+
+An uncovered dimension is `null` with status `not_in_target`, not score zero.
+For the audited classic color reducer, videos with no detected eligible object
+have no color score. If all are excluded, its final empty mean is recorded as
+`null` / `no_eligible_videos`, with per-video counts; other dimensions continue.
+Other scorer failures are not swallowed. Unsupported color source revisions
+require an adapter audit before use.
+
+VBench fallback freezes its comparison mask to the immutable baseline's available
+dimensions. Both sides use that same mask, renormalizing dimension weights within
+each quality/semantic group and then active group weights. An empty group is
+omitted. If baseline has no scored dimension, the result is INCONCLUSIVE. If the
+candidate loses a baseline-scored dimension, it is also INCONCLUSIVE; dropping
+that dimension cannot improve its total. Reports list available, omitted and
+comparison dimensions. This subset total is a **custom** score, not the official
+complete 16-dimension total. When all dimensions are available, the original
+aggregation is preserved. Legacy full mode still requires all 16 dimensions.
 
 This is a **custom VBench-derived target**, including when x covers every
 prompt. It is not an official five-slot submission, and single-seed videos are
@@ -146,8 +391,10 @@ ordinary `session start project` entry with the approved intake, instructions,
 project includes, time/round budgets and performance criteria:
 
 ```text
---comparison abba
+--comparison reference_then_candidate
+--reference-guard '<approved reference-guard JSON>'
 --quality-order after_performance
+--min-improvement-pct 0
 --measure-command '"{python}" "{protocol}/adapter/measure.py" "{candidate}" "{result}"'
 --quality-command '<quality_command printed by prepare>'
 --quality-key quality_passed
@@ -163,17 +410,39 @@ The quality admission field is Boolean (`unit: boolean`); its supporting
 `relative_loss_pct` is reported in percent. The frozen quality command decides
 that Boolean from the explicitly chosen loss tolerance. The existing intake's
 Boolean bound must not reinterpret the percentage as an absolute quality score.
-No task-independent loss tolerance or statistical risk default is installed.
+The gates loss default is 3%, recorded as `threshold_source: rule_gates_default`;
+an explicit override is recorded separately. No statistical risk is claimed.
 
-After necessary existing prechecks, AB/BA performance measurements run first.
-FAIL or INCONCLUSIVE performance skips **both** quality commands and records
-`quality_status: not_performed`, `quality_passed: null`. A successful performance
-check runs baseline quality, then candidate quality. Default project ordering
-remains available through `before_performance`. The new ordering currently
-requires one-shot AB/BA; it is rejected for sequential/managed-service sessions.
+After necessary existing prechecks, warmups and performance measurements run first.
+For sequential sessions, run `session baseline` once before `diagnose` and search;
+the baseline is fully checked. Each candidate must improve on its retained parent
+before candidate quality is dispatched. FAIL or INCONCLUSIVE performance skips
+quality and records `quality_status: not_performed`, `quality_passed: null`.
+Only candidates passing performance and quality become the next parent.
+The immutable initial baseline remains the video quality reference, preventing
+small quality losses from silently accumulating across accepted parents.
 
-The baseline is generated/scored completely on its first quality invocation,
-then reused under its source and full protocol identity. To populate it before
+`--min-improvement-pct` is the candidate retention threshold. Zero requires a
+strictly positive measured gain; a task may explicitly choose a larger threshold.
+It is independent of `protocol.target_kind` and `protocol.target_value` in the
+approved intake. For example, latency 100 → 90 → 75 → 60 has a cumulative 40%
+reduction, although no individual step saves 40%. A 90 → 93 regression is rejected
+before quality even though it remains faster than the initial 100. Independent
+final checks the retained candidate against its recorded acceptance parent and
+checks the total goal against the initial baseline. Do not copy a requested
+total reduction into the candidate threshold.
+
+Explicit `--comparison abba` retains paired measurements against the frozen
+baseline; failed performance skips both quality commands. It does not implement
+the moving-parent comparison used for incremental search. `before_performance`
+keeps its existing ordering. Managed-service sessions use their own staged
+evaluation policy and do not accept this one-shot ordering option.
+
+The gates baseline is generated and output-checked on its first invocation;
+its VBench scores are computed lazily only for fallback. Media and full-score
+completion manifests are separate, so adding scores does not rewrite a previously
+retained media completion. It is reused under its source and protocol identity.
+To populate it before
 search, call `video-quality run` on the retained baseline snapshot with
 `--side baseline`, the same session cache, protocol and Python environment.
 The generator/scorer layout must match the frozen profile. No baseline cache is
@@ -205,7 +474,7 @@ PASS iff relative_loss_pct <= frozen max_loss_pct
 ```
 
 An improvement can have negative loss. Exact equality satisfies the gate.
-Zero/nonpositive baseline, missing videos/dimensions, mismatched identities,
+Zero/nonpositive baseline, missing required videos/comparison dimensions, mismatched identities,
 failed execution, unknown cleanup or changed evidence give INCONCLUSIVE.
 Complete valid evidence exceeding tolerance gives FAIL. Overall optimization
 acceptance still needs the session's performance and other frozen requirements.
@@ -214,7 +483,9 @@ requirements; tasks needing those must retain their additional frozen checks.
 
 `execution/quality-candidate/result.json` records the custom scope, target hash,
 planned/completed counts, dimension/group/total scores, relative loss, identities,
-`assessment_basis: full_target_measurement` and unused statistical risk. Raw
+the assessment basis and unused statistical risk. Gates decisions also record
+the pixel/defect/VBench route. Pixel acceptance has `relative_loss_pct: null`,
+`vbench_status: not_performed`; it never fabricates a VBench quality score. Raw
 videos, scoring results and process receipts are retained under the attempt and
 included in session evidence verification. Hard links avoid duplicating media
 when available; otherwise retention copies files. Baseline cache storage and
@@ -245,9 +516,9 @@ protocol behavior, not perceptual quality, scoring equivalence on real video
 or hardware speedups. The separate sequential tests exercise mathematical
 coverage on finite synthetic populations and actual generator dispatch counts.
 
-## Validate sequential decisions using complete results
+## Legacy sequential protocols: validate using complete results
 
-Preparation can additionally freeze `--risk-pct <whole-session-percent>` and
+Explicit `--quality-mode full` preparation can freeze `--risk-pct <whole-session-percent>` and
 `--batch-size <requests-per-batch>` (batch size defaults to 16). Risk is the
 probability budget for an erroneous statistical quality decision across all
 search candidates and independent final attempts in one session. It is distinct
