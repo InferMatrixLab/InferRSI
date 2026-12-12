@@ -225,6 +225,36 @@ def test_rank_then_filter_for_both_pinned_and_direct_mixed_search():
             assert b"material_read_args" not in stable_json(actual)
 
 
+def test_deferred_find_retries_when_the_last_action_or_its_warning_disappears():
+    row, basis = shared()
+    row["recommendations"] = row["recommendations"][1:2]
+    reader, sources = authority(row, basis)
+    clock = [NOW]
+
+    def ranked():
+        corpus = Corpus(reader.documents(
+            target=TARGET, purpose="action", as_of=clock[0], clock=lambda: clock[0],
+        ))
+        source = pinned_find_source(
+            "stale", corpus, limit=1, explain=True, ranking_policy=DEFAULT_RANKING_POLICY,
+            render=None,
+        )
+        tokens, expanded, matches = source.rank()
+        return matches, lambda: source.project(tokens, expanded, len(matches), matches)
+
+    hits, project = ranked()
+    assert len(hits) == 1
+    clock[0] = END
+    with pytest.raises(ValueError, match="Record changed during Find. Repeat Find"):
+        project()
+    hits, warnings = ranked()
+    assert hits == []
+    assert warnings()["warnings"] == [{"ref": key(row)[0], "id": "b", "reasons": ["expired"]}]
+    del sources[key(basis)[0]]
+    with pytest.raises(ValueError, match="Record changed during Find. Repeat Find"):
+        warnings()
+
+
 def test_dispute_keeps_two_citations_but_not_advice_or_raw_review():
     row, basis = shared()
     row["recommendations"] = row["recommendations"][:1]

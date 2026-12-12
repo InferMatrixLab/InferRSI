@@ -160,7 +160,8 @@ def select_ranked(
     """Scan an already authorized ranking, without restricting the dependency index.
 
     Each Record can supply several items but uses at most one result slot.
-    Never expose a hidden prerequisite or the number of denied candidates.
+    Count authorized candidates scanned, including those withheld for this
+    purpose or time. Inaccessible Records and prerequisites stay invisible.
     """
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")

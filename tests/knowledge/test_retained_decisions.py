@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.knowledge.atomic import knowledge_operations, source_catalog
+from inferrsi.knowledge.atomic import knowledge_find, knowledge_operations, source_catalog
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
 from inferrsi.knowledge.atomic.json import stable_json
 from inferrsi.knowledge.atomic.knowledge_operations import (
@@ -339,6 +339,8 @@ def test_legacy_paths_never_reintroduce_reviewed_material(clock, tmp_path, monke
     reader = KnowledgeReader(decisions=auth)
     assert reader.record(row["id"]) is None and not reader.records()
     # An unqualified ID plus the legacy launcher must not reopen the old package.
+    # Keep real ownership resolution independent of the developer's installed Skills.
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path)
     with pytest.raises(ValueError, match="Unknown identity"):
         reader.read_hit({"id": row["id"], "material_ref": row["id"], "revision": "old",
                          "material_read_args": ["--installed-library"]})
