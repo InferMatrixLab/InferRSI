@@ -194,15 +194,19 @@ def test_retired_entry_only_reports_migration(argv, capsys):
 
 def test_live_task_guidance_does_not_recommend_retired_entry():
     # Frozen revisions and past rollout reports intentionally retain their original commands.
-    guidance = (
-        Path("docs/knowledge-base.md"),
-        Path("docs/knowledge-operations.md"),
-        LIBRARY / "README.md",
-        LIBRARY / "tasks" / ROUTER / "SKILL.md",
-    )
+    docs = ROOT / "docs"
+    library = ROOT / LIBRARY
+    guidance = [
+        ROOT / "README.md",
+        library / "README.md",
+        *(library / "tasks").rglob("*.md"),
+        *(path for path in docs.rglob("*.md") if docs / "field-notes" not in path.parents),
+    ]
     retired = re.compile(r"\bskills\s+(?:--root(?:=|\s+)\S+\s+)?enter\b")
     stale = [
-        str(path) for path in guidance if retired.search((ROOT / path).read_text(encoding="utf-8"))
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(guidance)
+        if retired.search(path.read_text(encoding="utf-8"))
     ]
     assert not stale, "Retired Task command in current guidance: " + ", ".join(stale)
 
