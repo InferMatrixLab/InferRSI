@@ -48,6 +48,7 @@ from ._plan import (
     DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
     is_private_service_snapshot,
     parse_box_zygote_settings,
+    resolve_resident_idle_timeout_seconds,
 )
 
 ENROLLMENT_REGISTERED = "registered_profile"
@@ -2526,16 +2527,12 @@ def execute_service_search(
     }
 
     ownership_started = False
+    resolved_resident_idle_timeout = resolve_resident_idle_timeout_seconds(
+        plan["evaluation_settings"],
+    )
     resident_cfg = plan["evaluation_settings"].get("box_resident")
     resident_enabled = isinstance(resident_cfg, dict) and resident_cfg.get("enabled") is True
-    resident_idle_timeout = (
-        float(resident_cfg.get("idle_timeout_seconds", 300.0))
-        if resident_enabled else None
-    )
-    if resident_enabled and (
-        not service_io.positive_number(resident_idle_timeout)
-    ):
-        raise ValueError("box_resident.idle_timeout_seconds must be a positive number")
+    resident_idle_timeout = resolved_resident_idle_timeout if resident_enabled else None
     parse_box_zygote_settings(plan["evaluation_settings"])
 
     def before_runtime():
