@@ -14,7 +14,7 @@ separate work, not an implemented capability of this knowledge base.
 The [illustrated layout and search guide](guides/knowledge/knowledge-layout.md) shows the task
 entry, physical directories, evidence lookup and old-to-new bundle counts.
 
-The main agent selects one of the [seven primary skills](guides/knowledge/knowledge-layout.md#seven-deliverables) by the requested outcome and uses `inferrsi skills enter <task-id>` to load its procedure before evidence search. Its decision points use the observed run to choose supporting knowledge. For direct subject browsing, the first library directory answers the reader's question. The second
+The main agent selects one of the [seven primary skills](guides/knowledge/knowledge-layout.md#seven-deliverables) by the requested outcome and uses `inferrsi read --task <task-id>` to load its procedure before evidence search. Its decision points use the observed run to choose supporting knowledge. For direct subject browsing, the first library directory answers the reader's question. The second
 identifies a subsystem, an engineering activity, a workflow stage group or
 the scope of a case collection. The registry maps each stable ID to a single
 bundle; backend and evidence state remain separate metadata.
