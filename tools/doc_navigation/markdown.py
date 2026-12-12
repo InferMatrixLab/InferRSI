@@ -46,7 +46,8 @@ class Document:
 
 def parse(path: str, text: str) -> Document:
     lines = []
-    anchors = set()
+    headings = set()
+    custom = set()
     fence = section = ""
     in_comment = False
     for number, raw in enumerate(text.splitlines(), 1):
@@ -65,22 +66,22 @@ def parse(path: str, text: str) -> Document:
             raw = CODE_OR_COMMENT.sub(lambda m: m[0] if m[1] else "", raw)
             if "<!--" in CODE.sub("", raw):
                 raise Unchecked(f"{path}:{number}: unsupported multiline inline comment")
-        anchors.update(ANCHOR.findall(CODE.sub("", raw)))
+        custom.update(ANCHOR.findall(CODE.sub("", raw)))
         if heading := HEADING.match(raw):
             title = LINK.sub(r"\1", heading[1]).strip(" #")
             slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
             section = slug
             suffix = 0
-            while section in anchors:
+            while section in headings:
                 suffix += 1
                 section = f"{slug}-{suffix}"
-            anchors.add(section)
+            headings.add(section)
         lines.append(Line(number, section, raw))
     if fence:
         raise Unchecked(f"{path}: unclosed code fence")
     if in_comment:
         raise Unchecked(f"{path}: unclosed HTML comment")
-    return Document(lines, anchors)
+    return Document(lines, headings | custom)
 
 
 def links(page: str, document: Document):

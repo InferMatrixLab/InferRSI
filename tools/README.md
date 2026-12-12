@@ -105,12 +105,14 @@ their original trusted ancestor. Do not translate a frozen manifest or infer mis
 
 Documentation maintainers · maintained. `python -B -E -S -m tools.doc_navigation` reads Git
 snapshots and reports navigation faults without writing documents. Its own RFC governs refresh.
-Run `python -m pytest tests/repository/test_doc_navigation.py`.
+Run `python -m pytest tests/repository/test_doc_navigation.py tests/repository/test_doc_navigation_rules.py`.
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [doc_navigation/__main__.py](doc_navigation/__main__.py) | module | Inspect Markdown navigation between revisions | — |
 | [doc_navigation/__init__.py](doc_navigation/__init__.py) | support | Mark the navigation package | — |
+| [doc_navigation/facts.py](doc_navigation/facts.py) | support | Check documented totals against the source Knowledge library | — |
+| [doc_navigation/interface.py](doc_navigation/interface.py) | support | Detect changes to public Task entry points without importing the CLI | — |
 | [doc_navigation/markdown.py](doc_navigation/markdown.py) | support | Parse links and tables for inspection | — |
 | [doc_navigation/navigation.py](doc_navigation/navigation.py) | support | Check document reachability and references | — |
 | [doc_navigation/snapshot.py](doc_navigation/snapshot.py) | support | Read navigation inputs from immutable Git objects | — |
