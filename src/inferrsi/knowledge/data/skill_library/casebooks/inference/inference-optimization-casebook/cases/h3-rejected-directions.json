@@ -1,0 +1,133 @@
+{
+  "id": "case.h3-rejected-directions",
+  "kind": "case",
+  "backend": "common",
+  "origin": [
+    "external"
+  ],
+  "state": "author_reported",
+  "content": "h3-rejected-directions.md",
+  "required_resources": [
+    "h3-rejected-directions.json"
+  ],
+  "sources": [
+    {
+      "type": "pull_request",
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11761",
+      "commit": "c39eb267915d417c644f63f66e0e54b5768288ef",
+      "status": "merged",
+      "accessed_at": "2026-12-12"
+    },
+    {
+      "type": "pull_request",
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11977",
+      "commit": "322c219673e5234878a9c65adc46877f9ce3b0c3",
+      "status": "open",
+      "accessed_at": "2026-12-12",
+      "upstream_head": "322c219673e5234878a9c65adc46877f9ce3b0c3"
+    },
+    {
+      "type": "pull_request",
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11903",
+      "commit": "0c36f8bddbdefc80d1f13fc81f911716ad3d1de7",
+      "status": "open",
+      "accessed_at": "2026-12-12",
+      "upstream_head": "0c36f8bddbdefc80d1f13fc81f911716ad3d1de7"
+    }
+  ],
+  "applicability": [
+    "MiniMax-H3 T2VA on four Accelerators: Ascend 910B/910B1 and NVIDIA H200",
+    "Only the individual directions recorded in the three pull requests; the campaigns themselves are not rerun here"
+  ],
+  "tags": [
+    "negative-evidence",
+    "no-gain",
+    "memory-baseline",
+    "dispatch",
+    "cross-engine",
+    "ascend",
+    "cuda"
+  ],
+  "limitations": [
+    "Two of the three sources are open pull requests whose bodies can change; the recorded commit is the head at access time.",
+    "The 8-step memory baseline belongs to the CI case on H100; the peak figures were measured on H200.",
+    "The cross-engine row compares two engines' own serving stacks, not one operator in isolation.",
+    "This is the first rejected-direction case filed as backend: common. The rows genuinely span Ascend and CUDA; splitting them per backend would duplicate the shared DLO and cross-engine rows."
+  ],
+  "attribution": "Author-reported directions from the three cited vllm-project/vllm-omni pull requests; revisit conditions are diagnostic suggestions, not observed causes",
+  "findings": [
+    {
+      "direction": "Serve the 50-step H3 workload with the DLO host-resident recipe on Ascend",
+      "outcome": "rejected",
+      "reason": "The DLO recipe measured 3413.09 s end to end in a single cold request on the same four cards, roughly 65 s per denoising step. The resident layout fits the 60.96 GiB those cards expose once the adaLN projections stay on the host, and that is what removes the per-step transfer.",
+      "revisit_when": "Only when the resident layout no longer fits the target card, for example after a model or precision change; then re-measure residency and per-step time before switching.",
+      "keywords": [
+        "DLO",
+        "host resident",
+        "adaln offload",
+        "cold request",
+        "per-step transfer"
+      ],
+      "scope": "regime_bound"
+    },
+    {
+      "direction": "Run the 8-step GPU CI case without HSDP",
+      "outcome": "rejected",
+      "reason": "It is 2.1 % faster (29.6681 s to 29.0378 s; the current recipe repeated at 29.6487 s) but raises peak memory per card from 47.4 GiB to 64.4 GiB, roughly 40 % above the case's H100 peak-memory baseline of 45849 MiB at the 10 % tolerance of --assert-baseline.",
+      "revisit_when": "Give the case its own baseline bucket on the hardware it runs on, or re-measure on H100 to set one; do not adopt the recipe on an H200-derived memory estimate.",
+      "keywords": [
+        "HSDP",
+        "8 steps",
+        "peak memory",
+        "baseline",
+        "assert-baseline",
+        "Nightly"
+      ],
+      "scope": "regime_bound"
+    },
+    {
+      "direction": "Credit a fused fc1 kernel on a recipe that keeps the baseline layout",
+      "outcome": "no_gain",
+      "reason": "Under HSDP with compilation the kernel is not dispatched and the output is bit-identical to base, so that recipe cannot attribute anything to it. The same body reports only a small stable gain in the regional-compile row where the kernel does run.",
+      "revisit_when": "Record the dispatch decision for the recipe under test before measuring, and credit the kernel only where it executes.",
+      "keywords": [
+        "fused fc1",
+        "kernel dispatch",
+        "HSDP",
+        "compile",
+        "attribution"
+      ],
+      "scope": "regime_bound"
+    },
+    {
+      "direction": "Compare vLLM-Omni and SGLang end to end on the same NPU attention operator",
+      "outcome": "inconclusive",
+      "reason": "The comparison reports 257.40 s (vLLM-Omni, 50 iterations) against 250.12 s (SGLang, 49 iterations), +2.91 %. The iteration counts differ, so total time is not the comparable quantity; per iteration the figures are 4.99 s and 4.71 s.",
+      "revisit_when": "Match step counts and request parameters, then compare per-iteration time and the same operator's attribution.",
+      "keywords": [
+        "SGLang",
+        "vLLM-Omni",
+        "laser attention",
+        "iteration count",
+        "cross-engine"
+      ],
+      "scope": "local",
+      "bounds": "One 50-step T2VA case on four Ascend cards, as reported in the cited pull request."
+    },
+    {
+      "direction": "Apply the adaLN projection cache budget on a recipe that already keeps those weights resident",
+      "outcome": "no_gain",
+      "reason": "On 4x H200 with the HSDP 8-step CI recipe the same change moved 29.777 s and 29.793 s to 29.705 s (-0.24 %, inside the run-to-run spread): HSDP keeps the AdaLN weights resident, so a larger projection cache has nothing to hold. The gain belongs to recipes that stage the weights per step, recorded in vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.",
+      "revisit_when": "Only when the recipe stages the offloaded weights on later steps; check the resident set and the step coverage before sizing the budget.",
+      "keywords": [
+        "adaLN",
+        "cache budget",
+        "HSDP",
+        "resident weights",
+        "no effect",
+        "H200"
+      ],
+      "scope": "regime_bound"
+    }
+  ]
+}
