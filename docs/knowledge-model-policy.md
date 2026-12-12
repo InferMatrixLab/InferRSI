@@ -79,6 +79,7 @@ conflicting declarations and stale coverage fail. PR text is never shell input.
 | Claude Fable 5.2 | `claude-fable-5-2` | None | `xhigh`, `max` |
 | GPT-6.2 Astra | `gpt-6.2-astra` | None | `xhigh`, `max` |
 | GPT-6.2 Sol | `gpt-6.2-sol` | None | `xhigh`, `max` |
+| GPT-6.3 Astra | `gpt-6.3-astra` | None | `xhigh`, `max` |
 | Gemini 4 Neon | `gemini-4-neon` | None | `xhigh` |
 | MiniMax M4 | `minimax-m4` | `MiniMax-M4` (API model ID) | `xhigh`, `max` |
 
@@ -104,6 +105,11 @@ support for `xhigh` and `max` against the official [model catalog](https://devel
 The policy admits only those two efforts for both models; their other documented
 efforts (`low`, `medium`, `high`) do not qualify for knowledge authorship. Neither
 model has an admitted alias: `gpt-6.2`, `astra` and `sol` are not admitted.
+
+On 2026-12-12 we verified the ID `gpt-6.3-astra` and its fixed reasoning efforts
+against the [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+Only the exact ID at `xhigh` or `max` qualifies. The other documented efforts
+(`low`, `medium`, `high`) and an omitted effort do not qualify.
 
 Gemini 4 Neon's canonical ID was checked on 2026-11-27 against its official
 [Gemini API model page](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon)

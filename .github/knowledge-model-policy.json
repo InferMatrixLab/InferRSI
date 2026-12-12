@@ -58,6 +58,15 @@
       "suspended": false,
       "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
     },
+    "gpt-6.3-astra": {
+      "aliases": [],
+      "efforts": [
+        "xhigh",
+        "max"
+      ],
+      "suspended": false,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    },
     "gemini-4-neon": {
       "aliases": [],
       "efforts": [
