@@ -1121,7 +1121,10 @@ def test_known_direct_call_checks_live_fallback_signature(setup, monkeypatch, ca
     assert box.uninstall("fallback")["code"] == "ok" and instance.report() == 17
 
 
-@pytest.mark.parametrize("second_call", ["self.score(31)", "self.score(item=31)"])
+@pytest.mark.parametrize(
+    "second_call",
+    ["self.score(31)", "self.score(item=31)", "[self.score(item) for item in (31,)][0]"],
+)
 @pytest.mark.parametrize(
     "other_call", ["other.score(2, 3)", "(lambda self: self.score(2, 3))(other)"]
 )
