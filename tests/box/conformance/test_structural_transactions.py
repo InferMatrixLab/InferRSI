@@ -1121,6 +1121,33 @@ def test_known_direct_call_checks_live_fallback_signature(setup, monkeypatch, ca
     assert box.uninstall("fallback")["code"] == "ok" and instance.report() == 17
 
 
+@pytest.mark.parametrize("second_call", ["self.score(31)", "self.score(item=31)"])
+def test_same_line_direct_calls_check_each_fallback_signature(setup, monkeypatch, second_call):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item=17):\n        return item\n"
+    source = (
+        BASE + score + "\n    def report(self, other):\n"
+        f"        return self.score(), {second_call}, other.score(2, 3)\n"
+    )
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = type("Other", (), {"score": lambda self, left, right: left + right})()
+    original_binding = id(module.Model.score)
+    assert instance.report(other) == (17, 31, 5)
+
+    removed = source.replace(score, "")
+    result = box.install(patch(box, module.__name__, removed, name="invalid"))
+    assert result["code"] == "restart_required"
+    assert id(module.Model.score) == original_binding and instance.report(other) == (17, 31, 5)
+
+    monkeypatch.setattr(module.Parent, "score", lambda self, item=29: item)
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(other) == (29, 31, 5)
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert id(module.Model.score) == original_binding and instance.report(other) == (17, 31, 5)
+
+
 def test_direct_call_checks_prospective_fallback_signature(setup):
     module, _, _, box = setup
     score = "\n    def score(self):\n        return 17\n"

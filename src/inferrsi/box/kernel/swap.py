@@ -175,23 +175,32 @@ def _call_shapes(tree):
         if isinstance(node, ast.Attribute):
             start = node.lineno, node.col_offset
             end = node.end_lineno, node.end_col_offset
-            site = start, end, shapes.get(id(node))
+            receiver = node.value.id if isinstance(node.value, ast.Name) else None
+            site = start, end, receiver, shapes.get(id(node))
             for line in range(start[0], end[0] + 1):
                 sites.setdefault((line, node.attr), []).append(site)
     return sites
 
 
-def _direct_call(calls, member, line):
+def _direct_calls(sites_by_line, member, line, receiver, receiver_reads):
     positions = getattr(member, "positions", None)
-    sites = calls.get((getattr(positions, "lineno", None) or line, member.argval), ())
+    sites = sites_by_line.get((getattr(positions, "lineno", None) or line, member.argval), ())
     if positions and None not in positions:
         start = positions.lineno, positions.col_offset
         end = positions.end_lineno, positions.end_col_offset
-        for first, last, call in sites:
+        for first, last, _, call in sites:
             if first == start and last == end:
-                return call
+                return (call,) if call is not None else ()
         sites = [site for site in sites if site[0] <= start and end <= site[1]]
-    return sites[0][2] if len(sites) == 1 else None
+    elif len(sites) > 1 and receiver is not None:
+        # Without columns, check all calls on this receiver if the source reads
+        # match the count in this code object. Other receivers may share the line.
+        matching = [site for site in sites if site[2] == receiver]
+        if len(matching) == receiver_reads:
+            return tuple(call for _, _, _, call in matching if call is not None)
+    if len(sites) == 1 and sites[0][3] is not None:
+        return (sites[0][3],)
+    return ()
 
 
 def _declared_signature(args):
@@ -232,20 +241,20 @@ def _live_method_shape(value, signature=None):
     return callable(value), descriptor, signature
 
 
-def _accepts_method_call(method, call, on_instance):
+def _accepts_method_calls(method, calls, on_instance):
     callable_value, descriptor, signature = method
-    if not callable_value or call is None or signature is None:
+    if not callable_value or signature is None:
         return callable_value
-    arity, keywords = call
     implicit = descriptor is classmethod or (descriptor is FunctionType and on_instance)
-    try:
-        signature.bind(*((None,) * (arity + implicit)), **dict.fromkeys(keywords))
-    except TypeError:
-        return False
+    for arity, keywords in calls:
+        try:
+            signature.bind(*((None,) * (arity + implicit)), **dict.fromkeys(keywords))
+        except TypeError:
+            return False
     return True
 
 
-def _loses_method(mro, name, removed, planned, call, on_instance):
+def _loses_method(mro, name, removed, planned, calls, on_instance):
     before = next(
         (cls for cls in mro if isinstance(cls, type) and name in syntax.raw_namespace(cls)),
         None,
@@ -256,7 +265,7 @@ def _loses_method(mro, name, removed, planned, call, on_instance):
     for cls in mro:
         methods = planned.get(id(cls), {})
         if name in methods:
-            return not _accepts_method_call(methods[name], call, on_instance)
+            return not _accepts_method_calls(methods[name], calls, on_instance)
         if isinstance(cls, ClassPlan):
             if name in cls.fields:
                 return True
@@ -265,7 +274,7 @@ def _loses_method(mro, name, removed, planned, call, on_instance):
             continue
         value = syntax.raw_namespace(cls).get(name, MISSING)
         if value is not MISSING:
-            return not _accepts_method_call(_live_method_shape(value), call, on_instance)
+            return not _accepts_method_calls(_live_method_shape(value), calls, on_instance)
     return True
 
 
@@ -315,6 +324,14 @@ def _mro_after(mro, anchor):
     return next((mro[index + 1 :] for index, cls in enumerate(mro) if cls is anchor), ())
 
 
+def _member_loads(instructions):
+    line = None
+    for index, (base, member) in enumerate(pairwise(instructions)):
+        line = member.starts_line or base.starts_line or line
+        if member.opname in {"LOAD_METHOD", "LOAD_ATTR", "LOAD_SUPER_ATTR"}:
+            yield index, line, base, member
+
+
 def _reads_removed_method(
     code, owner, descriptor, namespace, removed, planned, class_mros, receiver_mros, calls
 ):
@@ -338,11 +355,13 @@ def _reads_removed_method(
                 receiver_units = captures
 
     def reads(instructions, *, receiver, lexical):
-        line = None
-        for index, (base, member) in enumerate(pairwise(instructions)):
-            line = member.starts_line or base.starts_line or line
-            if member.opname not in {"LOAD_METHOD", "LOAD_ATTR", "LOAD_SUPER_ATTR"}:
-                continue
+        loads = tuple(_member_loads(instructions))
+        counts = Counter(
+            (line, base.argval, member.argval)
+            for _, line, base, member in loads
+            if base.opname in {"LOAD_GLOBAL", "LOAD_FAST", "LOAD_DEREF"}
+        )
+        for index, line, base, member in loads:
             anchor = None
             fixed_class = False
             if member.opname == "LOAD_SUPER_ATTR" or base.opname in {"CALL", "CALL_FUNCTION"}:
@@ -364,10 +383,13 @@ def _reads_removed_method(
                 mros = (own_mro,)
             if anchor is not None:
                 mros = (_mro_after(mro, anchor) for mro in mros)
-            call = _direct_call(calls, member, line)
+            receiver_name = base.argval if anchor is None else None
+            shapes = _direct_calls(
+                calls, member, line, receiver_name, counts[line, receiver_name, member.argval]
+            )
             on_instance = not fixed_class and descriptor is not classmethod
             if any(
-                _loses_method(mro, member.argval, removed, planned, call, on_instance)
+                _loses_method(mro, member.argval, removed, planned, shapes, on_instance)
                 for mro in mros
             ):
                 return True
