@@ -1788,6 +1788,22 @@ def test_session_zygote_reuses_generation_on_content_identical_ephemeral_parent_
         assert camp1.preloaded_under_matches(res_escape) is False
         assert camp1.preloaded_under_matches(res_loop) is False
         assert camp1.needs_promote_for(res_loop) is True
+        saved_root, saved_files = camp1._parent_root, camp1._preloaded_files
+        prior_root_loop = tmp_path / "prior_root_loop"
+        prior_root_loop.symlink_to(tmp_path / "prior_root_loop_b")
+        (tmp_path / "prior_root_loop_b").symlink_to(prior_root_loop)
+        try:
+            camp1._parent_root = prior_root_loop
+            assert camp1.has_preloaded_under(prior_root_loop) is True
+            assert camp1.preloaded_under_matches(res_b) is False
+            assert camp1.needs_promote_for(res_b) is True
+            camp1._parent_root = res_loop
+            camp1._preloaded_files = (str(res_loop / "reuse_pkg/__init__.py"),)
+            assert camp1.has_preloaded_under(res_loop) is True
+            assert camp1.preloaded_under_matches(res_b) is False
+            assert camp1.needs_promote_for(res_b) is True
+        finally:
+            camp1._parent_root, camp1._preloaded_files = saved_root, saved_files
         saved_hashes = camp1._preload_summary.pop("preloaded_parent_hashes")
         assert camp1.preloaded_under_matches(res_b) is False
         camp1._preload_summary["preloaded_parent_hashes"] = saved_hashes

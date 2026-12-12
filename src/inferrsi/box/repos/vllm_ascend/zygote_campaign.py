@@ -1768,12 +1768,19 @@ class ZygoteCampaign:
         """Return True iff any live preloaded file resolves inside ``root``."""
         if root is None:
             return False
-        resolved_root = Path(root).resolve()
+        raw_root = Path(root)
+        try:
+            resolved_root = raw_root.resolve()
+        except (OSError, RuntimeError):
+            return bool(self._preloaded_files)
         for raw_file in self._preloaded_files:
+            raw_path = Path(raw_file)
             try:
-                if Path(raw_file).resolve().is_relative_to(resolved_root):
+                if raw_path.resolve().is_relative_to(resolved_root):
                     return True
-            except OSError:
+            except (OSError, RuntimeError):
+                if raw_path.is_relative_to(resolved_root) or raw_path.is_relative_to(raw_root):
+                    return True
                 continue
         return False
 
@@ -1894,12 +1901,13 @@ class ZygoteCampaign:
         if desired_parent_root is None or self._parent_root is None:
             return False
         try:
+            resolved_old = self._parent_root.resolve()
             resolved_desired = Path(desired_parent_root).resolve()
         except (OSError, RuntimeError):
             return True
         return (
-            resolved_desired != self._parent_root
-            and self.has_preloaded_under(self._parent_root)
+            resolved_desired != resolved_old
+            and self.has_preloaded_under(resolved_old)
             and not self.preloaded_under_matches(resolved_desired)
         )
 

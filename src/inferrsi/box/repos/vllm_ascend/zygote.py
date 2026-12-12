@@ -528,7 +528,7 @@ class AscendZygoteServer:
                 if raw_rm:
                     text = str(raw_rm)
                     remove_paths.add(text)
-                    with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError, RuntimeError):
                         remove_paths.add(str(Path(text).resolve()))
             if remove_paths:
                 remove_path_objs = tuple(Path(rm) for rm in remove_paths)
