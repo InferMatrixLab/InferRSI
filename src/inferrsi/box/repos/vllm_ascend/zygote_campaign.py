@@ -33,6 +33,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,38 @@ _VISIBLE_DEVICE_ENV_VARS = (
     "ASCEND_VISIBLE_DEVICES",
 )
 _TRAILING_DEVICE_INDEX_RE = re.compile(r"(\d+)$")
+_DAVINCI_DEVICE_RE = re.compile(r"^davinci(\d+)$")
+
+
+def discover_ascend_container_devices(
+    dev_dir: Path | str = Path("/dev"),
+) -> tuple[int, ...] | None:
+    """Return sorted physical NPU IDs mapped as ``/dev/davinci<N>`` char devices.
+
+    Returns ``None`` on non-Linux hosts (when inspecting default ``/dev``), when
+    ``dev_dir`` cannot be scanned, or when no ``davinci<N>`` character devices exist.
+    Non-character entries (regular files, directories, symlinks) and control nodes
+    such as ``davinci_manager`` are ignored.
+    """
+    dev_path = Path(dev_dir)
+    if dev_path == Path("/dev") and sys.platform != "linux":
+        return None
+    found: set[int] = set()
+    try:
+        with os.scandir(dev_path) as entries:
+            for entry in entries:
+                match = _DAVINCI_DEVICE_RE.match(entry.name)
+                if match is None:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISCHR(st.st_mode):
+                    found.add(int(match.group(1)))
+    except OSError:
+        return None
+    return tuple(sorted(found)) if found else None
 
 
 def parse_npu_smi_hbm_mb(output: str) -> dict[int, float]:
@@ -200,6 +233,7 @@ def resolve_ascend_physical_devices(
     *,
     explicit_devices: Sequence[int] | None = None,
     observed_devices: Mapping[int, float] | None = None,
+    container_devices: Sequence[int] | None = None,
     tensor_parallel_size: int = 1,
     required_devices: int | None = None,
 ) -> tuple[int, ...]:
@@ -212,14 +246,19 @@ def resolve_ascend_physical_devices(
     2. If ``explicit_devices`` is supplied, validates non-empty non-negative ints
        and raises ``ValueError`` if a visible-device env var is also set with a
        different device sequence (including same-length disjoint or reordered sets).
-    3. For single-device topologies (``target_count == 1``): trailing integer in
+    3. If ``container_devices`` (mapped ``/dev/davinci<N>`` physical IDs) is
+       supplied, constrains auto-discovery to mapped cards (preventing host-wide
+       ``/usr/local/dcmi`` ``npu-smi`` snapshots from silently binding unmapped
+       host card 0) and translates container-local visible-device indices when
+       they do not match physical IDs directly.
+    4. For single-device topologies (``target_count == 1``): trailing integer in
        ``device_id`` (or ``(0,)``); inside a single-mapped container exposing only
-       one card in ``observed_devices``, remaps an unresolved single index to that
-       sole observed device.
-    4. For multi-device topologies (``target_count > 1``) without explicit or env
-       devices: uses up to ``target_count`` sorted IDs from ``observed_devices``
-       (returning a short tuple if fewer cards are observed so callers fail closed),
-       or ``tuple(range(target_count))`` when ``observed_devices`` is ``None``
+       one card in ``container_devices`` or ``observed_devices``, remaps an
+       unresolved single index to that sole mapped/observed device.
+    5. For multi-device topologies (``target_count > 1``) without explicit or env
+       devices: uses up to ``target_count`` sorted IDs from mapped/observed cards
+       (returning a short tuple if fewer cards are available so callers fail
+       closed), or ``tuple(range(target_count))`` when neither is supplied
        (rejected downstream by HBM probing when cards are absent).
     """
     if type(tensor_parallel_size) is not int or tensor_parallel_size < 1:
@@ -229,6 +268,16 @@ def resolve_ascend_physical_devices(
     target_count = tensor_parallel_size if required_devices is None else required_devices
     if type(target_count) is not int or target_count < 1:
         raise ValueError(f"required_devices must be a positive int, got {required_devices!r}")
+
+    mapped: tuple[int, ...] | None = None
+    if container_devices is not None:
+        if any(type(item) is not int or item < 0 for item in container_devices):
+            raise ValueError(
+                f"container_devices must contain non-negative ints, got {container_devices!r}"
+            )
+        deduped = tuple(sorted(set(container_devices)))
+        if deduped:
+            mapped = deduped
 
     env_devices, env_err = parse_visible_device_env(env)
     if env_err is not None:
@@ -250,13 +299,43 @@ def resolve_ascend_physical_devices(
         return devs
 
     candidate = env_devices
-    if candidate is None:
+    if candidate is not None:
+        if mapped is not None:
+            rt_visible_set = bool(env and str(env.get("ASCEND_RT_VISIBLE_DEVICES", "")).strip())
+            non_zero_based = mapped != tuple(range(len(mapped)))
+            if (
+                rt_visible_set
+                and non_zero_based
+                and all(0 <= d < len(mapped) for d in candidate)
+            ):
+                return tuple(mapped[d] for d in candidate)
+            if all(d in mapped for d in candidate):
+                return candidate
+            if all(0 <= d < len(mapped) for d in candidate):
+                return tuple(mapped[d] for d in candidate)
+            return candidate
+    else:
         if target_count > 1:
+            if mapped is not None:
+                available = (
+                    tuple(d for d in mapped if d in observed_devices)
+                    if observed_devices is not None
+                    else mapped
+                )
+                return available[:target_count]
             if observed_devices is not None:
                 return tuple(sorted(observed_devices)[:target_count])
             return tuple(range(target_count))
         match = _TRAILING_DEVICE_INDEX_RE.search(device_id) if isinstance(device_id, str) else None
         candidate = (int(match.group(1)),) if match else (0,)
+        if mapped is not None:
+            if candidate[0] in mapped:
+                return candidate
+            if len(mapped) == 1:
+                return mapped
+            if 0 <= candidate[0] < len(mapped):
+                return (mapped[candidate[0]],)
+            return candidate
 
     if (
         observed_devices is not None
