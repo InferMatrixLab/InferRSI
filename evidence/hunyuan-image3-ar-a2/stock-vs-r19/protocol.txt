@@ -1,0 +1,1 @@
+Stock-versus-R19 uses unmodified Omni 0b6b40d0f9b282a2007cf12eb88c62e09a9c68fa as baseline and 4edda9e1c5192b386d467a21da2edd287880824b as candidate. InferRSI 7e25f449215e76fde51f2d037b9134a6aea81976. Same frozen four-card AR protocol as R15/R19. Report the change in medians; do not sum earlier round percentages. Token evidence is the sequence hash in receipts.json.

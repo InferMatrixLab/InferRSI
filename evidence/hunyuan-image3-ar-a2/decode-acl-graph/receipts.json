@@ -1,0 +1,40 @@
+{
+  "run": "20261130T062534Z-f5594021dd",
+  "baseline_rev": "ca6458cdc5b89e192c544b0e8088fea5c5e16b9d",
+  "candidate_rev": "4edda9e1c5192b386d467a21da2edd287880824b",
+  "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f",
+  "token_exact": true,
+  "verdict": "PASS",
+  "pairs": [
+    {
+      "pair_id": "20261130T062534Z-f5594021dd/pair-1",
+      "order": "A/B",
+      "baseline_tps": 45.146823382496116,
+      "candidate_tps": 78.90948161384766,
+      "change_pct": 74.78412809978934,
+      "baseline_revision": "ca6458cdc5b89e192c544b0e8088fea5c5e16b9d",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    },
+    {
+      "pair_id": "20261130T062534Z-f5594021dd/pair-2",
+      "order": "B/A",
+      "baseline_tps": 38.506827929854055,
+      "candidate_tps": 124.39796415008651,
+      "change_pct": 223.05430189340967,
+      "baseline_revision": "ca6458cdc5b89e192c544b0e8088fea5c5e16b9d",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    },
+    {
+      "pair_id": "20261130T062534Z-f5594021dd/pair-3",
+      "order": "A/B",
+      "baseline_tps": 46.0881189813454,
+      "candidate_tps": 92.59560717740301,
+      "change_pct": 100.90992911835251,
+      "baseline_revision": "ca6458cdc5b89e192c544b0e8088fea5c5e16b9d",
+      "candidate_revision": "4edda9e1c5192b386d467a21da2edd287880824b",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f"
+    }
+  ]
+}
