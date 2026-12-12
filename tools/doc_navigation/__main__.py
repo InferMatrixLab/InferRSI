@@ -1,0 +1,90 @@
+"""Run from the repository root with python -B -E -S -m tools.doc_navigation."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from dataclasses import asdict
+
+from .navigation import inspect
+from .snapshot import Snapshot, Unchecked, revisions
+
+
+def check(refs: dict[str, str]) -> dict:
+    counts = Counter()
+    trees = {}
+    coverage = {}
+    for side in ("base", "head"):
+        if side not in refs:
+            continue
+        try:
+            snapshot = Snapshot.load(refs[side])
+            trees[side] = snapshot.tree
+            coverage[side], findings = inspect(snapshot)
+        except (OSError, ValueError) as error:
+            raise Unchecked(f"{side} {refs[side]}: {error}") from error
+        if side == "base":
+            counts.update(item.key for item in findings)
+        elif "base" in coverage:
+            missing = set(coverage["base"]) - set(coverage["head"])
+            if missing:
+                raise Unchecked(f"Missing pilot entries in {refs[side]}: {sorted(missing)}")
+
+    # Consume a single occurrence per match. Moving a line does not introduce
+    # another warning, but adding a second broken link at the same site does.
+    added = []
+    for item in findings:
+        if counts[item.key]:
+            counts[item.key] -= 1
+        else:
+            added.append(asdict(item))
+    return {
+        "status": "complete", "revisions": refs, "trees": trees, "coverage": coverage,
+        "remote_freshness_verified": False,
+        "existing": len(findings) - len(added), "fixed": sum(counts.values()), "findings": added,
+    }
+
+
+def render(report: dict) -> str:
+    if report["status"] == "unchecked":
+        return f"Unchecked: {report['reason']}"
+    refs = report["revisions"]
+    lines = [f"Revisions: {refs}", f"Trees: {report['trees']}"]
+    if refs["mode"] == "local":
+        lines.append("Local refs only. Remote freshness is unverified.")
+    for side, pages in report["coverage"].items():
+        lines.append(f"Checked ({side}): {', '.join(pages)}")
+    label = "All" if refs["mode"] == "audit" else "New"
+    lines.append(
+        f"{label}: {len(report['findings'])}, existing: {report['existing']}, "
+        f"fixed: {report['fixed']}"
+    )
+    for item in report["findings"]:
+        lines.append(
+            "{page}:{line} #{section} [{rule}] {target} - {advice}".format(**item)
+        )
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--head", required=True, help="committed revision to inspect")
+    parser.add_argument("--base", help="use the merge base locally, HEAD^1 in Ready")
+    parser.add_argument("--expected-base", help="expected full SHA of the local base tip")
+    parser.add_argument("--ready", action="store_true", help="verify PR_BASE_SHA and PR_HEAD_SHA")
+    parser.add_argument("--report", choices=["text", "json"], default="text")
+    args = parser.parse_args()
+    try:
+        refs = revisions(
+            args.base, args.head, ready=args.ready, expected_base=args.expected_base
+        )
+        report = check(refs)
+    except (OSError, ValueError) as error:
+        report = {"status": "unchecked", "reason": str(error)}
+    print(json.dumps(report) if args.report == "json" else render(report))
+    return 0 if report["status"] == "complete" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
