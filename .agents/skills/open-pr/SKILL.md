@@ -59,6 +59,8 @@ Start from the [PR template](../../../.github/PULL_REQUEST_TEMPLATE.md):
   #518 stalled because its declaration check stayed red on the final head.
 - Report checks actually run, and failed, skipped or not-run ones, separately.
   Report PR readiness and Issue completion separately.
+- State in the body how the change was verified and what was not. Any heading or
+  wording is acceptable; the template's exact headings are optional.
 - Select areas from the current diff using the [classification examples](../../../docs/agent-collaboration.md#classifying-a-change).
   Keep kind and decision labels on the governing Issue. For an unattended
   reviewer, @-mention them on the ready PR with the revision to review.
