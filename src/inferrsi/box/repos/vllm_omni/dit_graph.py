@@ -285,15 +285,22 @@ class _BucketDescriptor:
 
 @dataclass(frozen=True)
 class DitReplayWitness:
-    """Three-state discriminator for DiT graph execution during one observation window.
+    """Witness for DiT graph execution during one observation window.
 
-    Separates:
-    - ``flag_requested_no_runner``: ``diffusion_use_graph=True`` at load time but
-      no enabled ``_denoise_graph_runner`` exists (e.g. ``warn_if_denoise_graph_unsupported``).
+    ``state`` separates:
+    - ``flag_requested_no_runner`` / ``flag_requested_runner_disabled``: graph execution
+      was requested at load time, but no enabled ``_denoise_graph_runner`` exists
+      (e.g. ``warn_if_denoise_graph_unsupported``).
     - ``eager_fallback``: an enabled runner exists, but the window recorded eager
       steps without real graph replays (or a non-zero eager fallback).
     - ``graph_replayed``: an enabled runner replayed captured denoise graph(s)
       for the declared bucket on the active fresh pool epoch.
+    - ``unverified``: the replays are real, but the key attesting them was bound by a
+      caller and proves no bucket evidence, so this bucket cannot be credited with them
+      (see ``_caller_bound_key_unverified``).
+    - ``no_graph_replay`` / ``no_denoise_window`` / ``pool_drifted``: no replay of the
+      enrolled bucket entry, no denoise step in the window, or a pool that changed
+      during the window.
     """
 
     state: str
@@ -1546,6 +1553,30 @@ class DitDenoiseGraphController:
                 pool_id=self.active_pool_id,
                 code_epoch=self.guard.code_epoch,
                 reason="mixed eager fallback occurred alongside graph replay",
+            )
+        # The replays are real, but the key attesting them must still prove this bucket.
+        # Enrollment keeps a caller binding ``caller``, so a caller-supplied dimension-free
+        # key may not be credited here any more than in the stateless witness.
+        unverified_reason = (
+            _caller_bound_key_unverified(self.graph_runner, self.profile, self._active_key)
+            if self._active_key is not None
+            else None
+        )
+        if unverified_reason is not None:
+            return DitReplayWitness(
+                state="unverified",
+                passed=False,
+                bucket_id=self.profile.bucket.bucket_id,
+                diffusion_use_graph=True,
+                runner_present=True,
+                runner_enabled=True,
+                replays=effective_replays,
+                captures=captures,
+                eager_calls=eager_calls,
+                pool_epoch=self.pool_epoch,
+                pool_id=self.active_pool_id,
+                code_epoch=self.guard.code_epoch,
+                reason=unverified_reason,
             )
         return DitReplayWitness(
             state="graph_replayed",

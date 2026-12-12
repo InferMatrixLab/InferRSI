@@ -1610,6 +1610,66 @@ def test_controller_rebind_does_not_upgrade_a_caller_binding():
     assert runner._inferrsi_bound_key_sources[bucket_id] == "capture"
 
 
+def test_controller_enrollment_keeps_a_caller_binding_untrusted(monkeypatch):
+    """Enrolling without an expected key must not launder a caller-bound key.
+
+    ``_enroll_live_runner`` resolves the key from the caller's own binding when
+    ``expected_cache_key`` is ``None``, so this drives the whole construction path rather
+    than the shared binder alone.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 92))
+    runner.capture(key, "g-caller-92", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    bucket_id = profile.bucket.bucket_id
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ctrl = DitDenoiseGraphController(
+        worker,
+        profile,
+        _FakeNpuDeviceOps(),
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: None,
+    )
+    # Enrollment resolved the caller's own binding and re-bound it: provenance is unchanged.
+    assert ctrl._active_key == key
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    # The controller's own window witness must not attest it either.
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key) == "t1"
+    witness = ctrl.finish_replay_window(window)
+    assert witness.state == "unverified"
+    assert witness.passed is False
+
+    helper_witness = evaluate_dit_replay_witness(
+        worker,
+        profile,
+        before={"guard_replays": 0, "pool_id": [0, 92], "guard_id": id(ctrl.guard)},
+    )
+    assert helper_witness.state == "unverified"
+    assert helper_witness.passed is False
+
+
 def test_caller_bound_dimension_free_key_reports_unverified():
     """A caller-bound key that proves no bucket evidence may not attest a replay.
 
