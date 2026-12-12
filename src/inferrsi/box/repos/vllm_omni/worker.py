@@ -30,6 +30,8 @@ from .backend import resolve_diffusion_backend
 from .config import WORKLOADS, VllmOmniConfig, parse_omni_workload, parse_qualified_target
 from .dit_graph import DitDenoiseGraphController, DitReplayWindowStart
 from .graphs import hsdp_rank_groups
+from .stage_connector import transport_call
+from .stage_state import stage_state
 
 
 def _command(data: Command | bytes) -> Command:
@@ -832,6 +834,12 @@ class DiffusionWorkerExtension:
 
     def box_group_rpc(self, action: str, data: bytes, *args: Any) -> dict:
         return group_frame(self.box_service, action, data, *args)
+
+    def box_stage_state(self, module: str | None = None) -> dict:
+        return stage_state(self.box_service, module)
+
+    def box_stage_connector(self, connector_id: str, action: str, request: dict) -> Any:
+        return transport_call(connector_id, action, request)
 
 
 class AscendDiffusionWorkerExtension(DiffusionWorkerExtension):
