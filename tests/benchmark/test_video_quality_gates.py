@@ -39,16 +39,19 @@ def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811 -- share
     monkeypatch.setattr(video_rules, "__file__", str(Path(__file__).parents[1]
                                                    / "fixtures/video_screen.py"))
     protocol = old.parent / "gates-protocol"
+    thresholds = ({} if getattr(request, "param", None) == "defaults" else
+                  dict(min_psnr_db=45, min_ssim=0.995,
+                       min_sharpness_ratio=0.2, max_style_distance=0.25))
+    loss = 1 if getattr(request, "param", None) == "explicit_loss" else None
     prepare(Namespace(output=protocol, adapter=adapter, vbench_root=old.parent / "upstream",
                       profile=old.parent / "profile.json", metadata=None,
                       prompt_count=2, seed_count=1, first_seed=42, selection_seed=19,
-                      max_loss_pct=None, scorer_python=Path(sys.executable), scorer_runtime_root=[],
-                      quality_mode="gates", min_psnr_db=45, min_ssim=0.995,
-                      min_sharpness_ratio=0.2, max_style_distance=0.25, output_dtype="uint8"))
+                      max_loss_pct=loss, scorer_python=Path(sys.executable), scorer_runtime_root=[],
+                      quality_mode="gates", output_dtype="uint8", **thresholds))
     return protocol, baseline, candidate, cache, output
 
 
-def test_cli_defaults_and_gates_require_frozen_thresholds(tmp_path):
+def test_cli_defaults_and_gates_still_require_output_dtype(tmp_path):
     parser = ArgumentParser()
     register(parser.add_subparsers())
     args = parser.parse_args(["video-quality", "prepare", "--adapter", "adapter",
@@ -57,11 +60,57 @@ def test_cli_defaults_and_gates_require_frozen_thresholds(tmp_path):
                               "--selection-seed", "19"])
     assert args.quality_mode == "gates" and args.max_loss_pct is None
     assert args.seed_count == 1 and args.risk_pct is None
-    with pytest.raises(ValueError, match="finite task inputs"):
+    assert (args.min_psnr_db, args.min_ssim, args.min_sharpness_ratio,
+            args.max_style_distance) == (30, 0.95, 0.80, 0.10)
+    with pytest.raises(ValueError, match="Declare the pre-encoding output dtype"):
         prepare(args)
+    overrides = parser.parse_args([
+        "video-quality", "prepare", "--adapter", "adapter", "--vbench-root", "vbench",
+        "--profile", "profile.json", "--output", str(tmp_path / "override"),
+        "--prompt-count", "50", "--selection-seed", "19", "--max-loss-pct", "2",
+        "--min-psnr-db", "35", "--min-ssim", "0.97", "--min-sharpness-ratio", "0.9",
+        "--max-style-distance", "0.05"])
+    assert (overrides.max_loss_pct, overrides.min_psnr_db, overrides.min_ssim,
+            overrides.min_sharpness_ratio, overrides.max_style_distance) == (
+                2, 35, 0.97, 0.9, 0.05)
+    overrides.min_ssim = 1.1
+    with pytest.raises(ValueError, match="Invalid output gate range"):
+        prepare(overrides)
     args.risk_pct = 1
     with pytest.raises(ValueError, match="do not use --risk-pct"):
         prepare(args)
+
+
+@pytest.mark.parametrize("gates_fixture", ["defaults"], indirect=True)
+def test_omitted_thresholds_are_frozen_and_allow_three_percent_fallback(gates_fixture):
+    plan = vbench.read(gates_fixture[0] / "quality.json")
+    assert plan["max_loss_pct"] == 3
+    assert plan["threshold_source"] == "rule_gates_default"
+    assert plan["output_gates"] == {
+        "min_psnr_db": 30, "min_ssim": 0.95, "min_sharpness_ratio": 0.80,
+        "max_style_distance": 0.10, "output_dtype": "uint8", "black_level": 0,
+    }
+    write_json(gates_fixture[2] / "config.json", {"quality": 0.98, "latency": 5})
+    result = run_fixture(gates_fixture)
+    assert result["verdict"] == "PASS", result
+    assert result["vbench_status"] == "performed"
+    assert result["relative_loss_pct"] == pytest.approx(2)
+    assert assessment(gates_fixture, result)["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("gates_fixture", ["explicit_loss"], indirect=True)
+def test_explicit_loss_and_output_threshold_overrides_remain_frozen(gates_fixture):
+    plan = vbench.read(gates_fixture[0] / "quality.json")
+    assert plan["max_loss_pct"] == 1 and plan["threshold_source"] == "explicit_user"
+    assert plan["output_gates"] == {
+        "min_psnr_db": 45, "min_ssim": 0.995, "min_sharpness_ratio": 0.2,
+        "max_style_distance": 0.25, "output_dtype": "uint8", "black_level": 0,
+    }
+    write_json(gates_fixture[2] / "config.json", {"quality": 0.98, "latency": 5})
+    result = run_fixture(gates_fixture)
+    assert result["verdict"] == "FAIL", result
+    assert result["relative_loss_pct"] == pytest.approx(2)
+    assert assessment(gates_fixture, result)["verdict"] == "FAIL"
 
 
 def assessment(fixture, result):
@@ -95,7 +144,7 @@ def test_pixels_skip_all_vbench_scoring_resume_and_independent_final(gates_fixtu
     assert result["vbench_status"] == "not_performed"
     assert result["statistical_risk"] == {"status": "not_used", "spent": 0}
     plan = vbench.read(gates_fixture[0] / "quality.json")
-    assert plan["max_loss_pct"] == 1 and plan["threshold_source"] == "rule_gates_default"
+    assert plan["max_loss_pct"] == 3 and plan["threshold_source"] == "rule_gates_default"
     assert "sequential" not in plan
     assert not list(gates_fixture[3].rglob("steps/score"))
     assert not list(gates_fixture[4].rglob("steps/score"))
@@ -134,7 +183,8 @@ def test_first_defect_rejects_and_stops_future_generation(gates_fixture, defect)
     assert assessment(gates_fixture, result)["verdict"] == "FAIL"
 
 
-@pytest.mark.parametrize("quality,verdict", [(0.995, "PASS"), (0.98, "FAIL")])
+@pytest.mark.parametrize("quality,verdict", [(0.995, "PASS"), (0.98, "PASS"),
+                                            (0.96, "FAIL")])
 def test_fallback_scores_complete_target_reuses_generated_media(gates_fixture, quality, verdict):
     write_json(gates_fixture[2] / "config.json", {"quality": quality, "latency": 5})
     result = run_fixture(gates_fixture)

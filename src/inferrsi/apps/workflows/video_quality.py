@@ -8,6 +8,13 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+DEFAULT_OUTPUT_THRESHOLDS = {
+    "min_psnr_db": 30.0,
+    "min_ssim": 0.95,
+    "min_sharpness_ratio": 0.80,
+    "max_style_distance": 0.10,
+}
+
 
 def prepare(args):
     from ...benchmark.artifacts import write_json
@@ -33,15 +40,17 @@ def prepare(args):
             raise ValueError("Rule gates do not use --risk-pct or confidence sequences")
         from dataclasses import asdict
 
-        gates = asdict(video_rules.OutputGates(**{name: getattr(args, name, None) for name in (
-            "min_psnr_db", "min_ssim", "min_sharpness_ratio", "max_style_distance",
-            "output_dtype")}, black_level=getattr(args, "black_level", 0.0)))
+        gates = asdict(video_rules.OutputGates(
+            **{name: getattr(args, name, default)
+               for name, default in DEFAULT_OUTPUT_THRESHOLDS.items()},
+            output_dtype=getattr(args, "output_dtype", None),
+            black_level=getattr(args, "black_level", 0.0)))
     loss = getattr(args, "max_loss_pct", None)
     threshold_source = "explicit_user"
     if loss is None:
         if mode != "gates":
             raise ValueError("Full mode requires an explicit --max-loss-pct")
-        loss, threshold_source = 1, "rule_gates_default"
+        loss, threshold_source = 3, "rule_gates_default"
     adapter, upstream = args.adapter.resolve(), args.vbench_root.resolve()
     if output.exists() or any(output.is_relative_to(p) for p in (adapter, upstream)):
         raise ValueError("Use a new output directory outside the input resources")
@@ -321,10 +330,10 @@ def register(commands):
                         default="per_side",
                         help="One generator context per source (default); per_request is legacy")
     freeze.add_argument("--max-loss-pct", type=float,
-                        help="Relative VBench loss budget (gates default: 1 percent)")
-    for name in ("min-psnr-db", "min-ssim", "min-sharpness-ratio", "max-style-distance"):
-        freeze.add_argument("--" + name, type=float,
-                            help="Explicit frozen task threshold, required in gates mode")
+                        help="Relative VBench loss budget (gates default: 3 percent)")
+    for name, default in DEFAULT_OUTPUT_THRESHOLDS.items():
+        freeze.add_argument("--" + name.replace("_", "-"), type=float, default=default,
+                            help=f"Frozen output gate threshold (default: {default})")
     freeze.add_argument("--output-dtype", choices=("uint8", "float16", "float32", "float64"))
     freeze.add_argument("--black-level", type=float, default=0,
                         help="Maximum RGB value for whole-black output (default: exact black)")
