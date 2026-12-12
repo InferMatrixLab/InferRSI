@@ -5,8 +5,8 @@
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
     "matrix_sha256": "7b078a8645de1488a5a28fb5876dc7d6caa24643236505b408ff1850bfc1648e",
-    "catalog_sha256": "784c44596eef487bd6a3d9b0114b70ea4ee22fc2d8a5aaa3398ff92c076b8b96",
-    "metadata_sha256": "d7b79a0f284c153e91c8d901461ec654683175ee51e7265604696292ca9fd0bf"
+    "catalog_sha256": "5dac9a7d28ea74ba1d214d8f14718a18c96bc4edef411f2033a1d7256cb33aae",
+    "metadata_sha256": "d9a0668688aa895446ffc1bffb28182fdc2161d19cd2843bf0b95786b135cf88"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -101,6 +101,7 @@
     "video-diffusion-optimization": {"path": "playbooks/optimization/video-diffusion-optimization/SKILL.md", "state": "supplementary", "coordinates": []},
     "vllm-ascend": {"path": "systems/engines/vllm-ascend/SKILL.md", "state": "supplementary", "coordinates": []},
     "vllm-metal": {"path": "systems/engines/vllm-metal/SKILL.md", "state": "supplementary", "coordinates": []},
+    "vllm-musa": {"path": "systems/engines/vllm-musa/SKILL.md", "state": "unknown", "coordinates": []},
     "weight-loading-optimization": {"path": "playbooks/optimization/weight-loading-optimization/SKILL.md", "state": "covered", "coordinates": [["SSD", "Diagnose"], ["SSD", "Observe"], ["SSD", "Optimize"], ["SSD", "Profile"], ["SSD", "Verify"], ["Network", "Configure"], ["Network", "Optimize"], ["Network", "Verify"]]}
   }
 }
