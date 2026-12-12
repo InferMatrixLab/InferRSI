@@ -129,6 +129,7 @@ def _observations(plan, record):
 
     paths = {Path(p) for p in inventory["paths"]}
     target = target_digest(plan)
+    cache = Path(record["cache"]) if record.get("cache") else None
     for entry in dict.fromkeys(record["work_roots"]):
         root = Path(entry)
         if root.is_symlink():
@@ -141,7 +142,9 @@ def _observations(plan, record):
         for work in roots:
             for pattern in ("launch-*.json", "*.launch.json"):
                 paths.update(p for p in work.rglob(pattern)
-                             if ".interrupted" not in p.relative_to(work).parts)
+                             if ".interrupted" not in p.relative_to(work).parts
+                             and not (cache is not None and cache.is_relative_to(work)
+                                      and p.is_relative_to(cache)))
     return [{"root": str(path.parent), **inspect_launch_record(path.parent, path.name)}
             for path in sorted(paths)]
 
