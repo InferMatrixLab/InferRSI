@@ -119,6 +119,14 @@ def _residency_issues(
             issues.append(f"{label}: residency baseline does not cover untouched stage {key}")
             continue
         before = baseline[key]
+        if not isinstance(before, dict):
+            # A malformed entry must be reported, not raised: an exception here loses
+            # every refusal the audit had already collected.
+            issues.append(
+                f"{label}: residency baseline entry for untouched stage {key} is not a record "
+                f"({before!r})"
+            )
+            continue
         for field in _RESIDENCY_KEYS:
             if not _witnessed(before, field):
                 issues.append(f"{label}: residency baseline carries no {field} witness for {key}")
@@ -132,6 +140,12 @@ def _residency_issues(
             current = snapshot.get(key)
             if current is None:
                 issues.append(f"{label}: {phase} residency lost untouched stage {key}")
+                continue
+            if not isinstance(current, dict):
+                issues.append(
+                    f"{label}: {phase} residency entry for untouched stage {key} is not a record "
+                    f"({current!r})"
+                )
                 continue
             for field in _RESIDENCY_KEYS:
                 if not _witnessed(current, field):

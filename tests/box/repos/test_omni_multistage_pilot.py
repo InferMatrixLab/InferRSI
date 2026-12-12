@@ -392,6 +392,22 @@ def test_multistage_audit_refuses_a_missing_residency_record(tmp_path):
     assert any("residency_before" in failure for failure in report["failures"])
 
 
+def test_multistage_audit_refuses_a_malformed_residency_baseline(tmp_path):
+    """A baseline entry that is not a record must be reported, not raised."""
+    docs = _build_bundle(tmp_path)
+    # The fixture hands the same mapping to residency_before and to both after-snapshots,
+    # so a separate copy is needed to leave the comparisons well-formed.
+    docs["hot"]["residency_before"] = {
+        key: value for key, value in docs["hot"]["residency_before"].items()
+    }
+    docs["hot"]["residency_before"]["stage0:ar_encoder:rank0"] = "not-a-record"
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["unmodified_stage_residency"] is False
+    assert any("is not a record" in failure for failure in report["failures"])
+
+
 def test_multistage_audit_refuses_an_export_that_drops_an_untouched_rank(tmp_path):
     """The ranks to verify come from the enrolment, not from the snapshot under audit."""
     docs = _build_bundle(tmp_path)
