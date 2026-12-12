@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 141, "Knowledge is missing from the installation"
+    assert len(records) == 142, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
