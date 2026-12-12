@@ -34,6 +34,39 @@ delivers Knowledge context where the workflow calls for it.
   over normalized `compare_manifest` replay facts
   (`inferrsi benchmarks analyzer-compare`).
 
+## Compare Seed-TTS streaming results
+
+Use the detailed JSON from `vllm bench serve --omni --save-result --save-detailed`.
+Run separate quality passes with per-utterance WER and SIM enabled. Use numeric
+gates from the governing acceptance issue. For example:
+
+```sh
+python -m inferrsi.benchmark.validators.seed_tts \
+  --manifest "$manifest" --locale "$locale" --count "$count" --concurrency "$concurrency" \
+  --baseline base-1.json base-2.json --baseline-quality base-quality.json \
+  --candidate opt-1.json opt-2.json --candidate-quality opt-quality.json \
+  --min-reduction "$reduction" --max-wer "$wer" --min-sim "$sim"
+```
+
+For forward and reverse service orders, list each arm's timings by the same
+logical visit. With two timings per visit, pass `--timing-block-size 2` to
+report both visit means and require the RTF gate in each visit as well as in
+the pooled result. The block size is the number of timings per visit. A block
+spanning all repetitions tests only the pooled mean.
+
+Each arm's separate quality run can use serial requests or a different request
+rate. It must identify the same backend, endpoint, model and tokenizer and
+supply complete WER and similarity results. It can omit packet timings and
+request intervals. The timing files must include both, and the final packet
+must arrive by the end of its request, allowing one microsecond for rounding.
+
+The comparison recomputes interval overlap and averages per-request RTFs from
+the last audio packet and the received PCM frame count. Quality rows must cover the ordered manifest. Timing-only client JSON
+omits utterance IDs, so record the dataset hash, ordering, command, server
+revision, deployment hash and scorer versions alongside the runs. Exit codes
+are 0 for observed gates met, 1 for a missed gate and 2 for invalid evidence.
+A campaign verdict also requires the issue-scoped plan and provenance.
+
 ## Add an engineering task
 
 1. Create a package under [`tasks/`](tasks/) with `task.json`, `TASK.md`, and
