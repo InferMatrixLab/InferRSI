@@ -12,7 +12,17 @@ _ALL_NPU_HEALTH_VALUES = _NPU_HEALTH_VALUES | frozenset({"unknown"})
 # Exclusive parallel-round reservation accepts OK only (rejects WARNING and fault states).
 _HEALTHY_STATES = frozenset({"ok"})
 _IGNORED_NPU_NAMES = frozenset({"na", "n/a"})
+_PCIE_BUS_ID_RE = re.compile(r"^[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$")
 _BUS_ID_RE = re.compile(r"^(?:[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]|NA|-)$")
+_DRIVER_VERSION_RE = re.compile(r"\bnpu-smi\b.*\bVersion\s*:\s*([^\s|]+)", re.IGNORECASE)
+_MEM_RATIO_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+_BOARD_FIRMWARE_VERSION_RE = re.compile(
+    r"^\s*(?:NPU\s+)?Firmware\s+Version\s*:\s*(.+?)\s*$", re.IGNORECASE
+)
+_UPGRADE_FIRMWARE_VERSION_RE = re.compile(
+    r"^\s*(?:(?:NPU\s+)?Firmware\s+)?Version\s*:\s*(.+?)\s*$", re.IGNORECASE
+)
+_MISSING_VERSION_VALUES = frozenset({"na", "n/a", "none", "unknown", "-"})
 _TOPO_DEVICE_RE = re.compile(r"^NPU(0|[1-9][0-9]*)$")
 _TOPO_LINK_VALUES = frozenset(
     {"X", "HCCS", "HCCS_SW", "PIX", "PXB", "PHB", "SYS", "SIO", "NODE", "NA"}
@@ -48,6 +58,39 @@ def _names_model(name: str, device_model: str) -> bool:
     if not requested or not re.search(r"[a-z0-9]", requested):
         return False
     return requested == reported
+
+
+def _parse_memory_total_mb(cell: str) -> int | None:
+    totals = [int(match.group(2)) for match in _MEM_RATIO_RE.finditer(cell)]
+    for total in reversed(totals):
+        if total > 0:
+            return total
+    return None
+
+
+def _parse_npu_smi_driver_version(stdout: str) -> str | None:
+    if not isinstance(stdout, str):
+        return None
+    for line in stdout.splitlines():
+        cells = _framed_cells(line)
+        if cells is None:
+            continue
+        if _is_npu_process_header(cells):
+            break
+        if len(cells) == 3:
+            col0_tokens = [token.casefold() for token in cells[0].split()]
+            if col0_tokens and col0_tokens[0] == "npu" and "health" in cells[1].casefold():
+                break
+        if len(cells) != 1:
+            continue
+        match = _DRIVER_VERSION_RE.search(cells[0])
+        if match is None:
+            continue
+        version = match.group(1).strip()
+        if not version or version.casefold() in _MISSING_VERSION_VALUES:
+            return None
+        return version
+    return None
 
 
 def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
@@ -109,8 +152,10 @@ def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
             continue
 
         if current is not None and head and _BUS_ID_RE.match(col1):
+            bus_id = col1 if _PCIE_BUS_ID_RE.match(col1) else None
+            memory_total_mb = _parse_memory_total_mb(cells[2])
             if len(head) == 1 and head[0].isdigit():
-                current["chips"].append((head[0], None))
+                current["chips"].append((head[0], None, bus_id, memory_total_mb))
             elif (
                 len(head) == 2
                 and head[0].isdigit()
@@ -122,10 +167,10 @@ def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
                     and head[0] == current["npu_id"]
                     and head[1].isdigit()
                 ):
-                    current["chips"].append((head[1], None))
+                    current["chips"].append((head[1], None, bus_id, memory_total_mb))
                 else:
                     second = head[1] if head[1].isdigit() else None
-                    current["chips"].append((head[0], second))
+                    current["chips"].append((head[0], second, bus_id, memory_total_mb))
 
     return raw_entries, chip_header_has_phy_id
 
@@ -147,21 +192,21 @@ def _npu_smi_records(stdout: str) -> list[dict]:
     ]
 
 
-def _parse_npu_smi_devices(stdout: str) -> list[dict]:
-    """Parse per-device qualification records from ``npu-smi info``, retaining health and chip IDs.
-
-    Supports single-chip SKUs (``910B1``, ``910B4-1``), multi-token names
-    (``910 ProB``), numeric-only SKUs (``910``), and dual-chip Atlas A3 SKUs (``910_9391``)
-    across ``Chip Phy-ID``, ``Chip Device``, ``Chip``, and ``NPU Chip Name`` table layouts.
-    """
-    raw_entries, chip_header_has_phy_id = _parse_npu_smi_entries(stdout)
-
-    expanded: list[tuple[str, str, str | None, str, str]] = []
+def _expand_npu_smi_devices(raw_entries: list[dict], chip_header_has_phy_id: bool) -> list[dict]:
+    expanded: list[tuple[str, str, str | None, str, str, str | None, int | None]] = []
     for entry in raw_entries:
         if entry["chips"]:
-            for chip_id, second_id in entry["chips"]:
+            for chip_id, second_id, bus_id, memory_total_mb in entry["chips"]:
                 expanded.append(
-                    (entry["npu_id"], chip_id, second_id, entry["name"], entry["health"])
+                    (
+                        entry["npu_id"],
+                        chip_id,
+                        second_id,
+                        entry["name"],
+                        entry["health"],
+                        bus_id,
+                        memory_total_mb,
+                    )
                 )
         else:
             expanded.append(
@@ -171,15 +216,17 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
                     None,
                     entry["name"],
                     entry["health"],
+                    None,
+                    None,
                 )
             )
 
     npu_counts: dict[str, int] = {}
-    for npu_id, _chip_id, _second_id, _name, _health in expanded:
+    for npu_id, *_rest in expanded:
         npu_counts[npu_id] = npu_counts.get(npu_id, 0) + 1
     has_multi_chip = any(count > 1 for count in npu_counts.values())
 
-    second_ids = [second_id for _npu, _chip, second_id, _name, _health in expanded]
+    second_ids = [item[2] for item in expanded]
     distinct_second_ids = (
         bool(expanded)
         and all(item is not None for item in second_ids)
@@ -192,7 +239,7 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
             "refusing row-index fallback"
         )
 
-    source_keys = [(npu_id, chip_id) for npu_id, chip_id, _second, _name, _health in expanded]
+    source_keys = [(item[0], item[1]) for item in expanded]
     if len(set(source_keys)) != len(expanded):
         raise ValueError(
             "Conflicting duplicate (NPU, Chip) source keys in npu-smi output; "
@@ -201,7 +248,7 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
 
     records: list[dict] = []
     seen_ids: set[str] = set()
-    for npu_id, chip_id, second_id, name, health in expanded:
+    for npu_id, chip_id, second_id, name, health, bus_id, memory_total_mb in expanded:
         if chip_header_has_phy_id and second_id is not None:
             device_id = second_id
         else:
@@ -219,9 +266,50 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
                 "health": health,
                 "npu_id": npu_id,
                 "chip_id": chip_id,
+                "bus_id": bus_id,
+                "memory_total_mb": memory_total_mb,
             }
         )
     return records
+
+
+def _parse_npu_smi_devices(stdout: str) -> list[dict]:
+    """Parse per-device qualification records from ``npu-smi info``, retaining health and chip IDs.
+
+    Supports single-chip SKUs (``910B1``, ``910B4-1``), multi-token names
+    (``910 ProB``), numeric-only SKUs (``910``), and dual-chip Atlas A3 SKUs (``910_9391``)
+    across ``Chip Phy-ID``, ``Chip Device``, ``Chip``, and ``NPU Chip Name`` table layouts.
+    """
+    raw_entries, chip_header_has_phy_id = _parse_npu_smi_entries(stdout)
+    return _expand_npu_smi_devices(raw_entries, chip_header_has_phy_id)
+
+
+def _parse_npu_smi_phy_devices(stdout: str, *, driver_version: str | None) -> list[dict]:
+    raw_entries, chip_header_has_phy_id = _parse_npu_smi_entries(stdout)
+    present = [
+        entry for entry in raw_entries if entry["health"].casefold() in _NPU_HEALTH_VALUES
+    ]
+    if not present:
+        return []
+    try:
+        expanded = _expand_npu_smi_devices(present, chip_header_has_phy_id)
+    except ValueError:
+        return []
+    return [
+        {
+            "id": item["id"],
+            "phy_id": item["id"],
+            "npu_id": item["npu_id"],
+            "chip_id": item["chip_id"],
+            "name": item["name"],
+            "model": item["name"],
+            "health": item["health"],
+            "driver_version": driver_version,
+            "bus_id": item["bus_id"],
+            "memory_total_mb": item["memory_total_mb"],
+        }
+        for item in expanded
+    ]
 
 
 def _parse_npu_smi_processes(stdout: str) -> tuple[list[dict], bool]:
@@ -620,6 +708,196 @@ def derive_topology_device_groups(
     return groups
 
 
+def _project_phy_topology(
+    topology_parsed: dict,
+    phy_devices: list[dict],
+    *,
+    topo_stdout: str = "",
+) -> dict | None:
+    if not phy_devices:
+        return None
+    by_npu: dict[str, list[dict]] = {}
+    for item in phy_devices:
+        by_npu.setdefault(item["npu_id"], []).append(item)
+    for chips in by_npu.values():
+        chips.sort(key=lambda item: (int(item["chip_id"]), int(item["phy_id"])))
+
+    if topology_parsed.get("status") == "observed":
+        pkg_ids = topology_parsed["devices"]
+        if set(by_npu) != set(pkg_ids):
+            return None
+        if any(len(chips) not in (1, 2) for chips in by_npu.values()):
+            return None
+        if any(len({chip["chip_id"] for chip in chips}) != len(chips) for chips in by_npu.values()):
+            return None
+
+        ordered = [chip for npu_id in pkg_ids for chip in by_npu[npu_id]]
+        phy_ids = [chip["phy_id"] for chip in ordered]
+        pkg_matrix = topology_parsed["matrix"]
+        matrix: dict[str, dict[str, str]] = {}
+        for src in ordered:
+            src_phy = src["phy_id"]
+            src_npu = src["npu_id"]
+            row: dict[str, str] = {}
+            for dst in ordered:
+                dst_phy = dst["phy_id"]
+                dst_npu = dst["npu_id"]
+                if src_phy == dst_phy:
+                    row[dst_phy] = "X"
+                elif src_npu == dst_npu:
+                    row[dst_phy] = "SIO"
+                else:
+                    row[dst_phy] = pkg_matrix[src_npu][dst_npu]
+            matrix[src_phy] = row
+
+        if any(len(chips) == 2 for chips in by_npu.values()):
+            return {
+                "status": "observed",
+                "projection": "package_to_phy",
+                "source": "projected_intra_package",
+                "intra_package_link": "SIO",
+                "devices": phy_ids,
+                "matrix": matrix,
+            }
+        return {
+            "status": "observed",
+            "projection": "identity" if phy_ids == pkg_ids else "package_to_phy",
+            "source": "native_npu_topo",
+            "devices": phy_ids,
+            "matrix": matrix,
+        }
+
+    if topo_stdout and len(phy_devices) != len(by_npu):
+        native = _parse_npu_smi_topo(
+            topo_stdout,
+            discovered_ids=[item["phy_id"] for item in phy_devices],
+        )
+        if native.get("status") == "observed":
+            return {
+                "status": "observed",
+                "projection": "native",
+                "source": "native_phy_topo",
+                "devices": native["devices"],
+                "matrix": native["matrix"],
+            }
+    return None
+
+
+def _qualify_phy_selection(
+    device: dict,
+    phy_devices: list[dict],
+    *,
+    device_ids: Sequence[str],
+    device_model: str | None,
+) -> None:
+    from . import _normalized_model
+
+    reported = {item["phy_id"] for item in phy_devices}
+    missing = [item for item in device_ids if item not in reported]
+    if missing:
+        device["status"] = "tool_available"
+        device["selection_verified"] = False
+        device["reason"] = f"Requested device IDs absent from npu-smi output: {', '.join(missing)}"
+        return
+    selected = [item for item in phy_devices if not device_ids or item["phy_id"] in device_ids]
+    requested_model = _normalized_model(device_model or "")
+    if device_model and not requested_model:
+        device["status"] = "device_model_mismatch"
+        device["selection_verified"] = False
+        device["reason"] = "Requested device model has no comparable token"
+    elif requested_model and any(
+        requested_model not in _normalized_model(item["model"]) for item in selected
+    ):
+        device["status"] = "device_model_mismatch"
+        device["selection_verified"] = False
+        device["reason"] = (
+            f"Requested device model absent from the selected npu-smi records: {device_model}"
+        )
+    else:
+        device["status"] = "available"
+        device["selection_verified"] = True
+        device.pop("reason", None)
+
+
+def _parse_firmware_version_output(
+    stdout: str, *, allow_bare_version: bool
+) -> tuple[str | None, bool]:
+    if not isinstance(stdout, str) or not stdout.strip():
+        return None, False
+    pattern = _UPGRADE_FIRMWARE_VERSION_RE if allow_bare_version else _BOARD_FIRMWARE_VERSION_RE
+    versions: set[str] = set()
+    saw_missing = False
+    for line in stdout.splitlines():
+        match = pattern.match(line)
+        if match is None:
+            continue
+        value = match.group(1).strip()
+        if (
+            not value
+            or any(ch.isspace() for ch in value)
+            or value.casefold() in _MISSING_VERSION_VALUES
+        ):
+            saw_missing = True
+            continue
+        versions.add(value)
+    if len(versions) > 1 or (versions and saw_missing):
+        return None, True
+    if len(versions) == 1:
+        return next(iter(versions)), False
+    return None, False
+
+
+def _selected_npu_packages(device: dict, device_ids: Sequence[str]) -> list[str]:
+    phy_devices = device.get("phy_devices")
+    if not isinstance(phy_devices, list) or not phy_devices:
+        return []
+    by_phy = {item["phy_id"]: item["npu_id"] for item in phy_devices}
+    if device_ids:
+        if any(dev_id not in by_phy for dev_id in device_ids):
+            return []
+        raw_npus = [by_phy[dev_id] for dev_id in device_ids]
+    else:
+        raw_npus = [item["npu_id"] for item in phy_devices]
+    return list(dict.fromkeys(raw_npus))
+
+
+def _probe_package_firmware_version(npu_id: str, command) -> str | None:
+    board = command(["npu-smi", "info", "-t", "board", "-i", npu_id])
+    if board.get("returncode") == 0:
+        version, conflict = _parse_firmware_version_output(
+            board.get("stdout", ""), allow_bare_version=False
+        )
+        if conflict:
+            return None
+        if version is not None:
+            return version
+    upgrade = command(["npu-smi", "upgrade", "-b", "firmware", "-i", npu_id])
+    if upgrade.get("returncode") == 0:
+        version, conflict = _parse_firmware_version_output(
+            upgrade.get("stdout", ""), allow_bare_version=True
+        )
+        if not conflict:
+            return version
+    return None
+
+
+def probe_firmware_version(
+    device: dict, *, device_ids: Sequence[str] = (), command
+) -> str | None:
+    npu_ids = _selected_npu_packages(device, device_ids)
+    if not npu_ids:
+        return None
+    versions: set[str] = set()
+    for npu_id in npu_ids:
+        version = _probe_package_firmware_version(npu_id, command)
+        if version is None:
+            return None
+        versions.add(version)
+        if len(versions) > 1:
+            return None
+    return next(iter(versions)) if len(versions) == 1 else None
+
+
 def inspect_devices(*, command, device_ids=(), device_model=None, **kwargs):
     from . import parsed_tool_facts
 
@@ -634,18 +912,34 @@ def inspect_devices(*, command, device_ids=(), device_model=None, **kwargs):
     if probe.get("returncode") != 0:
         return device
 
+    stdout = probe.get("stdout", "")
+    device["driver_version"] = _parse_npu_smi_driver_version(stdout)
+    phy_devices = _parse_npu_smi_phy_devices(stdout, driver_version=device["driver_version"])
+    device["phy_devices"] = phy_devices
+    if phy_devices:
+        _qualify_phy_selection(
+            device, phy_devices, device_ids=device_ids, device_model=device_model
+        )
+
     topo_probe = command(["npu-smi", "info", "-t", "topo"])
     device["topology"] = topo_probe
     if topo_probe.get("returncode") == 0:
         discovered_ids = [item["id"] for item in device.get("devices", [])]
+        topo_stdout = topo_probe.get("stdout", "")
         device["topology_parsed"] = _parse_npu_smi_topo(
-            topo_probe.get("stdout", ""),
+            topo_stdout,
             discovered_ids=discovered_ids,
+        )
+        device["phy_topology_parsed"] = _project_phy_topology(
+            device["topology_parsed"],
+            phy_devices,
+            topo_stdout=topo_stdout,
         )
     else:
         device["topology_parsed"] = _topo_unobserved(
             "npu-smi info -t topo command unavailable or failed"
         )
+        device["phy_topology_parsed"] = None
     return device
 
 
