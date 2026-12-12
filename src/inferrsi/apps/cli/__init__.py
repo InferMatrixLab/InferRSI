@@ -295,6 +295,7 @@ def _session_request(args):
             manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
             manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,
+            manager.WaitSession,
         )
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
