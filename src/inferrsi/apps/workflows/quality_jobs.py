@@ -158,6 +158,24 @@ def status(plan):
                 "can_recover": False}
 
 
+def _cache_complete(entry, launches):
+    if not any((entry / name).is_file() for name in ("completed.json", "media-completed.json")):
+        return False
+    for row in launches:
+        if row.get("record", {}).get("status") != "completed":
+            return False
+        stage = row["stage"].removeprefix("launch-")
+        receipt = Path(row["root"]) / "steps" / stage / "execution.json"
+        try:
+            execution = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if (not isinstance(execution, dict) or execution.get("status") != "completed"
+                or execution.get("cleanup_verified") is not True):
+            return False
+    return True
+
+
 def _archive_cache(record, evidence):
     if record.get("cache") is None:
         return []
@@ -173,10 +191,7 @@ def _archive_cache(record, evidence):
             raise ValueError("Invalid baseline cache directory")
         launches = [row for row in evidence if "root" in row
                     and Path(row["root"]).is_relative_to(entry)]
-        complete = any((entry / name).is_file() for name in (
-            "completed.json", "media-completed.json"))
-        if complete and all(row.get("record", {}).get("status") == "completed"
-                            for row in launches):
+        if _cache_complete(entry, launches):
             continue
         archive.mkdir(parents=True, exist_ok=True)
         entry.rename(archive / entry.name)

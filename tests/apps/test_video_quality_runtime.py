@@ -250,7 +250,7 @@ def test_nested_screen_timeout_drains_before_the_outer_quality_deadline(
         project_runtime_contract=True, quality_mode="gates", generation_mode="per_side",
         min_psnr_db=45, min_ssim=.995, min_sharpness_ratio=.2, max_style_distance=.25,
         output_dtype="uint8"))
-    output.mkdir()
+    output = root / "nested-round"
     hard = time.monotonic() + 8
     absolute = time.time() + 8
     record = execute_trial((sys.executable, str(protocol / "quality.py"),
