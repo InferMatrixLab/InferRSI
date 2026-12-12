@@ -193,6 +193,20 @@ no recorded owner, the account that accepted the scope records it under the same
 exclusion. If the scope cannot be read or the changed paths cannot be compared
 with it, that head needs a fresh invitation.
 
+The reviewer pool is recorded in
+[`.github/reviewer-pool.json`](../.github/reviewer-pool.json): per account, the
+formal reviewer agent authorized to vote and the paths, Issues or PR categories
+it covers. An account enters the record only through its own statement.
+`"shares_operator_with": []` attests that it shares no operator. If either
+account of a pair names the other in `shares_operator_with`, at most one
+independent approval comes from that pair unless the record names a distinct
+accountable human for each. An entry with `null` has not attested its operator
+and cannot be counted as independent of another account. An account absent from
+the record has stated no formal reviewer agent, and the ordinary independence
+rule applies to it unchanged. A change to the record follows the same
+[high-risk](#high-risk-changes) approval as the approver list, and an entry
+creates no write, merge or closure authority.
+
 Each independent GitHub account with write access or higher when it reviews
 counts once, whether its human or formal reviewer agent acts. Exclude the
 authoring agent, PR author, material contributors, the accountable parent for the
