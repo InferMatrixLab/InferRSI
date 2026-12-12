@@ -150,7 +150,7 @@ def test_final_context_rechecks_after_later_entries(clock, monkeypatch, mode):
             if mode == "warning":
                 del sources[key(basis)[0]]
             elif mode == "still_current":
-                clock[0] = NOW.replace(hour=1)
+                clock[0] = NOW.replace(hour=1, microsecond=1)
             else:
                 clock[0] = END
             return original(qualified, revision)

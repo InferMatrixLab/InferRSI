@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 
 import pytest
@@ -59,6 +60,20 @@ def shared():
 
 def read(reader, row, *, purpose="action", target=TARGET, as_of=END, **options):
     return reader.read(key(row)[0], target=target, purpose=purpose, as_of=as_of, **options)
+
+
+def test_receipt_time_keeps_the_exact_byte_budget_until_the_deadline():
+    row, basis = shared()
+    reader, _ = authority(row, basis)
+    whole = END - timedelta(seconds=1)
+    exact = read(reader, row, as_of=whole)
+    last = read(reader, row, as_of=END - timedelta(microseconds=1), max_bytes=len(exact.body))
+    assert last.body == exact.body
+    assert last.receipt["sha256"] == sha256(exact.body).hexdigest()
+    assert [item["id"] for item in last.receipt["delivered"]] == ["a", "b", "c"]
+    expired = read(reader, row, as_of=END, max_bytes=len(exact.body))
+    assert [item["id"] for item in expired.receipt["delivered"]] == ["a", "c"]
+    assert expired.receipt["as_of"] == DEADLINE
 
 
 def test_shared_projection_verifies_actual_bytes_once_per_source_and_never_copies_extras():

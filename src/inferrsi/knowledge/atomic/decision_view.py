@@ -129,7 +129,9 @@ def _citations(record: dict, item: RecordItem) -> list[dict]:
 def _as_of(now: datetime | None) -> str | None:
     if now is None or now.utcoffset() is None:
         return None
-    return now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    # Review instants are whole UTC seconds. Truncation preserves every
+    # decision boundary without adding seven bytes on a fractional tick.
+    return now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 @dataclass(frozen=True)
