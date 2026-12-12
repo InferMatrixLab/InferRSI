@@ -213,3 +213,52 @@ def test_recovery_is_blocked_while_another_protocol_uses_the_shared_cache(regist
         assert baseline.exists()
     assert jobs.recover(plan)["can_start"]
     assert not baseline.exists()
+
+
+
+@pytest.mark.parametrize("mode,stage", [
+    ("per_request", "score"), ("per_request", "generate-0002"),
+    ("per_side", "score"), ("per_side", "screen-0002"),
+])
+def test_stage_created_before_launch_is_archived_on_recovery(registry, mode, stage):
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    plan["generation_mode"] = mode
+    cache = root / "cache"
+    baseline = cache / ("d" * 64)
+    baseline.mkdir(parents=True)
+    (baseline / "media-completed.json").write_text("{}")
+    previous = "generation" if mode == "per_side" else "generate-0001"
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+            jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
+                baseline / "steps" / previous, time.monotonic() + 10, None, include_cleanup=True,
+                launch_path=baseline / ("launch-" + previous + ".json"))
+            (baseline / "steps" / stage).mkdir()
+            raise RuntimeError("stage exists before launch record creation")
+    result = jobs.recover(plan)
+    assert result["can_start"] and not baseline.exists()
+    assert result["archived_caches"]
+
+
+def test_shared_per_request_results_keep_a_complete_baseline_reusable(registry):
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    plan["generation_mode"] = "per_side"
+    cache = root / "cache"
+    baseline = cache / ("e" * 64)
+    baseline.mkdir(parents=True)
+    (baseline / "media-completed.json").write_text("{}")
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+            jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
+                baseline / "steps/generation", time.monotonic() + 10, None, include_cleanup=True,
+                launch_path=baseline / "launch-generation.json")
+            synthetic = baseline / "steps/generate-0001"
+            synthetic.mkdir()
+            (synthetic / "result.json").write_text("{}")
+            raise RuntimeError("before candidate work")
+    assert jobs.recover(plan)["archived_caches"] == []
+    assert baseline.exists()
