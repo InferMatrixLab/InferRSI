@@ -7,7 +7,8 @@ import json
 from collections import Counter
 from dataclasses import asdict
 
-from .navigation import inspect
+from .interface import hints
+from .navigation import ENTRIES, inspect
 from .snapshot import Snapshot, Unchecked, revisions
 
 
@@ -15,13 +16,18 @@ def check(refs: dict[str, str]) -> dict:
     counts = Counter()
     trees = {}
     coverage = {}
+    inventories = {}
+    snapshots = {}
     for side in ("base", "head"):
         if side not in refs:
             continue
         try:
             snapshot = Snapshot.load(refs[side])
             trees[side] = snapshot.tree
-            coverage[side], findings = inspect(snapshot)
+            snapshots[side] = snapshot
+            coverage[side], findings, facts = inspect(snapshot)
+            if facts is not None:
+                inventories[side] = asdict(facts)
         except (OSError, ValueError) as error:
             raise Unchecked(f"{side} {refs[side]}: {error}") from error
         if side == "base":
@@ -31,6 +37,18 @@ def check(refs: dict[str, str]) -> dict:
             if missing:
                 raise Unchecked(f"Missing pilot entries in {refs[side]}: {sorted(missing)}")
 
+    reviews = []
+    outside = []
+    if "base" in snapshots:
+        if len(inventories) == 1:
+            raise Unchecked("Knowledge library scopes are not comparable")
+        base, head = snapshots["base"], snapshots["head"]
+        reviews = hints(base, head)
+        outside = sorted(
+            path for path in head.blobs.keys() - base.blobs.keys() - ENTRIES.keys()
+            if path.rsplit("/", 1)[-1].casefold() == "readme.md"
+        )
+
     added = []
     for item in findings:
         if counts[item.key]:
@@ -39,6 +57,8 @@ def check(refs: dict[str, str]) -> dict:
             added.append(asdict(item))
     return {
         "status": "complete", "revisions": refs, "trees": trees, "coverage": coverage,
+        "inventory": inventories, "review": reviews, "out_of_scope": outside,
+        "entries": {page: asdict(ENTRIES[page]) for page in coverage["head"]},
         "remote_freshness_verified": False,
         "existing": len(findings) - len(added), "fixed": sum(counts.values()), "findings": added,
     }
@@ -53,6 +73,19 @@ def render(report: dict) -> str:
         lines.append("Local refs only. Remote freshness is unverified.")
     for side, pages in report["coverage"].items():
         lines.append(f"Checked ({side}): {', '.join(pages)}")
+        if facts := report["inventory"].get(side):
+            lines.append(
+                f"{facts['root']} ({side}): {len(facts['registered'])} registered, "
+                f"{len(facts['documents'])} documents, {len(facts['unregistered'])} unregistered, "
+                f"{len(facts['missing'])} missing"
+            )
+    for path in report["out_of_scope"]:
+        lines.append(f"Outside pilot: {path}")
+    for item in report["review"]:
+        lines.append(
+            "{status}: {symbol} {change}, check {page}#{section} "
+            "(skills enter available: {compatibility})".format(**item)
+        )
     label = "All" if refs["mode"] == "audit" else "New"
     lines.append(
         f"{label}: {len(report['findings'])}, existing: {report['existing']}, "
