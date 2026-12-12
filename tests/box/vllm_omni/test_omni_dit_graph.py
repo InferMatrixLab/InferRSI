@@ -2154,3 +2154,54 @@ def test_dit_graph_rolled_back_swap_skips_commit_recapture_and_recovers_via_roll
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def test_recapture_over_a_caller_binding_binds_the_new_capture(monkeypatch):
+    """A fresh-pool recapture attests the graph it captured despite a caller binding.
+
+    Teardown force-clears every runner entry, so the graph the recapture resolves can only be
+    the one this adapter just captured for the profile. Binding it as "controller" would keep
+    the caller provenance and fail the verification window; it must bind as a capture.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    pool0 = (0, 93)
+    runner = _FakeGraphedForward(enabled=True, pool=pool0)
+    runner.capture(key, "g-caller-93", lambda: 1)
+    bind_dit_profile_cache_key(runner, profile, key)
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    def recapture_ok(w, prof):
+        ops.capturing = True
+        try:
+            w.model_runner.pipeline._denoise_graph_runner.capture(key, "g1", lambda: 2)
+        finally:
+            ops.capturing = False
+
+    def verify_ok(w, prof):
+        w.model_runner.pipeline._denoise_graph_runner.replay_step(key)
+
+    ctrl = DitDenoiseGraphController(
+        worker, profile, ops, recapture_bucket=recapture_ok, verify_replay=verify_ok
+    )
+    _, proof = ctrl.release_and_recapture(targets=(), swap_code=lambda: "swapped")
+    assert proof["replay_verification"]["state"] == "graph_replayed"
+    assert proof["replay_verification"]["passed"] is True
+    assert runner._inferrsi_bound_key_sources[profile.bucket.bucket_id] == "capture"

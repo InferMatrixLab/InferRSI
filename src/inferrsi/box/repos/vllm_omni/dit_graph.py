@@ -798,7 +798,8 @@ def _caller_bound_key_unverified(
         return None
     if cache_key != _bound_cache_key(graph_runner, profile):
         return None
-    if _key_bucket_dimension_state(cache_key) == "complete":
+    dimension_state = _key_bucket_dimension_state(cache_key)
+    if dimension_state == "complete":
         return None
     if profile.key_shapes:
         try:
@@ -809,7 +810,7 @@ def _caller_bound_key_unverified(
             return None
     return (
         "cache key was bound by a caller and proves no bucket evidence "
-        f"(bucket dimensions: {_key_bucket_dimension_state(cache_key)}); a capture-established "
+        f"(bucket dimensions: {dimension_state}); a capture-established "
         "binding is required to attest a replay: declare profile.key_shapes, or capture the "
         "key through capture_dit_profile_key"
     )
@@ -1310,9 +1311,13 @@ class DitDenoiseGraphController:
         self._active_pool = fresh_pool
         self._active_pool_id = fresh_pool_id
         self._active_key = new_key
-        # Re-resolved from the runner after this adapter's own recapture: trusted binder.
+        # The teardown above force-cleared every runner entry, so the only captured graph this
+        # resolve can find was produced by the recapture hook just run for this profile: the key
+        # now carries this adapter's own capture evidence and may attest, even when it started as
+        # a caller binding. Binding it as "controller" would keep a caller-bound key unverified
+        # and fail the verification window below.
         _bind_profile_cache_key(
-            self.graph_runner, self.profile, new_key, source="controller"
+            self.graph_runner, self.profile, new_key, source="capture"
         )
         self._active_graph = self._install_entry_replay_wrapper(
             self.graph_runner, new_entry, new_graph
