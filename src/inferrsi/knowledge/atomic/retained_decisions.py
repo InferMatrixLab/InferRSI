@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from .json import stable_json
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
     from pathlib import Path
 
@@ -88,7 +89,7 @@ def registered_binding(hit: dict, registered: dict | None) -> dict:
 
 def read_decision_hit(
     authority: DecisionReader | None, hit: dict, registered: dict | None,
-    query: DecisionQuery | None, as_of: datetime, max_bytes: int | None,
+    query: DecisionQuery | None, as_of: datetime | Callable[[], datetime], max_bytes: int | None,
     retained_source: Path | None,
 ) -> tuple[dict, dict]:
     """The host supplies the receipt from its registered Find, separate from the hit."""

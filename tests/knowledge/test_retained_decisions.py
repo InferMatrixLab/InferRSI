@@ -114,6 +114,63 @@ def test_collect_refuses_changed_hit_scope_original_or_expired_authority(clock):
     assert not reader.collect(ids=[ref], decision=QUERY)["items"]
 
 
+@pytest.mark.parametrize("mode", ["collect", "pack", "warning", "still_current"])
+def test_final_context_rechecks_after_later_entries(clock, monkeypatch, mode):
+    row, basis = shared()
+    if mode == "warning":
+        row["recommendations"] = row["recommendations"][1:2]
+        row["recommendations"][0]["review"]["state"] = "disputed"
+    auth, sources = authority(row, basis)
+    legacy = dict(record("legacy"), schema_version=1, claims=[], recommendations=["Check layout"])
+    monkeypatch.setattr(knowledge_operations, "knowledge_records", lambda **kwargs: [legacy])
+    reader = KnowledgeReader(decisions=auth)
+    ref, other = key(row)[0], key(legacy)[0]
+    options = {"decision": QUERY, "context_bytes": 100_000}
+    if mode == "pack":
+        hit, = reader.find("cache", **OPTIONS)["items"]
+        reader.records()
+        raw = reader.read(other)
+        ordinary = {"material_ref": other, "revision": raw.revision, "body_resource": "record.json"}
+        original = knowledge_operations.candidate_contexts
+
+        def pack(*args):
+            result = original(*args)
+            clock[0] = END
+            return result
+
+        monkeypatch.setattr(knowledge_operations, "candidate_contexts", pack)
+        with pytest.raises(ValueError, match="Repeat Find"):
+            reader.pack_find_hits([hit, ordinary], cue="cache", limit=2, **options,
+                                  registered={ref: hit["decision_receipt"]})
+    else:
+        original = reader._read
+
+        def read(qualified, revision):
+            assert qualified == other
+            if mode == "warning":
+                del sources[key(basis)[0]]
+            elif mode == "still_current":
+                clock[0] = NOW.replace(hour=1)
+            else:
+                clock[0] = END
+            return original(qualified, revision)
+
+        monkeypatch.setattr(reader, "_read", read)
+        if mode == "still_current":
+            result = reader.collect(ids=[ref, other], **options)
+            context = result["contexts"][0]
+            expected = reader.read_decision(
+                ref, revision="rev-0", decision=QUERY, max_bytes=options["context_bytes"],
+            )
+            assert clock[0] != NOW
+            assert context["decision_receipt"] == expected["decision_receipt"]
+            assert context["content"].encode() == stable_json(expected["decision_view"])
+            return
+        with pytest.raises(ValueError, match="Repeat Find"):
+            reader.collect(ids=[ref, other], **options)
+    assert clock[0] == END or key(basis)[0] not in sources
+
+
 @pytest.mark.parametrize("legacy_first", [True, False])
 def test_pack_preserves_mixed_find_order_and_accounts_for_every_byte(clock, monkeypatch,
                                                                    legacy_first):
@@ -193,6 +250,28 @@ def test_read_rechecks_expiry_and_receipts_without_replaying_find_bytes(clock, t
     sources.pop(key(basis)[0])
     with pytest.raises(ValueError, match="unavailable"):
         reader.read_hit(hit, **options)
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_hit_samples_time_after_renewing_the_last_grant(clock, tmp_path, service):
+    row, basis = shared()
+    auth, _ = authority(row, basis)
+    root = tmp_path / "snapshot" if service else None
+    hit, = KnowledgeReader(decisions=auth).find("cache", retained_source=root, **OPTIONS)["items"]
+
+    def reopen(generation, pin):
+        raw = auth.open_record(generation, pin)
+        if pin.ref == key(basis)[0]:
+            clock[0] = END
+        return raw
+
+    reader = KnowledgeReader(decisions=replace(auth, open_record=reopen))
+    view, context = reader.read_hit(
+        hit, decision=QUERY, registered=hit["decision_receipt"],
+        retained_source=root / hit["id"] if service else None,
+    )
+    assert view["decision_receipt"]["as_of"] == DEADLINE
+    assert [i["id"] for i in json.loads(context["content"])["items"]] == ["a", "c"]
 
 
 def test_replay_uses_only_approved_snapshot_even_if_live_sources_disappear(clock, tmp_path):

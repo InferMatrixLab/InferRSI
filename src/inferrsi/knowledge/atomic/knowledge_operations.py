@@ -791,7 +791,7 @@ class KnowledgeReader:
             if resource is not None or byte_range is not None:
                 raise ValueError("A Record decision cannot read a raw resource or byte range")
             return read_decision_hit(
-                self._decisions, hit, registered, decision, _now(), max_bytes, retained_source,
+                self._decisions, hit, registered, decision, _now, max_bytes, retained_source,
             )
         if retained_source is not None:
             if not self._include_package:
@@ -941,7 +941,7 @@ class KnowledgeReader:
         if self._decisions is not None and ref in self._replaced and decision is not None:
             view = self._decisions.read(
                 ref, target=decision.target, purpose=decision.purpose,
-                as_of=_now(), max_bytes=max_bytes,
+                as_of=_now, max_bytes=max_bytes,
             )
             if view is not None and view.receipt["binding"]["revision"] == revision:
                 return view.payload()
@@ -1276,7 +1276,7 @@ class KnowledgeReader:
         cases = self._cases() if kind else {}
         selected, seen = [], set()
         used = 0
-        contexts, context_omissions, found_entries, warnings = [], [], [], []
+        contexts, context_omissions, found_entries, notices = [], [], [], []
         delivered_bundles: dict[str, tuple[str, Bundle]] = {}
         context_used = 0
         matched_count = 0
@@ -1372,7 +1372,7 @@ class KnowledgeReader:
                 if material or (decision_cards and qualified in decision_cards):
                     raise ValueError("A Record decision cannot expand raw layers")
                 if not current.receipt["delivered"]:
-                    warnings.extend(json.loads(current.body)["warnings"])
+                    notices.append(current)
                     continue
                 candidate = DecisionCandidate(self._decisions, decision, binding, _now)
                 select(reference, candidate, {
@@ -1429,7 +1429,6 @@ class KnowledgeReader:
         result = {
             "items": selected,
             "omissions": omitted,
-            **({"warnings": warnings} if warnings else {}),
             "no_match": not selected,
             "collisions": collisions,
             "material_bytes": used,
@@ -1485,6 +1484,12 @@ class KnowledgeReader:
                     accounting="utf8-resource-content-and-canonical-l1",
                     excludes="provenance and control metadata outside resource and card payloads",
                 )
+        if self._decisions is not None and decision is not None:
+            self._decisions.refresh_contexts(decision, _now, contexts, notices)
+        if notices:
+            result["warnings"] = [
+                warning for view in notices for warning in json.loads(view.body)["warnings"]
+            ]
         from .delivery import observation
 
         selection = result.get("selection", {})

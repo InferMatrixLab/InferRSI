@@ -94,7 +94,7 @@ class DecisionCandidate:
         ref = self.binding["ref"]
         view = self.reader.read(
             ref, target=self.query.target, purpose=self.query.purpose,
-            registered=self.binding, as_of=self.clock(), max_bytes=available,
+            registered=self.binding, as_of=self.clock, max_bytes=available,
         )
         if view is None:
             raise ValueError("Record decision unavailable. Repeat Find")
@@ -321,7 +321,8 @@ class DecisionReader:
         )
 
     def read(
-        self, ref: str, *, target: dict, purpose: str, as_of: datetime | None,
+        self, ref: str, *, target: dict, purpose: str,
+        as_of: datetime | None | Callable[[], datetime | None],
         max_bytes: int | None = None, registered: dict | None = None,
     ) -> DecisionView | None:
         """For a hit, the host supplies its separately registered binding. Recheck now."""
@@ -331,38 +332,78 @@ class DecisionReader:
         binding = inputs.binding(ref, target, purpose)
         if registered is not None and stable_json(binding) != stable_json(registered):
             raise ValueError("Record decision request changed. Repeat Find")
-        selected = select_ranked(inputs.snapshot, (ref,), target, purpose, as_of, limit=1)
-        return inputs.project(ref, selected, binding, as_of, max_bytes)
+        # A historical reconstruction supplies its exact timestamp. Live reads
+        # may cross a deadline while reopening the last dependency or grant.
+        now = as_of() if callable(as_of) else as_of
+        selected = select_ranked(inputs.snapshot, (ref,), target, purpose, now, limit=1)
+        return inputs.project(ref, selected, binding, now, max_bytes)
+
+    def read_many(
+        self, refs: list[str], *, target: dict, purpose: str, clock: Callable[[], datetime | None],
+        budgets: dict[str, int | None] | None = None,
+    ) -> dict[str, DecisionView]:
+        """Open shared evidence once and evaluate the whole response at one instant."""
+        if not refs:
+            return {}
+        unique = tuple(dict.fromkeys(refs))
+        inputs = self._open(*unique)
+        now = clock()
+        selected = select_ranked(inputs.snapshot, unique, target, purpose, now, limit=len(unique))
+        views = {}
+        for ref in unique:
+            if ref not in inputs.pins:
+                continue
+            binding = inputs.binding(ref, target, purpose)
+            budget = budgets[ref] if budgets is not None else None
+            view = inputs.project(ref, selected, binding, now, budget)
+            if view is not None:
+                views[ref] = view
+        return views
 
     def _refresh(
         self, target: dict, purpose: str, clock: Callable[[], datetime | None],
         previous: list[DecisionView],
     ) -> list[DecisionView]:
-        """Refresh one Find together, after reopening hits and warning dependencies."""
+        """Reopen delivered items and warning dependencies after assembling the response."""
         refs = [view.receipt["binding"]["ref"] for view in previous]
+        budgets = {view.receipt["binding"]["ref"]: view.receipt["max_bytes"] for view in previous}
         try:
-            inputs = self._open(*refs)
-            now = clock()
-            selected = select_ranked(
-                inputs.snapshot, refs, target, purpose, now, limit=len(refs),
+            views = self.read_many(
+                refs, target=target, purpose=purpose, clock=clock, budgets=budgets,
             )
         except ValueError as exc:
             raise ValueError("Record changed during Find. Repeat Find") from exc
         refreshed = []
         for ref, initial in zip(refs, previous, strict=True):
-            if ref not in inputs.pins:
-                raise ValueError("Record changed during Find. Repeat Find")
-            binding = inputs.binding(ref, target, purpose)
-            current = inputs.project(ref, selected, binding, now, None)
+            current = views.get(ref)
             # Only the clock may advance. A different binding, selected set,
             # warning or dependency can invalidate the original ranking.
-            if current is None or current.receipt["sources"] != initial.receipt["sources"] or (
+            if current is None or not current.body or (
+                current.receipt["sources"] != initial.receipt["sources"] or
                 dict(json.loads(initial.body), as_of=current.receipt["as_of"])
                 != json.loads(current.body)
             ):
                 raise ValueError("Record changed during Find. Repeat Find")
             refreshed.append(current)
         return refreshed
+
+    def refresh_contexts(
+        self, query: DecisionQuery, clock: Callable[[], datetime | None],
+        contexts: list[dict], notices: list[DecisionView] | None = None,
+    ) -> None:
+        """Other entries may take time to pack. Check even warning-only decisions."""
+        scoped = [c for c in contexts if c.get("kind") == "decision_view"]
+        previous = [
+            DecisionView(c["content"].encode("utf-8"), c["decision_receipt"]) for c in scoped
+        ]
+        previous.extend(notices or ())
+        if not previous:
+            return
+        fresh = self._refresh(query.target, query.purpose, clock, previous)
+        for context, view in zip(scoped, fresh[:len(scoped)], strict=True):
+            if context["content_bytes"] != len(view.body):
+                raise ValueError("Record decision budget changed. Repeat Find")
+            context.update(view.context())
 
     def documents(
         self, *, target: dict, purpose: str, as_of: datetime | None,

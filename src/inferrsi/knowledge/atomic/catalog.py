@@ -54,6 +54,12 @@ class _InstalledCatalog(CatalogSelection):
         ))
         return view.context()
 
+    def complete(self, snapshot_id, selections, **options):
+        result = super().complete(snapshot_id, selections, **options)
+        if self.decision is not None:
+            self.atomic.records.refresh_contexts(self.decision, result["contexts"])
+        return result
+
     def record(self, identity):
         if self.atomic.records.supports(f"package:{identity}"):
             return self.atomic.records.catalog_record(identity)

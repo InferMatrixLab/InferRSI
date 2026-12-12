@@ -88,6 +88,62 @@ def prepare(monkeypatch):
     return library, request, key(basis)[0]
 
 
+@pytest.mark.parametrize("route", ["show", "read", "direct"])
+def test_read_samples_time_after_the_last_basis_grant(monkeypatch, route):
+    library, request, basis = prepare(monkeypatch)
+    catalog = library.records
+    original = catalog._open_reviewed
+    clock = [NOW]
+
+    def open_reviewed(generation, pin):
+        raw = original(generation, pin)
+        if pin.ref == basis:
+            clock[0] = END
+        return raw
+
+    monkeypatch.setattr(catalog, "_open_reviewed", open_reviewed)
+    monkeypatch.setattr(records, "_now", lambda: clock[0])
+    monkeypatch.setattr(knowledge_operations, "_now", lambda: clock[0])
+    if route == "show":
+        result = catalog.catalog_record(request.ref.removeprefix("package:"), decision=QUERY)
+    elif route == "read":
+        result = library.read(request)
+    else:
+        reader = KnowledgeReader(decisions=catalog.decision_reader())
+        result = reader.read_decision(request.ref, revision=request.revision, decision=QUERY)
+    assert result["decision_receipt"]["as_of"] == DEADLINE
+    assert [i["id"] for i in result["decision_view"]["items"]] == ["a", "c"]
+
+
+def test_catalog_samples_time_once_after_opening_both_rows_and_their_shared_basis(monkeypatch):
+    row, basis = shared()
+    row.pop("skill_documents")
+    basis["claims"][0]["review"]["evidence"] = "source"
+    other = dict(row, id=row["id"] + "2", recommendations=row["recommendations"][::2])
+    catalog = InstalledKnowledge(MemoryGeneration(row, basis, other)).records
+    opened, samples = [], []
+    original = catalog._open_reviewed
+
+    def open_reviewed(generation, pin):
+        raw = original(generation, pin)
+        opened.append(pin.ref)
+        return raw
+
+    def now():
+        samples.append(len(opened))
+        return END if len(set(opened)) == 3 else NOW
+
+    monkeypatch.setattr(catalog, "_open_reviewed", open_reviewed)
+    monkeypatch.setattr(records, "_now", now)
+    rows = list(catalog.catalog_records(decision=QUERY))
+    assert [r["id"] for r in rows] == [row["id"], other["id"]]
+    assert samples == [3] and len(opened) == 3
+    for r in rows:
+        assert r["decision_receipt"]["as_of"] == DEADLINE
+        assert [i["id"] for i in r["decision_view"]["items"]] == ["a", "c"]
+        assert r == catalog.catalog_record(r["id"], decision=QUERY)
+
+
 def test_installed_collect_uses_the_same_pins_and_current_grants_as_direct_read(monkeypatch):
     library, request, basis = prepare(monkeypatch)
     monkeypatch.setattr(knowledge_operations, "_now", lambda: END)
@@ -219,6 +275,29 @@ def test_catalog_has_only_inventory_or_the_same_scoped_view_with_receipt(monkeyp
     assert header not in list(catalog.catalog_records())
     with pytest.raises(ValueError, match="Unknown"):
         catalog.catalog_record(identity)
+
+
+def test_selection_rechecks_decisions_after_rebuilding_the_snapshot(monkeypatch):
+    library, request, _ = prepare(monkeypatch)
+    catalog = _InstalledCatalog(library, decision=QUERY)
+    clock = [NOW]
+    monkeypatch.setattr(records, "_now", lambda: clock[0])
+    snapshot = catalog.snapshot()
+    original = catalog._checked
+    checks = []
+
+    def checked(*args):
+        prepared = original(*args)
+        checks.append(prepared)
+        if len(checks) == 2:
+            clock[0] = END
+        return prepared
+
+    monkeypatch.setattr(catalog, "_checked", checked)
+    selection = {"ref": request.ref, "questions": [], "reason": "layout", "layer": "L1"}
+    with pytest.raises(ValueError, match="Repeat Find"):
+        catalog.complete(snapshot["snapshot_id"], [selection])
+    assert clock[0] == END
 
 
 def test_catalog_selection_renews_grants_and_time_without_raw_expansion(monkeypatch):
