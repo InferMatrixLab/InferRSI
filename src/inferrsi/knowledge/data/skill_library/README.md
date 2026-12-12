@@ -1,7 +1,7 @@
 # InferRSI skill library
 
 The main InferRSI agent selects one of the [seven primary inference skills](tasks/)
-by the requested outcome, runs `inferrsi skills enter <task-id>` and reads
+by the requested outcome, runs `inferrsi read --task <task-id>` and reads
 the returned procedure before the first supporting evidence search. Use the actual model, device, engine version, script, gates
 and diagnosis to decide which supporting skill to load next. The
 [compatibility router](tasks/inference-task-router/SKILL.md) retains older route

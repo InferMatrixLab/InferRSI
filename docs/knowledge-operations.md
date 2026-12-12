@@ -21,7 +21,7 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 
 Use `knowledge list` and `knowledge show` to inspect catalog records by ID.
 In a sealed release, `knowledge navigation` opens the L0 Task and reference
-directory, and `skills enter <task>` opens the full Task procedure.
+directory, and `read --task <task>` opens the full Task procedure.
 
 For discovery, use `find` and follow the hit's pinned `open_argv` with `read`.
 Use `collect` to take a batch of known materials, `read --resource <path>` to

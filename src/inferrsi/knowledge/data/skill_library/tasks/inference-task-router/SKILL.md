@@ -84,7 +84,7 @@ If the delivery is unclear, state both routes and ask what must be accepted.
 ## Use and handoff
 
 1. Load the selected primary procedure, for example
-   `inferrsi skills enter task-version-alignment`. The compatibility card for
+   `inferrsi read --task task-version-alignment`. The compatibility card for
    machine readers is available through
    `inferrsi skills resource inference-task-router references/routes/version-align.json`.
 2. Capture the actual run as the primary skill directs. Use observed triggers
