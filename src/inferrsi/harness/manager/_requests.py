@@ -25,6 +25,7 @@ class _StartSession(_Session):
     knowledge: Literal["on", "off"] = "on"
     # A registered policy name, or a candidate configuration frozen by full value.
     ranking_policy: str | Mapping = "default"
+    analysis_policy: str | Mapping = "default"
     candidate_static_check: bool = False
     static_check_timeout_seconds: float | None = None
     candidate_pre_check: Literal["l0", "l1"] | None = None

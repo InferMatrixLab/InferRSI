@@ -1412,6 +1412,330 @@ def test_ascend_worker_extension_boot_install_rollback_and_missing_hooks(tmp_pat
         importlib.invalidate_caches()
 
 
+def _z_image_call_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+    """Exact shape of the Z-Image GraphedForward.__call__ key observed on device.
+
+    ``kwargs_signature`` renders the denoise kwargs as ``('dict', ((name, sig), ...))``
+    with no height/width/num_frames/steps field: the only bucket-size evidence inside
+    the key is the ``latents`` tensor shape.
+    """
+    return (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                (
+                    "latents",
+                    ("list", (("tensor", latents_shape, "torch.bfloat16", "npu"),)),
+                ),
+                (
+                    "prompt_embeds",
+                    ("list", (("tensor", (prompt_tokens, 2560), "torch.bfloat16", "npu"),)),
+                ),
+                ("timestep", ("tensor", (1,), "torch.float32", "npu")),
+            ),
+        ),
+    )
+
+
+def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypatch):
+    """#1139 PR-2: an expected cache key from another bucket must not enroll."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    key_512 = _z_image_call_key((16, 1, 64, 64), 10)
+    key_256 = _z_image_call_key((16, 1, 32, 32), 25)
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+
+    # Profile round-trips the declared key shapes through the Box config.
+    cfg = VllmOmniConfig(model="demo-z", dit_graph_profile=declared)
+    assert VllmOmniConfig.from_dict(cfg.to_dict()) == cfg
+    assert declared.to_dict()["key_shapes"] == [{"field": "latents", "shape": [16, 1, 32, 32]}]
+    assert "key_shapes" not in _z_image_profile().to_dict()
+
+    # Malformed declarations are refused at profile construction.
+    with pytest.raises(ValueError, match="key_shapes"):
+        DitGraphProfile(
+            pipeline_kind="z_image", bucket=declared.bucket, key_shapes=[declared.key_shapes[0]]
+        )
+    with pytest.raises(ValueError, match="same field twice"):
+        DitGraphProfile(
+            pipeline_kind="z_image",
+            bucket=declared.bucket,
+            key_shapes=(declared.key_shapes[0], declared.key_shapes[0]),
+        )
+    with pytest.raises(ValueError, match="positive integers"):
+        DitGraphKeyShape(field="latents", shape=(16, 0, 32, 32))
+
+    # Both entries are live: the engine-startup 512x512 profile graph (least recently
+    # used, first in iteration order) and the real 256x256 denoise graph (most recent).
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    # A refused key leaves no enrollment side effects on the runner.
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # A declared field the key does not carry at all is refused too.
+    with pytest.raises(BoxError) as missing_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(
+                pipeline_kind="z_image",
+                bucket=declared.bucket,
+                key_shapes=(DitGraphKeyShape(field="hidden_states", shape=(1, 16, 5, 60, 104)),),
+            ),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert missing_exc.value.code == "restart_required"
+
+    # Without a declared shape contract an unprovenanced shape-less key cannot enroll.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # The most-recently-used key for the declared bucket enrolls and replays.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert ctrl.describe()["bucket_id"] == "256x256x1@4"
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    witness = ctrl.finish_replay_window(window)
+    assert witness.state == "graph_replayed"
+    assert witness.passed is True
+    assert witness.replays == 1
+
+    # Canonical keys keep their existing behaviour: dimensions are still compared.
+    with pytest.raises(BoxError) as canonical_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key="512x512x1@4",
+        )
+    assert canonical_exc.value.code == "restart_required"
+
+
+def test_controller_refuses_partial_bucket_dimensions_with_signature_mismatch(monkeypatch):
+    """#1381 review: partial bucket dimensions must not skip the declared key shapes."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    def _partial_dim_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+        """A Z-Image call key that additionally states only one bucket dimension."""
+        variant, kwargs = _z_image_call_key(latents_shape, prompt_tokens)
+        return (variant, ("dict", (*kwargs[1], ("num_frames", ("int", 1)))))
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    key_512 = _partial_dim_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_key((16, 1, 32, 32), 25)
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    # Partial dimensions plus a tensor signature from another bucket must fail closed.
+    with pytest.raises(BoxError) as wrong_exc:
+        DitDenoiseGraphController(
+            worker,
+            declared,
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_512,
+        )
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+    assert not hasattr(runner, "_inferrsi_dit_guards")
+
+    # Partial dimensions with no declared shape contract cannot prove the bucket either.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        DitDenoiseGraphController(
+            worker,
+            DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket),
+            ops,
+            recapture_bucket=lambda _w, _p: None,
+            verify_replay=lambda _w, _p: None,
+            expected_cache_key=key_256,
+        )
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+
+    # Partial dimensions plus a matching declared signature still enroll and replay.
+    ctrl = DitDenoiseGraphController(
+        worker,
+        declared,
+        ops,
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: runner.replay_step(key_256),
+        expected_cache_key=key_256,
+    )
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key_256) == "256"
+    assert ctrl.finish_replay_window(window).passed is True
+
+
+def _partial_dim_z_image_key(latents_shape: tuple[int, ...], prompt_tokens: int):
+    """A Z-Image call key that states only one of the four bucket dimensions."""
+    variant, kwargs = _z_image_call_key(latents_shape, prompt_tokens)
+    return (variant, ("dict", (*kwargs[1], ("num_frames", ("int", 1)))))
+
+
+def test_replay_witness_refuses_partial_dim_key_from_another_bucket(monkeypatch):
+    """#1381 review: a caller-supplied witness key must prove the declared bucket."""
+    from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    key_512 = _partial_dim_z_image_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_z_image_key((16, 1, 32, 32), 25)
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    def _window(key):
+        entry = runner._entries[key]
+        entry.replays = 0
+        return {"bucket_replays": 0, "entry_id": id(entry), "pool_id": [1, 0]}
+
+    # The 512x512 entry really replayed inside the window, but it states only num_frames,
+    # so under the 256x256 profile it must not attest that graph.
+    before_512 = _window(key_512)
+    assert runner.replay_step(key_512) == "512"
+    runner._entries[key_512].replays = 1
+    wrong = evaluate_dit_replay_witness(
+        worker, declared, before=before_512, expected_cache_key=key_512
+    )
+    assert wrong.state == "no_graph_replay"
+    assert wrong.passed is False
+    assert wrong.replays == 0
+    assert wrong.bucket_id == "256x256x1@4"
+    assert "latents" in (wrong.reason or "")
+
+    # The same kind of key for the declared bucket still attests a real replay.
+    before_256 = _window(key_256)
+    assert runner.replay_step(key_256) == "256"
+    runner._entries[key_256].replays = 1
+    right = evaluate_dit_replay_witness(
+        worker, declared, before=before_256, expected_cache_key=key_256
+    )
+    assert right.state == "graph_replayed"
+    assert right.passed is True
+    assert right.replays == 1
+
+
+def test_caller_bound_partial_dim_key_is_refused_while_capture_binds(monkeypatch):
+    """#1381 review: only a capture this adapter ran may bind an unprovenanced key."""
+    from inferrsi.box.repos.vllm_omni import (
+        DitGraphKeyShape,
+        bind_dit_profile_cache_key,
+        capture_dit_profile_key,
+    )
+
+    declared = DitGraphProfile(
+        pipeline_kind="z_image",
+        bucket=DitGraphBucket(height=256, width=256, num_frames=1, num_inference_steps=4),
+        key_shapes=(DitGraphKeyShape(field="latents", shape=(16, 1, 32, 32)),),
+    )
+    undeclared = DitGraphProfile(pipeline_kind="z_image", bucket=declared.bucket)
+    key_512 = _partial_dim_z_image_key((16, 1, 64, 64), 10)
+    key_256 = _partial_dim_z_image_key((16, 1, 32, 32), 25)
+    plain_key = _z_image_call_key((16, 1, 32, 32), 25)
+    canonical_key = "256x256x1@4"
+
+    runner = _FakeGraphedForward(enabled=True, pool=(1, 0))
+    runner.capture(key_512, "g-512", lambda: "512")
+    runner.capture(key_256, "g-256", lambda: "256")
+    runner.capture(plain_key, "g-plain", lambda: "plain")
+    runner.capture(canonical_key, "g-canonical", lambda: "canonical")
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+
+    # A caller-bound key from another bucket is refused and binds nothing.
+    with pytest.raises(BoxError) as wrong_exc:
+        bind_dit_profile_cache_key(runner, declared, key_512)
+    assert wrong_exc.value.code == "restart_required"
+    assert "latents" in str(wrong_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+
+    # Without a declared shape contract a partial-dimension key proves nothing either.
+    with pytest.raises(BoxError) as unprovenanced_exc:
+        bind_dit_profile_cache_key(runner, undeclared, key_256)
+    assert unprovenanced_exc.value.code == "restart_required"
+    assert "key_shapes" in str(unprovenanced_exc.value)
+    assert not hasattr(runner, "_inferrsi_bound_keys")
+
+    # Dimension-free and complete keys keep their existing caller-bound behaviour.
+    assert bind_dit_profile_cache_key(runner, undeclared, plain_key) == plain_key
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": plain_key}
+    assert bind_dit_profile_cache_key(runner, declared, canonical_key) == canonical_key
+    assert runner._inferrsi_bound_keys == {"256x256x1@4": canonical_key}
+
+    # The same partial-dimension key under the same contract-less profile binds when it
+    # came from a capture this adapter ran for the declared frozen request.
+    cap_runner = _FakeGraphedForward(enabled=True, pool=(2, 0))
+    cap_worker = _graph_worker(cap_runner)
+    _install_fake_upstream_graph_module(monkeypatch, [cap_runner])
+
+    def _capture_256(w, _p):
+        w.model_runner.pipeline._denoise_graph_runner.capture(key_256, "g-cap", lambda: "256")
+
+    assert capture_dit_profile_key(cap_worker, undeclared, _capture_256) == key_256
+    assert cap_runner._inferrsi_bound_keys == {"256x256x1@4": key_256}
+
+
 def _dit_worker_fixture(tmp_path, monkeypatch, pkg: str):
     pkg_dir = tmp_path / pkg
     pkg_dir.mkdir()

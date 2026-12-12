@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from importlib import import_module
 from importlib.abc import Loader, MetaPathFinder
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 _DIFFUSION_ENGINE_MODULE = "vllm_omni.diffusion.diffusion_engine"
+_DIFFUSION_DATA_MODULE = "vllm_omni.diffusion.data"
+_NPU_PLATFORM_MODULE = "vllm_omni.platforms.npu.platform"
 _STAGE_ENGINE_CORE_MODULE = "vllm_omni.engine.stage_engine_core_proc"
 _CONNECTOR_FACTORY_MODULE = "vllm_omni.distributed.omni_connectors.factory"
 SOCKET_ENV = "INFERRSI_OMNI_BOX_SOCKET"
@@ -205,8 +209,20 @@ def _patch_connector_factory(module, bindings: dict) -> None:
     install_factory_hook(bindings)
 
 
+def _patch_npu_platform(module) -> None:
+    """Install the Box NPU denoise-graph class before any pipeline is built.
+
+    ``NPUOmniPlatform`` at the pinned revision overrides ``get_graph_wrapper_cls``
+    (the LLM decode wrapper) but not ``get_graphed_forward_cls``, so the DiT
+    denoise runner is built from the CUDA class and refuses ``npu``.
+    """
+    from .npu_graphed_forward import install_npu_graphed_forward
+
+    install_npu_graphed_forward(module)
+
+
 class _Loader(Loader):
-    def __init__(self, original, patch):
+    def __init__(self, original, patch: Callable[[Any], None]):
         self.original = original
         self.patch = patch
 
@@ -222,7 +238,9 @@ class _Loader(Loader):
 
 
 class _AfterImport(MetaPathFinder):
-    def __init__(self, fullname: str, patch):
+    """Patch ``fullname`` right after it is imported, or now when it already is."""
+
+    def __init__(self, fullname: str, patch: Callable[[Any], None]):
         self.fullname = fullname
         self.patch = patch
 
@@ -239,7 +257,7 @@ class _AfterImport(MetaPathFinder):
         return None
 
 
-def _mount(fullname: str, patch) -> None:
+def _install_after_import(fullname: str, patch: Callable[[Any], None]) -> None:
     module = sys.modules.get(fullname)
     if module is not None:
         patch(module)
@@ -254,11 +272,14 @@ def _mount(fullname: str, patch) -> None:
 def install() -> None:
     if not os.environ.get(SOCKET_ENV):
         return
-    _mount(_DIFFUSION_ENGINE_MODULE, _patch_diffusion_engine)
+    _install_after_import(_DIFFUSION_ENGINE_MODULE, _patch_diffusion_engine)
+    _install_after_import(_NPU_PLATFORM_MODULE, _patch_npu_platform)
     launch = _load_launch_config()
     if launch is None or "stage_configs" not in launch:
         return
-    _mount(_STAGE_ENGINE_CORE_MODULE, _patch_stage_engine_core)
+    _install_after_import(_STAGE_ENGINE_CORE_MODULE, _patch_stage_engine_core)
     bindings = launch.get("connector_bindings")
     if isinstance(bindings, dict) and bindings:
-        _mount(_CONNECTOR_FACTORY_MODULE, lambda module: _patch_connector_factory(module, bindings))
+        _install_after_import(
+            _CONNECTOR_FACTORY_MODULE, lambda module: _patch_connector_factory(module, bindings)
+        )

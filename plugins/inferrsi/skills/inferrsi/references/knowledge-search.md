@@ -66,8 +66,9 @@ performance Task during read-only preparation. Bundled lookup uses
 applies throughout.
 
 For an ordinary local development turn, the native options of `skills enter
-task-performance` verify the checkout and run the Find and Read steps below
-in one command. Read `native_preflight.guide` after it returns `guide_ready`.
+task-performance` verify the confirmed checkout root and revision before the
+Find and Read steps. Pass the root with `--target-checkout` and read
+`native_preflight.guide` after it returns `guide_ready`.
 Use the standalone steps for a scoped session where retrieval is allowed and
 for a read-only performance handoff. For the latter, use the recorded target
 release even if the matching checkout is unavailable locally.
@@ -85,8 +86,8 @@ release even if the matching checkout is unavailable locally.
 3. Read the target implementation and verification material, and record its
    source and revision. If the required guide or a pinned Read is unavailable,
    report the command and any returned failure and stay in preflight. Before
-   editing sources, confirm the toolchain, SoC and caller contract against the
-   matching target checkout.
+   editing sources, confirm the intended checkout and revision, then check
+   the toolchain, SoC and caller contract against that checkout.
 
 ## Information-gap trigger and non-search boundaries
 

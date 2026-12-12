@@ -296,9 +296,17 @@ def _documents(report, json_digest):
     repeats = report["repeats"]
     repeat_label = "repeat" if repeats == 1 else "repeats"
     scope = ", ".join(report["tasks"]) + f" · {repeats} {repeat_label} per task"
-    is_indexer = report.get("focus") == "indexer"
-    arms = ("candidate", "baseline") if is_indexer else ("on", "off")
-    title = "Indexer ranking comparison" if is_indexer else "Knowledge comparison"
+    focus = report.get("focus", "knowledge")
+    is_indexer = focus == "indexer"
+    is_analyzer = focus == "analyzer"
+    is_policy_pair = is_indexer or is_analyzer
+    arms = ("candidate", "baseline") if is_policy_pair else ("on", "off")
+    if is_indexer:
+        title = "Indexer ranking comparison"
+    elif is_analyzer:
+        title = "Analyzer policy comparison"
+    else:
+        title = "Knowledge comparison"
     md = [f"# {title}", ""]
     html = [f"<h1>{title}</h1>"]
 
@@ -332,7 +340,7 @@ def _documents(report, json_digest):
         table(("Task", "Arm", "Repeat", "Final speedup", "Step acceptance",
                "Token consumption", "Coverage / source"), basic)
         derived = []
-        ratio_tag = "candidate/baseline" if is_indexer else "on/off"
+        ratio_tag = "candidate/baseline" if is_policy_pair else "on/off"
         labels = {"performance_benefit_ratio": f"Performance benefit ({ratio_tag})",
                   "token_consumption_ratio": f"Token consumption ({ratio_tag})",
                   "acceptance_rate_delta_pp": "Acceptance difference (pp)"}
@@ -347,7 +355,7 @@ def _documents(report, json_digest):
                                 "; ".join(metric["missing_reasons"])))
         table(("Task", "Comparison metric", "Value", "Observed only", "Valid pairs",
                "Missing reasons"), derived)
-        favored = "candidate" if is_indexer else "on"
+        favored = "candidate" if is_policy_pair else "on"
         paragraph("Final speedup uses an independent final; acceptance counts actual best "
                   f"promotions. Token consumption below 1 favors {favored}. Unknown costs remain "
                   "unknown; these metrics do not change the frozen comparison verdict below.")
@@ -361,15 +369,43 @@ def _documents(report, json_digest):
 
     heading("Task comparisons")
     arm_headers = (
-        ("Candidate median", "Baseline median") if is_indexer else ("On median", "Off median")
+        ("Candidate median", "Baseline median") if is_policy_pair else ("On median", "Off median")
     )
     table(("Task", "Metric", "Used in verdict", *arm_headers,
            "Paired benefit factor", "Valid pairs", "Task conclusion"),
           _task_rows(assessment, arms=arms))
-    if is_indexer:
-        paragraph("A benefit factor above 1 favors the candidate ranking policy. Speedup uses "
+    if is_policy_pair:
+        policy_noun = "ranking policy" if is_indexer else "analysis policy"
+        paragraph(f"A benefit factor above 1 favors the candidate {policy_noun}. Speedup uses "
                   "candidate/baseline, while time and tokens use baseline/candidate. "
                   "Medians use eligible matched pairs.")
+        if is_analyzer and isinstance(report.get("analysis_policies"), dict):
+            policy_rows = []
+            for arm_name in ("candidate", "baseline"):
+                meta = report["analysis_policies"].get(arm_name)
+                if not isinstance(meta, dict):
+                    continue
+                receipt = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
+                weights = receipt.get("weights")
+                weights_text = (
+                    json.dumps(weights, sort_keys=True, separators=(", ", ": "))
+                    if isinstance(weights, dict)
+                    else None
+                )
+                policy_rows.append((
+                    arm_name,
+                    meta.get("source"),
+                    receipt.get("id"),
+                    receipt.get("version"),
+                    weights_text,
+                    receipt.get("config_sha256"),
+                ))
+            if policy_rows:
+                heading("Analyzer policy receipts", 3)
+                table(
+                    ("Arm", "Source", "Policy ID", "Version", "Weights", "Config SHA-256"),
+                    policy_rows,
+                )
         overhead = report.get("evolution_overhead")
         if isinstance(overhead, dict):
             budget = overhead.get("budget")
@@ -541,8 +577,8 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != 1
-            or report.get("focus") not in ("knowledge", "indexer")):
-        raise ValueError("Expected a version 1 knowledge or indexer comparison report")
+            or report.get("focus") not in ("knowledge", "indexer", "analyzer")):
+        raise ValueError("Expected a version 1 knowledge, indexer, or analyzer comparison report")
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
     markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())

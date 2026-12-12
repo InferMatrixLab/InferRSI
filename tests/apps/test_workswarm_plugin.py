@@ -2,9 +2,12 @@
 
 import io
 import json
+import runpy
 import shutil
+import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,33 +15,79 @@ from tools.build_workswarm_plugin import PROJECT, build_plugin
 from tools.check_release import check_plugin
 from tools.plugin_bundle import _io_path
 
+NATIVE_TOOLS = {
+    ("tools/runtime_info_tool.py", "InferRSIRuntimeInfoTool"),
+    ("tools/knowledge_tool.py", "InferRSIFindTool"),
+    ("tools/knowledge_tool.py", "InferRSIReadTool"),
+}
+
+
+def test_find_preserves_readable_matches_and_reports_omissions(monkeypatch):
+    monkeypatch.setitem(sys.modules, "openjiuwen.core.foundation.tool",
+                        SimpleNamespace(Tool=object, ToolCard=None, ToolExposure=None))
+    adapter = runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
+    find, read_argv = adapter["_find"], adapter["_read_argv"]
+    revision = "sha256:" + "a" * 64
+    good = ["read", "package:readable", "--revision", revision]
+    result = {
+        "items": [
+            {"id": "unpinned", "kind": "record", "read_args": ["read", "package:unpinned"]},
+            {"id": "readable", "kind": "record", "read_args": good},
+        ],
+        "omissions": [{"id": "filtered", "reason": "filters", "detail": "not public"}],
+        "no_match": False,
+    }
+    monkeypatch.setitem(find.__globals__, "_run", lambda _args: result)
+    found = find("inference memory")
+    hit, = found["matches"]
+    assert hit["id"] == "readable"
+    assert read_argv(hit["read"]["target"]) == ["read", f"--revision={revision}", "--",
+                                                 "package:readable"]
+    assert found["no_match"] is False and "next_step" in found
+    assert found["omissions"] == [{"id": "filtered", "reason": "filters"},
+                                  {"id": "unpinned", "reason": "no_pinned_read"}]
+
+    result.update(items=[], omissions=[], no_match=True)
+    assert find("no matching knowledge") == {"matches": [], "no_match": True}
+
 
 @pytest.mark.parametrize("invalid", [
-    "package_type", "skills", "tool_file", "tool_class", "missing_tool",
-    "tool_syntax", "tool_class_missing",
+    "package_type", "skills", "tool_file", "tool_class", "missing_read", "duplicate_tool",
+    "missing_tool_module", "tool_syntax", "tool_class_missing",
 ])
 def test_release_validator_requires_native_entrypoints(tmp_path, invalid):
-    metadata = json.loads((PROJECT / "plugins/workswarm/inferrsi/manifest.json").read_text(
-        encoding="utf-8"))
+    package = PROJECT / "plugins/workswarm/inferrsi"
+    metadata = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    tools = metadata["tools"]
     if invalid in {"package_type", "skills"}:
         metadata[invalid] = "invalid"
     elif invalid in {"tool_file", "tool_class"}:
-        metadata["tools"][0][invalid.removeprefix("tool_")] = "invalid"
+        tools[-1][invalid.removeprefix("tool_")] = "invalid"
+    elif invalid == "missing_read":
+        tools.pop()
+    elif invalid == "duplicate_tool":
+        tools[-1] = tools[-2]
     path = tmp_path / "invalid-native.zip"
+    knowledge = "tools/knowledge_tool.py"
+    source = (package / knowledge).read_text(encoding="utf-8")
+    if invalid == "tool_syntax":
+        source = "invalid ="
+    elif invalid == "tool_class_missing":
+        source = source.replace("class InferRSIReadTool(", "class UnregisteredTool(")
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("inferrsi/manifest.json", json.dumps(metadata))
         archive.writestr("inferrsi/runtime/manifest.json", "{}")
-        if invalid != "missing_tool":
-            source = "invalid =" if invalid == "tool_syntax" else "class AnotherTool: pass"
-            archive.writestr("inferrsi/tools/runtime_info_tool.py", source)
-    if invalid == "missing_tool":
-        with pytest.raises(KeyError, match="runtime_info_tool"):
+        archive.write(package / "tools/runtime_info_tool.py", "inferrsi/tools/runtime_info_tool.py")
+        if invalid != "missing_tool_module":
+            archive.writestr(f"inferrsi/{knowledge}", source)
+    if invalid == "missing_tool_module":
+        with pytest.raises(KeyError, match="knowledge_tool"):
             check_plugin(path, "v0.2.0", "workswarm")
     elif invalid in {"tool_syntax", "tool_class_missing"}:
-        with pytest.raises(ValueError, match="WorkSwarm locator"):
+        with pytest.raises(ValueError, match="WorkSwarm tool module"):
             check_plugin(path, "v0.2.0", "workswarm")
     else:
-        with pytest.raises(ValueError, match="native skill and locator"):
+        with pytest.raises(ValueError, match="native skill and three tools"):
             check_plugin(path, "v0.2.0", "workswarm")
 
 
@@ -53,11 +102,12 @@ def test_native_manifest_and_shared_launcher(tmp_path):
     assert metadata["default_init_input"] == metadata["quick_inputs"][0]
     assert len(metadata["tags"]) == len(metadata["quick_inputs"]) == 3
     assert "rails" not in metadata
-    assert len(metadata["tools"]) == 1
-    assert metadata["tools"][0]["class"] == "InferRSIRuntimeInfoTool"
-    assert (plugin / metadata["tools"][0]["file"]).read_bytes() == (
-        PROJECT / "plugins/workswarm/inferrsi/tools/runtime_info_tool.py"
-    ).read_bytes()
+    assert len(metadata["tools"]) == len(NATIVE_TOOLS)
+    assert {(tool["file"], tool["class"]) for tool in metadata["tools"]} == NATIVE_TOOLS
+    for file, _ in NATIVE_TOOLS:
+        assert (plugin / file).read_bytes() == (
+            PROJECT / "plugins/workswarm/inferrsi" / file
+        ).read_bytes()
     assert (plugin / "skills/inferrsi/scripts/inferrsi.py").read_bytes() == (
         PROJECT / "plugins/_shared/compact_runtime.py"
     ).read_bytes()
@@ -109,6 +159,7 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
                  "docs/guides/plugins/workswarm-plugin.md",
                  "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
+                 "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)
