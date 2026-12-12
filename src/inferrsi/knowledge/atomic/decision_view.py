@@ -1,0 +1,385 @@
+"""Project reviewed Record items from exact, newly authorized source bytes."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import partial
+from hashlib import sha256
+from typing import TYPE_CHECKING
+
+from .eligibility import POLICY_VERSION, AuthorizedSnapshot, Decision, Selection, select_ranked
+from .json import stable_json
+from .record_contract import RecordItem, _items, _validate_edges
+from .source_catalog import decode_record
+
+if TYPE_CHECKING:
+    from .knowledge_find import Document
+    from .read_contract import DecisionQuery
+
+
+@dataclass(frozen=True)
+class RecordPin:
+    """Trusted release or retained snapshot input. Never taken from a request or hit."""
+
+    ref: str
+    revision: str
+    sha256: str
+    verified: frozenset[str] = frozenset()
+    measured: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_reviewed(cls, ref: str, revision: str, digest: str, record: dict) -> RecordPin:
+        """Derive the strength of each reviewed item inside a trusted generation.
+
+        The source pin authenticates bytes, not the type of evidence. Neither
+        locally_verified nor the intended use attests a measurement.
+        """
+        verified, measured = set(), set()
+        for item in _items(record):
+            evidence = item.body["review"].get("evidence")
+            if evidence in ("source", "measurement"):
+                verified.add(item.revision)
+            if evidence == "measurement":
+                measured.add(item.revision)
+        return cls(ref, revision, digest, frozenset(verified), frozenset(measured))
+
+    def identity(self) -> dict:
+        return {"ref": self.ref, "revision": self.revision, "sha256": self.sha256}
+
+
+@dataclass(frozen=True)
+class DecisionView:
+    body: bytes
+    receipt: dict
+
+    def payload(self) -> dict:
+        binding = self.receipt["binding"]
+        return {
+            "ref": binding["ref"], "revision": binding["revision"],
+            "knowledge_generation": binding["generation"],
+            "status": "delivered" if self.body else "over_budget",
+            "decision_view": json.loads(self.body) if self.body else None,
+            "decision_receipt": self.receipt,
+        }
+
+    def matches(self, expected: DecisionView) -> bool:
+        """Compare against an independent reconstruction, including its actual bytes."""
+        return self.body == expected.body and stable_json(self.receipt) == stable_json(
+            expected.receipt
+        )
+
+    def context(self) -> dict:
+        binding = self.receipt["binding"]
+        return {
+            "kind": "decision_view", "ref": binding["ref"], "revision": binding["revision"],
+            "content": self.body.decode("utf-8"), "content_bytes": len(self.body),
+            "decision_receipt": self.receipt,
+        }
+
+
+@dataclass(frozen=True)
+class DecisionCandidate:
+    """A scoped context competes with other Find bodies for the same byte budget."""
+
+    reader: DecisionReader
+    query: DecisionQuery
+    binding: dict
+    clock: Callable[[], datetime | None]
+
+    def context(self, available: int) -> tuple[dict | None, dict | None]:
+        ref = self.binding["ref"]
+        view = self.reader.read(
+            ref, target=self.query.target, purpose=self.query.purpose,
+            registered=self.binding, as_of=self.clock(), max_bytes=available,
+        )
+        if view is None:
+            raise ValueError("Record decision unavailable. Repeat Find")
+        if not view.body:
+            return None, {"ref": ref, "reason": "context_limit", "available_bytes": available}
+        return view.context(), None
+
+
+def _has_limits(record: dict, item: RecordItem) -> bool:
+    limits = item.body.get("limitations", [])
+    if not isinstance(limits, list) or not all(
+        isinstance(limit, str) and limit.strip() for limit in limits
+    ):
+        raise ValueError("Invalid item limitations")
+    # Never copy record-wide prose or drop its qualifiers to make an item fit.
+    return bool(limits) or not record.get("limitations")
+
+
+def _citations(record: dict, item: RecordItem) -> list[dict]:
+    refs = item.body.get("evidence_refs", ())
+    return [
+        {field: source[field] for field in ("url", "locator", "commit", "content_sha256")
+         if field in source}
+        for source in record["sources"] if source["id"] in refs
+    ]
+
+
+def _as_of(now: datetime | None) -> str | None:
+    if now is None or now.utcoffset() is None:
+        return None
+    return now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    snapshot: AuthorizedSnapshot
+    records: dict[str, dict]
+    pins: dict[str, RecordPin]
+
+    def binding(self, ref: str, target: dict, purpose: str) -> dict:
+        return {
+            **self.pins[ref].identity(), "generation": self.snapshot.generation,
+            "purpose": purpose, "target_sha256": sha256(stable_json(target)).hexdigest(),
+            "policy_version": POLICY_VERSION,
+        }
+
+    def _basis(self, item: RecordItem) -> dict:
+        ref, identity = item.key
+        basis = {
+            "ref": ref, "id": identity, "pointer": item.pointer,
+            "item_revision": item.revision, "when": [c for c in item.conditions if c],
+            "limitations": item.body.get("limitations", []),
+            "evidence": _citations(self.records[ref], item),
+        }
+        if item.is_claim:
+            basis.update(use=item.body["use"], kind=item.body["kind"])
+        return basis
+
+    def _item(self, decision: Decision) -> dict:
+        item = self.snapshot.items[decision.key]
+        return {
+            **self._basis(item),
+            "text": item.body["description" if item.is_claim else "text"],
+            "requires": [self._basis(self.snapshot.items[k]) for k in item.requires],
+            "checked_through": decision.checked_through, "recheck_by": decision.recheck_by,
+            "restrictions": list(decision.reasons),
+        }
+
+    def _warning(self, decision: Decision) -> dict:
+        ref, identity = decision.key
+        warning = {"ref": ref, "id": identity, "reasons": list(decision.reasons)}
+        if "disputed" in decision.reasons:
+            item = self.snapshot.items[decision.key]
+            warning["evidence"] = [
+                citation for key in (item.key, *item.requires)
+                if self.snapshot.items[key].state == "disputed"
+                for citation in _citations(self.records[key[0]], self.snapshot.items[key])
+            ]
+        return warning
+
+    def project(
+        self, ref: str, selected: Selection, binding: dict, as_of: datetime | None,
+        max_bytes: int | None,
+    ) -> DecisionView | None:
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 0):
+            raise ValueError("Decision budget must be a nonnegative integer")
+        rows = selected.records.get(ref, ())
+        warnings = [w for w in selected.warnings if w.key[0] == ref]
+        if not rows and not warnings:
+            return None
+        items, notices = [], []
+        envelope = {"kind": "decision_view", "binding": binding, "as_of": _as_of(as_of)}
+        content = {**envelope, "items": items, "warnings": notices}
+        sources = {}
+        omitted = 0
+        size = len(stable_json(content))
+        for decision in (*rows, *warnings):
+            deliver = decision.disposition == "deliver"
+            group = items if deliver else notices
+            value = self._item(decision) if deliver else self._warning(decision)
+            cost = len(stable_json(value)) + int(bool(group))
+            if max_bytes is not None and size + cost > max_bytes:
+                omitted += 1
+                continue
+            size += cost
+            group.append(value)
+            item = self.snapshot.items[decision.key]
+            for source, _ in (item.key, *item.requires):
+                sources[source] = self.pins[source].identity()
+        body = stable_json(content) if items or notices else b""
+        receipt = {
+            **envelope, "sources": list(sources.values()),
+            "delivered": [
+                {key: item[key] for key in (
+                    "id", "item_revision", "pointer", "checked_through", "recheck_by",
+                )} for item in items
+            ],
+            "omitted": omitted, "max_bytes": max_bytes, "bytes": len(body),
+            "sha256": sha256(body).hexdigest(),
+        }
+        return DecisionView(body, receipt)
+
+
+@dataclass(frozen=True)
+class DecisionReader:
+    """Bind the policy to an existing authority's pins and permission-checked opener.
+
+    The authority verifies the complete graph at build time. At delivery it must
+    check the requested generation, revision and current grants before returning
+    bytes. Missing sources and denied sources have the same result (None).
+    """
+
+    generation: str
+    pins: tuple[RecordPin, ...]
+    open_record: Callable[[str, RecordPin], bytes | None]
+    allow_actions: Callable[[RecordPin], bool] | None = None
+    # A service may renew the grant for an older retained generation without
+    # having to keep the live source tree mounted.
+    authorize_retained: Callable[[str, RecordPin], bool] | None = None
+
+    def _open(self, ref: str | None = None) -> _Inputs:
+        pins, records, index = {}, {}, {}
+        verified, measured, unscoped = set(), set(), set()
+        if not self.generation:
+            raise ValueError("Missing Record generation")
+        # Find needs the whole authorized ranking. A direct Read only follows
+        # edges from the requested Record, opening each source at most once.
+        available = {pin.ref: pin for pin in self.pins}
+        if len(available) != len(self.pins):
+            raise ValueError("Duplicate Record pin")
+        pending = deque(available if ref is None else [ref])
+        while pending:
+            pin = available.pop(pending.popleft(), None)
+            if pin is None:
+                continue
+            raw = self.open_record(self.generation, pin)
+            if raw is None:
+                continue
+            if (not pin.ref.startswith("package:") or not pin.revision
+                    or sha256(raw).hexdigest() != pin.sha256):
+                raise ValueError("Invalid authorized Record pin")
+            record = decode_record(pin.ref.removeprefix("package:") + ".json", raw)
+            if record["schema_version"] != 2:
+                raise ValueError("Decision view requires Record v2")
+            pins[pin.ref] = pin
+            records[pin.ref] = record
+            actions = (not record.get("recommendations") or self.allow_actions is None
+                       or self.allow_actions(pin))
+            for item in _items(record):
+                if not item.is_claim and not actions:
+                    continue
+                if item.key in index:
+                    raise ValueError("Duplicate Record item")
+                index[item.key] = item
+                if ref is not None:
+                    pending.extend(key[0] for key in item.requires)
+                    if item.replacement:
+                        pending.append(item.replacement[0])
+                if not _has_limits(record, item):
+                    unscoped.add(item.key)
+                if item.revision in pin.verified:
+                    verified.add(item.revision)
+                if item.revision in pin.measured:
+                    measured.add(item.revision)
+        # A replacement action can itself require a claim with a replacement.
+        # A lost grant removes every dependent, even for historical reads.
+        visible = index
+        while True:
+            remaining = {
+                key: item for key, item in visible.items()
+                if (not item.replacement or item.replacement in visible)
+                and all(dep in visible for dep in item.requires)
+            }
+            if len(remaining) == len(visible):
+                break
+            visible = remaining
+        for item in visible.values():
+            _validate_edges(item, visible)
+        return _Inputs(AuthorizedSnapshot(
+            self.generation, visible, frozenset(verified), frozenset(measured),
+            frozenset(unscoped),
+        ), records, pins)
+
+    def allows_original(self, ref: str) -> bool:
+        """An exact original cannot be redacted if it names an inaccessible edge."""
+        inputs = self._open(ref)
+        record = inputs.records.get(ref)
+        return record is not None and all(
+            (ref, item["id"]) in inputs.snapshot.items
+            for group in ("claims", "recommendations") for item in record.get(group, ())
+        )
+
+    def read(
+        self, ref: str, *, target: dict, purpose: str, as_of: datetime | None,
+        max_bytes: int | None = None, registered: dict | None = None,
+    ) -> DecisionView | None:
+        """For a hit, the host supplies its separately registered binding. Recheck now."""
+        inputs = self._open(ref)
+        if ref not in inputs.pins:
+            return None
+        binding = inputs.binding(ref, target, purpose)
+        if registered is not None and stable_json(binding) != stable_json(registered):
+            raise ValueError("Record decision request changed. Repeat Find")
+        selected = select_ranked(inputs.snapshot, (ref,), target, purpose, as_of, limit=1)
+        return inputs.project(ref, selected, binding, as_of, max_bytes)
+
+    def _refresh(
+        self, initial: DecisionView, target: dict, clock: Callable[[], datetime | None],
+    ) -> DecisionView:
+        """A deferred Find can cross a deadline or lose a grant after ranking."""
+        binding = initial.receipt["binding"]
+        try:
+            current = self.read(
+                binding["ref"], target=target, purpose=binding["purpose"],
+                as_of=clock(), registered=binding,
+            )
+        except ValueError as exc:
+            raise ValueError("Record changed during Find. Repeat Find") from exc
+        # Any other change can alter the selected set, warnings or order.
+        # Re-rank instead of publishing a partial result against the old scores.
+        if current is None or (
+            dict(json.loads(initial.body), as_of=current.receipt["as_of"])
+            != json.loads(current.body)
+        ):
+            raise ValueError("Record changed during Find. Repeat Find")
+        return current
+
+    def documents(
+        self, *, target: dict, purpose: str, as_of: datetime | None,
+        repo: str | None = None, tier: str | None = None, scenario: str | None = None,
+        backend: str | None = None,
+        clock: Callable[[], datetime | None] | None = None,
+    ) -> list[Document]:
+        """Prepare one Find invocation. Reopen the pins for every subsequent Read."""
+        from .knowledge_find import load_documents
+        from .source_catalog import _scoped_records
+
+        inputs = self._open()
+        if not inputs.records:
+            return []
+        selected = select_ranked(
+            inputs.snapshot, inputs.records, target, purpose, as_of, limit=len(inputs.records),
+        )
+        documents = []
+        eligible, _ = _scoped_records(
+            records=inputs.records.values(), repo=repo, tier=tier,
+            scenario=scenario, backend=backend,
+        )
+        for record in eligible:
+            ref = "package:" + record["id"]
+            # A hidden prerequisite also hides the dependent text from ranking.
+            # Omit unsplittable summary fields from any partially visible row.
+            groups = {
+                name: [item for item in record.get(name, ())
+                       if (ref, item["id"]) in inputs.snapshot.items]
+                for name in ("claims", "recommendations")
+            }
+            if not any(groups.values()):
+                continue
+            if any(len(rows) != len(record.get(k, ())) for k, rows in groups.items()):
+                record = dict(record, title="", summary="", tags=[], **groups)
+            doc, = load_documents(kinds=("record",), records=[record], capture_sources=False)
+            binding = inputs.binding(ref, target, purpose)
+            doc.decision = inputs.project(ref, selected, binding, as_of, None)
+            if clock is not None and doc.decision is not None:
+                doc.refresh_decision = partial(self._refresh, doc.decision, target, clock)
+            documents.append(doc)
+        return documents

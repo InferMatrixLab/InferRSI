@@ -29,6 +29,7 @@ import shlex
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib.resources import files
@@ -39,6 +40,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from .channels import ChannelRegistry
+    from .decision_view import DecisionView
     from .knowledge_operations import Bundle
     from .knowledge_store import KnowledgeStore
     from .searchspace_index import SearchspaceCoordinate, SearchspaceEntry, SearchspaceIndex
@@ -205,6 +207,14 @@ class Document:
     store_args: tuple[str, ...] = ()
     package_record: dict | None = None
     backend_locator: str = "backend"
+    requires_decision: bool = False
+    decision: DecisionView | None = None
+    refresh_decision: Callable[[], DecisionView] | None = field(default=None, repr=False)
+
+    def current_decision(self) -> DecisionView:
+        if self.decision is None:
+            raise ValueError("Record v2 requires a scoped decision view")
+        return self.refresh_decision() if self.refresh_decision else self.decision
 
     def unverified(self) -> bool:
         return self.locally_verified is False or any(
@@ -274,6 +284,16 @@ class Document:
         self, *, score: float, query_tokens: list[str] = (),
         read_args: tuple[str, ...] = (), unreadable: str | None = None,
     ) -> dict:
+        if self.requires_decision:
+            decision = self.current_decision()
+            if not decision.receipt["delivered"]:
+                raise ValueError("Record v2 requires a scoped decision view")
+            # A caller cannot attach a raw material command to this result.
+            return {
+                "id": self.identity, "kind": self.kind, "authority": "package",
+                "score": round(score, 2), "decision_view": json.loads(decision.body),
+                "decision_receipt": deepcopy(decision.receipt),
+            }
         record = {
             "id": self.identity,
             "kind": self.kind,
@@ -593,6 +613,42 @@ def _skill_documents(
     return documents
 
 
+def _record_search_fields(record: dict) -> dict[str, str]:
+    """Index topics and item text. Keep the audit trail out of term counts and IDF."""
+    title = record.get("title", "")
+    if record.get("schema_version") == 2:
+        claims = record.get("claims", ())
+        actions = record.get("recommendations", ())
+        body = " ".join((
+            *(record[field] for field in ("repo", "backend", "component", "scenario")),
+            *(item["description"] for item in claims),
+            *(item["text"] for item in actions),
+        ))
+        applicability = " ".join(
+            _flatten(value)
+            for item in (record, *claims, *actions) for value in item["when"].values()
+        )
+    else:
+        # Preserve the legacy corpus until the reviewed corpus replaces it.
+        title = f"{title} {record['id'].replace('.', ' ')}"
+        applicability = _flatten(record.get("applicability"))
+        body = _flatten({
+            key: value for key, value in record.items()
+            if key not in (
+                "id", "title", "summary", "tags", "applicability",
+                "sources", "source_files", "skill_documents",
+            )
+        })
+    return {
+        "title": title,
+        "summary": record.get("summary", ""),
+        "tags": " ".join(record.get("tags", [])),
+        "findings": "",
+        "applicability": applicability,
+        "body": body,
+    }
+
+
 def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list[Document]:
     """Imported engine records. Skill projections are skipped: the checkout
     documents above already cover them, and counting both double-ranks one
@@ -604,36 +660,24 @@ def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list
         if record.get("index_type") == "packaged-skill":
             continue
         identity = record["id"]
-        body = _flatten({
-            key: value for key, value in record.items()
-            if key not in (
-                "id", "title", "summary", "tags", "applicability",
-                "sources", "source_files", "skill_documents",
-            )
-        })
+        scoped = record.get("schema_version") == 2
         documents.append(Document(
             identity=identity,
             kind="record",
             state=record.get("status", "unspecified"),
             path=None,
-            title=record.get("title", identity),
-            summary=record.get("summary", ""),
+            title=identity if scoped else record.get("title", identity),
+            summary="" if scoped else record.get("summary", ""),
             owner=record.get("repo", ""),
             qualified=f"package:{identity}",
-            source_url=_source_url(record),
+            source_url="" if scoped else _source_url(record),
             source_location="installed",
-            locally_verified=record["verification"]["locally_verified"],
+            locally_verified=None if scoped else record["verification"]["locally_verified"],
             backend=record["backend"],
-            fields={
-                "title": f"{record.get('title', '')} {identity.replace('.', ' ')}",
-                "summary": record.get("summary", ""),
-                "tags": " ".join(record.get("tags", [])),
-                "findings": "",
-                "applicability": _flatten(record.get("applicability")),
-                "body": body,
-            },
-            applicability=record.get("applicability"),
-            limitations=tuple(record.get("limitations", [])),
+            fields=_record_search_fields(record),
+            requires_decision=scoped,
+            applicability=None if scoped else record.get("applicability"),
+            limitations=() if scoped else tuple(record.get("limitations", [])),
             ranked_sources=({"record.json": _source_digest(_json(record))}
                             if capture_sources else {}),
         ))
@@ -767,6 +811,7 @@ def load_corpus(
     revisions: Mapping[str, str] | None = None,
     unavailable_store_revisions: list[str] | None = None,
     include_package: bool = True,
+    reviewed: Iterable[Document] = (), replaced: frozenset[str] = frozenset(),
 ) -> Corpus:
     """Apply the caller's source and workload scope before computing ranking weights."""
     from .knowledge_operations import UnavailableRevision, _store_document
@@ -857,6 +902,9 @@ def load_corpus(
                 documents.append(document)
     if pins:
         raise ValueError("--revision on find requires a selected store:ID from --store")
+    if include_package and "record" in kinds and replaced:
+        documents = [doc for doc in documents if doc.qualified not in replaced]
+        documents.extend(reviewed)
     if backend:
         documents = [doc for doc in documents if doc.backend in (backend, "common")]
     return Corpus(documents, _searchspace_index=searchspace_index, sources=tuple(sources),
@@ -1137,6 +1185,33 @@ def require_find_limit(limit) -> None:
         raise ValueError("limit must be a positive integer")
 
 
+def _eligible_matches(corpus, scored, limit):
+    """Filter before either the CLI or a pinned session slices its mixed ranking."""
+    eligible, warnings = [], []
+    # Count the authorized ranking prefix needed to fill the recommendation
+    # slots. Continue filtering the tail for the separate total matched count.
+    scanned = 0 if any(d.requires_decision for d in corpus.documents) else None
+    for row in scored:
+        document = corpus.documents[row[2]]
+        if scanned is not None and len(eligible) < limit:
+            scanned += 1
+        if document.requires_decision:
+            decision = document.decision
+            if decision is None:
+                continue
+            if len(eligible) < limit and decision.body and json.loads(decision.body)["warnings"]:
+                warnings.append(document)
+            if not decision.receipt["delivered"]:
+                continue
+        eligible.append(row)
+    return eligible, warnings, scanned
+
+
+def _project_warnings(documents):
+    return [warning for document in documents
+            for warning in json.loads(document.current_decision().body)["warnings"]]
+
+
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
     decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
@@ -1144,6 +1219,10 @@ def _project_hits(
     readers: dict = {}
     for value, _, position, detail in scored:
         document = corpus.documents[position]
+        if document.requires_decision:
+            # Never invoke a legacy material preview, including via --explain.
+            yield document.view(score=value)
+            continue
         if render is not None:
             view = render(document, value, query_tokens, decision_cards)
         else:
@@ -1220,16 +1299,39 @@ def _find_result(query, corpus, query_tokens, applied, matched, items, *,
     return result
 
 
-def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
+def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSource:
     require_find_limit(limit)
+    warnings = []
+    scanned = None
 
+    def eligible_rank():
+        nonlocal warnings, scanned
+        query_tokens, applied, scored = rank(query, corpus, ranking_policy)
+        eligible, warnings, scanned = _eligible_matches(corpus, scored, limit)
+        return query_tokens, applied, eligible
+
+    def project_matches(query_tokens, applied, matched, selected):
+        # Even a warning can carry restricted citations. Validate before
+        # project() publishes any retained sources.
+        notices = _project_warnings(warnings)
+        result = project(query_tokens, applied, matched, selected)
+        if scanned is not None:
+            result["candidates_scanned"] = scanned
+        if notices:
+            result["warnings"] = notices
+        return result
+
+    return FindSource(eligible_rank, project_matches)
+
+
+def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
     def project(query_tokens, applied, matched, selected):
         items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
                                    pin_material=True, render=render))
         return _find_result(query, corpus, query_tokens, applied, matched, items,
                             pin_material=True, ranking_policy=ranking_policy)
 
-    return FindSource(lambda: rank(query, corpus, ranking_policy), project)
+    return _ranked_find_source(query, corpus, limit, ranking_policy, project)
 
 
 def find(
@@ -1281,6 +1383,7 @@ def find(
             if (entry := _searchspace_entry(corpus.documents[row[2]], searchspace_coordinate.index))
             is not None and entry.matches(resource, stage)
         ]
+    scored, warnings, scanned = _eligible_matches(corpus, scored, limit)
     items = []
     for view in _project_hits(
         corpus, scored, query_tokens, explain=explain, pin_material=pin_material, render=render,
@@ -1292,6 +1395,10 @@ def find(
             break
     result = _find_result(query, corpus, query_tokens, applied, len(scored), items,
                           pin_material=pin_material, ranking_policy=ranking_policy)
+    if scanned is not None:
+        result["candidates_scanned"] = scanned
+    if warnings:
+        result["warnings"] = _project_warnings(warnings)
     if index is not None:
         if items:
             index.require_current()

@@ -127,6 +127,9 @@ class DecisionSource:
             raise ValueError("Select one --finding for a Case L1 read; omit it for other kinds")
 
         record = self.record
+        if (self.kind == "record" and self.ref.startswith("package:")
+                and record.get("schema_version") == 2):
+            raise ValueError("Record v2 requires a scoped decision view")
         atom = {"kind": self.kind, "resource": self.resource}
         declared = {key: record[key] for key in (
             "origin", "sources", "provenance_readsets", "source_pins", "attribution",
