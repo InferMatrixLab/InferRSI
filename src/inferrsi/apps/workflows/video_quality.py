@@ -200,7 +200,7 @@ def _arguments(parser):
 def run(args, protocol):
     from ...benchmark.artifacts import write_json
     from ...benchmark.validators import vbench
-    from ...benchmark.video_quality import evaluate
+    from ...benchmark.video_quality import evaluate, identity
     from ...harness.executor.trials.external import execute_trial
     from ..storage.artifacts import file_lock
     from . import quality_jobs
@@ -230,9 +230,13 @@ def run(args, protocol):
             raise ValueError("A positive remaining quality timeout is required")
         seconds = min(plan["worker_timeout_seconds"], limit) if limit is not None else (
             plan["worker_timeout_seconds"])
-        lease = (quality_jobs.claim(plan, args.result, [args.result.parent, args.cache],
-                                    cache=args.cache)
-                 if "validation_budget" in plan else nullcontext())
+        lease = nullcontext()
+        if "validation_budget" in plan:
+            baseline = identity(plan, args.baseline.resolve(), phase="baseline_cache",
+                                attempt="immutable_baseline")
+            lease = quality_jobs.claim(plan, args.result, [args.result.parent, args.cache],
+                                       cache=args.cache,
+                                       baseline_cache=args.cache / vbench.digest(baseline))
         with lease as job, file_lock(args.cache / ".quality.lock"):
             result = evaluate(
                 protocol, args.candidate.resolve(), args.baseline.resolve(),

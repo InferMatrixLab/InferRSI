@@ -115,7 +115,7 @@ def launch(execute, job=None, *, cleanup_seconds=None):
     return tracked
 
 
-def _observations(record):
+def _observations(plan, record):
     if reference := record.get("recovery_cleanup"):
         path = Path(reference["path"])
         if sha256(path) != reference["sha256"]:
@@ -125,15 +125,23 @@ def _observations(record):
         inventory = _inventory(Path(record["launch_inventory"]))
     except (OSError, ValueError, KeyError):
         return [{"observation": "launch_inventory_unavailable"}]
+    from ...benchmark.validators.vbench import digest as target_digest
+
     paths = {Path(p) for p in inventory["paths"]}
+    target = target_digest(plan)
     for entry in dict.fromkeys(record["work_roots"]):
         root = Path(entry)
         if root.is_symlink():
             raise ValueError("Quality execution work root changed")
-        # Discovery also catches a launch interrupted before its pre-spawn registration.
-        for pattern in ("launch-*.json", "*.launch.json"):
-            paths.update(p for p in root.rglob(pattern)
-                         if ".interrupted" not in p.relative_to(root).parts)
+        roots = [root]
+        if str(root) == record.get("cache"):
+            roots = [entry for entry in root.iterdir()
+                     if entry.is_dir() and _owned_cache(entry, record, target)]
+        # Discovery catches pre-registration interruption within this protocol's work.
+        for work in roots:
+            for pattern in ("launch-*.json", "*.launch.json"):
+                paths.update(p for p in work.rglob(pattern)
+                             if ".interrupted" not in p.relative_to(work).parts)
     return [{"root": str(path.parent), **inspect_launch_record(path.parent, path.name)}
             for path in sorted(paths)]
 
@@ -147,7 +155,7 @@ def status(plan):
             record = _read(root)
             if record is None:
                 return {"state": "idle", "can_start": True}
-            evidence = _observations(record)
+            evidence = _observations(plan, record)
             terminal = record["state"] in {"completed", "recovered"}
             return {**record, "state": record["state"] if terminal else "interrupted",
                     "can_start": terminal, "can_recover": not terminal and all(
@@ -187,7 +195,19 @@ def _cache_complete(entry, launches, *, shared):
     return bool(receipts)
 
 
-def _archive_cache(record, evidence):
+def _owned_cache(entry, record, target):
+    if str(entry) == record.get("baseline_cache"):
+        return True
+    try:
+        binding = json.loads((entry / "identity.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(binding, dict) and binding.get("protocol_sha256") == target
+
+
+def _archive_cache(plan, record, evidence):
+    from ...benchmark.validators.vbench import digest as target_digest
+
     if record.get("cache") is None:
         return []
     cache = Path(record["cache"])
@@ -195,14 +215,17 @@ def _archive_cache(record, evidence):
     if cache.is_symlink() or archive.parent.is_symlink() or archive.is_symlink():
         raise ValueError("Quality cache recovery cannot traverse symbolic links")
     archived = []
+    target = target_digest(plan)
     for entry in cache.iterdir():
         if len(entry.name) != 64 or any(c not in "0123456789abcdef" for c in entry.name):
             continue
         if entry.is_symlink() or not entry.is_dir():
             raise ValueError("Invalid baseline cache directory")
+        if not _owned_cache(entry, record, target):
+            continue
         launches = [row for row in evidence if "root" in row
                     and Path(row["root"]).is_relative_to(entry)]
-        if _cache_complete(entry, launches, shared=record.get("generation_mode") == "per_side"):
+        if _cache_complete(entry, launches, shared=plan.get("generation_mode") == "per_side"):
             continue
         archive.mkdir(parents=True, exist_ok=True)
         entry.rename(archive / entry.name)
@@ -221,7 +244,7 @@ def recover(plan):
             cache_lock = (file_lock(Path(record["cache"]) / ".quality.lock")
                           if record.get("cache") else nullcontext())
             with cache_lock:
-                evidence = _observations(record)
+                evidence = _observations(plan, record)
                 if any(row["observation"] not in EMPTY for row in evidence):
                     raise QualityJobBusy({**record, "launch_observations": evidence})
                 cleanup = root / "jobs" / (record["job_id"] + "-cleanup.json")
@@ -229,7 +252,7 @@ def recover(plan):
                 record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
                 _write(root, record)
                 # Preserve failed receipts and video artifacts before making the lease reusable.
-                archived = _archive_cache(record, evidence)
+                archived = _archive_cache(plan, record, evidence)
                 record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
                               cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
                 _write(root, record)
@@ -239,7 +262,7 @@ def recover(plan):
 
 
 @contextmanager
-def claim(plan, result, work_roots, *, cache=None):
+def claim(plan, result, work_roots, *, cache=None, baseline_cache=None):
     root = _paths(plan)
     lock = file_lock(root / ".lock")
     try:
@@ -258,7 +281,9 @@ def claim(plan, result, work_roots, *, cache=None):
                   "work_roots": [str(path.resolve()) for path in work_roots],
                   "launch_inventory": str(inventory),
                   "generation_mode": plan.get("generation_mode", "per_request"),
-                  "cache": str(cache.resolve()) if cache is not None else None}
+                  "cache": str(cache.resolve()) if cache is not None else None,
+                  "baseline_cache": str(baseline_cache.resolve())
+                  if baseline_cache is not None else None}
         _write(root, record)
         try:
             yield record

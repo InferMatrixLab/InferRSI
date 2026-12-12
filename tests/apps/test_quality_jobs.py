@@ -139,7 +139,8 @@ def test_recovery_archives_failed_baseline_and_allows_fresh_work(
     binding = identity(plan, source, phase="baseline_cache", attempt="immutable_baseline")
     baseline = cache / ("a" * 64)
     with pytest.raises(ValueError, match="confirmed cleanup"):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+                        baseline_cache=baseline) as job:
             run_stage(source, binding, baseline, "score",
                       (sys.executable, "-c", "import time;time.sleep(30)"), protocol=source,
                       launch=jobs.launch(execute_trial, job, cleanup_seconds=1),
@@ -163,7 +164,8 @@ def test_recovery_archives_failed_baseline_and_allows_fresh_work(
 
     archived = Path(recovered["archived_caches"][0])
     assert (archived / "steps/score/execution.json").read_bytes() == failed
-    with jobs.claim(plan, root / "fresh.json", [cache], cache=cache) as fresh:
+    with jobs.claim(plan, root / "fresh.json", [cache], cache=cache,
+                    baseline_cache=baseline) as fresh:
         run_stage(source, binding, baseline, "score", (sys.executable, "-c", "pass"),
                   protocol=source, launch=jobs.launch(execute_trial, fresh),
                   deadline=time.monotonic() + 10, environment=dict(os.environ))
@@ -183,7 +185,8 @@ def test_completed_launch_without_execution_receipt_is_archived(registry):
     baseline.mkdir(parents=True)
     (baseline / "media-completed.json").write_text("{}")
     with pytest.raises(RuntimeError):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+                        baseline_cache=baseline) as job:
             jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
                 baseline / "steps/score", time.monotonic() + 10, None, include_cleanup=True,
                 launch_path=baseline / "launch-score.json")
@@ -205,7 +208,7 @@ def test_recovery_is_blocked_while_another_protocol_uses_the_shared_cache(regist
     baseline = cache / ("c" * 64)
     baseline.mkdir(parents=True)
     with pytest.raises(RuntimeError):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache, baseline_cache=baseline):
             raise RuntimeError("before dispatch")
     with file_lock(cache / ".quality.lock"):
         with pytest.raises(jobs.QualityJobBusy):
@@ -231,7 +234,8 @@ def test_stage_created_before_launch_is_archived_on_recovery(registry, mode, sta
     (baseline / "media-completed.json").write_text("{}")
     previous = "generation" if mode == "per_side" else "generate-0001"
     with pytest.raises(RuntimeError):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+                        baseline_cache=baseline) as job:
             jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
                 baseline / "steps" / previous, time.monotonic() + 10, None, include_cleanup=True,
                 launch_path=baseline / ("launch-" + previous + ".json"))
@@ -252,7 +256,8 @@ def test_shared_per_request_results_keep_a_complete_baseline_reusable(registry):
     baseline.mkdir(parents=True)
     (baseline / "media-completed.json").write_text("{}")
     with pytest.raises(RuntimeError):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+                        baseline_cache=baseline) as job:
             jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
                 baseline / "steps/generation", time.monotonic() + 10, None, include_cleanup=True,
                 launch_path=baseline / "launch-generation.json")
@@ -262,3 +267,71 @@ def test_shared_per_request_results_keep_a_complete_baseline_reusable(registry):
             raise RuntimeError("before candidate work")
     assert jobs.recover(plan)["archived_caches"] == []
     assert baseline.exists()
+
+
+
+def test_legacy_job_uses_frozen_protocol_mode_to_preserve_shared_baseline(registry):
+    from inferrsi.benchmark.validators.vbench import digest
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    plan["generation_mode"] = "per_side"
+    cache = root / "cache"
+    baseline = cache / ("a" * 64)
+    baseline.mkdir(parents=True)
+    (baseline / "identity.json").write_text(json.dumps({"protocol_sha256": digest(plan)}))
+    (baseline / "media-completed.json").write_text("{}")
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache) as job:
+            jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
+                baseline / "steps/generation", time.monotonic() + 10, None, include_cleanup=True,
+                launch_path=baseline / "launch-generation.json")
+            synthetic = baseline / "steps/generate-0001"
+            synthetic.mkdir()
+            (synthetic / "result.json").write_text("{}")
+            raise RuntimeError("before candidate work")
+    state_root = jobs._paths(plan)
+    record = jobs._read(state_root)
+    record.pop("generation_mode")
+    record.pop("baseline_cache")
+    jobs._write(state_root, record)
+    assert jobs.recover(plan)["archived_caches"] == []
+    assert baseline.exists()
+
+
+@pytest.mark.parametrize("foreign_interrupted", [False, True])
+def test_recovery_preserves_complete_baseline_from_another_protocol(registry, foreign_interrupted):
+    from inferrsi.benchmark.validators.vbench import digest
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    plan, root = registry
+    plan["generation_mode"] = "per_request"
+    other = {**plan, "generation_mode": "per_side"}
+    cache = root / "cache"
+    foreign = cache / ("f" * 64)
+    foreign.mkdir(parents=True)
+    (foreign / "identity.json").write_text(json.dumps({"protocol_sha256": digest(other)}))
+    (foreign / "media-completed.json").write_text("{}")
+    with jobs.claim(other, root / "other.json", [cache], cache=cache) as job:
+        jobs.launch(execute_trial, job)((sys.executable, "-c", "pass"), root,
+            foreign / "steps/generation", time.monotonic() + 10, None, include_cleanup=True,
+            launch_path=foreign / "launch-generation.json")
+        synthetic = foreign / "steps/generate-0001"
+        synthetic.mkdir()
+        (synthetic / "result.json").write_text("{}")
+    if foreign_interrupted:
+        with pytest.raises(RuntimeError):
+            with jobs.claim(other, root / "other-retry.json", [cache], cache=cache):
+                (foreign / "launch-score.json").write_text(json.dumps({
+                    "schema_version": 1, "stage": "launch-score", "state": "intent"}))
+                raise RuntimeError("other protocol has an unresolved launch")
+    before = {p: p.read_bytes() for p in foreign.rglob("*") if p.is_file()}
+    baseline = cache / ("b" * 64)
+    baseline.mkdir()
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+                        baseline_cache=baseline):
+            raise RuntimeError("before dispatch")
+    jobs.recover(plan)
+    assert not baseline.exists()
+    assert foreign.exists() and all(p.read_bytes() == value for p, value in before.items())
