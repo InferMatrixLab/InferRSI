@@ -241,6 +241,45 @@ def test_rank_then_filter_for_both_pinned_and_direct_mixed_search():
             assert b"material_read_args" not in stable_json(actual)
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_find_scans_past_unreadable_material_and_only_warns_through_the_last_slot(limit):
+    old, new, tail, basis = (record(name) for name in ("old", "new", "tail", "basis"))
+    for row in (old, new, tail):
+        row["recommendations"] = [action(edge(basis))]
+    for row in (old, tail):
+        row["recommendations"][0]["review"]["recheck_by"] = DEADLINE
+    old["title"] = "Shards"
+    new["summary"] = "Shards"
+    reader, sources = authority(old, new, tail, basis)
+    unreadable = Document("missing", "case", "approved", None, "Shards", "",
+                          {"title": "shards shards shards"}, qualified="checkout:missing")
+    docs = reader.documents(target=TARGET, purpose="action", as_of=END, clock=lambda: END)
+    corpus = Corpus([unreadable, *docs])
+    assert [corpus.documents[r[2]].identity for r in rank("shards", corpus)[2]] == [
+        "missing", old["id"], new["id"], tail["id"],
+    ]
+
+    displayed = find("shards", corpus, limit=1)
+    assert displayed["items"][0]["unreadable"]
+    assert displayed["candidates_scanned"] == 1 and "warnings" not in displayed
+
+    omitted = [{"id": "prior"}]
+    result = find("shards", corpus, limit=limit, pin_material=True, unreadable_hits=omitted)
+    assert [hit["id"] for hit in omitted] == ["prior", "missing"]
+    assert [hit["id"] for hit in result["items"]] == [new["id"]]
+    assert result["matched"] == 2
+    assert result["warnings"] == [
+        {"ref": key(row)[0], "id": "audit", "reasons": ["expired"]}
+        for row in (old, tail)[:limit]
+    ]
+    assert result["candidates_scanned"] == (3 if limit == 1 else 4)
+
+    # This pin supports a warning only. The selected action remains available.
+    del sources[key(old)[0]]
+    with pytest.raises(ValueError, match="Repeat Find"):
+        find("shards", corpus, limit=limit, pin_material=True, unreadable_hits=[])
+
+
 @pytest.mark.parametrize("pinned", [False, True])
 @pytest.mark.parametrize("change", ["expired", "revoked"])
 def test_mixed_find_checks_earlier_hits_after_rendering_the_last_preview(pinned, change):

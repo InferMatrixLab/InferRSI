@@ -1191,26 +1191,34 @@ def require_find_limit(limit) -> None:
         raise ValueError("limit must be a positive integer")
 
 
-def _eligible_matches(corpus, scored, limit):
+def _eligible_matches(corpus, scored):
     """Filter before either the CLI or a pinned session slices its mixed ranking."""
-    eligible, warnings = [], []
-    # Count the authorized ranking prefix needed to fill the recommendation
-    # slots. Continue filtering the tail for the separate total matched count.
-    scanned = 0 if any(d.requires_decision for d in corpus.documents) else None
+    eligible = []
     for row in scored:
         document = corpus.documents[row[2]]
-        if scanned is not None and len(eligible) < limit:
-            scanned += 1
         if document.requires_decision:
             decision = document.decision
-            if decision is None:
-                continue
-            if len(eligible) < limit and decision.body and json.loads(decision.body)["warnings"]:
-                warnings.append(document)
-            if not decision.receipt["delivered"]:
+            if decision is None or not decision.receipt["delivered"]:
                 continue
         eligible.append(row)
-    return eligible, warnings, scanned
+    return eligible
+
+
+def _scanned_prefix(corpus, scored, eligible, slots):
+    """Stop at the last filled slot, or include trailing warnings on exhaustion."""
+    if not any(d.requires_decision for d in corpus.documents):
+        return [], None
+    last = eligible[slots - 1][2] if slots <= len(eligible) else None
+    warnings = []
+    for scanned, (_, _, index, _) in enumerate(scored, 1):
+        document = corpus.documents[index]
+        decision = document.decision
+        if (document.requires_decision and decision is not None and decision.body
+                and json.loads(decision.body)["warnings"]):
+            warnings.append(document)
+        if index == last:
+            return warnings, scanned
+    return warnings, len(scored)
 
 
 class _PendingDecision(NamedTuple):
@@ -1342,7 +1350,8 @@ def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSo
     def eligible_rank():
         nonlocal warnings, scanned
         query_tokens, applied, scored = rank(query, corpus, ranking_policy)
-        eligible, warnings, scanned = _eligible_matches(corpus, scored, limit)
+        eligible = _eligible_matches(corpus, scored)
+        warnings, scanned = _scanned_prefix(corpus, scored, eligible, limit)
         return query_tokens, applied, eligible
 
     def project_matches(query_tokens, applied, matched, selected):
@@ -1414,17 +1423,22 @@ def find(
             if (entry := _searchspace_entry(corpus.documents[row[2]], searchspace_coordinate.index))
             is not None and entry.matches(resource, stage)
         ]
-    scored, warnings, scanned = _eligible_matches(corpus, scored, limit)
+    eligible = _eligible_matches(corpus, scored)
+    previous = len(unreadable_hits) if unreadable_hits is not None else 0
     items = []
     for view in _project_hits(
-        corpus, scored, query_tokens, explain=explain, pin_material=pin_material, render=render,
+        corpus, eligible, query_tokens, explain=explain, pin_material=pin_material, render=render,
         decision_cards=decision_cards, query_backend=query_backend, unreadable_hits=unreadable_hits,
         coordinates=index if show_searchspace_coordinates else None,
     ):
         items.append(view)
         if len(items) == limit:
             break
-    result = _find_result(query, corpus, query_tokens, applied, len(scored), items,
+    # Only material set aside by this call extends the scan. Ordinary Find
+    # still displays unreadable entries and counts them towards the limit.
+    skipped = len(unreadable_hits) - previous if unreadable_hits is not None else 0
+    warnings, scanned = _scanned_prefix(corpus, scored, eligible, limit + skipped)
+    result = _find_result(query, corpus, query_tokens, applied, len(eligible), items,
                           pin_material=pin_material, ranking_policy=ranking_policy)
     if scanned is not None:
         result["candidates_scanned"] = scanned
