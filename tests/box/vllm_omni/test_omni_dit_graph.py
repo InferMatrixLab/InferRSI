@@ -1560,6 +1560,56 @@ def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypa
     assert canonical_exc.value.code == "restart_required"
 
 
+def test_controller_rebind_does_not_upgrade_a_caller_binding():
+    """Re-binding a caller's key must not launder its provenance into trusted.
+
+    ``_enroll_live_runner`` and ``_recapture_on_fresh_pool`` bind the key
+    ``_resolve_profile_entry`` returned, and that key can be the one a caller bound. Since
+    the controller resolved it *from* that binding, the second bind adds no bucket evidence.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+    from inferrsi.box.repos.vllm_omni.dit_graph import _bind_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 91))
+    runner.capture(key, "g-caller-91", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    bucket_id = profile.bucket.bucket_id
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    # What the controller does on enroll and on recapture.
+    _bind_profile_cache_key(runner, profile, key, source="controller")
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    worker = _graph_worker(runner)
+    witness = evaluate_dit_replay_witness(
+        worker,
+        profile,
+        before={"bucket_replays": 2, "entry_id": id(runner._entries[key]), "pool_id": [0, 91]},
+    )
+    assert witness.state == "unverified"
+    assert witness.passed is False
+
+    # A capture of the same key does carry new evidence and may upgrade it.
+    _bind_profile_cache_key(runner, profile, key, source="capture")
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "capture"
+
+
 def test_caller_bound_dimension_free_key_reports_unverified():
     """A caller-bound key that proves no bucket evidence may not attest a replay.
 
@@ -1596,6 +1646,7 @@ def test_caller_bound_dimension_free_key_reports_unverified():
     assert witness.replays == 1
     assert "caller" in witness.reason
     assert "key_shapes" in witness.reason
+    assert "capture_dit_profile_key" in witness.reason
 
     explicit = evaluate_dit_replay_witness(
         worker, profile, before=before, expected_cache_key=key
@@ -1770,6 +1821,10 @@ def test_caller_bound_partial_dim_key_is_refused_while_capture_binds(monkeypatch
         bind_dit_profile_cache_key(runner, undeclared, key_256)
     assert unprovenanced_exc.value.code == "restart_required"
     assert "key_shapes" in str(unprovenanced_exc.value)
+    # The caller is already inside bind_dit_profile_cache_key, so the only migration this
+    # refusal can offer is the capture path.
+    assert "capture_dit_profile_key" in str(unprovenanced_exc.value)
+    assert "bind_dit_profile_cache_key" not in str(unprovenanced_exc.value)
     assert not hasattr(runner, "_inferrsi_bound_keys")
 
     # Dimension-free and complete keys keep their existing caller-bound behaviour.

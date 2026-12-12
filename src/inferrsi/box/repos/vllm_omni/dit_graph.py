@@ -552,8 +552,10 @@ def _validate_caller_bound_cache_key(key: Any, profile: DitGraphProfile) -> None
     them here would withdraw the caller-bound provenance contract the Wan2.2 tests pin.
     """
     if _key_bucket_dimension_state(key) == "partial":
+        # The caller is already inside bind_dit_profile_cache_key, so the migration that
+        # exists here is capturing the key for the frozen request, not binding it again.
         _validate_expected_cache_key_shape(
-            key, profile, hint="bind the key through bind_dit_profile_cache_key"
+            key, profile, hint="capture the key through capture_dit_profile_key"
         )
 
 
@@ -579,12 +581,18 @@ def _bind_profile_cache_key(
     if not isinstance(bound, dict):
         bound = {}
         setattr(graph_runner, "_inferrsi_bound_keys", bound)
-    bound[profile.bucket.bucket_id] = cache_key
+    bucket_id = profile.bucket.bucket_id
+    previous_key = bound.get(bucket_id)
     sources = getattr(graph_runner, "_inferrsi_bound_key_sources", None)
     if not isinstance(sources, dict):
         sources = {}
         setattr(graph_runner, "_inferrsi_bound_key_sources", sources)
-    sources[profile.bucket.bucket_id] = source
+    if previous_key == cache_key and sources.get(bucket_id) == "caller" and source != "capture":
+        # The controller resolved this key from the caller's own binding, so binding it
+        # again adds no bucket evidence: provenance is not upgraded by re-binding.
+        source = "caller"
+    bound[bucket_id] = cache_key
+    sources[bucket_id] = source
     return cache_key
 
 
@@ -795,7 +803,8 @@ def _caller_bound_key_unverified(
     return (
         "cache key was bound by a caller and proves no bucket evidence "
         f"(bucket dimensions: {_key_bucket_dimension_state(cache_key)}); a capture-established "
-        "binding is required to attest a replay, or declare profile.key_shapes"
+        "binding is required to attest a replay: declare profile.key_shapes, or capture the "
+        "key through capture_dit_profile_key"
     )
 
 
