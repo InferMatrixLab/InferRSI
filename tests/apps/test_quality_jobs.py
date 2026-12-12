@@ -329,7 +329,7 @@ def test_recovery_preserves_complete_baseline_from_another_protocol(registry, fo
     baseline = cache / ("b" * 64)
     baseline.mkdir()
     with pytest.raises(RuntimeError):
-        with jobs.claim(plan, root / "result.json", [cache], cache=cache,
+        with jobs.claim(plan, root / "result.json", [root, cache], cache=cache,
                         baseline_cache=baseline):
             raise RuntimeError("before dispatch")
     jobs.recover(plan)
