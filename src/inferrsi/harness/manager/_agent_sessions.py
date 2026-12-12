@@ -6,8 +6,11 @@ Agent CLI, infers task success, or claims to enforce a native host's deadline.
 
 import json
 import math
+import threading
 import time
 import uuid
+from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..records.artifact_primitives import digest, file_lock, sha256
@@ -17,16 +20,59 @@ from ..records.usage import normalize_usage
 AGENT_TERMINAL_STATES = {"completed", "failed", "cancelled"}
 OBSERVED_STATES = {"running", "needs_attention", *AGENT_TERMINAL_STATES}
 MAX_EXPORT_BYTES = 2 * 1024 * 1024
+_HELD_LOCKS = threading.local()
+
+
+@contextmanager
+def agent_session_lock(root: Path):
+    """Hold ``.session.lock`` across multi-step native operations in one thread."""
+    resolved = Path(root).resolve()
+    held = getattr(_HELD_LOCKS, "paths", None)
+    if held is None:
+        held = set()
+        _HELD_LOCKS.paths = held
+    if resolved in held:
+        yield
+        return
+    with file_lock(resolved / ".session.lock"):
+        held.add(resolved)
+        try:
+            yield
+        finally:
+            held.discard(resolved)
 
 
 def _locked(root):
-    return file_lock(root / ".session.lock")
+    return agent_session_lock(root)
 
 
 def _text(value, name):
     if not isinstance(value, str) or not value.strip() or len(value) > 16384:
         raise ValueError(f"{name} must be a nonempty bounded string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{name} must be valid UTF-8") from exc
     return value
+
+
+def validate_session_usage(usage, *, usage_scope="session_total"):
+    """Validate and normalize a cumulative session_total token usage mapping."""
+    if usage is None:
+        return None
+    if not isinstance(usage, Mapping):
+        raise ValueError("Usage must be a valid session_total with input and output tokens")
+    normalized = normalize_usage(dict(usage))
+    if (
+        usage_scope != "session_total"
+        or not normalized
+        or normalized.get("input_tokens") is None
+        or normalized.get("output_tokens") is None
+        or any(item is None for item in normalized.values())
+        or normalized.get("cached_input_tokens", 0) > normalized["input_tokens"]
+    ):
+        raise ValueError("Usage must be a valid session_total with input and output tokens")
+    return normalized
 
 
 def _export(path):
@@ -214,16 +260,7 @@ def record_agent_session(root: Path, *, observation: Path, artifacts=()) -> dict
         raise ValueError("Unknown native observation state")
     if not isinstance(value.get("native_receipt"), dict) or not value["native_receipt"]:
         raise ValueError("Observation requires the exported native_receipt")
-    usage = value.get("usage")
-    if usage is not None:
-        normalized = normalize_usage(usage)
-        if (value.get("usage_scope") != "session_total" or not normalized
-                or normalized.get("input_tokens") is None
-                or normalized.get("output_tokens") is None
-                or any(item is None for item in normalized.values())
-                or normalized.get("cached_input_tokens", 0) > normalized["input_tokens"]):
-            raise ValueError("Usage must be a valid session_total with input and output tokens")
-        usage = normalized
+    usage = validate_session_usage(value.get("usage"), usage_scope=value.get("usage_scope"))
     with _locked(root):
         request, state = _load(root)
         native = state["native_session"]
