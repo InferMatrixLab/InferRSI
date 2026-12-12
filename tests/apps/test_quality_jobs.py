@@ -194,3 +194,22 @@ def test_completed_launch_without_execution_receipt_is_archived(registry):
     assert result["can_start"] and not baseline.exists()
     archive = Path(result["archived_caches"][0])
     assert json.loads((archive / "launch-score.json").read_text())["status"] == "completed"
+
+
+
+def test_recovery_is_blocked_while_another_protocol_uses_the_shared_cache(registry):
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    plan, root = registry
+    cache = root / "cache"
+    baseline = cache / ("c" * 64)
+    baseline.mkdir(parents=True)
+    with pytest.raises(RuntimeError):
+        with jobs.claim(plan, root / "result.json", [cache], cache=cache):
+            raise RuntimeError("before dispatch")
+    with file_lock(cache / ".quality.lock"):
+        with pytest.raises(jobs.QualityJobBusy):
+            jobs.recover(plan)
+        assert baseline.exists()
+    assert jobs.recover(plan)["can_start"]
+    assert not baseline.exists()

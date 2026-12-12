@@ -4,7 +4,7 @@ import json
 import os
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from ...harness.executor.launch_records import inspect_launch_record
@@ -207,19 +207,22 @@ def recover(plan):
             record = _read(root)
             if record is None or record["state"] in {"completed", "recovered"}:
                 return {"state": "idle" if record is None else record["state"], "can_start": True}
-            evidence = _observations(record)
-            if any(row["observation"] not in EMPTY for row in evidence):
-                raise QualityJobBusy({**record, "launch_observations": evidence})
-            cleanup = root / "jobs" / (record["job_id"] + "-cleanup.json")
-            durable_write_json(cleanup, evidence)
-            record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
-            _write(root, record)
-            # Preserve failed receipts and video artifacts before making the lease reusable.
-            archived = _archive_cache(record, evidence)
-            record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
-                          cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
-            _write(root, record)
-            return {**record, "can_start": True}
+            cache_lock = (file_lock(Path(record["cache"]) / ".quality.lock")
+                          if record.get("cache") else nullcontext())
+            with cache_lock:
+                evidence = _observations(record)
+                if any(row["observation"] not in EMPTY for row in evidence):
+                    raise QualityJobBusy({**record, "launch_observations": evidence})
+                cleanup = root / "jobs" / (record["job_id"] + "-cleanup.json")
+                durable_write_json(cleanup, evidence)
+                record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
+                _write(root, record)
+                # Preserve failed receipts and video artifacts before making the lease reusable.
+                archived = _archive_cache(record, evidence)
+                record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
+                              cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
+                _write(root, record)
+                return {**record, "can_start": True}
     except BlockingIOError:
         raise QualityJobBusy(_read(root)) from None
 
