@@ -186,7 +186,7 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
 
 
 def test_bundled_day0_skill_links_intake(distribution, tmp_path):
-    primary = invoke(distribution, tmp_path, "skills", "enter", "task-day-0")
+    primary = invoke(distribution, tmp_path, "read", "--task", "task-day-0")
     assert primary.returncode == 0, primary.stderr
     instructions = json.loads(primary.stdout)["instructions"]
     assert "task intake evaluate --task task-day-0" in instructions
@@ -309,7 +309,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
     lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
-    assert "skills enter" not in lookup
+    assert "read --task" not in lookup
     if (distribution / "manifest.json").is_file():
         assert lookup.index("`inferrsi_find`") < lookup.index("`inferrsi_read`")
         assert "`read.target`" in lookup and "`next_read.target`" in lookup
@@ -327,7 +327,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
                              task_workflow, flags=re.MULTILINE)
     assert first_search
     before_search = task_workflow[:first_search.start()]
-    rows = dict(re.findall(r"^\| ([^|]+) \| `(skills enter [\w-]+)` \|$",
+    rows = dict(re.findall(r"^\| ([^|]+) \| `(read --task [\w-]+)` \|$",
                            before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
@@ -337,7 +337,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
             "Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend"
         )
         performance = "Meet a performance target on a working baseline"
-        assert rows[native_operator] == rows[performance] == "skills enter task-performance"
+        assert rows[native_operator] == rows[performance] == "read --task task-performance"
         task_goals = list(rows)
         assert task_goals.index(native_operator) < task_goals.index(performance)
         expected_row_count += 1
@@ -360,7 +360,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     # The host makes the natural-language choice. Follow its published accuracy
     # row and check the actual base-install CLI returns the owner before Find.
     command = rows["Repair an accuracy or output-quality regression"].split()
-    assert command == ["skills", "enter", "task-accuracy"]
+    assert command == ["read", "--task", "task-accuracy"]
     primary = invoke(distribution, tmp_path, *command)
     assert primary.returncode == 0, primary.stderr
     owner = PROJECT / "src/inferrsi/knowledge/data/skill_library/tasks/task-accuracy/SKILL.md"
@@ -376,7 +376,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     assert json.loads(hits.stdout)["items"]
 
     # Substituting the old router does not satisfy the primary-load requirement.
-    wrong = invoke(distribution, tmp_path, "skills", "enter", "inference-task-router")
+    wrong = invoke(distribution, tmp_path, "read", "--task", "inference-task-router")
     assert wrong.returncode == 2
     assert "Not a primary inference task skill" in wrong.stderr
     assert not wrong.stdout.strip()

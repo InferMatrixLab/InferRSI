@@ -913,7 +913,13 @@ def main(
     elif argv and argv[0] == "session":
         build_parser = _session_parser
     argument_parser = build_parser(entry_protocol=entry_protocol)
+    if argv[:1] == ["skills"] and (
+        (argv[1:2] == ["--root"] and argv[3:4] == ["enter"])
+        or (len(argv) > 2 and argv[1].startswith("--root=") and argv[2] == "enter")
+    ):
+        argument_parser.error("skills enter has retired. Use inferrsi read --task NAME --root DIR")
     replacements = {
+        ("skills", "enter"): "inferrsi read --task NAME",
         ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
         ("knowledge", "research"): "find QUERY for each research question",
         ("benchmarks", "session", "knowledge"): "find QUERY --session DIR",
@@ -1085,13 +1091,6 @@ def main(
                 _print(describe_task(args.task))
             return 0
         if args.command == "skills":
-            if args.skills_action == "enter":
-                return _read_primary_task(
-                    args.name, args.root, bundled_seal,
-                    native=args.native, target_revision=args.target_revision,
-                    target_checkout=args.target_checkout,
-                    target_context=args.target_context,
-                )
             from ...knowledge.atomic.skill_catalog import (
                 get_skill,
                 skill_instructions,
@@ -1350,10 +1349,18 @@ def main(
                 )
                 if (any(value is not None for value in other_options) or args.compact
                         or args.material or args.omit_resources or args.installed_library):
-                    raise ValueError("--task only supports --root")
-                return _read_primary_task(args.task, args.root, bundled_seal)
+                    raise ValueError("--task cannot be combined with Knowledge read options")
+                return _read_primary_task(
+                    args.task, args.root, bundled_seal,
+                    native=args.native, target_revision=args.target_revision,
+                    target_checkout=args.target_checkout, target_context=args.target_context,
+                )
             if args.root is not None:
                 raise ValueError("--root requires --task")
+            if args.native or any(value is not None for value in (
+                args.target_revision, args.target_checkout, args.target_context,
+            )):
+                raise ValueError("--native and --target-* require --task")
             if args.session is not None:
                 _print(_session_read(args))
                 return 0

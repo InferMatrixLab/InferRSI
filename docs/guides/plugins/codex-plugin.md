@@ -80,7 +80,7 @@ Or:
 
 The default InferRSI entry checks its bundle and interpreter. For an inference
 engineering task, it selects one of the seven primary task skills
-and reads the procedure returned by `skills enter <task-id>` before its first
+and reads the procedure returned by `read --task <task-id>` before its first
 supporting evidence search. It uses the current CLI's help to prepare operations. Its optional onboarding
 action invokes the same entry skill. Setup does not start benchmarks.
 
@@ -91,7 +91,7 @@ python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --plugin-info
 python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --help
 ```
 
-The bundled runtime serves `skills enter <task-id>`, `knowledge`, packaged
+The bundled runtime serves `read --task <task-id>`, `knowledge`, packaged
 `collect/read`, `doctor`, `plan/run` and `status/report` with the base
 interpreter. Commands that parse skill frontmatter, including direct reads of
 checkout skills, require PyYAML in the selected interpreter.
@@ -372,7 +372,7 @@ registers no MCP server, hooks, daemon or scheduled task.
 | `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/build_codex_plugin.py` from the updated source. |
 | Python cannot be found or is too old | Select/install Python 3.10+ and use its executable consistently |
 | Incomplete bundle or version mismatch | Rebuild/reinstall the distribution; do not substitute an unrelated installed runtime |
-| PyYAML is missing | Use `skills enter <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
+| PyYAML is missing | Use `read --task <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
 | No knowledge match | Inspect the query/source selection; no match does not establish lack of an optimization |
 | Target backend unavailable | Local knowledge lookup with `find` is available while you repair the target environment. |
 | Interrupted experiment | Inspect its existing status/evidence before deciding on a new run |

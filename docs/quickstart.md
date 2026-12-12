@@ -14,7 +14,7 @@ inferrsi --help
 inferrsi doctor --repo . --repo-type vllm_omni --backend cpu
 ```
 
-The base install supports `skills enter <task-id>`, `find`, Case reads and
+The base install supports `read --task <task-id>`, `find`, Case reads and
 package-only knowledge operations. PyYAML is a core dependency, so it also supports
 commands that parse skill frontmatter, including direct reads from a checkout or a
 custom skill root, and the read-only [YAML task file](guides/task-input.md) commands
@@ -40,9 +40,9 @@ The probe reads chip and package metadata. See the
 ## Discover knowledge and skills
 
 For an inference engineering task, select the [primary skill for the user's
-goal](guides/knowledge/knowledge-layout.md#seven-deliverables), run `inferrsi skills enter <task-id>`
+goal](guides/knowledge/knowledge-layout.md#seven-deliverables), run `inferrsi read --task <task-id>`
 and read the returned procedure before searching. For example, when inference
-succeeds but output quality regresses, load `inferrsi skills enter task-accuracy`.
+succeeds but output quality regresses, load `inferrsi read --task task-accuracy`.
 Use the observed run to choose supporting evidence. Standalone `find` ranks
 supporting skills, imported records and casebook entries together:
 

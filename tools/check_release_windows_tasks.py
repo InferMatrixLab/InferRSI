@@ -54,7 +54,7 @@ def procedure_body(text: str) -> str:
 
 def run_tasks(wheel: zipfile.ZipFile, cli: Path, outside: Path, atomic: Path, env: dict) -> dict:
     def invoke(*arguments):
-        argv = ["skills", *arguments]
+        argv = list(arguments)
         result = subprocess.run([str(cli), *argv], cwd=outside, env=env,
                                 capture_output=True, timeout=90)
         if result.returncode or result.stderr:
@@ -63,7 +63,7 @@ def run_tasks(wheel: zipfile.ZipFile, cli: Path, outside: Path, atomic: Path, en
 
     cases = {}
     for task, route in TASK_ROUTES.items():
-        entry, entry_receipt = invoke("enter", task)
+        entry, entry_receipt = invoke("read", "--task", task)
         instructions = entry["instructions"]
         guide = wheel.read(f"{ATOMIC}skills/{task}/SKILL.md")
         packaged = guide.decode("utf-8").replace("\r\n", "\n")
@@ -74,7 +74,7 @@ def run_tasks(wheel: zipfile.ZipFile, cli: Path, outside: Path, atomic: Path, en
         entry_receipt["guide_sha256"] = sha256(guide)
 
         card = f"references/routes/{route}.json"
-        resource, card_receipt = invoke("resource", ROUTER, card)
+        resource, card_receipt = invoke("skills", "resource", ROUTER, card)
         # The Windows CLI can report a drive path with the extended-length prefix.
         resolved = Path(resource["path"].removeprefix("\\\\?\\")).resolve()
         member = resolved.relative_to(atomic).as_posix()

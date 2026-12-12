@@ -87,8 +87,7 @@ class InstalledKnowledge:
             if ref in task_names:
                 name = task_names[ref]
                 tasks.append({**item, "name": name, "skill_path": f"skills/{name}/SKILL.md",
-                              "task_read_args": ["read", "--task", name],
-                              "enter_args": ["skills", "enter", name]})
+                              "task_read_args": ["read", "--task", name]})
                 continue
             _, bundle = self.source.read_resolved(ref, revision=revision)
             registration = entry.get("skill_registration", {}).get("path")
