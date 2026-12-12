@@ -31,8 +31,6 @@ def check(refs: dict[str, str]) -> dict:
             if missing:
                 raise Unchecked(f"Missing pilot entries in {refs[side]}: {sorted(missing)}")
 
-    # Consume a single occurrence per match. Moving a line does not introduce
-    # another warning, but adding a second broken link at the same site does.
     added = []
     for item in findings:
         if counts[item.key]:

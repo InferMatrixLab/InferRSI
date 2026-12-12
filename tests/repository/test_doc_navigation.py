@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.doc_navigation.markdown import parse, tables
+from tools.doc_navigation.markdown import links, parse, tables
 from tools.doc_navigation.snapshot import Snapshot, Unchecked
 from tools.git_read import GitVersionError, require_git_version
 
@@ -147,6 +147,31 @@ def test_local_anchors_and_unsupported_syntax(repo):
     assert run(repo)["findings"] == []
     commit(repo, **{"README.md": "[x][ref]\n[ref]: absent\n"})
     run(repo, fail=True)
+
+
+def test_commenting_out_only_the_target_breaks_an_unchanged_link(repo):
+    commit(repo, **{"README.md": "[go](target.md#start)\n", "target.md": "## Start\n"})
+    commit(repo, **{"target.md": "<!--\n## Start\n-->\n"})
+    issue, = run(repo, "--base", "HEAD^")["findings"]
+    assert (issue["rule"], issue["target"]) == ("missing-anchor", "target.md#start")
+
+
+def test_comments_hide_links_and_anchors_without_starting_fences():
+    text = (
+        "  <!--\n## Start\n<a id='hidden'></a>\n[bad](missing)\n```\n-->\n"
+        "## Start\n`<!--` <!-- [bad](missing) <a name='also-hidden'></a> --> [go](#start)\n"
+        "```\n<!--\n```\n"
+    )
+    doc = parse("README.md", text)
+    assert doc.anchors == {"start"}
+    (line, target, anchor), = links("README.md", doc)
+    assert (line.number, target, anchor) == (8, "README.md", "start")
+
+
+@pytest.mark.parametrize("text", ["<!--\n## Start", "prefix <!--\n## Start"])
+def test_unclosed_comments_are_unchecked(text):
+    with pytest.raises(Unchecked, match="comment"):
+        parse("README.md", text)
 
 
 def test_operation_row_and_following_row():

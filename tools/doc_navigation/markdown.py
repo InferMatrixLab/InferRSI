@@ -12,6 +12,7 @@ from .snapshot import Unchecked
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+)")
 CODE = re.compile(r"(`+)(.+?)\1")
+CODE_OR_COMMENT = re.compile(CODE.pattern + r"|<!--.*?-->")
 ANCHOR = re.compile(r"""<a\s+(?:id|name)=["']([^"']+)["']\s*>""", re.I)
 LINK = re.compile(r"""\[([^\]\n]*)\]\((<[^>]+>|[^\s()]+)(?:\s+["'][^"']*["'])?\)""")
 
@@ -47,15 +48,23 @@ def parse(path: str, text: str) -> Document:
     lines = []
     anchors = set()
     fence = section = ""
+    in_comment = False
     for number, raw in enumerate(text.splitlines(), 1):
         marker = FENCE.match(raw)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ""
             continue
+        if in_comment or re.match(r"^ {0,3}<!--", raw):
+            in_comment = "-->" not in raw
+            continue
         if marker and (marker[1][0] == "~" or "`" not in marker[2]):
             fence = marker[1]
             continue
+        if "<!--" in raw:
+            raw = CODE_OR_COMMENT.sub(lambda m: m[0] if m[1] else "", raw)
+            if "<!--" in CODE.sub("", raw):
+                raise Unchecked(f"{path}:{number}: unsupported multiline inline comment")
         anchors.update(ANCHOR.findall(CODE.sub("", raw)))
         if heading := HEADING.match(raw):
             title = LINK.sub(r"\1", heading[1]).strip(" #")
@@ -69,6 +78,8 @@ def parse(path: str, text: str) -> Document:
         lines.append(Line(number, section, raw))
     if fence:
         raise Unchecked(f"{path}: unclosed code fence")
+    if in_comment:
+        raise Unchecked(f"{path}: unclosed HTML comment")
     return Document(lines, anchors)
 
 
@@ -93,8 +104,6 @@ def links(page: str, document: Document):
 
 
 def _cells(text: str) -> list[str]:
-    # GFM consumes backslash escapes before parsing the contents of a cell,
-    # including pipes inside code spans. A pair of backslashes escapes itself.
     parts = re.split(r"(?<!\\)\|", text.strip().replace("\\\\", ""))
     if parts and not parts[0]:
         parts.pop(0)
