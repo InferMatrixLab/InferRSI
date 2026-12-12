@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from .eligibility import POLICY_VERSION, AuthorizedSnapshot, Decision, Selection, select_ranked
 from .json import stable_json
-from .record_contract import RecordItem, _items, _validate_edges
+from .record_contract import Key, RecordItem, _items, _validate_edges
 from .source_catalog import decode_record
 
 if TYPE_CHECKING:
@@ -103,6 +103,10 @@ class DecisionCandidate:
         return view.context(), None
 
 
+def _dependencies(item: RecordItem) -> tuple[Key, ...]:
+    return (*item.requires, item.replacement) if item.replacement else item.requires
+
+
 def _has_limits(record: dict, item: RecordItem) -> bool:
     limits = item.body.get("limitations", [])
     if not isinstance(limits, list) or not all(
@@ -175,6 +179,20 @@ class _Inputs:
             ]
         return warning
 
+    def _sources(self, selected: list[Key]) -> list[dict]:
+        # Replay needs the same edges as _open, including replacements of
+        # disputed actions' prerequisites. Follow items, not whole Records.
+        pending = deque(selected)
+        sources, seen = {}, set()
+        while pending:
+            key = pending.popleft()
+            if key in seen:
+                continue
+            seen.add(key)
+            sources[key[0]] = self.pins[key[0]].identity()
+            pending.extend(_dependencies(self.snapshot.items[key]))
+        return list(sources.values())
+
     def project(
         self, ref: str, selected: Selection, binding: dict, as_of: datetime | None,
         max_bytes: int | None,
@@ -188,7 +206,7 @@ class _Inputs:
         items, notices = [], []
         envelope = {"kind": "decision_view", "binding": binding, "as_of": _as_of(as_of)}
         content = {**envelope, "items": items, "warnings": notices}
-        sources = {}
+        included = []
         omitted = 0
         size = len(stable_json(content))
         for decision in (*rows, *warnings):
@@ -201,12 +219,10 @@ class _Inputs:
                 continue
             size += cost
             group.append(value)
-            item = self.snapshot.items[decision.key]
-            for source, _ in (item.key, *item.requires):
-                sources[source] = self.pins[source].identity()
+            included.append(decision.key)
         body = stable_json(content) if items or notices else b""
         receipt = {
-            **envelope, "sources": list(sources.values()),
+            **envelope, "sources": self._sources(included),
             "delivered": [
                 {key: item[key] for key in (
                     "id", "item_revision", "pointer", "checked_through", "recheck_by",
@@ -270,9 +286,7 @@ class DecisionReader:
                     raise ValueError("Duplicate Record item")
                 index[item.key] = item
                 if ref is not None:
-                    pending.extend(key[0] for key in item.requires)
-                    if item.replacement:
-                        pending.append(item.replacement[0])
+                    pending.extend(key[0] for key in _dependencies(item))
                 if not _has_limits(record, item):
                     unscoped.add(item.key)
                 if item.revision in pin.verified:
@@ -285,8 +299,7 @@ class DecisionReader:
         while True:
             remaining = {
                 key: item for key, item in visible.items()
-                if (not item.replacement or item.replacement in visible)
-                and all(dep in visible for dep in item.requires)
+                if all(dep in visible for dep in _dependencies(item))
             }
             if len(remaining) == len(visible):
                 break

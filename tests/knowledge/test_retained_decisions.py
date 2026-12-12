@@ -243,6 +243,40 @@ def test_invalid_retained_basis_withholds_only_dependent_actions(clock, tmp_path
     assert "basis" not in json.dumps(view)
 
 
+def test_retained_warning_keeps_its_replacement_pin_without_delivering_it(clock, tmp_path):
+    row, old, latest, other = map(record, ("layout", "old", "latest", "other"))
+    row["recommendations"] = [action(edge(row)), dict(action(edge(old)), id="dispute")]
+    row["recommendations"][1]["review"]["state"] = "disputed"
+    old["claims"][0]["review"].update(state="superseded", replaced_by=edge(latest))
+    # An unrelated edge in the very same source must not expand the snapshot.
+    old["claims"].append(dict(old["claims"][0], id="unused", review=dict(
+        old["claims"][0]["review"], replaced_by=edge(other),
+    )))
+    latest["claims"][0]["description"] = "Replacement body is private"
+    auth, sources = authority(row, old, latest, other)
+    reader = KnowledgeReader(decisions=auth)
+    root = tmp_path / "snapshot"
+    hit, = reader.find("shards", retained_source=root, **OPTIONS)["items"]
+    receipt = hit["decision_receipt"]
+    options = dict(decision=QUERY, registered=receipt)
+    direct = reader.read_hit(hit, **options)
+    warning, = direct[0]["decision_view"]["warnings"]
+    assert warning["id"] == "dispute" and warning["reasons"] == ["disputed", "retired_basis"]
+    assert reader.read_hit(hit, retained_source=root / row["id"], **options) == direct
+    assert direct[0]["decision_receipt"] == receipt
+    assert receipt["sources"] == [pin.identity() for pin in auth.pins[:3]]
+    assert {p.name for p in root.iterdir()} == {r["id"] for r in (row, old, latest)}
+    assert b"Replacement body is private" not in stable_json((hit, direct))
+    short, _ = reader.read_hit(hit, **options, max_bytes=receipt["bytes"] - 1)
+    assert short["decision_receipt"]["omitted"] == 1
+    assert short["decision_receipt"]["sources"] == [auth.pins[0].identity()]
+    del sources[key(latest)[0]]
+    reduced = reader.read_hit(hit, retained_source=root / row["id"], **options)
+    assert reduced == reader.read_hit(hit, **options)
+    assert not reduced[0]["decision_view"]["warnings"]
+    assert reduced[0]["decision_receipt"]["sources"] == [auth.pins[0].identity()]
+
+
 def test_service_filters_before_limit_and_retains_only_selected_bases(clock, tmp_path):
     old, first, second, basis = (record(k) for k in ("old", "first", "second", "basis"))
     for row in (old, first, second):
