@@ -89,8 +89,26 @@ class Box:
             self._isolated = True
             return self._lab.cleanup(monotonic() + self._timeout)
 
-    def source(self, module: str, *, role: str = "worker", **options) -> dict:
-        return self._run("source", {"module": module_key(role, module)}, **options)
+    def source(
+        self,
+        module: str,
+        *,
+        role: str = "worker",
+        stage_id: int | None = None,
+        model_role: str | None = None,
+        **options,
+    ) -> dict:
+        """Read one module's registered source.
+
+        ``stage_id`` and ``model_role`` address one stage of a multi-stage
+        pipeline; they must be given together, and omitting both keeps the
+        single-stage module key.
+        """
+        return self._run(
+            "source",
+            {"module": module_key(role, module, stage_id=stage_id, model_role=model_role)},
+            **options,
+        )
 
     def install(
         self,
