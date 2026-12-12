@@ -1120,7 +1120,10 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     # cumulative runner.replays increased via an evicted other key must NOT pass.
     lru_runner = _FakeGraphedForward(enabled=True, pool=(0, 80))
     lru_runner.capture(real_t1_key, "g-lru-t1", lambda: "t1")
+    # This block asserts replay attribution, not provenance: treat the binding as
+    # capture-established so the witness may attest, as a real capture would.
     bind_dit_profile_cache_key(lru_runner, profile_t1, real_t1_key)
+    lru_runner._inferrsi_bound_key_sources[profile_t1.bucket.bucket_id] = "capture"
     lru_worker = _graph_worker(lru_runner)
     before_lru = {
         "replays": lru_runner.replays,
@@ -1205,7 +1208,9 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     entry_runner.capture(real_t1_key, "g-entry-t1", lambda: "t1")
     entry_obj = entry_runner._entries[real_t1_key]
     entry_obj.replays = 3
+    # Same as above: attribution assertions, not provenance.
     bind_dit_profile_cache_key(entry_runner, profile_t1, real_t1_key)
+    entry_runner._inferrsi_bound_key_sources[profile_t1.bucket.bucket_id] = "capture"
     entry_worker = _graph_worker(entry_runner)
 
     w_entry_unbaselined = evaluate_dit_replay_witness(
@@ -1553,6 +1558,56 @@ def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypa
             expected_cache_key="512x512x1@4",
         )
     assert canonical_exc.value.code == "restart_required"
+
+
+def test_caller_bound_dimension_free_key_reports_unverified():
+    """A caller-bound key that proves no bucket evidence may not attest a replay.
+
+    The replays are real, so the honest answer is "unverified" rather than "no replay":
+    the key that maps them to this bucket came from a caller, not from a capture.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 90))
+    runner.capture(key, "g-caller-t1", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    worker = _graph_worker(runner)
+    before = {"bucket_replays": 2, "entry_id": id(runner._entries[key]), "pool_id": [0, 90]}
+
+    witness = evaluate_dit_replay_witness(worker, profile, before=before)
+    assert witness.state == "unverified"
+    assert witness.passed is False
+    assert witness.replays == 1
+    assert "caller" in witness.reason
+    assert "key_shapes" in witness.reason
+
+    explicit = evaluate_dit_replay_witness(
+        worker, profile, before=before, expected_cache_key=key
+    )
+    assert explicit.state == "unverified"
+    assert explicit.passed is False
+
+    # Same key, same counts, capture-established provenance: the witness may attest.
+    runner._inferrsi_bound_key_sources[profile.bucket.bucket_id] = "capture"
+    trusted = evaluate_dit_replay_witness(worker, profile, before=before)
+    assert trusted.state == "graph_replayed"
+    assert trusted.passed is True
 
 
 def test_controller_refuses_partial_bucket_dimensions_with_signature_mismatch(monkeypatch):
