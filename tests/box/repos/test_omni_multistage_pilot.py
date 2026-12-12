@@ -281,12 +281,80 @@ def test_multistage_audit_refuses_a_missing_arm(tmp_path):
     assert "hot" in report["missing_arms"]
 
 
+def _rewrite_hot(root: Path, doc: dict) -> None:
+    (root / "hot" / "evidence.json").write_text(
+        json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
+    )
+
+
+def _hot_snapshots(doc: dict) -> list[dict]:
+    """Every distinct residency snapshot the hot arm carries, baseline included.
+
+    The fixture hands the same baseline dict to every snapshot, so identity
+    dedupes what would otherwise be five views of one object.
+    """
+    candidates = [doc["residency_before"]]
+    for stage in doc["per_stage"].values():
+        candidates += [stage["residency_after_install"], stage["residency_after_uninstall"]]
+    snapshots: list[dict] = []
+    for snapshot in candidates:
+        if all(snapshot is not seen for seen in snapshots):
+            snapshots.append(snapshot)
+    return snapshots
+
+
 def test_multistage_audit_refuses_an_accepted_wrong_stage_patch(tmp_path):
     docs = _build_bundle(tmp_path)
     docs["hot"]["wrong_stage_refusal"] = {"code": "ok"}
-    (tmp_path / "hot" / "evidence.json").write_text(
-        json.dumps(docs["hot"], indent=2, sort_keys=True), encoding="utf-8"
-    )
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["wrong_stage_refused"] is False
+
+
+def test_multistage_audit_refuses_a_missing_wrong_stage_refusal(tmp_path):
+    """An export that never recorded the wrong-stage probe is not a refusal."""
+    docs = _build_bundle(tmp_path)
+    del docs["hot"]["wrong_stage_refusal"]
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["wrong_stage_refused"] is False
+    assert any("wrong-stage refusal credential" in failure for failure in report["failures"])
+
+
+def test_multistage_audit_refuses_an_unrelated_wrong_stage_error_code(tmp_path):
+    """Only an ``invalid_request`` from the wrong-stage probe is a refusal."""
+    docs = _build_bundle(tmp_path)
+    docs["hot"]["wrong_stage_refusal"] = {
+        "code": "in_doubt",
+        "details": {"reason": "the coordinator lost the participant"},
+    }
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["wrong_stage_refused"] is False
+
+
+def test_multistage_audit_refuses_a_wrong_stage_refusal_for_another_reason(tmp_path):
+    docs = _build_bundle(tmp_path)
+    docs["hot"]["wrong_stage_refusal"] = {
+        "code": "invalid_request",
+        "details": {"reason": "unsupported multi-stage operation install"},
+    }
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["wrong_stage_refused"] is False
+
+
+def test_multistage_audit_refuses_a_wrong_stage_refusal_naming_an_enrolled_stage(tmp_path):
+    docs = _build_bundle(tmp_path)
+    docs["hot"]["wrong_stage_refusal"] = {
+        "code": "invalid_request",
+        "details": {"reason": "unknown multi-stage participant (0, 'ar_encoder')"},
+    }
+    _rewrite_hot(tmp_path, docs["hot"])
     report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
     assert report["verified"] is False
     assert report["checks"]["wrong_stage_refused"] is False
@@ -307,9 +375,40 @@ def test_multistage_audit_refuses_untouched_stage_residency_drift(tmp_path):
     docs = _build_bundle(tmp_path)
     drifted = _residency(instance="ar-inst-reloaded")
     docs["hot"]["per_stage"]["stage1:dit_diffusion"]["residency_after_install"] = drifted
-    (tmp_path / "hot" / "evidence.json").write_text(
-        json.dumps(docs["hot"], indent=2, sort_keys=True), encoding="utf-8"
-    )
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["unmodified_stage_residency"] is False
+
+
+def test_multistage_audit_refuses_a_missing_residency_record(tmp_path):
+    """A hot arm with no residency record cannot prove the untouched stage stayed."""
+    docs = _build_bundle(tmp_path)
+    del docs["hot"]["residency_before"]
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["unmodified_stage_residency"] is False
+    assert any("residency_before" in failure for failure in report["failures"])
+
+
+def test_multistage_audit_refuses_an_export_that_drops_an_untouched_rank(tmp_path):
+    """The ranks to verify come from the enrolment, not from the snapshot under audit."""
+    docs = _build_bundle(tmp_path)
+    for snapshot in _hot_snapshots(docs["hot"]):
+        snapshot.pop("stage0:ar_encoder:rank0")
+    _rewrite_hot(tmp_path, docs["hot"])
+    report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
+    assert report["verified"] is False
+    assert report["checks"]["unmodified_stage_residency"] is False
+
+
+def test_multistage_audit_refuses_snapshots_that_omit_the_same_residency_field(tmp_path):
+    """Two snapshots that both omit a field are not evidence of an unchanged field."""
+    docs = _build_bundle(tmp_path)
+    for snapshot in _hot_snapshots(docs["hot"]):
+        snapshot["stage0:ar_encoder:rank0"].pop("weight_storage_id")
+    _rewrite_hot(tmp_path, docs["hot"])
     report = audit_multistage_bundle(tmp_path, decoder=_decoder(_media_map()))
     assert report["verified"] is False
     assert report["checks"]["unmodified_stage_residency"] is False

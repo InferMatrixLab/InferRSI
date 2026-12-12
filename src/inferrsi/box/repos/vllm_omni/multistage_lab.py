@@ -189,7 +189,22 @@ class RemoteStageService:
 
 
 class RemoteConnectorTransport:
-    """Drive one real inter-stage connector instance inside a stage worker process."""
+    """Drive one real inter-stage connector instance inside a stage worker process.
+
+    The connector object is per rank: vLLM-Omni builds one instance per worker
+    model runner and resolves its spec with that worker's local TP rank
+    (``omni_connector_runtime.py`` ``_create_connector`` ->
+    ``resolve_connector_spec(local_rank=get_local_tp_rank())``, pinned to
+    vLLM-Omni 06a28821). The ordinary stage-payload edge, however, is driven by
+    one rank only: ``is_data_transfer_rank`` lets only the rank leading every
+    payload group talk to the connector and falls back to ``LOCAL_RANK == 0``
+    (``omni_connector_runtime.py:1102-1112``), the sender publishes only on that
+    rank (``diffusion/worker/stage_payload.py:120``) and the receiver reads only
+    on it (``omni_connector_payload_transport.py:222-232``). A ``get`` also
+    consumes the single key-addressed segment, so a second rank's ``get`` returns
+    ``None`` by design. This transport therefore addresses the edge's
+    data-transfer rank, which is the rank the upstream edge itself uses.
+    """
 
     def __init__(self, channel: StageControlChannel, *, rank: int, connector_id: str):
         self.channel = channel
@@ -418,7 +433,12 @@ class MultiStageOmniLab(NativeOmniServeLab):
             if connector_id not in targets:
                 raise BoxError("restart_required", f"connector {connector_id!r} has no destination")
             transport = RemoteConnectorTransport(
-                channels[src], rank=0, connector_id=connector_id
+                # Rank 0 is the edge's upstream data-transfer rank; see
+                # RemoteConnectorTransport for the per-rank instance and the
+                # single-rank payload edge it drives.
+                channels[src],
+                rank=0,
+                connector_id=connector_id,
             )
             transport.deadline = deadline
             connectors.append(
@@ -489,8 +509,12 @@ class MultiStageOmniLab(NativeOmniServeLab):
                 "invalid_request",
                 f"unsupported multi-stage operation {command.operation}",
             )
-        with self._gate().drain(command.deadline):
+        gate = self._gate()
+        with gate.drain(command.deadline):
             reply = handler(command)
+        # The drain closed admission and nothing reopens it; a settled mutation
+        # hands the frontend back to public traffic, as the single-stage host does.
+        gate.set_mode(b"open")
         return encode(reply)
 
     def _gate(self) -> Admission:
@@ -503,16 +527,22 @@ class MultiStageOmniLab(NativeOmniServeLab):
 
         One stage's module policy never covers another stage's modules, so a
         participant is armed only with the targets its own enrolled
-        configuration admits. Arming is still per participant, so every
-        enrolled rank opens its own witness window over its own registered
-        modules and the merged receipt carries a witness for every known module.
+        configuration admits: the module policy and the target policy are both
+        consulted, and a target neither admits stays unowned so the check is
+        refused as ``invalid_request`` before any rank is armed. Arming is still
+        per participant, so every enrolled rank opens its own witness window
+        over its own registered modules and the merged receipt carries a
+        witness for every known module.
         """
         config = self.stage_configs[participant.stage_id]
-        return tuple(
-            qualified
-            for qualified in observe_targets
-            if config.is_module_allowed(parse_qualified_target(qualified)[0])
-        )
+        owned = []
+        for qualified in observe_targets:
+            module_name, target_name = parse_qualified_target(qualified)
+            if config.is_module_allowed(module_name) and config.is_target_allowed(
+                module_name, target_name
+            ):
+                owned.append(qualified)
+        return tuple(owned)
 
     def _stage_check_command(
         self,
@@ -570,28 +600,36 @@ class MultiStageOmniLab(NativeOmniServeLab):
         window = uuid4().hex
         armed: list[tuple[StageParticipant, Command]] = []
         gate = self._gate()
-        with gate.drain(command.deadline):
-            for participant in self.participants:
-                stage_cmd = self._stage_check_command(
-                    command, participant, owned[participant.key]
-                )
-                frame = participant.service.channel.group_rpc(
-                    participant.rank, "arm", stage_cmd, (external_id,)
-                )
-                result = frame["result"]
-                if isinstance(result, dict) and "rejection" in result:
-                    continue
-                armed.append((participant, stage_cmd))
-            if not armed:
-                return encode(
-                    receipt(
-                        command,
-                        coordinator.identity,
-                        "invalid_request",
-                        details={"reason": "no enrolled stage armed the check"},
+        try:
+            with gate.drain(command.deadline):
+                for participant in self.participants:
+                    stage_cmd = self._stage_check_command(
+                        command, participant, owned[participant.key]
                     )
-                )
-            gate.set_mode(window.encode("ascii"))
+                    frame = participant.service.channel.group_rpc(
+                        participant.rank, "arm", stage_cmd, (external_id,)
+                    )
+                    result = frame["result"]
+                    if isinstance(result, dict) and "rejection" in result:
+                        continue
+                    armed.append((participant, stage_cmd))
+                if not armed:
+                    gate.set_mode(b"open")
+                    return encode(
+                        receipt(
+                            command,
+                            coordinator.identity,
+                            "invalid_request",
+                            details={"reason": "no enrolled stage armed the check"},
+                        )
+                    )
+                gate.set_mode(window.encode("ascii"))
+        except Exception:
+            # The drain closed admission and no window replaced it, so an arming
+            # loop that did not settle leaves the gate neither open nor
+            # isolated; mark it isolated the way StageBoxHost._connection does.
+            gate.isolate()
+            raise
         try:
             output = self._workload(
                 command, {"window": window, "external_id": external_id}, cancellation

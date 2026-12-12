@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -173,3 +174,38 @@ def test_local_executor_does_not_inherit_parent_stdin(tmp_path):
     )
     assert json.loads(completed.stdout) == {"status": "completed"}
     assert (tmp_path / "received.txt").read_bytes() == b""
+
+
+def _zombie_state(pid):
+    """Read one live /proc state letter, or None once the entry is gone."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return stat.rsplit(")", 1)[1].split()[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX zombies and /proc state live off Windows")
+def test_reap_own_zombies_keeps_the_exit_status_of_a_tracked_child():
+    """A second Popen-managed child in the group keeps its real returncode.
+
+    ``waitpid`` on a zombie this process still holds a handle for consumes its
+    exit status, and CPython's ``Popen._try_wait`` then reports ``returncode = 0``.
+    """
+    tracked = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(3)"])
+    orphan = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(4)"])
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if _zombie_state(tracked.pid) == "Z" and _zombie_state(orphan.pid) == "Z":
+            break
+        time.sleep(0.01)
+    assert _zombie_state(tracked.pid) == "Z"
+    assert _zombie_state(orphan.pid) == "Z"
+
+    members = {tracked.pid: "Z", orphan.pid: "Z"}
+    local_process._reap_own_zombies(members, (tracked.pid,))
+
+    # The tracked handle still reads the real exit status it waited for.
+    assert tracked.wait(timeout=30) == 3
+    # The untracked orphan this process inherited was reaped, so it left the group.
+    assert _zombie_state(orphan.pid) is None

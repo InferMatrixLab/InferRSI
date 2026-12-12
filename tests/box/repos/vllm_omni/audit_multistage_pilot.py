@@ -38,6 +38,9 @@ REQUIRED_ARMS = ("cold-parent-1", "cold-parent-2", "cold-candidate", "hot")
 _COLD_PARENT_PREFIX = "cold-parent-"
 _COLD_PARENT_ARM = re.compile(r"cold-parent-([1-9][0-9]*)")
 _RESIDENCY_KEYS = ("pid", "model_instance_id", "weight_storage_id")
+# The refusal ``MultiStageProfile.stage_by_address`` raises for a participant the
+# frozen enrolment does not declare.
+_WRONG_STAGE_REFUSAL = re.compile(r"unknown multi-stage participant \((\d+), '([^']*)'\)")
 
 
 def _cold_parent_arms(root: Path) -> tuple[str, ...]:
@@ -88,11 +91,25 @@ def _media_path(root: Path, arm: str, entry: dict[str, Any], fallback: str) -> P
     return resolved
 
 
+def _witnessed(snapshot: Any, field: str) -> bool:
+    """Whether that stage's own live object reported this residency field.
+
+    Two snapshots that both omit a field compare equal under ``.get()``, so an
+    export that dropped a witness would otherwise read as unchanged residency.
+    """
+    if not isinstance(snapshot, dict):
+        return False
+    value = snapshot.get(field)
+    if field == "pid":
+        return type(value) is int and value > 0
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _residency_issues(
     label: str,
     baseline: dict[str, Any],
-    after_install: dict[str, Any],
-    after_uninstall: dict[str, Any],
+    after_install: Any,
+    after_uninstall: Any,
     *,
     untouched: tuple[str, ...],
 ) -> list[str]:
@@ -101,19 +118,31 @@ def _residency_issues(
         if key not in baseline:
             issues.append(f"{label}: residency baseline does not cover untouched stage {key}")
             continue
+        before = baseline[key]
+        for field in _RESIDENCY_KEYS:
+            if not _witnessed(before, field):
+                issues.append(f"{label}: residency baseline carries no {field} witness for {key}")
         for phase, snapshot in (
             ("after install", after_install),
             ("after uninstall", after_uninstall),
         ):
+            if not isinstance(snapshot, dict):
+                issues.append(f"{label}: {phase} residency record is missing")
+                continue
             current = snapshot.get(key)
             if current is None:
                 issues.append(f"{label}: {phase} residency lost untouched stage {key}")
                 continue
             for field in _RESIDENCY_KEYS:
-                if baseline[key].get(field) != current.get(field):
+                if not _witnessed(current, field):
+                    issues.append(
+                        f"{label}: untouched stage {key} carries no {field} witness {phase}"
+                    )
+                    continue
+                if before.get(field) != current.get(field):
                     issues.append(
                         f"{label}: untouched stage {key} {field} drifted {phase}: "
-                        f"{baseline[key].get(field)!r} -> {current.get(field)!r}"
+                        f"{before.get(field)!r} -> {current.get(field)!r}"
                     )
     return issues
 
@@ -319,31 +348,72 @@ def audit_multistage_bundle(
         fail("hot", issue)
 
     # 6. Unmodified-stage residency at device level.
+    # The ranks that must stay resident come from the frozen enrolment, never from
+    # the snapshot under audit: an export that drops an unmodified rank would
+    # otherwise remove it from the comparison and still report a pass.
     residency_issues: list[str] = []
-    for key, stage in hot["per_stage"].items():
-        untouched = tuple(
-            f"stage{sid}:{role}:rank{rank}"
-            for (sid, role, rank) in _residency_keys(hot["residency_before"])
-            if (sid, role) != (stage["stage_id"], stage["model_role"])
-        )
-        residency_issues.extend(
-            _residency_issues(
-                key,
-                hot["residency_before"],
-                stage["residency_after_install"],
-                stage["residency_after_uninstall"],
-                untouched=untouched,
+    expected_ranks: list[tuple[int, str, int]] = []
+    for stage_id, model_role, num_ranks in reference[2]:
+        if type(num_ranks) is not int or num_ranks < 1:
+            residency_issues.append(
+                f"enrolment stage {stage_id}:{model_role} declares num_ranks {num_ranks!r}, "
+                "so the ranks that must stay resident cannot be enumerated"
             )
-        )
+            continue
+        expected_ranks.extend((stage_id, model_role, rank) for rank in range(num_ranks))
+    baseline = hot.get("residency_before")
+    if not isinstance(baseline, dict) or not baseline:
+        residency_issues.append("hot arm carries no residency_before record")
+    elif not residency_issues:
+        for stage_id, model_role, rank in expected_ranks:
+            key = f"stage{stage_id}:{model_role}:rank{rank}"
+            if key not in baseline:
+                residency_issues.append(f"residency baseline does not cover enrolled rank {key}")
+        for key, stage in hot["per_stage"].items():
+            untouched = tuple(
+                f"stage{sid}:{role}:rank{rank}"
+                for (sid, role, rank) in expected_ranks
+                if (sid, role) != (stage["stage_id"], stage["model_role"])
+            )
+            residency_issues.extend(
+                _residency_issues(
+                    key,
+                    baseline,
+                    stage.get("residency_after_install"),
+                    stage.get("residency_after_uninstall"),
+                    untouched=untouched,
+                )
+            )
     checks["unmodified_stage_residency"] = not residency_issues
     for issue in residency_issues:
         fail("hot", issue)
 
     # 7. Negative controls.
-    wrong_stage = hot.get("wrong_stage_refusal") or {}
-    if wrong_stage.get("code") == "ok":
-        fail("hot", "wrong-stage patch was accepted")
-    checks["wrong_stage_refused"] = wrong_stage.get("code") not in (None, "ok")
+    wrong_stage = hot.get("wrong_stage_refusal")
+    wrong_stage_issues: list[str] = []
+    if not isinstance(wrong_stage, dict) or not wrong_stage:
+        wrong_stage_issues.append("hot arm carries no wrong-stage refusal credential")
+    elif wrong_stage.get("code") == "ok":
+        wrong_stage_issues.append("wrong-stage patch was accepted")
+    elif wrong_stage.get("code") != "invalid_request":
+        wrong_stage_issues.append(
+            f"wrong-stage patch was not refused with invalid_request: {wrong_stage.get('code')!r}"
+        )
+    else:
+        details = wrong_stage.get("details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        match = _WRONG_STAGE_REFUSAL.fullmatch(reason) if isinstance(reason, str) else None
+        if match is None:
+            wrong_stage_issues.append(
+                f"wrong-stage refusal does not name an unknown participant: {reason!r}"
+            )
+        elif (int(match.group(1)), match.group(2)) in enrolled:
+            wrong_stage_issues.append(
+                f"wrong-stage refusal names enrolled participant {match.group(0)!r}"
+            )
+    checks["wrong_stage_refused"] = not wrong_stage_issues
+    for issue in wrong_stage_issues:
+        fail("hot", issue)
 
     stale = hot.get("stale_chunk_control") or {}
     refusal = stale.get("refusal") or {}
@@ -383,15 +453,6 @@ def audit_multistage_bundle(
         "parity_rule": rule.to_dict(),
         "comparisons": comparisons,
     }
-
-
-def _residency_keys(snapshot: dict[str, Any]) -> list[tuple[int, str, int]]:
-    keys = []
-    for key in snapshot:
-        match = re.fullmatch(r"stage(\d+):([A-Za-z_][A-Za-z0-9_]*):rank(\d+)", key)
-        if match:
-            keys.append((int(match.group(1)), match.group(2), int(match.group(3))))
-    return keys
 
 
 def _witness_binding_issues(key: str, stage: dict[str, Any]) -> list[str]:

@@ -104,7 +104,15 @@ class StageBoxHost:
                 self.engine, self.raw, rank_rpc=self._rank_rpc
             )
             workers = list(self.participants.boot.values())
-            self.gate_directory.mkdir(mode=0o700, exist_ok=False)
+            try:
+                self.gate_directory.mkdir(mode=0o700, exist_ok=False)
+            except FileExistsError as exc:
+                # A relaunch into the same directory is a recoverable state, not
+                # an engine-init crash.
+                raise BoxError(
+                    "restart_required",
+                    f"stage {self.stage_id} Box gate directory already exists",
+                ) from exc
             self.gate.initialize()
         except BoxError as exc:
             write_ready(
@@ -233,7 +241,18 @@ class StageBoxHost:
         )
 
     def _in_flight(self) -> int:
-        """Report whether this stage's scheduler still holds queued work."""
+        """Report whether this stage's scheduler still holds queued work.
+
+        A stage that does not expose the scheduler API cannot prove it is idle,
+        and ``in_flight`` gates the coordinator's drain, so it fails closed
+        instead of reporting zero queued work.
+        """
         scheduler = getattr(self.engine, "scheduler", None)
         has_requests = getattr(scheduler, "has_requests", None)
-        return 1 if callable(has_requests) and has_requests() else 0
+        if not callable(has_requests):
+            raise BoxError(
+                "restart_required",
+                f"stage {self.stage_id} scheduler does not expose has_requests; "
+                "the stage cannot prove it holds no queued work",
+            )
+        return 1 if has_requests() else 0

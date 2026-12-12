@@ -250,6 +250,7 @@ def test_connector_without_a_transport_keeps_the_in_process_contract():
 
 class _StubParticipants:
     stage_id = 1
+    boot = {0: {"pid": 1}}
 
     def rank_frame(self, rank, action, command, *args, valid_identities):
         return {
@@ -265,9 +266,16 @@ class _StubParticipants:
         return {"ok": True, "size": 1, "metadata": None}
 
 
+class _IdleEngine:
+    """A stage engine whose scheduler proves it holds no queued work."""
+
+    def __init__(self, *, queued: bool = False):
+        self.scheduler = SimpleNamespace(has_requests=lambda: queued)
+
+
 def test_stage_host_control_envelopes_round_trip_encoded_receipts(tmp_path):
     host = stage_host.StageBoxHost(
-        object(), {"identity": {}, "config": {}}, stage_id=1, directory=tmp_path
+        _IdleEngine(), {"identity": {}, "config": {}}, stage_id=1, directory=tmp_path
     )
     host.participants = _StubParticipants()
     command = Command(
@@ -583,7 +591,7 @@ def _no_drain_gate():
     yield
 
 
-def _build_lab(tmp_path, services_by_stage):
+def _build_lab(tmp_path, services_by_stage, *, channel_factory=None):
     profile = minimax_h3_disaggregated_profile()
     stage_configs = {
         stage_id: VllmOmniConfig(
@@ -602,12 +610,17 @@ def _build_lab(tmp_path, services_by_stage):
         }
         for stage_id, service in services_by_stage.items()
     }
+    if channel_factory is None:
+
+        def channel_factory(path, stage_id):
+            return _InProcessChannel([services_by_stage[stage_id]])
+
     lab = _InProcessMultiStageLab(
         stage_configs,
         "lease-ms",
         lambda argv, count: None,
         profile=profile,
-        channel_factory=lambda path, stage_id: _InProcessChannel([services_by_stage[stage_id]]),
+        channel_factory=channel_factory,
         readiness=readiness,
     )
     lab._directory_hint = str(tmp_path)
@@ -962,3 +975,236 @@ def test_multistage_check_arms_each_stage_with_its_own_target_when_both_are_requ
         for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+# --- 8. The frontend admission mode survives a mutation and a failed arming ----------
+
+
+@contextmanager
+def _closing_drain(gate):
+    """Mirror Admission.drain's mode switch without the POSIX lease lock."""
+    gate.set_mode(b"closed")
+    yield
+
+
+def _stage_pkg(tmp_path, pkg, monkeypatch):
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "dit.py").write_text("def denoise_step(x):\n    return x * 2\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    importlib.import_module(f"{pkg}.dit")
+    return pkg
+
+
+def test_multistage_mutation_leaves_the_admission_gate_open(tmp_path, monkeypatch):
+    pkg = _stage_pkg(tmp_path, "omni_multistage_gate_pkg", monkeypatch)
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    cand_dit = "def denoise_step(x):\n    return x * 3\n"
+    monkeypatch.setattr(
+        admission_module.Admission, "drain", lambda self, deadline: _closing_drain(self)
+    )
+    try:
+        services = {
+            0: _stage_service(0, pkg),
+            1: _stage_service(1, pkg, preload=(f"{pkg}.dit",)),
+        }
+        lab = _build_lab(tmp_path, services)
+        admission_module.Admission(tmp_path).initialize()
+        box = Box(lab, timeout=30.0)
+        identity = box.identity
+        install = box.install(
+            PatchSpec(
+                patch_id="p-gate",
+                module=f"{pkg}.dit",
+                instance_id=identity.instance_id,
+                generation=identity.generation,
+                base_hash=source_hash(base_dit),
+                targets=("denoise_step",),
+                source=cand_dit,
+                stage_id=1,
+                model_role="dit_diffusion",
+            )
+        )
+        assert install["code"] == "ok", install
+        # The drain closed admission for the mutation; nothing else reopens it.
+        assert (tmp_path / "gate.mode").read_bytes() == b"open"
+        box.close()
+    finally:
+        for name in (pkg, f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+class _UnsettledArmChannel(_InProcessChannel):
+    """A stage channel whose arming RPC does not settle."""
+
+    def group_rpc(self, rank, action, command, args=()):
+        if action == "arm":
+            raise BoxError("in_doubt", "stage participant did not settle its arming RPC")
+        return super().group_rpc(rank, action, command, args)
+
+
+def test_multistage_check_isolates_the_gate_when_arming_does_not_settle(tmp_path, monkeypatch):
+    pkg = _stage_pkg(tmp_path, "omni_multistage_arming_pkg", monkeypatch)
+    monkeypatch.setattr(
+        admission_module.Admission, "drain", lambda self, deadline: _closing_drain(self)
+    )
+    try:
+        services = {
+            0: _stage_service(0, pkg),
+            1: _stage_service(1, pkg, preload=(f"{pkg}.dit",)),
+        }
+        lab = _build_lab(
+            tmp_path,
+            services,
+            channel_factory=lambda path, stage_id: _UnsettledArmChannel([services[stage_id]]),
+        )
+        admission_module.Admission(tmp_path).initialize()
+        lab.start(monotonic() + 30.0)
+        command = Command(
+            "check",
+            "op-arm",
+            "tx-arm",
+            monotonic() + 30.0,
+            Identity("inst-ms", "lease-ms", "multistage", 0, "act-0"),
+            {
+                "workload": "video_sync",
+                "input": {
+                    "prompt": "frozen",
+                    "observe_targets": [],
+                    "witness_policy": "any_rank",
+                },
+            },
+        )
+        with pytest.raises(BoxError):
+            lab.exchange(command.wire(), command.deadline, None)
+        # The drain closed admission and no window replaced it, so the gate must
+        # not be left neither open nor explicitly isolated.
+        assert (tmp_path / "gate.isolated").exists()
+    finally:
+        for name in (pkg, f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_multistage_check_refuses_a_target_no_enrolled_stage_owns_before_arming(
+    tmp_path, monkeypatch
+):
+    """A stage that owns the module but not the target must refuse, not arm."""
+    pkg = "omni_multistage_target_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "ar.py").write_text("def encode_step(x):\n    return x + 1\n", encoding="utf-8")
+    (pkg_dir / "dit.py").write_text("def denoise_step(x):\n    return x * 2\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    importlib.import_module(f"{pkg}.ar")
+    importlib.import_module(f"{pkg}.dit")
+    monkeypatch.setattr(
+        admission_module.Admission, "drain", lambda self, deadline: _no_drain_gate()
+    )
+
+    ar_module, ar_func = f"{pkg}.ar", "encode_step"
+    dit_module, dit_func = f"{pkg}.dit", "denoise_step"
+    try:
+        services = {
+            0: _enrolled_stage_service(0, pkg, ar_module, ar_func),
+            1: _enrolled_stage_service(1, pkg, dit_module, dit_func),
+        }
+        calls: list = []
+        stage_configs = {
+            0: VllmOmniConfig(
+                model="MiniMax-H3",
+                stage_id=0,
+                stage_kind="ar_encoder",
+                module_prefixes=(f"{pkg}.",),
+                allowed_modules=(ar_module,),
+                # This stage owns the module but admits another target.
+                allowed_targets=(f"{ar_module}:other_target",),
+            ),
+            1: VllmOmniConfig(
+                model="MiniMax-H3",
+                stage_id=1,
+                module_prefixes=(f"{pkg}.",),
+                allowed_modules=(dit_module,),
+                allowed_targets=(f"{dit_module}:{dit_func}",),
+            ),
+        }
+        readiness = {
+            stage_id: {
+                "pid": os.getpid(),
+                "stage_id": stage_id,
+                "worker": {"rank": 0, "identity": asdict(service.endpoint.identity)},
+                "workers": [{"rank": 0, "identity": asdict(service.endpoint.identity)}],
+            }
+            for stage_id, service in services.items()
+        }
+        lab = _InProcessMultiStageLab(
+            stage_configs,
+            "lease-ms",
+            lambda argv, count: None,
+            profile=minimax_h3_disaggregated_profile(),
+            channel_factory=lambda path, stage_id: _RecordingChannel(
+                [services[stage_id]], stage_id, calls
+            ),
+            readiness=readiness,
+        )
+        lab._directory_hint = str(tmp_path)
+        lab._workload = lambda command, armed, cancellation: _video_output(armed["external_id"])
+        box = Box(lab, timeout=30.0)
+
+        reply = box.check(
+            "video_sync",
+            {
+                "prompt": "frozen",
+                "observe_targets": [f"{ar_module}:{ar_func}"],
+                "witness_policy": "all_ranks",
+            },
+        )
+        assert reply["code"] == "invalid_request", reply
+        # Nothing was armed, so no rank was asked to witness a target it rejects.
+        assert [call for call in calls if call[2] == "arm"] == []
+        box.close()
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_stage_host_refuses_to_report_idle_without_a_scheduler_api(tmp_path):
+    """A stage that cannot prove it is idle must not prove "no queued work"."""
+    host = stage_host.StageBoxHost(
+        object(), {"identity": {}, "config": {}}, stage_id=1, directory=tmp_path
+    )
+    host.participants = _StubParticipants()
+    with pytest.raises(BoxError) as exc:
+        host._state({"rank": 0, "module": None, "deadline": monotonic() + 30.0})
+    assert exc.value.code == "restart_required"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the private-directory check needs POSIX uid and mode")
+def test_stage_host_start_reports_a_relaunch_into_the_same_directory_as_restart_required(
+    tmp_path, monkeypatch
+):
+    """A relaunch into the same gate directory is recoverable, not an engine crash."""
+    tmp_path.chmod(0o700)
+    (tmp_path / "stage1").mkdir(mode=0o700)
+    host = stage_host.StageBoxHost(
+        _IdleEngine(),
+        {"identity": asdict(Identity("i", "l", "p", 0, "a")), "config": {}},
+        stage_id=1,
+        directory=tmp_path,
+    )
+    monkeypatch.setattr(
+        stage_host, "DiffusionParticipants", lambda *args, **kwargs: _StubParticipants()
+    )
+    with pytest.raises(BoxError) as exc:
+        host.start()
+    assert exc.value.code == "restart_required"
+    ready = json.loads((tmp_path / "ready-stage1.json").read_text(encoding="utf-8"))
+    assert ready["error"]["code"] == "restart_required"

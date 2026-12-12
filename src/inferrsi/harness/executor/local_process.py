@@ -194,7 +194,7 @@ def _stop_tree(
         return None
     members = _group_members(process.pid)
     if members:
-        _reap_own_zombies(members)
+        _reap_own_zombies(members, (process.pid,))
     return members
 
 
@@ -231,18 +231,24 @@ def _group_members(group: int) -> dict[int, str] | None:
     return members
 
 
-def _reap_own_zombies(members: dict[int, str]) -> None:
+def _reap_own_zombies(members: dict[int, str], tracked: tuple[int, ...] = ()) -> None:
     """Reap the dead group members this process inherited as orphans.
 
     A supervisor that is the container's PID 1 inherits every killed
     descendant. It owns no ``Popen`` handle for them, so nothing reaps them
     and they stay in the group as zombies forever, which keeps
     ``killpg(group, 0)`` succeeding. Only a zombie whose parent is this
-    process is reaped, so a handle this process still tracks keeps its exit
-    status.
+    process and whose pid is not in ``tracked`` is reaped: ``tracked`` names
+    the pids this process still holds a ``Popen`` handle for, because
+    ``waitpid`` on one of them consumes the exit status the handle reports
+    later as ``returncode = 0``. ``_stop_tree`` passes the group leader it
+    owns, including when its own ``wait`` timed out and the handle still has
+    to read the status; a caller that owns another handle in the same group
+    passes that pid too.
     """
+    held = set(tracked)
     for pid, state in members.items():
-        if state != "Z" or pid == os.getpid():
+        if state != "Z" or pid == os.getpid() or pid in held:
             continue
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
