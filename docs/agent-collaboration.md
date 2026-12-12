@@ -330,6 +330,11 @@ sequenceDiagram
 
 ## Working rules
 
+Use the [repository tool index](../tools/README.md) before creating a script.
+Keep entry points, helpers and configuration with the task owner. Record
+the caller migration, verification command and any new trust boundary in
+the same PR.
+
 1. **Scope:** identify requirements, exclusions, owner and relevant dependencies. The accountable agent tracks Issue-level criteria and delegates bounded work; PR readiness and Issue completion are reported separately. Keep each PR a coherent delivery slice; small follow-ups may reuse an Issue.
 2. **Isolation:** concurrent writers use separate working directories/indexes and private scratch files. Branch names alone are insufficient. Inspect staged/committed content and coordinate shared IDs, schemas and interfaces.
 3. **Evidence:** link checks to actual checked content and relevant environment/test definitions. Distinguish passed, failed, cancelled, skipped, timed-out and not-run. H/B/T—reviewed head, assessed base, tested content—may come from existing records, not mandatory worksheets.
@@ -563,7 +568,7 @@ specifies when the hourly writer switches rules.
 
 Change labels by editing `labels.json` in a PR first, then applying that change to the
 repository. The nightly `safety-net` job reports drift between the repository labels and
-`labels.json`, and any label that an Issue template or `tools/skill_eval_*_config.json`
+`labels.json`, and any label that an Issue template or `tools/skill_eval/pr/auto_config.json` or `tools/skill_eval/historical/config.json`
 references but `labels.json` lacks. No workflow writes labels.
 The [per-object inspection and hourly handoff](guides/issue-label-audit.md)
 explain how to read the nightly findings and verify an authorized writer's cutover.
@@ -574,7 +579,7 @@ GitHub App owns and applies, with the app that owns each one. Those names are ex
 decides their wording: renaming or deleting one only makes the app recreate it. Label
 maintenance leaves them alone, and they carry no coordination meaning here, so the rules above
 do not apply to them. A name cannot be in both files. An Issue template or
-`tools/skill_eval_*_config.json` still may not reference one, since this repository must not
+`tools/skill_eval/pr/auto_config.json` or `tools/skill_eval/historical/config.json` still may not reference one, since this repository must not
 depend on a label it does not own.
 
 Each `owner` is a required, informational attribution: the reviewer's record of which app

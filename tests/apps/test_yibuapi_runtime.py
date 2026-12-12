@@ -13,9 +13,9 @@ from inferrsi.harness.executor import skill_evaluation as harness
 from tests.apps.test_anthropic_agent import ANSWER, MODEL, SCHEMA_SMALL, read, submit
 from tests.fixtures.skill_eval_compare_support import DATA
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, setup
-from tools import skill_eval_compare as compare
-from tools import skill_eval_pr as integration
-from tools import skill_eval_verifier as verifier
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare import verifier as verifier
+from tools.skill_eval.pr import core as integration
 
 FAKE_KEY = "fake-provider-key-offline-only"
 
@@ -232,7 +232,7 @@ def test_secret_only_exists_on_conditional_trusted_controller_step():
     assert "github.event_name == 'pull_request_target'" in job["if"]
     assert "needs.plan.outputs.auto_candidate == 'true'" in job["if"]
     step = grants[0][1]
-    assert step["run"] == "python -m tools.skill_eval_pr control --output prepared"
+    assert step["run"] == "python -m tools.skill_eval.pr control --output prepared"
     assert set(step["env"]) == {agent.KEY_ENV, "GITHUB_TOKEN"}
     assert "secrets.SKILL_EVAL_YIBUAPI_KEY" in step["env"][agent.KEY_ENV]
     assert agent.KEY_ENV not in workflow.get("env", {})

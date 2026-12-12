@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import generate_release_notes as notes
+from tools.release import generate_release_notes as notes
 
 KEY = "sk-test-no-access-credential"
 SHA = "1" * 40

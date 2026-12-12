@@ -103,7 +103,8 @@ def indexed_skill(
         if path.startswith(prefix) or path == registry_path
     }
     if record["source_files"] != expected:
-        raise SkillIndexError("Stale packaged skill projection; rebuild with build_skill_index.py")
+        raise SkillIndexError("Stale packaged skill projection. In a source checkout, run "
+                              "python tools/knowledge/build_skill_index.py")
 
     required = [core]
     for relative in declared_skill_references(record["skill_metadata"]):

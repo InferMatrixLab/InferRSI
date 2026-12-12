@@ -4,7 +4,7 @@ from pathlib import Path
 
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, setup
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
 
 
 def main():

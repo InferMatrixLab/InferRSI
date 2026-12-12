@@ -298,7 +298,7 @@ blocks plus resource/owner omission codes.
 Collect validates a generated Skill projection against the packaged registry,
 owner mapping and resource hashes when building an exact context view. Missing or stale bindings produce `index_unavailable` in
 the corresponding item or context omissions. Refresh projections with the
-existing `tools/build_skill_index.py` after committing their inputs.
+existing `tools/knowledge/build_skill_index.py` after committing their inputs.
 
 Offline fixtures establish compatibility and bounded deterministic selection.
 Task outcomes, tokens and latency require a separately authorized comparison

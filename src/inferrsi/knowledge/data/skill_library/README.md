@@ -218,7 +218,7 @@ checks do not establish GPU correctness, model quality or performance gains.
 Edit the canonical owner directory. Keep the library in English, preserve source
 notices, negative results, candidate states and unknown-license declarations.
 For registered skills, update `skill-index.json` when paths or backends change
-and regenerate abstracts with `tools/build_skill_index.py`.
+and regenerate abstracts with `tools/knowledge/build_skill_index.py`.
 
 For engine knowledge, update the procedure and catalog abstract together and
 retain source revisions and licenses in the

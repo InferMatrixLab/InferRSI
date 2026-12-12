@@ -8,7 +8,8 @@ import pytest
 from inferrsi.apps.storage.artifacts import sha256, write_json
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, setup
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
+from tools.skill_eval.pr import retained as publisher_tools
 
 
 def evaluated(tmp_path, modes=None, ids=("one",)):
@@ -94,7 +95,7 @@ def test_prepared_only_and_missing_artifact_publish_insufficient_evidence(tmp_pa
     assert "PLANNED" in body and "obtain missing evidence" in body
     api = SimulatedGitHub(plan)
     api.artifact["name"] = "unrelated"
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert "artifacts are missing" in api.comments[0]["body"]
     assert "obtain missing evidence" in api.comments[0]["body"]
     assert not (output / "execution-claim.json").exists()
@@ -105,7 +106,7 @@ def test_publication_retry_preserves_negative_guidance_without_calls(tmp_path):
     api = SimulatedGitHub(plan, integration.result_archive(output).read_bytes())
     before = len(client.calls)
     for writer in (11, 12):
-        integration.publish_retained(api, output, 10, writer, 1)
+        publisher_tools.publish_retained(api, output, 10, writer, 1)
     assert len(api.comments) == 1 and len(client.calls) == before
     assert "address observed regression" in api.comments[0]["body"]
 
@@ -135,7 +136,7 @@ def test_invalid_status_shape_cannot_crash_or_support_positive_guidance(tmp_path
     write_json(path.with_name("status.receipt.json"), {"result_sha256": sha256(path)})
     api = SimulatedGitHub(plan, integration.result_archive(output).read_bytes())
     before = len(client.calls)
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     body = api.comments[0]["body"]
     assert "obtain missing evidence" in body
     assert "artifacts are invalid" in body
@@ -153,7 +154,7 @@ def test_malformed_nested_trial_evidence_remains_nonpositive(tmp_path, field, va
     write_json(path, record)
     write_json(path.with_name("receipt.json"), {"result_sha256": sha256(path)})
     api = SimulatedGitHub(plan, integration.result_archive(output).read_bytes())
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert "obtain missing evidence" in api.comments[0]["body"]
 
 

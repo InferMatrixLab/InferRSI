@@ -23,8 +23,8 @@ def invoke(cwd, *args, source_only=False):
 
 
 @pytest.mark.parametrize(("module", "flags"), [
-    ("tools.check_run_store_reentry", ("--tlc-jar", "--output")),
-    ("tools.build_dsh_plugin", ("--output",)),
+    ("tools.run_store_reentry.check", ("--tlc-jar", "--output")),
+    ("tools.plugins.build_dsh_plugin", ("--output",)),
 ])
 def test_checkout_module_help_with_only_src_on_pythonpath(module, flags):
     result = invoke(REPO, "-m", module, "--help", source_only=True)
@@ -35,7 +35,7 @@ def test_checkout_module_help_with_only_src_on_pythonpath(module, flags):
 
 @pytest.mark.parametrize("plugin", ["codex", "workswarm", "antigravity"])
 def test_plugin_script_help_outside_checkout(tmp_path, plugin):
-    result = invoke(tmp_path, TOOLS / f"build_{plugin}_plugin.py", "--help")
+    result = invoke(tmp_path, TOOLS / "plugins" / f"build_{plugin}_plugin.py", "--help")
     assert result.returncode == 0, result.stderr
     assert "--output" in result.stdout and "--release-version" in result.stdout
     assert not list(tmp_path.iterdir())
@@ -47,7 +47,7 @@ def test_plugin_script_help_outside_checkout(tmp_path, plugin):
 ])
 def test_release_check_is_standalone_and_read_only(tmp_path, member, status):
     # The release job can run this checker in isolation, without checkout imports.
-    checker = shutil.copy2(TOOLS / "check_release.py", tmp_path)
+    checker = shutil.copy2(TOOLS / "release/check_release.py", tmp_path)
     archive = tmp_path / "candidate.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
         bundle.addfile(tarfile.TarInfo(member))

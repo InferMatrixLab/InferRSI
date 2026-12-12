@@ -10,7 +10,7 @@ import pytest
 
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
 from inferrsi.apps.workflows.skill_evaluation import run_trial, summarize
-from tools import skill_eval_pilot
+from tools.skill_eval.compare import pilot as skill_eval_pilot
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures"
@@ -44,7 +44,7 @@ def run_case(tmp_path, mode="correct", fault=None, case_id="equal-threshold", in
         target[key] = value
     if invalid_task:
         task["baseline"]["latencies_ms"] = [[0]]
-    verifier = ROOT / "tools/skill_eval_verifier.py"
+    verifier = ROOT / "tools/skill_eval/compare/verifier.py"
     if fault:
         task["verifier_fault"] = fault
         verifier = FIXTURES / "skill_eval_faulty_verifier.py"
@@ -135,7 +135,7 @@ def test_pilot_persists_mixed_summary_without_model_calls(tmp_path, monkeypatch)
         tasks.append({**copy.deepcopy(DATA["task"]), "id": mode, "client_mode": mode})
     atomic_write_json(tmp_path / "plan/tasks.json", tasks)
     atomic_write_json(tmp_path / "plan/schema.json", skill_eval_pilot.SCHEMA)
-    shutil.copyfile(ROOT / "tools/skill_eval_verifier.py", tmp_path / "validator/verify.py")
+    shutil.copyfile(ROOT / "tools/skill_eval/compare/verifier.py", tmp_path / "validator/verify.py")
     plan = {
         "model": "offline-fake", "effort": "test", "timeout_seconds": 20,
         "campaign_seconds": 120, "token_stop_new_trials": 10000,

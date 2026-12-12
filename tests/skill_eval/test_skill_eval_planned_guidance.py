@@ -11,7 +11,7 @@ import pytest
 from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import git
 from tests.fixtures.skill_eval_pr_support import setup, visible
-from tools import skill_eval_pr as pr
+from tools.skill_eval.pr import core as pr
 
 
 def render(plan):
@@ -96,7 +96,7 @@ def test_index_pin_check_uses_declared_source_not_head_and_does_not_execute(tmp_
     minimal = {**identity, "version": "d" * 40, "estimated_calls": 0, "projection_check": check,
                "comparisons": [], "coverage": [{**c, "coverage": "uncovered"} for c in changes]}
     text = "\n".join(pr.author_actions(minimal))
-    assert f"python tools/build_skill_index.py --source-revision {pin} --check" in text
+    assert f"python tools/knowledge/build_skill_index.py --source-revision {pin} --check" in text
     assert "command has **not run**" in text and "not claim truth or skill efficacy" in text
     assert "exit code and full drift/success output" in text
     assert "Generated projection paths: 1" in text

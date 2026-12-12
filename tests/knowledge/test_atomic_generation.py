@@ -29,8 +29,8 @@ from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
 from inferrsi.knowledge.knowledge_operations import Bundle, UnavailableRevision, _json
 from tests.fixtures.atomic_composition import composition, metadata, node
 from tests.knowledge.test_atomic_reader import RELEASE, UPSTREAM, allow, excerpt
-from tools.check_release import check_generation, check_installed_generation
-from tools.plugin_bundle import bundle_runtime
+from tools.plugins.plugin_bundle import bundle_runtime
+from tools.release.check_release import check_generation, check_installed_generation
 
 RELEASE_ROOT = Path(__file__).resolve().parents[1] / "fixtures/atomic-reader/release-v0.3.4"
 build_release = partial(build_generation, source_roots={RELEASE: RELEASE_ROOT})

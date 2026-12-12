@@ -35,7 +35,7 @@ pytest
 ```
 
 If the skill library changed, also run
-`python tools/build_skill_index.py --source-revision <source-commit> --check`.
+`python tools/knowledge/build_skill_index.py --source-revision <source-commit> --check`.
 Check every new or changed artifact against the
 [privacy and security rules](../../../docs/privacy-security.md).
 

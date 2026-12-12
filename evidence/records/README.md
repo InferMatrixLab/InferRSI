@@ -44,7 +44,7 @@ The UTC prefix uses the source's timezone-qualified run start truncated to a
 second. The fallback is first preparation time. The manifest records the
 timestamp basis. Keep the generated ID and prepared directory for retries.
 
-Validate the inventory with `python tools/validate_evidence.py` from a checkout.
+Validate the inventory with `python tools/evidence/validate_evidence.py` from a checkout.
 This checks layout, file digests, and the public JSON schema offline. The same
 schema check rejects unknown or duplicate JSON fields before staging. User and
 PR review remain essential for [privacy](../../docs/privacy-security.md). Follow the

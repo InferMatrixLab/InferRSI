@@ -7,7 +7,7 @@ The earlier reservations and failure evidence are retained, not reset.
 This is an owner-authorized, issue-scoped deployment configuration, not a portable
 provider default or a claim that live execution passed. Governing issue:
 [#215](https://github.com/InferMatrixLab/InferRSI/issues/215).
-Only the two audited PR anchors in `tools/skill_eval_auto_config.json` are enabled;
+Only the two audited PR anchors in `tools/skill_eval/pr/auto_config.json` are enabled;
 other PRs have no usable ledger anchor. The sole authorized label operator is the
 public repository owner `Dong1017`, using `skill-eval:execute`. Current repository
 write/maintain/admin permission, open non-draft PR state, current main/head,

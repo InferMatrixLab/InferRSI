@@ -1,5 +1,10 @@
 # Evidence tree
 
+For current verification and replay commands, see the [evidence tools](../tools/README.md#evidence).
+Some campaign READMEs are themselves hashed inputs. Follow the [command map](../tools/README.md)
+for renamed commands or use the recorded revision for exact historical replay. Keep the original
+files and their hashes together.
+
 [Optimization run submissions](records/README.md) document individual
 user-selected runs under `records/`. Campaign acceptance evidence uses the
 structure below.
@@ -29,8 +34,8 @@ and [archiving contract](../docs/guides/evidence-archiving.md). Large raw record
 profiler output and generated inventories belong in external versioned archives.
 The template has placeholders only, with no actual campaign pins or results.
 `results/artifacts.json` is the archive authority; the repository inventory
-references it. Validate metadata offline with `tools/validate_evidence.py` and
-explicitly verify archive content with `tools/verify_evidence_archive.py`.
+references it. Validate metadata offline with `tools/evidence/validate_evidence.py` and
+explicitly verify archive content with `tools/evidence/verify_evidence_archive.py`.
 
 When archiving a round that studied knowledge retrieval or adoption, copy
 `search/archive/round-<n>.json` from the local campaign directory to

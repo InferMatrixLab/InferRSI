@@ -5,7 +5,7 @@ import re
 import pytest
 
 from tests.fixtures.skill_eval_pr_support import visible
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
 
 KEYS = ("fix", "regression", "unchanged_correct", "unchanged_incorrect",
         "inconclusive", "missing_pair")

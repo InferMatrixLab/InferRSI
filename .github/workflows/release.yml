@@ -77,7 +77,7 @@ jobs:
           options=()
           if [[ "$RELEASE_V020" == true ]]; then options+=(--release-v020); fi
           if [[ "$WEEKLY" == true ]]; then options+=(--weekly); fi
-          python tools/check_release.py plan --default-branch "$DEFAULT_BRANCH" \
+          python tools/release/check_release.py plan --default-branch "$DEFAULT_BRANCH" \
             --releases "$RUNNER_TEMP/releases.json" "${options[@]}" >> "$GITHUB_OUTPUT"
           if grep -Fxq 'release=false' "$GITHUB_OUTPUT"; then
             echo "::notice::No release due for this channel."
@@ -147,7 +147,7 @@ jobs:
         id: stage
         shell: bash
         run: |
-          python tools/stage_release_knowledge.py --commit "$RELEASE_COMMIT" \
+          python tools/release/stage_release_knowledge.py --commit "$RELEASE_COMMIT" \
             --destination "$RUNNER_TEMP/release-source" >> "$GITHUB_OUTPUT"
           test -z "$(git status --porcelain)"
       - name: Build and check distributables
@@ -157,7 +157,7 @@ jobs:
         run: |
           python -m build "$RELEASE_SOURCE" --outdir "$RUNNER_TEMP/release-dist"
           python -m twine check "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz
-          python tools/check_release.py sdist "$RUNNER_TEMP"/release-dist/*.tar.gz
+          python tools/release/check_release.py sdist "$RUNNER_TEMP"/release-dist/*.tar.gz
           test -z "$(git status --porcelain)"
       - name: Check a clean wheel installation outside the checkout
         env:
@@ -168,7 +168,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/wheel-env"
           wheels=("$RUNNER_TEMP"/release-dist/*.whl)
           "$RUNNER_TEMP/wheel-env/bin/python" -m pip install "${wheels[0]}[skills]"
-          cp tests/repository/check_installed.py tools/check_release.py "$RUNNER_TEMP/"
+          cp tests/repository/check_installed.py tools/release/check_release.py "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
           options=()
           if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--atomic-generation "$EXPECTED_GENERATION"); fi
@@ -186,17 +186,17 @@ jobs:
         shell: bash
         run: |
           for host in codex workswarm; do
-            python "$RELEASE_SOURCE/tools/build_${host}_plugin.py" \
+            python "$RELEASE_SOURCE/tools/plugins/build_${host}_plugin.py" \
               --output "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG" \
               --release-version "${RELEASE_TAG#v}"
             cp "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG.zip" "$RUNNER_TEMP/release-dist/"
-            python tools/check_release.py plugin \
+            python tools/release/check_release.py plugin \
               "$RUNNER_TEMP/release-dist/inferrsi-$host-plugin-$RELEASE_TAG.zip" \
               --tag "$RELEASE_TAG" --host "$host"
           done
           options=()
           if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--expected-generation "$EXPECTED_GENERATION"); fi
-          "$RUNNER_TEMP/wheel-env/bin/python" -I tools/check_release.py generation \
+          "$RUNNER_TEMP/wheel-env/bin/python" -I tools/release/check_release.py generation \
             --source "$RELEASE_SOURCE/src/inferrsi/_atomic" \
             --sdist "$RUNNER_TEMP"/release-dist/*.tar.gz \
             --wheel "$RUNNER_TEMP"/release-dist/*.whl \
@@ -245,7 +245,7 @@ jobs:
           RELEASE_ARTIFACT_ID: ${{ needs.build.outputs.distribution_artifact }}
         shell: pwsh
         run: |
-          python -I tools/check_release_windows_tasks.py `
+          python -I tools/release/check_release_windows_tasks.py `
             --commit "$env:RELEASE_COMMIT" `
             --generation "$env:RELEASE_GENERATION" `
             --artifact-id "$env:RELEASE_ARTIFACT_ID" `
@@ -295,7 +295,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/release-notes"
             cp "docs/release-notes/$RELEASE_TAG.md" "$RUNNER_TEMP/release-notes/ai-notes.md"
           else
-            python tools/generate_release_notes.py --tag "$RELEASE_TAG" \
+            python tools/release/generate_release_notes.py --tag "$RELEASE_TAG" \
             --commit "$RELEASE_COMMIT" --previous-tag "$PREVIOUS_TAG" \
             --model "$OPENAI_MODEL" --base-url "$OPENAI_BASE_URL" \
             --output "$RUNNER_TEMP/release-notes/ai-notes.md"

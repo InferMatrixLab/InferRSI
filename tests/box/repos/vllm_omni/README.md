@@ -199,7 +199,7 @@ member except `full_audit.json` and the index itself, whose digest is recorded
 by the archive manifest.
 
 `--results-dir` writes `trials.jsonl` and `summary.json` from the receipts alone
-in the shape `tools/verify_evidence_archive.py --recomputed` compares, so a
+in the shape `tools/evidence/verify_evidence_archive.py --recomputed` compares, so a
 reviewer can replay the archive and reproduce both files. `--expected-calls`
 freezes the on-path witness count instead of deriving it from the arm under test.
 The index is written after those files in one invocation; a later replay that

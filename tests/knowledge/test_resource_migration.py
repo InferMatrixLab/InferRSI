@@ -89,7 +89,7 @@ def test_importlib_and_checkout_loaders_resolve_the_same_files_and_bytes(checkou
 
 
 def test_plugin_physical_root_carries_the_same_resource_set(tmp_path, checkout_inventory):
-    from tools.plugin_bundle import _io_path, bundle_runtime
+    from tools.plugins.plugin_bundle import _io_path, bundle_runtime
 
     runtime = tmp_path / "runtime"
     bundle_runtime(CHECKOUT, runtime, plugin_version="0.0.0", runtime_version="0.0.0")

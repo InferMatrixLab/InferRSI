@@ -347,7 +347,7 @@ flowchart LR
 
 When the trusted base advances mid-sweep, the checker returns a retryable result
 promptly instead of re-evaluating against its own stale checkout. It exits `2`,
-and trusted `tools/run_knowledge_model_policy.sh` refetches `main` and runs the
+and trusted `tools/governance/run_knowledge_model_policy.sh` refetches `main` and runs the
 checker again from the current code and policy. The runner is the single retry
 owner with a bounded budget; after exhaustion the workflow run fails. See the
 limitations table above rather than reading this as unconditional fail-closed
@@ -559,8 +559,8 @@ main-branch workflow's own status does.
 
 ```bash
 python -m pytest tests/knowledge/test_knowledge_model_policy.py
-python -m ruff check tools/check_knowledge_model_policy.py tests/knowledge/test_knowledge_model_policy.py
-python tools/check_knowledge_model_policy.py --repository <owner/repo> --pull-request <number> --policy-sha <base-sha> --dry-run
+python -m ruff check tools/governance/check_knowledge_model_policy.py tests/knowledge/test_knowledge_model_policy.py
+python tools/governance/check_knowledge_model_policy.py --repository <owner/repo> --pull-request <number> --policy-sha <base-sha> --dry-run
 ```
 
 `--dry-run` reads public metadata and reports the local candidate's result without

@@ -18,7 +18,7 @@ from inferrsi.knowledge.searchspace_index import (
     StaleSearchspaceIndex,
     load_searchspace_index,
 )
-from tools.build_skill_coverage import render_coordinate_index
+from tools.knowledge.build_skill_coverage import render_coordinate_index
 
 PROJECT = Path(__file__).resolve().parents[2]
 GRAPH = "ascend-graph-mode"

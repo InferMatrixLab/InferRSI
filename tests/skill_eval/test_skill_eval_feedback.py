@@ -10,8 +10,9 @@ from inferrsi.apps.storage.artifacts import sha256, write_json
 from inferrsi.benchmark import skill_eval_diagnostic as diagnostic
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient
 from tests.fixtures.skill_eval_pr_support import approval, setup
-from tools import skill_eval_feedback as feedback
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
+from tools.skill_eval.pr import feedback
+from tools.skill_eval.pr import retained as publisher_tools
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK_PATH = ROOT / 'tests/fixtures/skill-comparison/pr133-diagnostic-case05.json'
@@ -212,10 +213,10 @@ class FeedbackTests(unittest.TestCase):
         api = Mock()
         api.publish.return_value = {"html_url": "https://example.invalid/comment"}
         with tempfile.TemporaryDirectory() as temporary, \
-                patch("tools.skill_eval_retained.retained_reports", return_value=retained), \
+                patch.object(publisher_tools, "retained_reports", return_value=retained), \
                 patch.object(integration, "git", return_value=b"a" * 40):
             output = Path(temporary)
-            integration.publish_historical(api, 7, 10, 20, now=1, output=output)
+            publisher_tools.publish_historical(api, 7, 10, 20, now=1, output=output)
             self.assertEqual(json.loads((output / "pr-plan.json").read_text()), plan)
             self.assertEqual(json.loads((output / "report-renderer.json").read_text())[
                 "original_plan_sha256"], integration.fingerprint(plan))
@@ -239,10 +240,10 @@ class FeedbackTests(unittest.TestCase):
 
     def test_historical_validation_failure_never_overwrites_comment(self):
         api = Mock()
-        with patch("tools.skill_eval_retained.retained_reports", side_effect=ValueError("stale")), \
+        with patch.object(publisher_tools, "retained_reports", side_effect=ValueError("stale")), \
                 patch.object(integration, "git", return_value=b"a" * 40):
             with self.assertRaisesRegex(ValueError, "stale"):
-                integration.publish_historical(api, 7, 10, 20, now=1)
+                publisher_tools.publish_historical(api, 7, 10, 20, now=1)
         api.publish.assert_not_called()
 
 

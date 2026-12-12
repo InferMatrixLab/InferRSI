@@ -63,7 +63,7 @@ configuration does not silently change their access or existing branch rules.
    environment outside the checkout. Check tag/distribution/runtime parity and
    generate `SHA256SUMS`. `MANIFEST.in` limits sdist contents to package sources
    and build metadata; repository evidence/workflows are not release payload.
-   Reuse `tools/build_codex_plugin.py` and `tools/build_workswarm_plugin.py` to
+   Reuse `tools/plugins/build_codex_plugin.py` and `tools/plugins/build_workswarm_plugin.py` to
    build `inferrsi-codex-plugin-vX.Y.Z.zip` and
    `inferrsi-workswarm-plugin-vX.Y.Z.zip` from the same source revision.
    Each archive's generated host metadata, bundled runtime and tag must have
@@ -118,7 +118,7 @@ Redirects remain disabled. Additional providers require a reviewed allowlist
 change. Without the secret, the workflow skips AI generation and continues ordinary
 publication.
 
-The [notes helper](../../tools/generate_release_notes.py) sends bounded commit
+The [notes helper](../../tools/release/generate_release_notes.py) sends bounded commit
 subjects, source links and file-change statistics from the previous successful
 tag through the planned commit. It omits author metadata, commit bodies and raw
 patches. Recognizable email/IP literals, URLs, personal paths and common
