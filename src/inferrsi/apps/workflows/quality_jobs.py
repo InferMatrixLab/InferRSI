@@ -1,4 +1,4 @@
-"""Coordinate one active quality execution per frozen target/device across output directories."""
+"""Coordinate quality execution and retain launch inventory before process creation."""
 
 import json
 import os
@@ -10,6 +10,9 @@ from pathlib import Path
 from ...harness.executor.launch_records import inspect_launch_record
 from ...harness.records.atomic_json import durable_write_json
 from ..storage.artifacts import digest, file_lock, sha256
+
+INVENTORY_ENV = "INFERRSI_QUALITY_LAUNCH_INVENTORY"
+EMPTY = {"recorded_empty", "observed_empty", "not_spawned"}
 
 
 class QualityJobBusy(ValueError):
@@ -25,8 +28,6 @@ def state_directory():
 
 
 def _paths(plan, *, create=True):
-    # The protocol includes scorer device/context/visibility. Attempt, phase,
-    # candidate output directory and cache path deliberately do not split a lease.
     key = digest(plan)
     base = Path(plan.get("execution_state_dir", state_directory()))
     selected = os.environ.get("INFERRSI_QUALITY_STATE_DIR")
@@ -37,7 +38,7 @@ def _paths(plan, *, create=True):
     if base.is_symlink():
         raise ValueError("Quality execution state directory must not be a symbolic link")
     root = base / key
-    if root.is_symlink():
+    if root.is_symlink() or (root / "jobs").is_symlink():
         raise ValueError("Quality execution state directory must not be a symbolic link")
     if create:
         root.mkdir(exist_ok=True, mode=0o700)
@@ -70,19 +71,71 @@ def _write(root, record):
     durable_write_json(root / "current.json", record)
 
 
+def _inventory(path):
+    if not path.is_absolute() or path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError("Invalid quality launch inventory")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(value, dict) or value.get("schema_version") != 1
+            or not isinstance(value.get("paths"), list)
+            or not all(isinstance(p, str) and Path(p).is_absolute() for p in value["paths"])):
+        raise ValueError("Invalid quality launch inventory")
+    return value
+
+
+def launch(execute, job=None, *, cleanup_seconds=None):
+    """Register every nested launch before spawn and bound its cleanup separately."""
+    inventory = job.get("launch_inventory") if job is not None else os.environ.get(INVENTORY_ENV)
+
+    def tracked(command, cwd, trial_dir, deadline, metric_key, **options):
+        if inventory is not None:
+            path = Path(inventory)
+            target = options.get("launch_path")
+            if target is None:
+                raise ValueError("Managed quality workers require a launch receipt")
+            before = options.get("before_spawn")
+
+            def register():
+                with file_lock(path.with_suffix(".lock")):
+                    value = _inventory(path)
+                    name = str(target.absolute())
+                    if name not in value["paths"]:
+                        value["paths"].append(name)
+                        durable_write_json(path, value)
+                if before is not None:
+                    before()
+
+            options["before_spawn"] = register
+            environment = options.get("environment")
+            options["environment"] = {**(os.environ if environment is None else environment),
+                                      INVENTORY_ENV: str(path)}
+        if cleanup_seconds is not None:
+            options["cleanup_deadline"] = deadline + cleanup_seconds
+        return execute(command, cwd, trial_dir, deadline, metric_key, **options)
+
+    return tracked
+
+
 def _observations(record):
-    observations = []
+    if reference := record.get("recovery_cleanup"):
+        path = Path(reference["path"])
+        if sha256(path) != reference["sha256"]:
+            raise ValueError("Retained quality cleanup evidence changed")
+        return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        inventory = _inventory(Path(record["launch_inventory"]))
+    except (OSError, ValueError, KeyError):
+        return [{"observation": "launch_inventory_unavailable"}]
+    paths = {Path(p) for p in inventory["paths"]}
     for entry in dict.fromkeys(record["work_roots"]):
         root = Path(entry)
         if root.is_symlink():
             raise ValueError("Quality execution work root changed")
-        if not root.exists():
-            continue
-        paths = set(root.rglob("launch-*.json")) | set(root.rglob("*.launch.json"))
-        for path in sorted(paths):
-            observations.append({"root": str(root), **inspect_launch_record(
-                root, path.relative_to(root).as_posix())})
-    return observations
+        # Discovery also catches a launch interrupted before its pre-spawn registration.
+        for pattern in ("launch-*.json", "*.launch.json"):
+            paths.update(p for p in root.rglob(pattern)
+                         if ".interrupted" not in p.relative_to(root).parts)
+    return [{"root": str(path.parent), **inspect_launch_record(path.parent, path.name)}
+            for path in sorted(paths)]
 
 
 def status(plan):
@@ -96,14 +149,40 @@ def status(plan):
                 return {"state": "idle", "can_start": True}
             evidence = _observations(record)
             terminal = record["state"] in {"completed", "recovered"}
-            safe = all(row["observation"] in {"recorded_empty", "observed_empty", "not_spawned"}
-                       for row in evidence)
             return {**record, "state": record["state"] if terminal else "interrupted",
-                    "can_start": terminal, "can_recover": not terminal and safe,
+                    "can_start": terminal, "can_recover": not terminal and all(
+                        row["observation"] in EMPTY for row in evidence),
                     "launch_observations": evidence}
     except BlockingIOError:
         return {**(_read(root) or {}), "state": "running", "can_start": False,
                 "can_recover": False}
+
+
+def _archive_cache(record, evidence):
+    if record.get("cache") is None:
+        return []
+    cache = Path(record["cache"])
+    archive = cache / ".interrupted" / record["job_id"]
+    if cache.is_symlink() or archive.parent.is_symlink() or archive.is_symlink():
+        raise ValueError("Quality cache recovery cannot traverse symbolic links")
+    archived = []
+    for entry in cache.iterdir():
+        if len(entry.name) != 64 or any(c not in "0123456789abcdef" for c in entry.name):
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            raise ValueError("Invalid baseline cache directory")
+        launches = [row for row in evidence if "root" in row
+                    and Path(row["root"]).is_relative_to(entry)]
+        complete = any((entry / name).is_file() for name in (
+            "completed.json", "media-completed.json"))
+        if complete and all(row.get("record", {}).get("status") == "completed"
+                            for row in launches):
+            continue
+        archive.mkdir(parents=True, exist_ok=True)
+        entry.rename(archive / entry.name)
+    if archive.exists():
+        archived = [str(p) for p in sorted(archive.iterdir())]
+    return archived
 
 
 def recover(plan):
@@ -114,13 +193,16 @@ def recover(plan):
             if record is None or record["state"] in {"completed", "recovered"}:
                 return {"state": "idle" if record is None else record["state"], "can_start": True}
             evidence = _observations(record)
-            if any(row["observation"] not in {"recorded_empty", "observed_empty", "not_spawned"}
-                   for row in evidence):
+            if any(row["observation"] not in EMPTY for row in evidence):
                 raise QualityJobBusy({**record, "launch_observations": evidence})
             cleanup = root / "jobs" / (record["job_id"] + "-cleanup.json")
             durable_write_json(cleanup, evidence)
-            record.update(state="recovered", recovered_at=time.time(), cleanup_evidence={
-                "path": str(cleanup), "sha256": sha256(cleanup)})
+            record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
+            _write(root, record)
+            # Preserve failed receipts and video artifacts before making the lease reusable.
+            archived = _archive_cache(record, evidence)
+            record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
+                          cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
             _write(root, record)
             return {**record, "can_start": True}
     except BlockingIOError:
@@ -128,7 +210,7 @@ def recover(plan):
 
 
 @contextmanager
-def claim(plan, result, work_roots):
+def claim(plan, result, work_roots, *, cache=None):
     root = _paths(plan)
     lock = file_lock(root / ".lock")
     try:
@@ -139,9 +221,14 @@ def claim(plan, result, work_roots):
         previous = _read(root)
         if previous is not None and previous["state"] in {"running", "interrupted"}:
             raise QualityJobBusy(previous)
-        record = {"schema_version": 1, "job_id": uuid.uuid4().hex, "state": "running",
+        ident = uuid.uuid4().hex
+        inventory = root / "jobs" / (ident + "-launches.json")
+        durable_write_json(inventory, {"schema_version": 1, "paths": []}, exclusive=True)
+        record = {"schema_version": 1, "job_id": ident, "state": "running",
                   "pid": os.getpid(), "started_at": time.time(), "result": str(result.resolve()),
-                  "work_roots": [str(path.resolve()) for path in work_roots]}
+                  "work_roots": [str(path.resolve()) for path in work_roots],
+                  "launch_inventory": str(inventory),
+                  "cache": str(cache.resolve()) if cache is not None else None}
         _write(root, record)
         try:
             yield record

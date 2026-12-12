@@ -139,7 +139,9 @@ final reserve. `up_to` needs capacity for at least one complete search attempt;
 reference-check timeouts and configured pre-check bounds are included. Runtime
 admission checks remaining time again before allocating an attempt. The steps
 share their parent's absolute deadline; inner quality processes cannot restart
-the timeout clock or exceed a smaller parent bound. Insufficient budgets block
+the timeout clock or exceed a smaller parent bound. The cleanup budget reserves
+three successive windows for nested screen cleanup, generator cleanup and
+controller finalization. Computation stops before these windows. Insufficient budgets block
 before expensive work and require a new approved plan. Infrastructure timeouts
 remain INCONCLUSIVE and cannot become a quality FAIL or acceptance PASS.
 
@@ -164,7 +166,11 @@ inferrsi video-quality recover --protocol <frozen-quality-protocol>
 
 Status is read-only and launches no device work. Recovery starts no scoring: it
 checks the original retained Harness launch domains and only clears an interrupted
-claim when every known domain is confirmed empty. A live/unobservable process or
+claim when every known domain is confirmed empty. A pre-spawn inventory retains
+every expected launch path independently of the work directories. Missing
+inventory or launch evidence blocks recovery. Failed baseline caches move to
+a retained `.interrupted/<job-id>/` archive before a fresh baseline attempt.
+Recovery can resume if interrupted during this archive operation. A live/unobservable process or
 unconfirmed launch intent stays blocked. Investigate the original job, then use
 the existing Harness cleanup/recovery path; do not start `score.py` or another
 output directory to fill a missing result. A completed serial independent final

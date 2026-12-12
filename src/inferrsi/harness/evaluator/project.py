@@ -262,7 +262,7 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
         verdict, reason = "FAIL", "performance_gate_not_met"
     elif initial_change < -cumulative_regression_limit:
         verdict, reason = "FAIL", "cumulative_regression_limit_exceeded"
-    elif final_target is not None and not performance_only:
+    elif final_target is not None:
         passed = meets_target(final_target, baseline=initial_value, candidate=value,
                               direction=settings["direction"])
         if passed is None:

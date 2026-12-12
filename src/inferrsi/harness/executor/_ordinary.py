@@ -379,6 +379,7 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
                     initial_value=pending["initial"]["score"],
                     cumulative_regression_limit=settings["cumulative_regression_limit"],
                     performance_only=True,
+                    final_target=plan.get("performance_target") if kind == "final" else None,
                 )
                 if performance["verdict"] != "PASS":
                     record["quality_skipped"] = "performance_not_passed"
