@@ -1,7 +1,9 @@
 """Managed CLI integration: bad scorer context is rejected before baseline performance."""
 
 import json
+import math
 import shlex
+import subprocess
 import sys
 from argparse import Namespace
 
@@ -14,6 +16,7 @@ from inferrsi.benchmark.validators import vbench
 from tests.benchmark.test_vbench_fixed_target import quality_fixture  # noqa: F401
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.harness.run_store_child import child_env
 
 
 @pytest.fixture
@@ -151,6 +154,37 @@ def test_runtime_contract_exports_matching_commands_and_complete_budget(runtime_
     assert manifest["quality_command"] == shlex.split(result["quality_command"])
     assert manifest["budget"]["quality_seconds"] == 40
     assert result["validation_budget"]["estimated_quality_seconds"] == 25
+    assert type(result["validation_budget"]["estimated_quality_seconds"]) is int
+
+
+def test_fractional_budget_is_stable_across_hash_seeds(runtime_fixture):
+    from inferrsi.harness.evaluator.project_runtime import quality_budget
+
+    plan = vbench.read(runtime_fixture[0][0] / "quality.json")
+    bounds = {"measurement_seconds": 3, "preflight_seconds": 20, "generation_seconds": 0.1,
+              "screening_seconds": 0.2, "vbench_seconds": 0.3, "context_seconds": 0.4,
+              "cleanup_seconds": 0.5}
+    profile = {"validation_budget": bounds, "worker_timeout_seconds": 1.5}
+    script = """
+import json, sys
+from inferrsi.harness.evaluator.project_runtime import quality_budget
+print(json.dumps(quality_budget(json.loads(sys.argv[1]), required=True)))
+"""
+    hashes = []
+    for seed in ("0", "1"):
+        budget = json.loads(subprocess.check_output(
+            [sys.executable, "-c", script, json.dumps(profile)],
+            env={**child_env(), "PYTHONHASHSEED": seed}, timeout=30))
+        assert budget["estimated_quality_seconds"] == budget["quality_seconds"] == 1.5
+        hashes.append(vbench.digest({**plan, "worker_timeout_seconds": 1.5,
+                                     "validation_budget": budget}))
+    assert hashes[0] == hashes[1]
+    profile["worker_timeout_seconds"] = math.nextafter(1.5, 0)
+    with pytest.raises(ValueError, match="complete quality chain"):
+        quality_budget(profile, required=True)
+    bounds.update(generation_seconds=1e308, screening_seconds=1e308)
+    with pytest.raises(ValueError, match="complete quality chain"):
+        quality_budget(profile, required=True)
 
 
 def test_parent_deadline_includes_startup_and_cannot_be_extended(monkeypatch):
