@@ -270,6 +270,10 @@ do not verify those external bytes, replay validators, qualify hardware, or
 change any campaign verdict. This inventory is editable validation policy;
 the evidence it describes remains frozen.
 
+Campaign acceptance evidence is classified `kind: campaign` in the inventory. A
+`review` bundle records review summaries only and never satisfies a campaign
+gate.
+
 | Level | Evidence | Scope |
 | --- | --- | --- |
 | L0 | Operator correctness | Numerical contracts, edge cases and fallbacks |
