@@ -20,10 +20,10 @@ from inferrsi.harness.records import (
     service_io,
 )
 from inferrsi.knowledge.atomic import (
+    atom_parts,
     decision_view,
     knowledge_find,
     knowledge_operations,
-    reader,
     records,
     retained_decisions,
 )
@@ -74,7 +74,7 @@ def package_only(monkeypatch, sealed_release):
     for module in (artifact_primitives, artifacts, evidence, knowledge_capture,
                    decision_capture, knowledge_find):
         monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=refuse))
-    for module in knowledge_operations, reader:
+    for module in knowledge_operations, atom_parts:
         monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=release_hash))
     for module in decision_view, retained_decisions:
         monkeypatch.setattr(module, "sha256", release_hash)

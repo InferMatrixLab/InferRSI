@@ -5,8 +5,9 @@ import json
 from itertools import groupby
 
 from inferrsi.knowledge.atomic.atom_parts import atom_part
-from inferrsi.knowledge.atomic.json import member_spans
+from inferrsi.knowledge.atomic.json import member_spans, stable_json
 from inferrsi.knowledge.atomic.knowledge_operations import Bundle
+from inferrsi.knowledge.atomic.skill_directory import skill_spans
 
 _MLX_ORIGINAL = {
     "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
@@ -19,6 +20,39 @@ _NAMES = {
     "skill_documents": "skill-documents", "recommendations": "actions",
     "validation_plan": "validation", "downstream_impact": "transfer",
 }
+
+
+def restore_skill_pins(author, pinned, commit, expected):
+    """Replay unchanged attachments only if every affected historical descriptor matches."""
+    paired = "61f486ddf6225a66eb75fae9eab37845e8521b47"
+    restored = {}
+    revisions = {}
+    for family in ("atoms", "compositions"):
+        for path in (author / family).glob("*.json"):
+            spec = json.loads(path.read_bytes())
+            meta = spec["metadata"]
+            if not meta.get("sources") or meta["sources"][0].get("commit") != paired:
+                continue
+            for source in [*meta["sources"], *meta.get("attribution", [])]:
+                if source.get("commit") == paired:
+                    source["commit"] = commit
+            restored[path.relative_to(author).as_posix()] = spec
+            if family == "compositions":
+                for node in meta["composition"]["nodes"].values():
+                    node["revision"] = revisions[node["ref"]]
+                continue
+            (name,) = spec["content"]
+            body = (pinned / meta["sources"][0]["path"]).read_bytes()
+            bundle = Bundle(meta, {name: body}, {})
+            ref = f"{spec['authority']}:{meta['id']}"
+            revisions[ref] = bundle.revision
+            for key, part in spec.get("parts", {}).items():
+                child = atom_part(bundle, body, key, part, skill_spans(body), is_skill=True)
+                revisions[f"{ref}.{key}"] = child.revision
+    # Computed independently from the tracked descriptors at afed53d2.
+    assert hashlib.sha256(stable_json(restored)).hexdigest() == expected
+    for name, spec in restored.items():
+        (author / name).write_bytes(stable_json(spec))
 
 
 def _groups(record):
