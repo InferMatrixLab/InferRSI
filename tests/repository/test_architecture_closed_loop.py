@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from tests.fixtures.legacy_catalog import released_catalog
 from tests.repository.architecture_closed_loop import MemoryArchive, _canonical, _digest, run_loop
 from tests.repository.architecture_real_ports import (
     PACKAGE_READ,
@@ -311,6 +312,7 @@ class ClosedLoopTest(unittest.TestCase):
         for name in _import_modules(LOOP):
             self.assertFalse(name.startswith("inferrsi"))
 
+    @released_catalog()
     def test_real_cpu_offline_ports_connect_three_refs(self) -> None:
         knowledge = PackageKnowledgeRead()
         benchmark = OfflineBenchmarkAssessment()

@@ -17,6 +17,10 @@ from inferrsi.apps.workflows import benchmark_compare as compare
 from inferrsi.benchmark import registry
 from inferrsi.harness.manager import session_runtime_identity
 from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
+from tests.fixtures.legacy_catalog import released_records
+
+pytestmark = pytest.mark.usefixtures("legacy_records")
 
 CANDIDATE = RankingPolicy("p1-app-6", {"applicability": 6.0})
 
@@ -51,7 +55,8 @@ def _setup_synthetic_compare(
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(actual / "knowledge/data" / card, corpus / card)
+        with released_records() as records:
+            (corpus / card).write_bytes((records / Path(card).name).read_bytes())
     (task / "task.json").write_text(json.dumps(manifest), encoding="utf-8")
     (task / "TASK.md").write_text("Synthetic task", encoding="utf-8")
     (task / "baseline.py").write_text("FACTOR = 1\n", encoding="utf-8")

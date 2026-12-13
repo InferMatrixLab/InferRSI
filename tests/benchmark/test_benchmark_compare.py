@@ -18,10 +18,12 @@ from inferrsi.benchmark import registry
 from inferrsi.harness import manager
 from inferrsi.harness.manager import session_runtime_identity
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
 
 
 @pytest.fixture
-def experiment(tmp_path, monkeypatch, capsys, request):
+def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
     source = tmp_path / "source/inferrsi"
     source.mkdir(parents=True)
     from importlib.resources import files
@@ -45,7 +47,7 @@ def experiment(tmp_path, monkeypatch, capsys, request):
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True)
-        shutil.copyfile(actual / "knowledge/data" / card, corpus / card)
+        (corpus / card).write_bytes((legacy_records / Path(card).name).read_bytes())
         if card_budget == "one-card":
             card_budget = len(KnowledgeReader().read(requirement["ref"]).content["record.json"])
         requirement["context_bytes"] = card_budget
@@ -376,7 +378,7 @@ def test_required_card_delivery_controls_pair_eligibility(
             assert "Delivered UTF-8 bytes" in text and "Requested bytes" not in text
 
 
-def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
+def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path, legacy_records):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.apps.workflows.campaign import capture_context, create_campaign
 
@@ -417,7 +419,9 @@ def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
     (1024, [65536], "differs"), (1024, [1024, 65536], "exceeded"),
     (65536, [65536, 131072], "differs"),
 ])
-def test_historical_find_keeps_retry_limits(tmp_path, limit, declared, expected_gap):
+def test_historical_find_keeps_retry_limits(
+    tmp_path, limit, declared, expected_gap, legacy_records,
+):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.harness.records.knowledge_capture import prepare_capture, store_capture
     from inferrsi.knowledge.context_projection import assemble_context_text
@@ -617,7 +621,20 @@ def test_default_cli_requires_environment_and_discovers_both_tasks(capsys, monke
     assert not list(tmp_path.iterdir())
 
 
-def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
+def test_unspecified_target_cannot_freeze_authored_actions(tmp_path, capsys):
+    root = tmp_path / "unscoped"
+    with pytest.raises(SystemExit) as refused:
+        main(["benchmarks", "compare", "--environment-id", "software-control",
+              "--output", str(root)])
+    assert refused.value.code == 2
+    assert "qwen_image_21_eager_t2i" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_real_default_preparation_and_off_runtime_boots(
+    tmp_path, capsys, legacy_package, monkeypatch,
+):
+    monkeypatch.setattr(compare, "files", lambda _: legacy_package)
     root = tmp_path / "real-corpus-comparison"
     assert main(["benchmarks", "compare", "--environment-id", "software-control",
                  "--output", str(root)]) == 0
@@ -627,6 +644,12 @@ def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
     plan = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
     assert "knowledge_delivery" in plan["task_settings"]["qwen21-denoise-npu"]
     assert "knowledge_delivery" not in plan["task_settings"]["moe-forward-npu"]
+    on = next(t for t in prepared["trials"]
+              if t["condition"] == "on" and t["task"] == "qwen21-denoise-npu")
+    card = plan["task_settings"][on["task"]]["knowledge_delivery"]
+    path = "knowledge/data/skill_library/records/" + card["ref"].split(":", 1)[1] + ".json"
+    on_root = compare._io_path(root / on["workspace"] / "runtime/inferrsi")
+    assert (on_root / path).read_bytes() == (legacy_package / path).read_bytes()
     off = next(trial for trial in prepared["trials"]
                if trial["condition"] == "off" and trial["task"] == "qwen21-denoise-npu")
     assert "Knowledge argv" not in compare._prompt(root, plan, off, root / off["workspace"])
