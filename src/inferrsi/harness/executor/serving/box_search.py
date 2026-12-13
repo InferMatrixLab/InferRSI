@@ -274,6 +274,8 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
             raise ValueError("release_old must be a bool")
         object.__setattr__(self, "drain_seconds", _normalize_drain_seconds(self.drain_seconds))
         _validate_modules(self, attached=self.native_serve is None)
+        if self.native_serve is not None:
+            _validate_native_serve_roles(self.runtime_modules)
         if self.native_serve is not None and "pd" in self.native_serve:
             from .pd_search import validate_pd
 
@@ -441,10 +443,7 @@ class LocalBoxSearchSpec:
                 raise ValueError("control_plane must be native_http")
             if self.native_serve.get("drain", "quiesce") != "quiesce":
                 raise ValueError("native_http control_plane only supports drain='quiesce'")
-            if any(mod.role != "worker" for mod in self.runtime_modules):
-                raise ValueError(
-                    "native_http control_plane only supports worker role modules"
-                )
+            _validate_native_serve_roles(self.runtime_modules)
 
     @property
     def enrollment_mode(self) -> str:
@@ -542,6 +541,11 @@ def _validate_modules(spec, *, attached, allow_empty=False):
             _under(runtime, path) or _under(path, runtime) for runtime in (*paths, *roots)
         ):
             raise ValueError("invalid companion test path or overlap with runtime code")
+
+
+def _validate_native_serve_roles(modules):
+    if any(mod.role != "worker" for mod in modules):
+        raise ValueError("native_http control_plane only supports worker role modules")
 
 
 def compound_module_fields(data):
