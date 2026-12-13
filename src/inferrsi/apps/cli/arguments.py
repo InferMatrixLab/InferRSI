@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
+from ...knowledge.atomic.read_contract import DECISION_PURPOSES
 from ...knowledge.atomic.source_catalog import (
     BACKENDS,
     KNOWLEDGE_REPOS,
@@ -466,6 +467,16 @@ def _historical_model_dimensions(command):
     command.add_argument("--target-backend", help="Caller-declared research target backend")
     command.add_argument("--target-device", help="Caller-declared research target device")
     command.add_argument("--target-memory-gib", type=float, help="Caller-declared memory in GiB")
+
+
+def _decision_arguments(command, *, catalog=False):
+    command.add_argument(
+        "--purpose",
+        choices=DECISION_PURPOSES,
+        help="Request only Record decisions for this intended use",
+    )
+    command.add_argument("--conditions", type=Path, help="Known/unknown conditions JSON"
+                         if catalog else "JSON file of target facts for --purpose")
 
 
 def _catalog_filters(command):
@@ -1332,12 +1343,14 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     listing = actions.add_parser("list", help="List catalog records by filter")
     _catalog_filters(listing)
+    _decision_arguments(listing)
     listing.add_argument("--limit", type=int, default=10)
     listing.add_argument("--explain", action="store_true",
                          help="Include inventory scope, returned IDs and exclusion counts as JSON")
     listing.add_argument("--json", action="store_true")
     show = actions.add_parser("show", help="Show one catalog record by ID")
     show.add_argument("id", help="Catalog record ID returned by knowledge list")
+    _decision_arguments(show)
     if historical:
         search = actions.add_parser("search")
         search.add_argument("query", nargs="?", default="")
@@ -1358,6 +1371,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     find.add_argument("--delegate-indexer", action="store_true",
                       help="Issue a ticket for host-delegated local Find in an ordinary session")
     find.add_argument("query", nargs="?", help="Describe the problem in your own words")
+    _decision_arguments(find)
     if historical:
         find.add_argument("--model")
         _historical_model_dimensions(find)
@@ -1430,7 +1444,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     catalog_select.add_argument("--projection", choices=("full", "short"), default="full")
     catalog_select.add_argument("--priority-question", action="append", default=[],
                                 help="Blocking question in priority order (repeatable)")
-    catalog_select.add_argument("--conditions", type=Path, help="Known/unknown conditions JSON")
+    _decision_arguments(catalog_select, catalog=True)
     catalog_select.add_argument("--token-budget", type=int, default=262144)
     catalog_select.add_argument("--tokenizer", help="Optional tiktoken encoding, e.g. o200k_base")
     catalog_select.add_argument("--reserved-tokens", type=int, default=4096)
@@ -1448,6 +1462,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     collect.add_argument("--kind", choices=("skill", "knowledge", "case"))
     _catalog_filters(collect)
+    _decision_arguments(collect)
     collect.add_argument(
         "--id", action="append", dest="ids", metavar="ID", help="Exact requested identity"
     )
@@ -1503,6 +1518,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         context.add_argument("query", nargs="?", default="")
     context.add_argument("--id", action="append", dest="ids", help="Package record to export")
     _catalog_filters(context)
+    _decision_arguments(context)
     context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
     context.add_argument("--output", help="Write a Markdown context file instead of stdout")
     return root
@@ -1543,6 +1559,10 @@ def _read_arguments(commands) -> None:
         help="Read a primary Task, local knowledge, or an external knowledge result",
     )
     read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
+    _decision_arguments(read)
+    read.add_argument("--decision-binding", help="Recheck the pinned decision returned by Find")
+    read.add_argument("--history", action="store_true",
+                      help="Request the original Record at an exact --revision and --layer L3")
     read.add_argument("--task", help="Read the full procedure for a primary Task")
     read.add_argument("--root", type=Path, help="Skill library root for --task in a checkout")
     read.add_argument(

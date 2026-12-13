@@ -6,6 +6,7 @@ import posixpath
 import re
 import sqlite3
 from collections.abc import Container, Iterable
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from importlib.resources import files
@@ -575,7 +576,8 @@ def _retain_service_sources(destination, selections, decisions, required, comple
 
 
 def _service_find_source(query, destination, *, kinds, backend, repo, tier, scenario,
-                         limit, explain, policy, decisions, reviewed, replaced) -> FindSource:
+                         limit, explain, policy, decisions, reviewed, replaced,
+                         decisions_only) -> FindSource:
     from .knowledge_find import (
         Corpus,
         _complete_find,
@@ -587,7 +589,7 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
     if not query:
         raise ValueError("Service-reuse Find requires a question")
     require_find_limit(limit)
-    records = knowledge_records(file_fingerprints=False)
+    records = () if decisions_only else knowledge_records(file_fingerprints=False)
     scenario = SCENARIO_ALIASES.get(scenario, scenario)
 
     def matches(record):
@@ -701,11 +703,21 @@ class KnowledgeReader:
         self.store = store
         self._include_package = include_package
         self._decisions = decisions if include_package else None
+        self._decision_clock = lambda: _now()
+        self._decisions_only = False
         pins = self._decisions.pins if self._decisions else ()
         self._replaced = frozenset(pin.ref for pin in pins)
         self._records: dict[str, dict] | None = None if include_package else {}
         self._opened_records: dict[str, dict | None] = {}
         self._library: tuple[dict[str, bytes], str] | None = None
+
+    @classmethod
+    def for_decisions(cls, decisions: DecisionReader) -> KnowledgeReader:
+        """An isolated package reader. Never enumerate the ambient legacy catalog."""
+        reader = cls(decisions=decisions)
+        reader._records = {}
+        reader._decisions_only = True
+        return reader
 
     def _reviewed_documents(self, query, kinds, backend, repo, tier, scenario):
         if self._decisions is None or query is None or "record" not in kinds:
@@ -753,12 +765,15 @@ class KnowledgeReader:
 
         require_find_kinds(kinds)
         if retained_source is not None:
+            if self._decisions_only and (decision is None or "record" not in kinds or revisions):
+                raise ValueError("Scoped Find requires installed Record decisions")
             if not (self._include_package and include_package):
                 raise ValueError("A retained service source requires the installed package catalog")
             return _service_find_source(
                 query, retained_source, kinds=kinds, backend=backend, repo=repo, tier=tier,
                 scenario=scenario, limit=limit, explain=explain, policy=ranking_policy,
                 decisions=self._decisions, replaced=self._replaced,
+                decisions_only=self._decisions_only,
                 reviewed=self._reviewed_documents(decision, kinds, backend, repo, tier, scenario),
             )
         corpus = self._find_corpus(kinds=kinds, backend=backend, repo=repo, tier=tier,
@@ -769,7 +784,15 @@ class KnowledgeReader:
 
     def _find_corpus(self, *, kinds, backend, repo, tier, scenario, revisions, include_package,
                      searchspace_index=None, decision=None):
-        from .knowledge_find import load_corpus
+        from .knowledge_find import Corpus, load_corpus
+
+        if self._decisions_only:
+            if not include_package or decision is None or "record" not in kinds or revisions:
+                raise ValueError("Scoped Find requires installed Record decisions")
+            return Corpus(
+                self._reviewed_documents(decision, kinds, backend, repo, tier, scenario),
+                sources=("installed",),
+            )
 
         return load_corpus(
             self.skill_root, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
@@ -778,6 +801,35 @@ class KnowledgeReader:
             reviewed=(self._reviewed_documents(decision, kinds, backend, repo, tier, scenario)
                       if include_package else ()), replaced=self._replaced,
         )
+
+    def verified_decision_hit(self, hit, *, decision, registered, max_bytes, retained_source=None):
+        """Reconstruct a managed delivery independently at the same trusted instant."""
+        from .retained_decisions import _prepare_decision_hit
+
+        # Open the independent witness first. The live read samples the clock
+        # only after reopening its own grants, including the last dependency.
+        witness = _prepare_decision_hit(
+            self._decisions, hit, registered, decision, max_bytes, retained_source,
+        )
+        instant = None
+
+        def clock():
+            nonlocal instant
+            instant = _now()
+            return instant
+
+        operation = copy(self)
+        operation._decision_clock = clock
+        actual = operation.read_hit(
+            deepcopy(hit), registered=deepcopy(registered), decision=deepcopy(decision),
+            max_bytes=max_bytes, retained_source=retained_source,
+        )
+        if instant is None:
+            raise ValueError("Read did not sample its decision time")
+        expected = witness(instant)
+        if _json(actual) != _json(expected):
+            raise ValueError("Read differs from the authorized Record projection")
+        return expected
 
     def read_hit(self, hit: dict, *, resource=None, byte_range=None,
                  retained_source=None, decision: DecisionQuery | None = None,
@@ -791,7 +843,8 @@ class KnowledgeReader:
             if resource is not None or byte_range is not None:
                 raise ValueError("A Record decision cannot read a raw resource or byte range")
             return read_decision_hit(
-                self._decisions, hit, registered, decision, _now, max_bytes, retained_source,
+                self._decisions, hit, registered, decision, self._decision_clock,
+                max_bytes, retained_source,
             )
         if retained_source is not None:
             if not self._include_package:

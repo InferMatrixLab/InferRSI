@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 
+from .conditions import compare_conditions
+
+DECISION_PURPOSES = ("observation", "mechanism", "effect", "quality", "procedure", "action")
+
 
 @dataclass(frozen=True)
 class DecisionQuery:
@@ -9,6 +13,22 @@ class DecisionQuery:
 
     target: dict
     purpose: str
+
+    @classmethod
+    def from_request(cls, target, purpose, *, backend=None) -> "DecisionQuery":
+        """Accept target facts only. The caller never supplies the clock or policy."""
+        if purpose not in DECISION_PURPOSES:
+            raise ValueError("Invalid Record decision purpose")
+        compare_conditions({}, target)
+        target = dict(target)
+        for value in target.values():
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError("Target conditions must be non-empty strings or null")
+        if backend is not None:
+            if target.get("backend") not in (None, backend):
+                raise ValueError("--backend conflicts with --conditions")
+            target["backend"] = backend
+        return cls(target, purpose)
 
 
 @dataclass(frozen=True)

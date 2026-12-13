@@ -13,6 +13,7 @@ from pathlib import Path
 
 from inferrsi.harness.records.knowledge_capture import (
     MAX_CONTEXT_CAPTURE_BYTES,
+    delivered_resources,
     empty_collect_summary,
 )
 from inferrsi.harness.records.optimization_log import read_latest_log
@@ -59,8 +60,8 @@ def _capture(root: Path, entry: dict, campaign_id: str) -> dict:
                  "resources": [{"path": resource["path"], "role": resource.get("role"),
                                 "sha256": resource["sha256"],
                                 "bytes": len(resource["content"].encode("utf-8"))}
-                               for resource in context["resources"]],
-                 "omissions": context["omissions"]} for context in document["contexts"]]
+                               for resource in delivered_resources(context)],
+                 "omissions": context.get("omissions", [])} for context in document["contexts"]]
     return {**view, "state": "verified", "request": document.get("request", {}),
             "selection": document.get("selection"),
             "retrieval": document.get("retrieval"),

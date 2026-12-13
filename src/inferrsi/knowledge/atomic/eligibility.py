@@ -8,10 +8,10 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from .conditions import CONDITION_FIELDS, compare_conditions
+from .read_contract import DECISION_PURPOSES
 from .record_contract import Key, RecordItem
 
 POLICY_VERSION = 1
-_PURPOSES = ("observation", "mechanism", "effect", "quality", "procedure", "action")
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,7 @@ def evaluate(
     """
     if type(policy_version) is not int or policy_version != POLICY_VERSION:
         raise ValueError("Unsupported Record decision policy")
-    if purpose not in _PURPOSES:
+    if purpose not in DECISION_PURPOSES:
         raise ValueError("Unknown Record purpose")
     if not isinstance(target, dict) or target.keys() - set(CONDITION_FIELDS):
         raise ValueError("Target must use documented condition fields")

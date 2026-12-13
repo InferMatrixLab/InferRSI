@@ -23,9 +23,12 @@ def _now() -> datetime:
 
 
 class InstalledRecords:
-    def __init__(self, source: InstalledGeneration, reader: AtomicReader) -> None:
+    def __init__(
+        self, source: InstalledGeneration, reader: AtomicReader, *, retain: bool = False,
+    ) -> None:
         self.source = source
         self.reader = reader
+        self._operations = ("retain",) if retain else ()
 
     @cached_property
     def _pins(self) -> dict[str, RecordPin]:
@@ -82,13 +85,13 @@ class InstalledRecords:
             raise ValueError("Installed Record decision inputs disagree")
         return raw
 
-    def decision_reader(self) -> DecisionReader:
+    def decision_reader(self, *, by_value: bool = False) -> DecisionReader:
         """Share the installation's exact pins and grants with Knowledge operations."""
         def allow_actions(pin):
             return self._selection(pin.ref, pin.revision, "L2").receipt["status"] == "delivered"
 
         return DecisionReader(self.source.generation, tuple(self._pins.values()),
-                              self._open_reviewed, allow_actions)
+                              self._open_reviewed, allow_actions, by_value=by_value)
 
     def allows_history(self, request: PinnedRead) -> bool:
         return (request.history is True and request.layer == "L3" and request.decision is None
@@ -224,6 +227,7 @@ class InstalledRecords:
             layer=layer,
             max_bytes=sys.maxsize,
             context={},
+            operations=self._operations,
             resource=resource,
         )
 

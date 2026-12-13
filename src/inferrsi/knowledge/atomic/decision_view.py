@@ -47,8 +47,11 @@ class RecordPin:
                 measured.add(item.revision)
         return cls(ref, revision, digest, frozenset(verified), frozenset(measured))
 
-    def identity(self) -> dict:
-        return {"ref": self.ref, "revision": self.revision, "sha256": self.sha256}
+    def identity(self, *, by_value: bool = False) -> dict:
+        identity = {"ref": self.ref, "revision": self.revision}
+        if not by_value:
+            identity["sha256"] = self.sha256
+        return identity
 
 
 @dataclass(frozen=True)
@@ -117,11 +120,13 @@ def _has_limits(record: dict, item: RecordItem) -> bool:
     return bool(limits) or not record.get("limitations")
 
 
-def _citations(record: dict, item: RecordItem) -> list[dict]:
+def _citations(record: dict, item: RecordItem, *, by_value: bool) -> list[dict]:
     refs = item.body.get("evidence_refs", ())
+    fields = ("url", "locator", "commit")
+    if not by_value:
+        fields += ("content_sha256",)
     return [
-        {field: source[field] for field in ("url", "locator", "commit", "content_sha256")
-         if field in source}
+        {field: source[field] for field in fields if field in source}
         for source in record["sources"] if source["id"] in refs
     ]
 
@@ -139,13 +144,32 @@ class _Inputs:
     snapshot: AuthorizedSnapshot
     records: dict[str, dict]
     pins: dict[str, RecordPin]
+    by_value: bool
 
     def binding(self, ref: str, target: dict, purpose: str) -> dict:
         return {
-            **self.pins[ref].identity(), "generation": self.snapshot.generation,
-            "purpose": purpose, "target_sha256": sha256(stable_json(target)).hexdigest(),
+            **self.pins[ref].identity(by_value=self.by_value),
+            "generation": self.snapshot.generation, "purpose": purpose,
+            **({"target": dict(target)} if self.by_value else
+               {"target_sha256": sha256(stable_json(target)).hexdigest()}),
             "policy_version": POLICY_VERSION,
         }
+
+    def read(
+        self, ref: str, *, target: dict, purpose: str,
+        as_of: datetime | None | Callable[[], datetime | None],
+        max_bytes: int | None, registered: dict | None,
+    ) -> DecisionView | None:
+        if ref not in self.pins:
+            return None
+        binding = self.binding(ref, target, purpose)
+        if registered is not None and stable_json(binding) != stable_json(registered):
+            raise ValueError("Record decision request changed. Repeat Find")
+        # A historical reconstruction supplies its exact timestamp. Live reads
+        # may cross a deadline while reopening the last dependency or grant.
+        now = as_of() if callable(as_of) else as_of
+        selected = select_ranked(self.snapshot, (ref,), target, purpose, now, limit=1)
+        return self.project(ref, selected, binding, now, max_bytes)
 
     def _basis(self, item: RecordItem) -> dict:
         ref, identity = item.key
@@ -153,7 +177,7 @@ class _Inputs:
             "ref": ref, "id": identity, "pointer": item.pointer,
             "item_revision": item.revision, "when": [c for c in item.conditions if c],
             "limitations": item.body.get("limitations", []),
-            "evidence": _citations(self.records[ref], item),
+            "evidence": _citations(self.records[ref], item, by_value=self.by_value),
         }
         if item.is_claim:
             basis.update(use=item.body["use"], kind=item.body["kind"])
@@ -177,7 +201,8 @@ class _Inputs:
             warning["evidence"] = [
                 citation for key in (item.key, *item.requires)
                 if self.snapshot.items[key].state == "disputed"
-                for citation in _citations(self.records[key[0]], self.snapshot.items[key])
+                for citation in _citations(self.records[key[0]], self.snapshot.items[key],
+                                           by_value=self.by_value)
             ]
         return warning
 
@@ -191,7 +216,7 @@ class _Inputs:
             if key in seen:
                 continue
             seen.add(key)
-            sources[key[0]] = self.pins[key[0]].identity()
+            sources[key[0]] = self.pins[key[0]].identity(by_value=self.by_value)
             pending.extend(_dependencies(self.snapshot.items[key]))
         return list(sources.values())
 
@@ -231,8 +256,9 @@ class _Inputs:
                 )} for item in items
             ],
             "omitted": omitted, "max_bytes": max_bytes, "bytes": len(body),
-            "sha256": sha256(body).hexdigest(),
         }
+        if not self.by_value:
+            receipt["sha256"] = sha256(body).hexdigest()
         return DecisionView(body, receipt)
 
 
@@ -252,6 +278,8 @@ class DecisionReader:
     # A service may renew the grant for an older retained generation without
     # having to keep the live source tree mounted.
     authorize_retained: Callable[[str, RecordPin], bool] | None = None
+    # Host-selected service protocol. Normalize before budgeting or serializing.
+    by_value: bool = False
 
     def _open(self, *refs: str) -> _Inputs:
         pins, records, index = {}, {}, {}
@@ -311,7 +339,7 @@ class DecisionReader:
         return _Inputs(AuthorizedSnapshot(
             self.generation, visible, frozenset(verified), frozenset(measured),
             frozenset(unscoped),
-        ), records, pins)
+        ), records, pins, self.by_value)
 
     def allows_original(self, ref: str) -> bool:
         """An exact original cannot be redacted if it names an inaccessible edge."""
@@ -328,17 +356,10 @@ class DecisionReader:
         max_bytes: int | None = None, registered: dict | None = None,
     ) -> DecisionView | None:
         """For a hit, the host supplies its separately registered binding. Recheck now."""
-        inputs = self._open(ref)
-        if ref not in inputs.pins:
-            return None
-        binding = inputs.binding(ref, target, purpose)
-        if registered is not None and stable_json(binding) != stable_json(registered):
-            raise ValueError("Record decision request changed. Repeat Find")
-        # A historical reconstruction supplies its exact timestamp. Live reads
-        # may cross a deadline while reopening the last dependency or grant.
-        now = as_of() if callable(as_of) else as_of
-        selected = select_ranked(inputs.snapshot, (ref,), target, purpose, now, limit=1)
-        return inputs.project(ref, selected, binding, now, max_bytes)
+        return self._open(ref).read(
+            ref, target=target, purpose=purpose, as_of=as_of,
+            max_bytes=max_bytes, registered=registered,
+        )
 
     def read_many(
         self, refs: list[str], *, target: dict, purpose: str, clock: Callable[[], datetime | None],
