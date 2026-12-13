@@ -1,20 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "triton.common.kernel.bandwidth_fusion_resource_limits",
+  "title": "Triton fusion trades memory traffic for register and shared-memory pressure",
   "tier": "dependency",
   "repo": "triton",
   "backend": "common",
   "component": "kernel",
   "scenario": "kernel.*",
-  "title": "Triton fusion trades memory traffic for register and shared-memory pressure",
-  "status": "imported",
+  "tags": ["fusion", "softmax", "bandwidth", "register_pressure", "numerical_parity"],
   "summary": "Fuse a bandwidth-bound reduction when its working set fits on chip; choose launch geometry using the compiled resource footprint.",
-  "tags": [
-    "fusion",
-    "softmax",
-    "bandwidth",
-    "register_pressure",
-    "numerical_parity"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {"backend": ["cuda", "rocm"]},
+  "applicability": {
+    "hardware": ["The tutorial includes CUDA and HIP target-specific occupancy calculations; each device still needs qualification"],
+    "software": ["triton-lang/triton at 4eda6cc91e86553a2517d1c764ea2967985553ad; later revisions need reinspection"],
+    "conditions": ["Rows fit the kernel resource envelope; the input stride and masked padded width are accounted for"]
+  },
+  "limitations": [
+    "Tutorial speedups are tied to its reference implementations and shapes; they are not predictions for current torch.compile or a service.",
+    "Fusion can regress when register pressure, padding or shared-memory demand reduces occupancy.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -22,28 +28,31 @@
       "type": "source_code",
       "commit": "4eda6cc91e86553a2517d1c764ea2967985553ad",
       "accessed_at": "2026-10-15",
-      "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e"
+      "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e",
+      "id": "tutorial",
+      "locator": "Fused softmax tutorial lines 64–69, 97–109, 128 and 142–169. DRAM traffic, padding masks, exponentiation and occupancy."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "The tutorial includes CUDA and HIP target-specific occupancy calculations; each device still needs qualification"
-    ],
-    "software": [
-      "triton-lang/triton at 4eda6cc91e86553a2517d1c764ea2967985553ad; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Rows fit the kernel resource envelope; the input stride and masked padded width are accounted for"
-    ]
-  },
   "claims": [
     {
+      "id": "masked-reduction",
       "kind": "upstream_reported",
-      "description": "The fused softmax tutorial avoids intermediate global-memory passes and masks power-of-two padding."
+      "use": "mechanism",
+      "description": "The fused softmax tutorial avoids intermediate global-memory passes and masks power-of-two padding.",
+      "when": {},
+      "evidence_refs": ["tutorial"],
+      "limitations": ["Rows must fit the target resources. Account for padded width, row stride and masked loads and stores."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The kernel loads masked elements as negative infinity, reduces on chip and stores only valid columns.", "revisit_when": ["Launch width, row layout or reduction strategy changes."]}
     },
     {
+      "id": "occupancy",
       "kind": "upstream_reported",
-      "description": "Its launch calculation uses compiled register/shared-memory usage and distinguishes HIP occupancy. tl.exp is approximate."
+      "use": "mechanism",
+      "description": "Its launch calculation uses compiled register/shared-memory usage and distinguishes HIP occupancy. tl.exp is approximate.",
+      "when": {},
+      "evidence_refs": ["tutorial"],
+      "limitations": ["The occupancy calculation is specific to the tutorial targets. Exponentiation requires an explicit tolerance check."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The launch uses compiled register and shared memory usage with a separate HIP branch. The tutorial calls out the approximation in tl.exp.", "revisit_when": ["The compiler, target resources or math implementation change."]}
     }
   ],
   "downstream_impact": [
@@ -51,19 +60,17 @@
     "vllm-ascend: this CUDA/HIP tutorial is design input, not proof that its kernel runs on an NPU backend."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "test-fusion",
+      "text": "Profile memory traffic before fusion. Compare latency, occupancy and numerical error against the eager reference on widths just below, at and above a power of two.",
+      "when": {},
+      "requires": [{"ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits", "id": "masked-reduction"}, {"ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits", "id": "occupancy"}],
+      "limitations": ["More registers or larger padded rows can reduce occupancy. The CUDA and HIP example gives no service-level speedup or support guarantee for another backend."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Fusion reduces intermediate traffic but also changes resource demand and rounding.", "revisit_when": ["The kernel, device or reference math changes."]}
+    }
   ],
   "validation_plan": [
     "Test irregular widths, row strides and numerical extremes against the original operation sequence.",
     "Sweep widths and measure traffic, occupancy/spills and latency before checking end-to-end effects."
-  ],
-  "limitations": [
-    "Tutorial speedups are tied to its reference implementations and shapes; they are not predictions for current torch.compile or a service.",
-    "Fusion can regress when register pressure, padding or shared-memory demand reduces occupancy.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

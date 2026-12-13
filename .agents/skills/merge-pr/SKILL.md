@@ -44,7 +44,7 @@ below.
    the base is changed back to `main` and the checks run again. Every PR it
    depends on has merged; until then, do not merge or queue it.
    Confirm the live PR body uses `Refs #N` and passes
-   `tools/check_pr_references.py` with `PR_BODY` set to the live body. Require
+   `tools/governance/check_pr_references.py` with `PR_BODY` set to the live body. Require
    an empty `closingIssuesReferences` and check the governing
    Issues' Development links for a direct link to the PR's branch. Hold if a
    closing link remains or these checks cannot be verified. The PR author or an

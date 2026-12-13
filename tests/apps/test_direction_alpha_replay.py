@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from tools import direction_alpha_replay as replay
+from tools.experiments import direction_alpha_replay as replay
 
 
 def test_bonus_table_reports_the_bonus_and_the_alpha_matching_a_gain():

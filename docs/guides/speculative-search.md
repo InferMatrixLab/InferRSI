@@ -33,7 +33,7 @@ and `work_control`. For subprocess environment setup, replace imports of
 | Work/state authority | `harness.manager.search.work_control` | Transactions in the shared `RunStore` SQLite database |
 | Execution | Existing `executor.trials.external` and `executor.local_process` | Absolute deadline and process-domain cleanup; no new subprocess runner |
 | Engine | `apps.workflows.search_benchmarks.EngineEvaluator` | Existing packaged `optimization.py` as one whole check; currently the Qwen denoiser NPU task |
-| Skill | `apps.workflows.search_benchmarks.SkillEvaluator`, checkout `tools.speculative_skill.Comparator` | Explicit provider configuration, original baseline, independent grader, separate development/holdout descriptors |
+| Skill | `apps.workflows.search_benchmarks.SkillEvaluator`, checkout `tools.skill_eval.speculative_skill.Comparator` | Explicit provider configuration, original baseline, independent grader, separate development/holdout descriptors |
 | Final | `harness.manager.search.search_campaign.finalize` | One-time scope claim before access; receipt-only recovery/export; task promotion only |
 
 This is a trusted local host controller. Resource domains exclude **cooperating
@@ -318,7 +318,7 @@ blind whole-campaign restart command. Skill's checkout `Comparator` takes the
 existing comparator configuration with an explicit bounded provider, original
 Git baseline, editable bundle paths and two split descriptors (`path`, `sha256`,
 `scope`, `task_count`). When preparing data, compute `task_set_sha256` with
-`tools.speculative_skill.task_set_sha256(cases)` and include it in the holdout
+`tools.skill_eval.speculative_skill.task_set_sha256(cases)` and include it in the holdout
 descriptor before starting a campaign. The field is optional for development.
 The comparator uses the existing private Git-index materializer and shared
 process executor, and revalidates its independent retained report. Construction
@@ -331,7 +331,7 @@ final requires a completed deployment whose development evidence identifies
 the same comparator. Upgrade all Skill controllers that write the shared store
 together, since older controllers enforce raw-byte scopes. If the store contains
 old `skill-data:` claims, bind each consumed claim to its archived input with
-`tools.speculative_skill.migrate_holdout(control, raw_sha256, archive_path)`.
+`tools.skill_eval.speculative_skill.migrate_holdout(control, raw_sha256, archive_path)`.
 The migration verifies those original bytes and records the membership of the
 already-consumed set. Missing archives keep new Skill final claims blocked.
 

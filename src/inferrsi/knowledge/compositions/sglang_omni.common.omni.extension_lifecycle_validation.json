@@ -31,47 +31,59 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
-        "sha256": "561346497fe5e6032c22cd5df3930cd2f340aea6a3500e372307b912a688d0ac"
+        "sha256": "41321cfdd8fb1f00f8728f52c31a928e8e848b27310ae655c43461d81d5d26f9"
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md#L7-L181",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "integration",
+        "locator": "Lines 7–29, 51–75, 146–181. Model registration, TTS stages and scheduler contracts."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py#L62-L119",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "lifetime",
+        "locator": "Lines 62–119. Clearing context, preparing, publishing and aborting requests."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py#L13-L98",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "races",
+        "locator": "Lines 13–98. Tests for completion, cancellation, failure and context reset."
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md#L7-L181",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "integration",
+        "locator": "Lines 7–29, 51–75, 146–181. Model registration, TTS stages and scheduler contracts."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py#L62-L119",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "lifetime",
+        "locator": "Lines 62–119. Clearing context, preparing, publishing and aborting requests."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py#L13-L98",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "races",
+        "locator": "Lines 13–98. Tests for completion, cancellation, failure and context reset."
       }
     ],
     "id": "sglang_omni.common.omni.extension_lifecycle_validation",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original",
-          "revision": "sha256:fb8aee1818fccb21489e1a78596a4008fe731ccc6d3ff193145bbdfc927311b3"
-        },
-        "identity": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.identity",
-          "revision": "sha256:893e9a2d0071554244e621607273f1672f124b30add13ce158442504cca5159f"
-        },
-        "status": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.status",
-          "revision": "sha256:81c75c499469e47ffa8d944dea0ae2c45cc68057fc122595e63bb3f43df3d565"
-        },
-        "summary": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.summary",
-          "revision": "sha256:c74da3e84ebcf00eb01af2e5f1f689924573903f6df7a9b850c9eab8abca6e2c"
-        },
-        "translation": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.translation",
-          "revision": "sha256:2a9b77e4dbc9359b73de2276340a8dee4f405db398c6f59f74f80b32dfea92f6"
-        },
-        "identity-2": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.identity-2",
-          "revision": "sha256:16162c6a8220718116744ffd31ced96291f064b822bc400890ff4555d96c07f6"
-        },
-        "sources": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.sources",
-          "revision": "sha256:73e21ef1f18fcf1058877fc8e2413a94c7f5f0484a30774646b4646698114cdd"
-        },
-        "skill-documents": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.skill-documents",
-          "revision": "sha256:d10447c9d0b4694ef8f52641ef9f1ef8fb9203214a156179b60b425cd73fa9a7"
-        },
-        "scope": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.scope",
-          "revision": "sha256:ebbbca730c71d9f85912ff326299095b642d261fc0107abc02d6b6c9902e1330"
-        },
-        "actions": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.actions",
-          "revision": "sha256:cdf7075b31455ad5a8d2385ac8620312c6e84ac7eda23ccb8426dc0b0943ccf7",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.validation",
-          "revision": "sha256:d4e5aecc4c5a5f9427bf446bdc21e4912c8976c69cf7f31481fe9fd8a5c79f73"
-        },
-        "limits": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.limits",
-          "revision": "sha256:34439c7d8e47004fde6aa4cbc518817ccdbd0daadaff1f9f8269e0c5e3eaf483"
-        },
-        "verification": {
-          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.verification",
-          "revision": "sha256:753cc21d0d7bc1227ebd16a267203e82753e49776b85d65d4f4abf2a7cfb3946"
+          "revision": "sha256:5ad488dce290aeea3f95d0a877bc23b8af9596cef0a7a38ca0af73055dc81f92"
         },
         "attachment-1": {
           "ref": "package:engine-directory.sglang-omni.extension-guide.original",
-          "revision": "sha256:2bfd47806aee47acc7b783495ceb5c5e74f23aad20f4ba14fb2d5b2baf757172"
+          "revision": "sha256:bbf6f75655250e8e3e90bde30587385ad6c44a197dae3edaa15ce9fecb0d303a"
+        },
+        "identity": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.identity",
+          "revision": "sha256:0a1c40c48f1847d7bbc83717ed4515c59f7f7394e29ecad85dcc63399b85dc36"
+        },
+        "status": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.status",
+          "revision": "sha256:0fe373b5d51ef13df53495a4ae84933776e2f235dff2adb3cbb089a57d01e53b"
+        },
+        "summary": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.summary",
+          "revision": "sha256:44a32b78b1183376b99c6e69f31f462089b2b49efce035b257a911f7ce036c0b"
+        },
+        "translation": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.translation",
+          "revision": "sha256:073b3d5871b998d5c98d3a30f9507c478d36d01a6af712872bf1fea6fb3316e1"
+        },
+        "skill-documents": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.skill-documents",
+          "revision": "sha256:ce10dfa32cd082bf36e837d95dda84c6c28954ab8a6551cf59edc2531fc04bde"
+        },
+        "actions": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:83eeb3d4612c816b44ce6f691a1764ac3e98a3361c93aa407b79028a593a83c1"
+        },
+        "validation": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.validation",
+          "revision": "sha256:339749936fe884a2e0b8a71d85a91ad0323f3d905d10772b9c6659aefd7970aa"
+        },
+        "when": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.when",
+          "revision": "sha256:f54c6e5c2e3e90a2b9c17902e5d12c7be98b618ec2a79e6c3788e1f715e2b95b"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

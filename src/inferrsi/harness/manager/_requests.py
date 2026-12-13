@@ -142,6 +142,7 @@ class EvaluateSessionRound(_Retryable):
     usage_export: Path | None = None
     continue_after_final: str | None = None
     continuation_reason: str | None = None
+    async_round: bool = False
     # Direction declarations of a session that froze a direction policy.
     mechanism_id: str | None = None
     direction_receipt: str | None = None
@@ -155,6 +156,14 @@ class ExcludeSessionMechanism(_Session):
     mechanism_id: str
     direction_receipt: str
     reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class WaitSession(_Session):
+    action: ClassVar[str] = "wait"
+    until: Literal["measured", "settled"] = "settled"
+    attempt: str | None = None
+    timeout: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -208,6 +217,7 @@ class ResumeSession(_Session):
 SessionRequest = (
     StartProjectSession | StartBenchmarkSession | SessionStatus | DiagnoseSession
     | ReadSessionKnowledge | SelectSessionKnowledge | BaselineSession | EvaluateSessionRound
+    | WaitSession
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
     | ScreenServiceCandidates | ExcludeSessionMechanism
 )

@@ -91,7 +91,7 @@ Agents and human reviewers **clear** work only with artifacts—not vibes. Green
 
 ## Skills
 
-For an inference task, first select one of the [seven required primary skills by deliverable](plugins/inferrsi/skills/inferrsi/SKILL.md#load-the-primary-inference-task). Run `inferrsi skills enter <primary-id>` and read the returned instructions before the first evidence search. For an accuracy regression, use `inferrsi skills enter task-accuracy`. If the required skill cannot load, report the blocker. Frozen evaluations follow their assigned entry and knowledge condition.
+For an inference task, first select one of the [seven required primary skills by deliverable](plugins/inferrsi/skills/inferrsi/SKILL.md#load-the-primary-inference-task). Run `inferrsi read --task <primary-id>` and read the returned instructions before the first evidence search. For an accuracy regression, use `inferrsi read --task task-accuracy`. If the required skill cannot load, report the blocker. Frozen evaluations follow their assigned entry and knowledge condition.
 
 Portable operator guidance and candidate procedures live in the [skill library](src/inferrsi/knowledge/data/skill_library/README.md). Keep complete English instructions, metadata, references and cases with the owner. The [knowledge-base contract](docs/knowledge-base.md) and two matrices define ownership and coverage. Keep campaign SHAs out of skill bodies.
 
@@ -116,6 +116,11 @@ ruff check src tests
 ```
 
 ## Agent discipline
+
+Before adding a repository tool, check the [task index](tools/README.md) and
+extend an existing owner where possible. Keep the tools root index-only.
+Update consumers, the index and offline tests together. Preserve historical
+paths inside frozen records and verify them at their recorded revision.
 
 1. Read the contribution guide and validation levels before large code or CI changes.
 2. Prefer minimal diffs; match existing layout and naming.

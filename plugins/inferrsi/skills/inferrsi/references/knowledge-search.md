@@ -65,7 +65,7 @@ performance Task during read-only preparation. Bundled lookup uses
 `--no-external` and works offline. The task's frozen Knowledge condition
 applies throughout.
 
-For an ordinary local development turn, the native options of `skills enter
+For an ordinary local development turn, the native options of `read --task
 task-performance` verify the confirmed checkout root and revision before the
 Find and Read steps. Pass the root with `--target-checkout` and read
 `native_preflight.guide` after it returns `guide_ready`.
@@ -75,7 +75,7 @@ release even if the matching checkout is unavailable locally.
 
 1. Through the installed launcher, run
    `find "kernel-writing-guide <CANN or vLLM-Ascend, version, SoC, operator>" --backend ascend --no-external --json`
-   after `skills enter task-performance` returns. Add `--session <dir>` for
+   after `read --task task-performance` returns. Add `--session <dir>` for
    an active managed session. Select the `kernel-writing-guide` hit for the
    target and run its returned `read_args`.
 2. Open the target guide with the same ref, revision and source selection

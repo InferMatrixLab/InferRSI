@@ -22,6 +22,7 @@ from inferrsi.knowledge.atomic_generation import (
 from inferrsi.knowledge.atomic_json import matches_span, member_spans
 from inferrsi.knowledge.decision_cards import DecisionSource
 from inferrsi.knowledge.knowledge_operations import Bundle
+from tests.knowledge.historical_records import historical_pair
 from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import RELEASE, allow
@@ -83,6 +84,14 @@ def test_record_l1_contract_matches_the_published_release_card(originals, ref):
     assert card["declared"] == {key: record[key] for key in card["declared"]}
 
 
+def test_pre_cutover_descriptors_match_the_pinned_replay_set(originals):
+    # Independent digest over parsed descriptors from 46736b7a, before the source switch.
+    pairs = {ref: historical_pair(originals[ref], RELEASE) for ref in [*SELF_CONTAINED, ATTACHED]}
+    assert hashlib.sha256(canonical(pairs)).hexdigest() == (
+        "9d7b70c31986cf123486d2aeddd3b099843877b2d47eb1c512ad163b4f48e09a"
+    )
+
+
 def record_sources(root, originals, refs):
     author = make_author_root(root)
     release = root / "pinned-source"
@@ -91,17 +100,24 @@ def record_sources(root, originals, refs):
     for ref in refs:
         name = ref.removeprefix("package:")
         (release / RECORD_PATH / (name + ".json")).write_bytes(originals[ref])
-        descriptor = LIBRARY / "atoms" / f"{name}.original.json"
-        assert stage_library_atom(descriptor, author, release) == originals[ref]
-        composition = Path("compositions", f"{name}.json")
-        shutil.copyfile(LIBRARY / composition, author / composition)
+        atom, composition = historical_pair(originals[ref], RELEASE)
+        write_json(author / "atoms" / f"{name}.original.json", atom)
+        write_json(author / "compositions" / f"{name}.json", composition)
     return author, release
 
 
 def attached_sources(root, originals):
     author, release = record_sources(root, originals, [ATTACHED])
     descriptor = LIBRARY / "atoms/lazy-evaluation-stream-lifetimes.original.json"
-    attachment = stage_library_atom(descriptor, author, release)
+    # The same Skill bytes are repinned with the paired Record. Recover the old
+    # source commit only if the complete historical descriptor still matches.
+    historical = json.loads(descriptor.read_bytes())
+    historical["metadata"]["sources"][0]["commit"] = RELEASE
+    assert hashlib.sha256(canonical(historical)).hexdigest() == (
+        "7c24b9516b3288dca0aa91c397155f6ea0d2f3c130cd76c925c87bbd07a14aea"
+    )
+    write_json(root / descriptor.name, historical)
+    attachment = stage_library_atom(root / descriptor.name, author, release)
     assert hashlib.sha256(attachment).hexdigest() == ATTACHMENT_SHA
     return author, release, attachment
 
@@ -539,8 +555,7 @@ def test_attached_record_cannot_be_published_as_self_contained(tmp_path, origina
     (release / source).parent.mkdir(parents=True)
     (release / source).write_bytes(raw)
 
-    example = SELF_CONTAINED[0].removeprefix("package:")
-    original = json.loads((LIBRARY / "atoms" / (example + ".original.json")).read_bytes())
+    original, composition = historical_pair(originals[SELF_CONTAINED[0]], RELEASE)
     meta = original["metadata"]
     meta["id"] = name + ".original"
     meta["sources"][0].update(path=source, sha256=sha)
@@ -548,7 +563,6 @@ def test_attached_record_cannot_be_published_as_self_contained(tmp_path, origina
     (author / "atoms/inputs/record.json").write_bytes(raw)
     write_json(author / "atoms" / (name + ".json"), {
         "metadata": meta, "content": {"record.json": {"path": "inputs/record.json"}}})
-    composition = json.loads((LIBRARY / "compositions" / (example + ".json")).read_bytes())
     composition["metadata"]["id"] = name
     composition["metadata"]["composition"]["nodes"]["original"] = {
         "ref": "package:" + meta["id"], "revision": Bundle(meta, {"record.json": raw}, {}).revision,

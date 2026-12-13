@@ -61,6 +61,11 @@ def service_inputs(plan, state, captures):
             queries.append({**locator, "state": "unavailable"})
             continue
         delivered = {item["ref"] for item in contexts if item.get("resources")}
+        if "decision_registration" in reference:
+            # Observation has no authority to reopen Knowledge or issue a new grant.
+            locator.update(prepared_not_consumed=True, source_recheck="unavailable_in_observation")
+            delivered = {item["ref"] for item in contexts
+                         if item.get("kind") == "decision_view" and item.get("content")}
         queries.append({**locator, **({"retained_only": True} if "items" not in record else {}),
                         "query": request.get("relevance") or request.get("query"),
                         "items": [{**{key: item.get(key) for key in ("ref", "title", "revision")},

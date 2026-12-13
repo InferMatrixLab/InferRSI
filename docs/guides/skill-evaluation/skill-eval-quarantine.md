@@ -6,7 +6,7 @@ with its trusted schema-2 daily anchor configuration and the existing GitHub
 credential injected by the authorized environment:
 
 ```sh
-PYTHONPATH=src:. python -m tools.skill_eval_quarantine \
+PYTHONPATH=src:. python -m tools.skill_eval.pr.quarantine \
   --repository <owner/repository> \
   --evidence https://github.com/<owner>/<repository>/issues/<incident-number>
 ```

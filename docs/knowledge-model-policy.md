@@ -79,6 +79,7 @@ conflicting declarations and stale coverage fail. PR text is never shell input.
 | Claude Fable 5.2 | `claude-fable-5-2` | None | `xhigh`, `max` |
 | GPT-6.2 Astra | `gpt-6.2-astra` | None | `xhigh`, `max` |
 | GPT-6.2 Sol | `gpt-6.2-sol` | None | `xhigh`, `max` |
+| GPT-6.3 Astra | `gpt-6.3-astra` | None | `xhigh`, `max` |
 | Gemini 4 Neon | `gemini-4-neon` | None | `xhigh` |
 | MiniMax M4 | `minimax-m4` | `MiniMax-M4` (API model ID) | `xhigh`, `max` |
 
@@ -104,6 +105,11 @@ support for `xhigh` and `max` against the official [model catalog](https://devel
 The policy admits only those two efforts for both models; their other documented
 efforts (`low`, `medium`, `high`) do not qualify for knowledge authorship. Neither
 model has an admitted alias: `gpt-6.2`, `astra` and `sol` are not admitted.
+
+On 2026-12-12 we verified the ID `gpt-6.3-astra` and its fixed reasoning efforts
+against the [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+Only the exact ID at `xhigh` or `max` qualifies. The other documented efforts
+(`low`, `medium`, `high`) and an omitted effort do not qualify.
 
 Gemini 4 Neon's canonical ID was checked on 2026-11-27 against its official
 [Gemini API model page](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon)
@@ -341,7 +347,7 @@ flowchart LR
 
 When the trusted base advances mid-sweep, the checker returns a retryable result
 promptly instead of re-evaluating against its own stale checkout. It exits `2`,
-and trusted `tools/run_knowledge_model_policy.sh` refetches `main` and runs the
+and trusted `tools/governance/run_knowledge_model_policy.sh` refetches `main` and runs the
 checker again from the current code and policy. The runner is the single retry
 owner with a bounded budget; after exhaustion the workflow run fails. See the
 limitations table above rather than reading this as unconditional fail-closed
@@ -553,8 +559,8 @@ main-branch workflow's own status does.
 
 ```bash
 python -m pytest tests/knowledge/test_knowledge_model_policy.py
-python -m ruff check tools/check_knowledge_model_policy.py tests/knowledge/test_knowledge_model_policy.py
-python tools/check_knowledge_model_policy.py --repository <owner/repo> --pull-request <number> --policy-sha <base-sha> --dry-run
+python -m ruff check tools/governance/check_knowledge_model_policy.py tests/knowledge/test_knowledge_model_policy.py
+python tools/governance/check_knowledge_model_policy.py --repository <owner/repo> --pull-request <number> --policy-sha <base-sha> --dry-run
 ```
 
 `--dry-run` reads public metadata and reports the local candidate's result without

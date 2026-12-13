@@ -7,9 +7,27 @@ import pytest
 import yaml
 
 from inferrsi.apps.integrations.anthropic import anthropic_agent as agent
-from tools import skill_eval_auto as auto
-from tools import skill_eval_pr as pr
-from tools.skill_eval_budget import BudgetError
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import core as pr
+from tools.skill_eval.pr.budget import BudgetError
+
+
+def test_checkout_config_and_planning_only_refusal_outside_checkout(tmp_path, monkeypatch):
+    original = auto.CONFIG.read_bytes()
+    shadow = tmp_path / auto.CONFIG.relative_to(pr.ROOT)
+    shadow.parent.mkdir(parents=True)
+    shadow.write_bytes(b"{}")
+    monkeypatch.chdir(tmp_path)
+    trusted = auto.configuration(now=0)
+    assert trusted == json.loads(original)
+    with pytest.raises(ValueError, match="expired"):
+        auto.configuration(now=trusted["expires_at"])
+    api = Mock()
+    with pytest.raises(ValueError, match="blocked from paid execution"):
+        auto.eligible(api, {"execution_blocked": True}, trusted)
+    assert not api.mock_calls
+    assert auto.CONFIG.read_bytes() == original
+    assert shadow.read_bytes() == b"{}"
 
 
 @pytest.fixture
@@ -39,7 +57,8 @@ def config():
 
 @pytest.fixture
 def plan(config):
-    result = {"pr": 7, "repository": "example/repo", "base": "a" * 40, "head": "b" * 40,
+    result = {**pr.controller_manifest(),
+              "pr": 7, "repository": "example/repo", "base": "a" * 40, "head": "b" * 40,
               "version": "e" * 40,
               "estimated_calls": 2, "comparisons": [{"plan_sha256": "c" * 64, "calls": 2}],
               "coverage": [{"coverage": "covered"}], "provider_config": config["provider"]}
@@ -184,7 +203,7 @@ def test_claim_once_launch_scrubs_tokens_and_rechecks_every_request(
     import sys
     import types
 
-    from tools.skill_eval_budget import Genesis, Ledger, PRKey, Snapshot, WriteResult
+    from tools.skill_eval.pr.budget import Genesis, Ledger, PRKey, Snapshot, WriteResult
 
     class Store:
         def __init__(self):
@@ -199,7 +218,7 @@ def test_claim_once_launch_scrubs_tokens_and_rechecks_every_request(
             self.ledger = after
             return WriteResult.COMMITTED
 
-    from tools.skill_eval_budget import DailyKey, DailyLedger, DailySnapshot
+    from tools.skill_eval.pr.budget import DailyKey, DailyLedger, DailySnapshot
 
     class GlobalStore(Store):
         def __init__(self):

@@ -1,8 +1,8 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 exact AdaLN schedule cache: capacity benefit can exceed latency benefit",
-    "summary": "A schedule-cache candidate precomputes finite-schedule AdaLN tables and can release projection weights; production-shape compiled measurements show capacity savings without a distinguishable speed gain.",
+    "title": "MiniMax-H3 AdaLN schedule cache capacity and latency",
+    "summary": "This proposal precomputes finite-schedule AdaLN tables and optionally releases projection weights. Compare first-build peak, steady residency and latency separately.",
     "applicability": {
       "hardware": [
         "2× NVIDIA H20 98 GB for TP2; one H20 for the separately reported layerwise run"
@@ -37,27 +37,91 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.json",
-        "sha256": "ddbba3bb72b5789938595a82d3280e861f75f6ed54f05a1d2b7dcb1089d30f63"
+        "sha256": "93640e025e0d979b65cb8d2d2a8f8b879ebafe266de64b5394f3995f34e2ed03"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5783",
         "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "2d3d5790bba108b2badf0eb10a41b6673e576ede774aa911e1e00e273162228f",
+        "locator": "UTF-8 body, Design and safety, Validation environment, Performance, Correctness and Schedule lifecycle. Reviewed head 635215a96d3eaf6b5bac66020feae51b34daa5c9.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "compiled",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5192067994",
+        "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "ddf34c5d254ea59ebb26fb28f4db25959270c70a8b2f47ae94bb1a0e7cb86452",
+        "locator": "UTF-8 body, Additional production-shape validation at 635215a9, TP2 regional compile, layerwise offload and correctness artifacts",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "key",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/adaln_schedule_cache.py",
         "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 47–68, float32 bits and host schedule metadata",
+        "content_sha256": "379b40f6ba0b9a37dbdac8be9c1098b05f3d1b6a4d30271b10e1f5df83e0cc9a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "cache",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+        "type": "source_code",
+        "locator": "Lines 1079–1158, reuse, restore, table installation, capacity guard and rollback",
+        "content_sha256": "1b7e77fb1b111a5c465535d31e0ec6256354874953f04738526f50b32f2cf306",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5783",
         "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "2d3d5790bba108b2badf0eb10a41b6673e576ede774aa911e1e00e273162228f",
+        "locator": "UTF-8 body, Design and safety, Validation environment, Performance, Correctness and Schedule lifecycle. Reviewed head 635215a96d3eaf6b5bac66020feae51b34daa5c9.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "compiled",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5192067994",
+        "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "ddf34c5d254ea59ebb26fb28f4db25959270c70a8b2f47ae94bb1a0e7cb86452",
+        "locator": "UTF-8 body, Additional production-shape validation at 635215a9, TP2 regional compile, layerwise offload and correctness artifacts",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "key",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/adaln_schedule_cache.py",
         "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 47–68, float32 bits and host schedule metadata",
+        "content_sha256": "379b40f6ba0b9a37dbdac8be9c1098b05f3d1b6a4d30271b10e1f5df83e0cc9a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "cache",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+        "type": "source_code",
+        "locator": "Lines 1079–1158, reuse, restore, table installation, capacity guard and rollback",
+        "content_sha256": "1b7e77fb1b111a5c465535d31e0ec6256354874953f04738526f50b32f2cf306",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original",
@@ -79,9 +143,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.json",
         "byte_range": [
           0,
-          4253
+          13439
         ],
-        "sha256": "ddbba3bb72b5789938595a82d3280e861f75f6ed54f05a1d2b7dcb1089d30f63"
+        "sha256": "93640e025e0d979b65cb8d2d2a8f8b879ebafe266de64b5394f3995f34e2ed03"
       }
     }
   },
@@ -94,16 +158,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        230
+        366
       ],
-      "sha256": "48971e5f5a994bbe42f8bd47d596cebc47e7bf846365d4606bf64914a4b2f421"
+      "sha256": "39af6d672aba4537904706b592a827a5032c89d750a5a85c7d3a503f5a984b29"
     },
     "summary": {
       "layer": "L1",
@@ -111,91 +179,109 @@
         "/summary"
       ],
       "byte_range": [
-        234,
-        449
+        370,
+        548
       ],
-      "sha256": "e6487524d78ebc3e8c61e9bfb4226bc97fd9be5ce82bef73f5e2570b3d4b30ee"
+      "sha256": "795f62084048ed69030e87d71fe9352ab208fa9110906e90b5258963ef475d56"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        453,
-        569
-      ],
-      "sha256": "a5508b9863155964955d5829b53e1d2d0b4ad4a4a65d7f16f9e706eea265dbd2"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        573,
-        839
-      ],
-      "sha256": "3e64f8e697a64ccb5a9bf1866b8eed8fa56f15eb7474c5866b4e6ea5c20d9176"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        843,
-        1549
-      ],
-      "sha256": "cf687c061dbefe067ee32f4652f853627c0ace52dd2dc1305cb80e0a8a9391c8"
-    },
-    "claim-0": {
-      "summary": "Small eager row: five steady requests after warmup; wall mean 15285.8 ms disabled, 14987.9 ms cache retained, 15029.4 ms cache+weight-offload. These are roughly 1.95% and 1.68% reductions for that row.",
+    "claim-eager-wall": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1569,
-        1836
+        3720,
+        4522
       ],
-      "sha256": "5b03d2169444bbb92dfeb554215cff36afe2f390b108016864add016fbe597ed"
+      "sha256": "0bcd2b87120d3acd98a037c36e3f7f1b1c98187c9f66c3d9708c6a9b96d5efd1"
     },
-    "claim-1": {
-      "summary": "Per TP rank, 12.144 GiB projection weights replaced by 0.885 GiB tables yields 11.259 GiB net device-memory reduction by accounting. First-build peak still includes coexisting weights and tables.",
+    "claim-table-bytes": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1842,
-        2103
+        4528,
+        5386
       ],
-      "sha256": "dea4645e31fb076ad263f915eb2abecddf530a6719dd62ebbfe993753daab0dd"
+      "sha256": "49dd4e93036bdc0fc1577c774aeb91ea735c0f499f18b29f02f26018450b7666"
     },
-    "claim-2": {
-      "summary": "Production compiled row: one measured steady sample per mode; retained cache changed client wall 1298497→1298456 ms, effectively no distinguishable speed benefit. Weight offload increased client wall to 1305133 ms (~0.51% slower) while lowering residency ~11.256 GiB/device.",
+    "claim-compiled-wall": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2109,
-        2448
+        5392,
+        6281
       ],
-      "sha256": "344ea8bf61490d01ebd29d7b865c5b837c599f79b2e67a7fb4ba811d03f0a6e1"
+      "sha256": "b4373cb9d744dc06c4a5790035642d8645a24f0d8c122b1a3c8fc236b4be6679"
     },
-    "claim-3": {
-      "summary": "Fixed steady outputs were reported byte-identical across the three modes. Schedule changes require restore/build/atomic replace/re-offload and can add substantial miss latency; cold-to-steady audio differences also exist in the disabled control.",
+    "claim-eager-media": {
       "layer": "L1",
       "pointers": [
         "/claims/3"
       ],
       "byte_range": [
-        2454,
-        2765
+        6287,
+        7045
       ],
-      "sha256": "530a7b6544422c4c6a926a90e8404a292176919dc46137aa980f762f4cb7a327"
+      "sha256": "e7839f64923870555594bebec3e5db878d1d78c9ec2c4c7a8fb988b9cf2a5344"
+    },
+    "claim-compiled-media": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        7051,
+        7799
+      ],
+      "sha256": "40e1abf0717c1361cb3fef872094824fcc63ab5336d8c6615a9c0cabc4bb0892"
+    },
+    "claim-cold-audio": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/5"
+      ],
+      "byte_range": [
+        7805,
+        8524
+      ],
+      "sha256": "e6fb144f0ce284839a6726a2a966515a2c3825f3536232024cb038d23c45fe7b"
+    },
+    "claim-replacement-cost": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/6"
+      ],
+      "byte_range": [
+        8530,
+        9276
+      ],
+      "sha256": "3c50faabbe78f2c467b024b1b6ec5cbb99a5f9b4d8845796ace149370b2536bf"
+    },
+    "claim-schedule-key": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/7"
+      ],
+      "byte_range": [
+        9282,
+        10032
+      ],
+      "sha256": "beef9328a23e4258f68c090aea135f6d03577b55f9d6ab9605ad27613638588c"
+    },
+    "claim-replace-tables": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/8"
+      ],
+      "byte_range": [
+        10038,
+        10883
+      ],
+      "sha256": "4a2a0cf8f457cf5f5539fc9aec29f33e7fc91b2018cc7b71a79a9f4238b20b43"
     },
     "actions": {
       "layer": "L2",
@@ -203,10 +289,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2773,
-        3194
+        10891,
+        12913
       ],
-      "sha256": "e2d6ff64dc1eca2125e35d3291be9c926a24ec98e96bd60338ad68db054a1d9e"
+      "sha256": "9ecbca80b160e32f83e4c8cb2c675f4889072a881338cc9d0ef66ae7bdd8f3aa"
     },
     "validation": {
       "layer": "L2",
@@ -214,56 +300,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        3198,
-        3717
+        12917,
+        13436
       ],
       "sha256": "29a9c4f0c3235e64f354555244e6968f422963878277b72db3ad98c87d218c87"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3721,
-        4054
-      ],
-      "sha256": "91da50eaed168222bebf8aeb7a364b28933f6115b14d0fbe2af095098b73dac8"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        4058,
-        4128
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        4132,
-        4152
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        4156,
-        4250
+        552,
+        658
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        662,
+        3700
+      ],
+      "sha256": "e900f0b39d1e04a0597b298c2d40dc73c7692022a19daf7e0273fc2372a879f8"
     }
   }
 }

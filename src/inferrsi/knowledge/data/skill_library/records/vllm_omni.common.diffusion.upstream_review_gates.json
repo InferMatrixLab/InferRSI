@@ -1,13 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "vllm_omni.common.diffusion.upstream_review_gates",
   "title": "Upstream review gates for optional acceleration and evidence ownership",
   "repo": "vllm_omni",
   "backend": "common",
   "component": "diffusion",
   "scenario": "diffusion.*",
-  "status": "imported",
-  "summary": "Review framework policy boundaries, all shared-component consumers, optional backend prerequisites, request-state lifetime, portable reproduction, and independent artifact provenance before promoting an optimization.",
   "tags": [
     "review",
     "request_state",
@@ -18,107 +16,335 @@
     "framework_boundaries",
     "cross_model_regression"
   ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "review_guidance",
-      "commit": "443b3e97c09af3f5bd9399ef3b3ec8e7b0215852",
-      "accessed_at": "2026-10-12"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "review_guidance",
-      "commit": "d57480f5054e6c377a04225840b24e6355244dd9",
-      "accessed_at": "2026-10-12"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "review_guidance",
-      "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
-      "authors": [
-        "timzsu"
-      ],
-      "accessed_at": "2026-10-13"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "review_guidance",
-      "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
-      "authors": [
-        "timzsu"
-      ],
-      "accessed_at": "2026-10-13"
-    }
-  ],
+  "summary": "Review framework policy boundaries, all shared-component consumers, optional backend prerequisites, request-state lifetime, portable reproduction, and independent artifact provenance before promoting an optimization.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "Diffusion frameworks with optional extensions and singleton model state"
-    ],
-    "models": [
-      "Models sharing numerical operator contracts"
-    ],
-    "conditions": [
-      "A candidate is being prepared for upstream review",
-      "Benchmarks emit per-trial artifact manifests"
-    ]
+    "software": ["Diffusion frameworks with optional extensions and singleton model state"],
+    "models": ["Models sharing numerical operator contracts"],
+    "conditions": ["A candidate is being prepared for upstream review", "Benchmarks emit per-trial artifact manifests"]
   },
+  "limitations": [
+    "These are review procedures distilled from a diffusion change. They establish neither hardware support nor measured quality or speed.",
+    "The source project owns experiment payloads. Historical measurements apply only to the cited revision pair."
+  ],
+  "sources": [
+    {
+      "id": "init",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4239738690",
+      "type": "review_guidance",
+      "authors": ["Dong1017"],
+      "content_sha256": "bea82cae51bf091b640246b4fed4347686190a2e077150d16463ed05effd1c81",
+      "locator": "UTF-8 body, factory.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, symmetric memory prerequisites and rank agreement",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "owner",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245313393",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "d0067a594bea692019427f315a71af7249e0d4c6c48b1daf9703ba4277624f52",
+      "locator": "UTF-8 body, qwen_image_21_transformer.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, weak ownership, finalization and step mode",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "reuse",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312666",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "ba03065abff494a45d54470273ad4737322b6fad19e56457dc116168ed1d2f30",
+      "locator": "UTF-8 body, autoencoder_kl_qwenimage21.py at 443b3e97c, Qwen and Wan normalization split",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "operators",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312877",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "2f287a4d734a54b4f0855f702ef18992aab25f4ae3b0b24534e2d580f2411d1a",
+      "locator": "UTF-8 body, exact_bf16_pointwise.py at 443b3e97c, BF16 operator guards",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "consumer",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6120179446",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "bdd6bd804f14fc6b8951ab8a9a063a89df014d4fcc77c769b3f29abb812be7aa",
+      "locator": "UTF-8 body, framework dispatch, other consumers and coverage gaps",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "trial",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119846759",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "32c3e640a6d7cf0657e1539c9fbccc01b778399fdbfaa648fb9f85f33c57a217",
+      "locator": "UTF-8 body, measured d57480f5054e6c377a04225840b24e6355244dd9, source identity, workers and output ownership under Exact image validation. Cross-check InferMatrixLab/InferRSI@4c8e1285b15f6305eb62e41d133661e6c87620b5, src/omnirsi/infra/targets/git.py L31–43, examples/qwen21_turbo_quality.py L24–74 and examples/qwen21_turbo_b300.py L207–247.",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "reproduce",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119754582",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "8ad2d439a32142c9edfe84c25ec76db87038a4df61c21a0141079b72cb69fb2c",
+      "locator": "UTF-8 body, A/B test plan and revision scope",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "separation",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246509872",
+      "type": "review_guidance",
+      "authors": ["timzsu"],
+      "content_sha256": "d066e48cbedc4e15b3e1470b940e6b8efa92ef859a398e3272cb71465f99de3e",
+      "locator": "UTF-8 body, image_e2e.py at e1449ffbe, independent benchmark review",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "coverage",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246440583",
+      "type": "review_guidance",
+      "authors": ["timzsu"],
+      "content_sha256": "272bdd87d79f4337f40d88f5d9bbdef0ed084731f85f6d63119361f4cd0a1ab7",
+      "locator": "UTF-8 body, test_pointwise.py at e1449ffbe, test duplication",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "focused",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6139960486",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "dcbdd9e6639f6d51c7ad977d6cd829fc89418b8f1420aa4ad996b556f2e821af",
+      "locator": "UTF-8 body, retained boundary tests and removed evaluator",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "helpers",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6144861780",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "49641a2091336b4673c22c7c96fd0430d24749b375c8848de81900434b1da961",
+      "locator": "UTF-8 body, review of e36d48ba47eef4b4954b6c4d97fd42471525fd30, import, BF16, eligibility and request ownership review replies",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "policy",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/6550e3f626e5c38fb7bf8a487f397797447fde33",
+      "type": "source_code",
+      "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
+      "locator": "pipeline_qwen_image_21.py and test_prompt_embedding_cache.py, resolved offload policy",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "scope",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+      "type": "source_code",
+      "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+      "locator": "image_e2e.py and test_image_e2e_benchmark.py removal",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "rank-agreement",
       "kind": "guidance",
-      "description": "A hardware/dtype match does not establish compiler, header, library or collective availability. Keep optional acceleration opt-in, or coordinate one initialization decision across all ranks."
+      "use": "procedure",
+      "description": "Check compiler, headers, libraries and collective support independently of hardware and dtype. Keep optional acceleration opt-in or coordinate one initialization choice across ranks.",
+      "when": {},
+      "evidence_refs": ["init"],
+      "limitations": ["Applies before the first collective, never as rank-local recovery during exchange."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Strategy construction may require a CUDA toolchain and NCCL headers.", "revisit_when": ["Recheck when extension discovery or collective initialization changes."]}
     },
     {
+      "id": "cache-owner",
       "kind": "guidance",
-      "description": "Singleton model state must not extend request prefix-KV lifetime. Use request ownership or weak identity and cleanup on success, error, cancellation and dropped step-mode requests; keep graph buffers separate."
+      "use": "procedure",
+      "description": "Keep prefix KV request-owned. Release geometry on completion, error, interruption and step cancellation without evicting reusable graph buffers. Test dropped requests with populated KV and weak references.",
+      "when": {},
+      "evidence_refs": ["owner"],
+      "limitations": ["Scope this check to request-owned tensors in reusable models."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "A strong owner can keep prefix KV alive after denoising.", "revisit_when": ["Revisit changes to graph capture or step cancellation."]}
     },
     {
+      "id": "shared-math",
       "kind": "guidance",
-      "description": "Reusable math belongs in the target common operator layer; model-specific dispatch and approximation policy stay in adapters. Preserve reduction order, casts and dtype/compile/autograd fallbacks."
+      "use": "procedure",
+      "description": "Place reusable math in the common operator layer and model policy in adapters. Preserve reduction order, casts and dtype, compiler and gradient fallbacks.",
+      "when": {},
+      "evidence_refs": ["reuse", "operators"],
+      "limitations": ["Applies only when the mathematical contracts match."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Qwen and Wan reuse normalization with different layout policy.", "revisit_when": ["Check new consumer layouts and precision contracts."]}
     },
     {
+      "id": "source-identity",
       "kind": "guidance",
-      "description": "Tracked source changes remain in the fingerprint even if output directories overlap source. Exclude only the active run untracked artifact directory."
+      "use": "procedure",
+      "description": "Fingerprint tracked changes even under an output root. Among nonignored untracked files exclude only generated outputs belonging to the active run.",
+      "when": {},
+      "evidence_refs": ["trial"],
+      "limitations": ["Git diffs alone omit ignored files and external runtime dependencies."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "A tracked edit under an output root still changes the measured source.", "revisit_when": ["Revisit changes to source capture or artifact placement."]}
     },
     {
+      "id": "output-ownership",
       "kind": "guidance",
-      "description": "Generated files resolve beneath their own trial; references and duplicate/cross-trial paths cannot substitute for independent outputs. Final integrity or cleanup errors still produce failed records."
+      "use": "procedure",
+      "description": "Resolve artifacts inside each trial. Reject duplicate paths, reference aliases and cross-trial reuse. Check file digests before scoring.",
+      "when": {},
+      "evidence_refs": ["trial"],
+      "limitations": ["Path checks alone do not establish independent execution."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Reusing a reference can manufacture equality across trials.", "revisit_when": ["Recheck output storage and reference resolution changes."]}
     },
     {
+      "id": "final-checks",
       "kind": "guidance",
-      "description": "Published evidence uses portable paths, complete before/after timings, image checksums and frozen validators. Historical source-pair claims are distinct from rebased-head comparisons."
+      "use": "procedure",
+      "description": "Persist a failed trial record if final source checks or worker cleanup fail. Retain the error even if a measurement was recorded.",
+      "when": {},
+      "evidence_refs": ["trial"],
+      "limitations": ["An incomplete run cannot support a performance verdict."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Successful inference can precede a cleanup or final integrity error.", "revisit_when": ["Recheck cleanup, integrity and manifest writers."]}
     },
     {
+      "id": "revision-pair",
       "kind": "guidance",
-      "description": "Framework dispatch and framework tests remain model-neutral. Reuse explicit common configuration; keep model policy in adapters and topology/build prerequisites in the owning backend instead of duplicating model/device/version condition chains."
+      "use": "procedure",
+      "description": "Report portable commands, both source revisions, validator identity, both timing series and native output digests. Repeat the comparison after a rebase.",
+      "when": {},
+      "evidence_refs": ["reproduce", "trial"],
+      "limitations": ["A historical rerun cannot establish a later head's latency."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "The A/B command record distinguishes d57480f50 from follow-up fixes.", "revisit_when": ["Check each rebase, model change or evaluator revision."]}
     },
     {
+      "id": "dispatch-policy",
       "kind": "guidance",
-      "description": "Shared component or script changes require a direct and transitive consumer inventory, regression evidence for other affected models, and explicit coverage gaps. One model E2E result cannot establish another model quality or performance."
+      "use": "procedure",
+      "description": "Keep framework routing and tests model-neutral. Use resolved common settings, model adapters for model policy and backend checks for build and topology prerequisites.",
+      "when": {},
+      "evidence_refs": ["consumer", "policy"],
+      "limitations": ["Backend eligibility still needs its own checks."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Direct flag reads missed offload modes. The common switch covers explicit collective selection.", "revisit_when": ["Review changes to configuration resolution or backend initialization."]}
     },
     {
+      "id": "consumer-map",
       "kind": "guidance",
-      "description": "Keep benchmark code and acceptance criteria outside the candidate optimization change. Pin the same independently reviewed evaluator for both arms; archive historical results without treating them as validation of a later revision."
+      "use": "procedure",
+      "description": "Trace direct and transitive consumers of shared scripts or operators. Record regression results and coverage gaps per consumer, including baseline failures.",
+      "when": {},
+      "evidence_refs": ["consumer"],
+      "limitations": ["One model's success leaves other consumers unverified."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "The Wan encoder failures remained visible alongside the Qwen smoke result.", "revisit_when": ["Refresh after adding a caller or changing shared math."]}
     },
     {
+      "id": "independent-evaluator",
       "kind": "guidance",
-      "description": "Prefer full-model E2E coverage for normal model behavior. Add focused tests for cache invalidation, errors, fallback selection and shared consumers only where E2E does not exercise the contract; avoid repeated production-shape matrices."
+      "use": "procedure",
+      "description": "Keep benchmark and acceptance criteria outside the candidate change. Use the same independently reviewed evaluator for both arms.",
+      "when": {},
+      "evidence_refs": ["separation", "focused", "scope"],
+      "limitations": ["An archived client may support reproduction without having independent approval."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "The benchmark and tests were removed for separate review.", "revisit_when": ["Revisit when the candidate can influence scoring or workload."]}
     },
     {
+      "id": "coverage-gap",
       "kind": "guidance",
-      "description": "Prefer module-level imports for ordinary dependencies; retain documented lazy imports where transitive optional kernels or backend libraries would otherwise become unconditional platform requirements."
+      "use": "procedure",
+      "description": "Use model E2E for normal paths. Keep focused tests for missing cache, failure, fallback and shared-consumer coverage. Avoid repeating equivalent production shapes.",
+      "when": {},
+      "evidence_refs": ["coverage", "focused"],
+      "limitations": ["Verify what successful E2E actually exercises before deleting tests."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Offload, dropped requests and unavailable kernels require different paths.", "revisit_when": ["Revisit changes to E2E scenarios or fallback behavior."]}
     },
     {
+      "id": "optional-imports",
       "kind": "guidance",
-      "description": "Share identical kernel eligibility predicates across consumers. Colocate small ownership-only types with their consumer instead of adding modules for speculative growth. Explain low-precision round trips that reproduce eager intermediate rounding."
+      "use": "procedure",
+      "description": "Prefer module-level imports for ordinary dependencies. Document lazy imports that prevent optional kernels and libraries becoming platform requirements.",
+      "when": {},
+      "evidence_refs": ["helpers"],
+      "limitations": ["Check with a fresh interpreter and absent optional backends."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Eager import of the extension path can load Triton or CUDA transitively.", "revisit_when": ["Recheck dependency and packaging changes."]}
+    },
+    {
+      "id": "eligibility",
+      "kind": "guidance",
+      "use": "procedure",
+      "description": "Share one kernel eligibility check across consumers with the same fallback contract.",
+      "when": {},
+      "evidence_refs": ["helpers"],
+      "limitations": ["Share only identical predicates."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Qwen and Wan used the same kernel guard.", "revisit_when": ["Recheck on compiler, gradient or device policy changes."]}
+    },
+    {
+      "id": "local-owner",
+      "kind": "guidance",
+      "use": "procedure",
+      "description": "Keep a small request-ownership type with its consumer until another use justifies a separate module.",
+      "when": {},
+      "evidence_refs": ["helpers"],
+      "limitations": ["Separate the type if it gains independent consumers."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "The list subclass supplies weak identity for one owner.", "revisit_when": ["Revisit a new consumer or ownership protocol."]}
+    },
+    {
+      "id": "rounding",
+      "kind": "guidance",
+      "use": "procedure",
+      "description": "Document intermediate low-precision rounding points when translating eager normalization and RoPE into a fused kernel.",
+      "when": {},
+      "evidence_refs": ["helpers", "operators"],
+      "limitations": ["The BF16 rounding points depend on the eager reference."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Widening a rounded intermediate preserves the rounded value.", "revisit_when": ["Check new dtypes, fusion boundaries or reference math."]}
     }
   ],
   "recommendations": [
-    "Demonstrate each correctness issue with existing E2E coverage or a focused regression for a boundary the E2E suite does not exercise.",
-    "Use a benchmark and quality evaluator reviewed and frozen independently of the candidate optimization; changes to the evaluator require a separate review and campaign.",
-    "Publish complete campaign archives and hash manifests, while preserving legacy records.",
-    "Remove obsolete selection knobs and their model-specific framework tests when consolidating configuration.",
-    "Attach a consumer-to-test coverage map, including fast/fallback paths, layouts, dtypes, hooks, gradients and applicable encoder/decoder integration."
+    {
+      "id": "target-regressions",
+      "text": "Demonstrate each correctness issue with existing E2E coverage or a focused regression for a boundary the E2E suite does not exercise.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "coverage-gap"}],
+      "limitations": ["Keep tests for failure paths that successful E2E misses."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Tie each retained test to one failure mode.", "revisit_when": ["Recheck the E2E coverage map."]}
+    },
+    {
+      "id": "freeze-evaluator",
+      "text": "Freeze an independently reviewed benchmark and quality evaluator for both arms. Review evaluator changes separately and rerun both arms.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "independent-evaluator"}, {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "revision-pair"}],
+      "limitations": ["A re-run with another evaluator starts a separate comparison."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Joint changes can move the scoring rule during optimization.", "revisit_when": ["Review evaluator or quality threshold changes."]}
+    },
+    {
+      "id": "link-evidence",
+      "text": "Retain complete run outputs and checksums with the source project. Cite a durable locator, digest and revision pair in the review. Keep earlier comparisons distinguishable.",
+      "when": {},
+      "requires": [
+        {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "source-identity"},
+        {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "output-ownership"},
+        {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "final-checks"},
+        {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "revision-pair"}
+      ],
+      "limitations": ["A link alone does not verify the run. Respect access and retention limits."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "A checksum and durable location support later audit without copying trial payloads into knowledge.", "revisit_when": ["Revisit loss of access, checksum changes or a revised comparison."]}
+    },
+    {
+      "id": "consolidate-settings",
+      "text": "Once a common setting covers the supported paths, replace redundant selectors and model-specific framework tests with default and explicit selection checks.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "dispatch-policy"}, {"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "rank-agreement"}],
+      "limitations": ["Verify compatibility and the default path before removing a knob."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "A common opt-in can replace overlapping selectors.", "revisit_when": ["Review changes to supported configuration aliases."]}
+    },
+    {
+      "id": "map-tests",
+      "text": "Attach a consumer-to-test coverage map, including fast/fallback paths, layouts, dtypes, hooks, gradients and applicable encoder/decoder integration.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.upstream_review_gates", "id": "consumer-map"}],
+      "limitations": ["Report unavailable cases and unexplained failures as gaps."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:54:35Z", "reason": "Shared normalization also affected the Wan encoder and decoder.", "revisit_when": ["Update the map for new consumers."]}
+    }
   ],
   "validation_plan": [
     "Exercise unavailable-extension default selection without CUDA.",
@@ -131,13 +357,5 @@
     "Verify that the candidate diff cannot edit its scoring benchmark or frozen quality criteria.",
     "Map added tests to failure modes missing from existing E2E coverage and remove duplicated successful-path checks.",
     "Exercise imports with optional backend modules unavailable; preserve eager intermediate roundings and dropped-request weak-reference cleanup when consolidating helpers or ownership types."
-  ],
-  "limitations": [
-    "This record imports review guidance; it is not a benchmark or an accelerator support claim.",
-    "Local regression and E2E results belong to the review-response report and its pinned evidence, not this portable record."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

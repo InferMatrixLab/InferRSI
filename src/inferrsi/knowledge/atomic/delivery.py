@@ -8,8 +8,19 @@ PROVENANCE_FIELDS = ("authority", "sources", "entrypoint", "skill_documents")
 
 def assemble_context_text(contexts: list[dict]) -> str:
     """Render context views exactly as ``inferrsi collect`` prints them."""
+    # A single decision already has a complete JSON envelope. Its receipt
+    # covers precisely these bytes. Only combined views need separators.
+    if len(contexts) == 1 and contexts[0].get("kind") == "decision_view":
+        return contexts[0]["content"]
     lines = []
     for context in contexts:
+        if context.get("kind") == "decision_view":
+            lines.append(
+                f"--- begin context {context['ref']} @ {context['revision']} decision_view ---\n"
+            )
+            lines.append(context["content"] + "\n")
+            lines.append("--- end context decision_view ---\n")
+            continue
         for resource in context["resources"]:
             content = resource["content"]
             encoding = " [base64]" if resource.get("content_encoding") == "base64" else ""

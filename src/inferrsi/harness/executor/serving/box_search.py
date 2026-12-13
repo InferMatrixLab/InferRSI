@@ -48,6 +48,7 @@ from ._plan import (
     DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS,
     is_private_service_snapshot,
     parse_box_zygote_settings,
+    resolve_resident_idle_timeout_seconds,
 )
 
 ENROLLMENT_REGISTERED = "registered_profile"
@@ -783,6 +784,7 @@ class CandidateDelta:
 
 def _classify_candidate_delta(
     parent, candidate, spec, deadline, *, includes=None, sealed=False, before_launch=False,
+    private_candidate=None,
 ):
     """Bind every changed Git path before a worker can receive candidate code."""
     dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
@@ -819,8 +821,10 @@ def _classify_candidate_delta(
                  "--path-format=absolute", "--git-path", "objects"],
                 stderr=subprocess.DEVNULL, timeout=remaining(), text=True,
             ).rstrip("\n")
+            use_private_env = sealed if private_candidate is None else private_candidate
+            base_env = private_git_environment() if use_private_env else dict(os.environ)
             options["env"] = {
-                **private_git_environment(),
+                **base_env,
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
             }
         raw = read_git(
@@ -1422,11 +1426,33 @@ class ManagedBoxSearch:
             {"action": "finish", "stage_id": stage_id, "deadline": deadline}, deadline
         )
         trusted = reply.get("requests")
-        claimed = document.get("box_requests")
         definition["box_request_audit"] = {"stage_id": stage_id, "requests": trusted}
+        if reply.get("stage_id") != stage_id or not isinstance(trusted, list):
+            raise BoxSearchError("incomplete Box request evidence for the current stage")
+        if self.profile.worker_check_evidence and (
+            self.box.isolated or self.box.identity != self._worker_check_identity
+        ):
+            raise BoxSearchError("Box stage did not bind a verified worker check to the activation")
+        if self.box is not None and self.box.isolated:
+            raise BoxSearchError("Box control plane was isolated during stage")
+        doc_status = document.get("status") if isinstance(document, dict) else None
+        if definition.get("id", "").startswith("screening-") and doc_status != "completed":
+            for request in trusted:
+                request_id = request.get("request_id") if isinstance(request, dict) else None
+                if isinstance(request_id, str) and request_id:
+                    self._observed_requests.add(request_id)
+            if self._current_evidence is not None:
+                self._current_evidence["drain_window_verification"]["stages"].append({
+                    "stage": definition["id"],
+                    "stage_id": stage_id,
+                    "activation_id": self._provenance["identity"]["activation_id"],
+                    "stage_status": doc_status,
+                    "verified": False,
+                })
+            return
+        claimed = document.get("box_requests")
         if (
-            reply.get("stage_id") != stage_id or not isinstance(claimed, list)
-            or not isinstance(trusted, list) or len(claimed) != required
+            not isinstance(claimed, list) or len(claimed) != required
             or len(trusted) != required or not all(isinstance(row, dict) for row in claimed)
         ):
             raise BoxSearchError("incomplete Box request evidence for the current stage")
@@ -1434,10 +1460,6 @@ class ManagedBoxSearch:
                        if isinstance(request.get("request_id"), str)}
         if len(claimed_ids) != required:
             raise BoxSearchError("ambiguous Box request identities in stage result")
-        if self.profile.worker_check_evidence and (
-            self.box.isolated or self.box.identity != self._worker_check_identity
-        ):
-            raise BoxSearchError("Box stage did not bind a verified worker check to the activation")
         ids = set()
         for request in trusted:
             request_id = request.get("request_id")
@@ -1575,6 +1597,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self, zcfg, state, workspace, base_env, native_env, resolved_executable, launch,
     ) -> dict | None:
         from inferrsi.box.repos.vllm_ascend import (
+            discover_ascend_container_devices,
             parse_visible_device_env,
             probe_ascend_hbm_mb,
             query_ascend_hbm_snapshot,
@@ -1638,8 +1661,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         effective_base_env = {
             **{k: v for k, v in base_env.items() if k not in prefix_unsets}, **prefix_env,
         }
+        injected_probe = getattr(self, "_zygote_hbm_probe", None)
+        injected_container_devices = getattr(self, "_zygote_container_devices", None)
+        if injected_probe is None:
+            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
+            container_devices = (
+                injected_container_devices
+                if injected_container_devices is not None
+                else discover_ascend_container_devices()
+            )
+
+            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
+                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
+        else:
+            observed, hbm_probe = None, injected_probe
+            container_devices = injected_container_devices
+
         zygote_env = {**effective_base_env, **native_env}
-        env_devices, env_err = parse_visible_device_env(zygote_env)
+        env_devices, env_err = parse_visible_device_env(
+            zygote_env, container_devices=container_devices
+        )
         if env_err is not None:
             return _deny(
                 env_err,
@@ -1664,18 +1705,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 ),
             )
 
-        injected_probe = getattr(self, "_zygote_hbm_probe", None)
-        if injected_probe is None:
-            observed = query_ascend_hbm_snapshot(timeout_seconds=zcfg["hbm_timeout_seconds"])
-
-            def hbm_probe(devs: tuple[int, ...]) -> dict[str, float] | None:
-                return probe_ascend_hbm_mb(devs, timeout_seconds=zcfg["hbm_timeout_seconds"])
-        else:
-            observed, hbm_probe = None, injected_probe
-
         physical_devices = resolve_ascend_physical_devices(
             self.profile.device, zygote_env, explicit_devices=zcfg["physical_devices"],
-            observed_devices=observed, tensor_parallel_size=tp, required_devices=world_size,
+            observed_devices=observed, container_devices=container_devices,
+            tensor_parallel_size=tp, required_devices=world_size,
         )
         if len(physical_devices) < world_size:
             return _deny(
@@ -1692,20 +1725,47 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
         # Single authoritative rank -> physical device mapping shared by child env & HBM checks.
         authoritative_devices = physical_devices[:world_size]
+        mapped_devices = (
+            tuple(sorted(set(container_devices)))
+            if container_devices is not None and len(container_devices) > 0
+            else None
+        )
+        if mapped_devices is not None and any(
+            d not in mapped_devices for d in authoritative_devices
+        ):
+            return _deny(
+                "physical_devices_not_mapped_in_container",
+                physical_devices=list(authoritative_devices),
+                container_devices=list(mapped_devices),
+                error=(
+                    f"box_zygote resolved physical_devices {list(authoritative_devices)} "
+                    f"outside container-mapped /dev/davinci* devices {list(mapped_devices)}"
+                    if zcfg["explicit"] else None
+                ),
+            )
         container_single_remap = (
             zcfg["physical_devices"] is None
             and env_devices is None
-            and observed is not None
-            and len(observed) == 1
             and len(authoritative_devices) == 1
+            and (
+                (mapped_devices is not None and len(mapped_devices) == 1)
+                or (observed is not None and len(observed) == 1)
+            )
         )
         child_device_env: dict[str, str] = {}
         if not container_single_remap:
-            visible_csv = ",".join(str(d) for d in authoritative_devices)
+            child_visible = authoritative_devices
+            if (
+                mapped_devices is not None
+                and mapped_devices != tuple(range(len(mapped_devices)))
+            ):
+                child_visible = tuple(mapped_devices.index(d) for d in authoritative_devices)
+            visible_csv = ",".join(str(d) for d in child_visible)
+            physical_csv = ",".join(str(d) for d in authoritative_devices)
             child_device_env["ASCEND_RT_VISIBLE_DEVICES"] = visible_csv
             for alt_var in ("NPU_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES"):
                 if alt_var in zygote_env:
-                    child_device_env[alt_var] = visible_csv
+                    child_device_env[alt_var] = physical_csv
             effective_base_env.update(child_device_env)
             zygote_env.update(child_device_env)
         physical_devices = authoritative_devices
@@ -1743,7 +1803,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             "candidate_root": candidate_root, "effective_base_env": effective_base_env,
             "zygote_env": zygote_env, "prefix_env": prefix_env, "prefix_unsets": prefix_unsets,
             "child_device_env": child_device_env,
-            "physical_devices": physical_devices, "hbm_probe": hbm_probe,
+            "physical_devices": physical_devices,
+            "container_devices": mapped_devices,
+            "hbm_probe": hbm_probe,
         }
 
     def _ensure_zygote_campaign(
@@ -1794,6 +1856,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
                 hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
                 drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
+                container_devices=plan.get("container_devices"),
             )
             pending_camp = None
             try:
@@ -1823,12 +1886,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 raise BoxSearchError(f"Ascend Zygote startup failed: {exc}") from exc
             self._zygote_campaign = campaign
             self._zygote_parent_root = campaign.parent_root
-        elif (
-            desired_parent_root is not None
-            and campaign.parent_root is not None
-            and campaign.parent_root != desired_parent_root
-            and campaign.has_preloaded_under(campaign.parent_root)
-        ):
+        elif campaign.needs_promote_for(desired_parent_root):
             try:
                 campaign.promote(desired_parent_root, env=plan["zygote_env"])
             except BaseException as exc:
@@ -1894,12 +1952,32 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         resolved_ws = Path(workspace).resolve()
-        remove_sys_path = (
-            (campaign.parent_root,)
-            if campaign.parent_root is not None
-            and (not include_workspace or campaign.parent_root != resolved_ws)
-            else ()
-        )
+        remove_roots: list[Path] = []
+        if campaign.parent_root is not None and (
+            not include_workspace or campaign.parent_root != resolved_ws
+        ):
+            remove_roots.append(campaign.parent_root)
+            old_src = campaign.parent_root / "src"
+            with suppress(OSError, RuntimeError):
+                if old_src.is_dir():
+                    remove_roots.append(old_src.resolve())
+        remove_sys_path = tuple(remove_roots)
+
+        ws_import_roots: list[Path] = []
+        if (
+            include_workspace
+            and campaign.parent_root is not None
+            and campaign.parent_root != resolved_ws
+        ):
+            ws_src = resolved_ws / "src"
+            with suppress(OSError, RuntimeError):
+                if ws_src.is_dir():
+                    resolved_ws_src = ws_src.resolve()
+                    if resolved_ws_src.is_relative_to(resolved_ws):
+                        ws_import_roots.append(resolved_ws_src)
+            if plan["candidate_root"] != resolved_ws:
+                ws_import_roots.append(resolved_ws)
+        candidate_pythonpath = tuple(ws_import_roots)
         extra_child_env: dict[str, str | None] = {
             **plan["prefix_env"],
             **{k: None for k in plan["prefix_unsets"]},
@@ -1909,6 +1987,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             cold_launch=cold_launch_domain,
             changed_files=plan["changed_files"],
             candidate_root=plan["candidate_root"],
+            candidate_pythonpath=candidate_pythonpath,
             remove_sys_path=remove_sys_path,
             cwd=resolved_ws,
             base_env=plan["effective_base_env"],
@@ -2281,11 +2360,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         stage_finish = getattr(self._lab, "finish_inference_stage", None)
         doc_status = document.get("status") if isinstance(document, dict) else None
         if doc_status != "completed":
-            if stage_owned and callable(stage_finish):
+            if stage_owned:
+                if not callable(stage_finish):
+                    raise BoxSearchError("missing native HTTP Box stage cleanup handler")
                 try:
-                    stage_finish(stage_id, check_deadline)
-                except (BoxError, OSError, TimeoutError):
-                    pass
+                    settled = stage_finish(stage_id, check_deadline)
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box stage cleanup failed: {error}"
+                    ) from error
+                if settled is None:
+                    raise BoxSearchError(
+                        "native HTTP Box stage cleanup did not close the active stage"
+                    )
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,
@@ -2500,16 +2587,12 @@ def execute_service_search(
     }
 
     ownership_started = False
+    resolved_resident_idle_timeout = resolve_resident_idle_timeout_seconds(
+        plan["evaluation_settings"],
+    )
     resident_cfg = plan["evaluation_settings"].get("box_resident")
     resident_enabled = isinstance(resident_cfg, dict) and resident_cfg.get("enabled") is True
-    resident_idle_timeout = (
-        float(resident_cfg.get("idle_timeout_seconds", 300.0))
-        if resident_enabled else None
-    )
-    if resident_enabled and (
-        not service_io.positive_number(resident_idle_timeout)
-    ):
-        raise ValueError("box_resident.idle_timeout_seconds must be a positive number")
+    resident_idle_timeout = resolved_resident_idle_timeout if resident_enabled else None
     parse_box_zygote_settings(plan["evaluation_settings"])
 
     def before_runtime():
@@ -2588,13 +2671,15 @@ def execute_service_search(
         elif fallback_reason is None:
             admitted = []
             for job in candidates:
+                parent_sealed = is_private_service_snapshot(root, Path(parent["source_repo"]))
+                job_sealed = is_private_service_snapshot(root, Path(job["source_repo"]))
+                sealed = parent_sealed or job_sealed
                 includes = None
-                if selected_spec.is_compound and not is_private_service_snapshot(
-                    root, Path(job["source_repo"]),
-                ):
+                if sealed or (selected_spec.is_compound and not job_sealed):
                     includes = plan["candidate_includes"]
                 delta, fallback_reason = _classify_candidate_delta(
-                    parent, job, selected_spec, deadline, includes=includes,
+                    parent, job, selected_spec, deadline, includes=includes, sealed=sealed,
+                    private_candidate=job_sealed,
                 )
                 if fallback_reason is not None:
                     break

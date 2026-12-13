@@ -189,7 +189,7 @@ rule follow the bonus, which is round-robin order; a bonus far below them makes
 it follow the first success.
 
 ```bash
-python tools/direction_alpha_replay.py --attempts 8 12 20 --alphas 0.02 0.05 0.1 0.5 1
+python tools/experiments/direction_alpha_replay.py --attempts 8 12 20 --alphas 0.02 0.05 0.1 0.5 1
 ```
 
 The tool prints three tables computed with the session's own rule. `bonus` gives

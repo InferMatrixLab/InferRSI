@@ -1,41 +1,31 @@
 # Evidence tree
 
-[Optimization run submissions](records/README.md) document individual
-user-selected runs under `records/`. Campaign acceptance evidence uses the
-structure below.
-
-First-class paths for every campaign (see [contribution guide](../docs/contributing.md#evidence-and-claims)).
-
-| Segment | Purpose |
-| --- | --- |
-| `plan/` | Hypothesis, RunSpec snapshot, gate checklist |
-| `results/` | Key metrics, complete trial index, archive references, verdict rationale |
-| `patch/` | Candidate diff or revision pointer |
-| `validator/` | Frozen validator definition + inputs |
+For a reusable finding, [update Knowledge](../docs/guides/knowledge/knowledge-contribution-workflow.md)
+and cite a pinned upstream source. Keep raw inputs upstream.
+Share a [redacted run record](records/README.md) separately only if the user requests it
+and approves the files for publication.
 
 ## Convention
 
-```
-evidence/
-  <campaign-id>/
-    plan/
-    results/
-    patch/
-    validator/
-```
+For approved campaign archives, follow the [contribution guide](../docs/contributing.md#evidence-and-claims),
+[bundle template](_template/README.md) and [archiving contract](../docs/guides/evidence-archiving.md).
+Cite the decision covering `evidence/<campaign-id>/` and its trials.
 
-Populate per acceptance issue using [the bundle template](_template/README.md)
-and [archiving contract](../docs/guides/evidence-archiving.md). Large raw records, logs,
-profiler output and generated inventories belong in external versioned archives.
-The template has placeholders only, with no actual campaign pins or results.
-`results/artifacts.json` is the archive authority; the repository inventory
-references it. Validate metadata offline with `tools/validate_evidence.py` and
-explicitly verify archive content with `tools/verify_evidence_archive.py`.
+| Path | Contents |
+| --- | --- |
+| `plan/` | Hypothesis, RunSpec snapshot, frozen gates |
+| `results/` | Metrics, all trials, archive references, verdict rationale |
+| `patch/` | Candidate diff or pinned revision |
+| `validator/` | Frozen validator and inputs |
 
-When archiving a round that studied knowledge retrieval or adoption, copy
-`search/archive/round-<n>.json` from the local campaign directory to
-`evidence/<campaign-id>/search/round-<n>.json` in the repository. This is
-the portable v2 record produced by `inferrsi evidence import-search --archive-review`.
-The campaign's `search/round-<n>.json` is the local v1 window record.
-Preserve the campaign-relative paths of any artifacts needed to audit the
-round. See the [round import guide](../docs/dashboard.md#archive-evidence-for-readers-outside-the-session).
+Keep large raw data, logs, profiles and generated inventories in versioned external
+archives. The inventory references `results/artifacts.json`, the authoritative manifest.
+Check metadata offline with `tools/evidence/validate_evidence.py` and archive bytes with
+`tools/evidence/verify_evidence_archive.py`. Preserve hashed READMEs, inputs and hashes.
+Use the [command map](../tools/README.md#evidence) or replay at the recorded revision.
+
+For approved [retrieval audits](../docs/dashboard.md#archive-evidence-for-readers-outside-the-session),
+add `--archive-review review.json` to `inferrsi evidence import-search`.
+Copy the portable v2 `search/archive/round-<n>.json` to
+`evidence/<campaign-id>/search/round-<n>.json`.
+Keep the v1 window `search/round-<n>.json` local. Preserve relative artifact paths.

@@ -29,11 +29,7 @@
       "Configured or logged SM reservations may apply to a routing subkernel rather than expert GEMMs; inspect the actual dispatched branch before using such a setting as a resource-allocation explanation.",
       "Native codec re-batching can change floating-point rounding. An error confined to a private scratch slot differs from a live-state error, but neither scratch analysis nor a high PCM SNR establishes full service quality.",
       "A selected-phase delivery rate can explain a changing service score but is not GPU effective batch or a replacement acceptance metric. High client occupancy only rules out client starvation within its measured scope.",
-      "Repository-local issue evidence for the machine-code, live-metadata and complete-call lessons is recorded in evidence/drama3-b300-scale150/results/diagnostic-lessons.md#complete-call-evidence-rejects-both-initial-native-moe-candidates. Its scoped results do not promote this imported guidance to a locally verified optimization.",
-      "Repository-local issue evidence for metadata-readiness graphs, loaded-library identity and zero-replacement comparisons is recorded in evidence/drama3-b300-scale150/results/diagnostic-lessons.md#metadata-readiness-and-loaded-library-identity. Correctness evidence and a bounded feasibility screen do not establish a service gain or change this imported guidance status.",
-      "Repository-local issue evidence for occupancy versus issue, unresolved PC sampling, reference-ABI checks and staged causal-prefix reuse is recorded in evidence/drama3-b300-scale150/results/diagnostic-lessons.md#measured-residency-and-staged-prefix-reuse. These diagnostic outcomes do not promote the imported guidance to a verified service optimization.",
-      "Repository-local issue evidence for inverse-row adapters and transparent compressed allocation is recorded in evidence/drama3-b300-scale150/results/diagnostic-lessons.md#inverse-row-consumption-and-transparent-compressed-allocation. The scoped graph result and failed native allocation screen do not establish a service gain or change imported/unverified status.",
-      "Repository-local production-prefix and pause evidence is in evidence/drama3-b300-scale150/results/diagnostic-lessons.md#production-prefix-reuse-correct-graphs-can-still-lose-at-service-level. Historical workload tables and single later observations are not a matched three-framework acceptance matrix; imported guidance remains unverified."
+      "The archived B300 diagnostics cover a different runtime and include failed gates. Neither isolated wins nor single service observations establish a portable improvement or a matched multi-framework result. The original acceptance remained inconclusive."
     ],
     "state": "imported",
     "verification": {
@@ -47,39 +43,68 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.json",
-        "sha256": "cb47fabb232db81ed525cbb54371becc7e4a28b2bae9d8492f60dfb6f31563e8"
+        "sha256": "31bab58eaecb179f84693c6f8c68062c8a5e59d7e8b3ed5cf5128eeb25906e97"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/deploy/fish_omni.yaml#L1-L100",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-15"
+        "accessed_at": "2026-10-15",
+        "id": "deploy",
+        "locator": "Lines 1–63 and 81–100, chunking, admission, prefix caching, graph modes and codec history.",
+        "content_sha256": "b99113e6b2344169a9431686271d2ae9bbaf68b9679347435ad97f44eb3d28f3",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/gdn.py#L144-L246",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-15"
+        "accessed_at": "2026-10-15",
+        "id": "gdn",
+        "locator": "Lines 144–246, decode-first state updates, prefill slots, initial state and chunk boundaries.",
+        "content_sha256": "843fc4dabf3e0368e8089e4c647af2f77134538312e89376424abffcfa60cf7c",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py#L1-L28",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "backbone",
+        "locator": "Lines 1–28, fixed buffers, graph modes, sampling and teacher rows.",
+        "content_sha256": "f40e33553132d39f97a6594b9fe81ae28fc47fd6ec89634c6a02895e8176b6cb",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/model_state.py#L264-L379",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "slots",
+        "locator": "Lines 264–379, per-request slots, mixed step staging and sample indices.",
+        "content_sha256": "ff7adee6158c7b6327c4709d1ee61ec182d882420623e0f6ca8cb4330f0887c2",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py#L425-L478",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "sampling",
+        "locator": "Lines 425–478, noise, draws and code injection.",
+        "content_sha256": "f40e33553132d39f97a6594b9fe81ae28fc47fd6ec89634c6a02895e8176b6cb",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "diagnostics",
+        "url": "https://github.com/InferMatrixLab/InferRSI/blob/d7be82f8006d1b3a9effc2eb05c67f24739ac64e/evidence/drama3-b300-scale150/results/diagnostic-lessons.md",
+        "type": "diagnostic_report",
+        "commit": "d7be82f8006d1b3a9effc2eb05c67f24739ac64e",
+        "content_sha256": "e102d4f08ad6d67dee5c061c6cc1685e70b097fb936b81dbf0ec6d50abbc68e7",
+        "locator": "B300 diagnostics (INCONCLUSIVE). See the cited lines in each item's limitations.",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
@@ -87,31 +112,60 @@
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/deploy/fish_omni.yaml#L1-L100",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-15"
+        "accessed_at": "2026-10-15",
+        "id": "deploy",
+        "locator": "Lines 1–63 and 81–100, chunking, admission, prefix caching, graph modes and codec history.",
+        "content_sha256": "b99113e6b2344169a9431686271d2ae9bbaf68b9679347435ad97f44eb3d28f3",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/gdn.py#L144-L246",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-15"
+        "accessed_at": "2026-10-15",
+        "id": "gdn",
+        "locator": "Lines 144–246, decode-first state updates, prefill slots, initial state and chunk boundaries.",
+        "content_sha256": "843fc4dabf3e0368e8089e4c647af2f77134538312e89376424abffcfa60cf7c",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py#L1-L28",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "backbone",
+        "locator": "Lines 1–28, fixed buffers, graph modes, sampling and teacher rows.",
+        "content_sha256": "f40e33553132d39f97a6594b9fe81ae28fc47fd6ec89634c6a02895e8176b6cb",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/model_state.py#L264-L379",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "slots",
+        "locator": "Lines 264–379, per-request slots, mixed step staging and sample indices.",
+        "content_sha256": "ff7adee6158c7b6327c4709d1ee61ec182d882420623e0f6ca8cb4330f0887c2",
+        "rechecked_at": "2026-12-12"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/d6ed4f4844fbc41573ffc03247e5b2ff0a38d322/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py#L425-L478",
         "type": "source",
         "commit": "d6ed4f4844fbc41573ffc03247e5b2ff0a38d322",
-        "accessed_at": "2026-10-16"
+        "accessed_at": "2026-10-16",
+        "id": "sampling",
+        "locator": "Lines 425–478, noise, draws and code injection.",
+        "content_sha256": "f40e33553132d39f97a6594b9fe81ae28fc47fd6ec89634c6a02895e8176b6cb",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "diagnostics",
+        "url": "https://github.com/InferMatrixLab/InferRSI/blob/d7be82f8006d1b3a9effc2eb05c67f24739ac64e/evidence/drama3-b300-scale150/results/diagnostic-lessons.md",
+        "type": "diagnostic_report",
+        "commit": "d7be82f8006d1b3a9effc2eb05c67f24739ac64e",
+        "content_sha256": "e102d4f08ad6d67dee5c061c6cc1685e70b097fb936b81dbf0ec6d50abbc68e7",
+        "locator": "B300 diagnostics (INCONCLUSIVE). See the cited lines in each item's limitations.",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap",
@@ -130,58 +184,39 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original",
-          "revision": "sha256:884ed1dea9fbb95837d14754a56c6349a308222cb04618bc53f7638a83717169"
+          "revision": "sha256:3ab6c994ee9dffbcf7b645df99ec81d21ebf485dbc0a747c1a5d7332d5fd6b30"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.identity",
-          "revision": "sha256:01dc7333df4a89520012536d609426403fc27f4f7a954d1a32670be4a3880908"
+          "revision": "sha256:af27a56699d970bb8982d1dabb8481a8c86c7cb443cd226dcdea5fd56ac8b07b"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.status",
-          "revision": "sha256:e0bc1259fb15ed985ffc3c151cc0d1a09f34d5e723ac1702f8696af56c568b2a"
+          "revision": "sha256:05b3787318672c6aa094fc2d96540776af28337d63970c2b5d2b8984b5ad4006"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.summary",
-          "revision": "sha256:3398e045784e405df88e44db6bef4af4a7411ad83d6e409a8d7a1b12cc5f4acb"
+          "revision": "sha256:82ec504bc0f549b4911e1a528cf0199a662b565d5cfe9fea035f1f84dfe517a3"
         },
         "translation": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.translation",
-          "revision": "sha256:f0f52efe20f8a13f4133b9a484d410702b9c83e3512fedd38209414e94da9023"
-        },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.identity-2",
-          "revision": "sha256:33edde5980b0d108a0aa7c420d0c147bf64ac93311a05facb01403d072701de0"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.sources",
-          "revision": "sha256:aeff76fef5b3fbacb2af31380d92418a86c79bc77d201ab4c55681fefb633c1a"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.scope",
-          "revision": "sha256:4e51298cfdd4d26d0894b350b909c5b04da9179aa667f79716d2e6d2fc481c54"
+          "revision": "sha256:034612c4c0d7a0385715adfb28587a7b297aed9d8cd5646119e14e11d6e1785a"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.actions",
-          "revision": "sha256:50a9e46abe84c87b3209a3a6ee14f91b000d34066249f44c9b0b26b197e13d05",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:777cd1f30264edd49de533d9a9215b06d97e159e4b57a22acdeac70fdf59bcc5"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.validation",
-          "revision": "sha256:9adbf51f5fb4fd267e05941c95c6dd8e55153bf1b8ac4699a13be9071c926f54"
+          "revision": "sha256:2b87ce554a1ccaf2ca860c0560000e5fcc62a6db14ae354a908216cbb818559f"
         },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.limits",
-          "revision": "sha256:08fd03947b651f43555fe88ba69068b3ba65e34ffa3580154fc72bff1a81c87d"
-        },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.verification",
-          "revision": "sha256:f6bc8874fb832691a2001871c85e7f84aea1ca33ede5b7f2c1ce6b06cc0f4d0a"
+        "when": {
+          "ref": "package:vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.original.when",
+          "revision": "sha256:40d8b960e32a2f53f882c47b36fa66d506e92d7061ff4950792a77388a85d25c"
         }
       },
       "routes": {
@@ -190,9 +225,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

@@ -9,50 +9,88 @@ from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_c
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.apps.test_codex_knowledge_search import _cli
 
-BASELINE_CUE = "reproducible diffusion baseline correctness fixed seed end to end benchmark"
+DIFFUSION_CUE = "reproducible diffusion baseline correctness fixed seed end to end benchmark"
+# Attachment tests need the benchmark design Skill first in both catalogs.
+BASELINE_CUE = DIFFUSION_CUE + " design"
+BENCHMARK = "package:inferrsi.common.skills.inference_benchmark_design"
+DIFFUSION = "package:inferrsi.common.skills.video_diffusion_optimization"
 
 
-def _scoped(root, query, *flags):
-    _, output = _cli(root, "find", query, "--session", str(root),
-                     "--no-external", *flags)
+def _scoped(root, query, *flags, cli=_cli):
+    _, output = cli(root, "find", query, "--session", str(root),
+                    "--no-external", *flags)
     found = json.loads(output)
     doc, state = verify_capture((root / found["reference"]["path"]).read_bytes())
     assert state == "verified"
     return found, doc
 
 
-def test_campaign_search_returns_portable_methods_and_records_counts(tmp_path):
-    create_campaign(tmp_path, "diffusion", backend="cuda")
-    found, doc = _scoped(tmp_path, BASELINE_CUE, "--limit", "2")
+@pytest.fixture
+def legacy_cli(legacy_records, capsys, tmp_path, monkeypatch):
+    """Run the real CLI in process so the released whole-Record catalog stays in scope."""
+    from inferrsi.apps.cli import main
+
+    monkeypatch.chdir(tmp_path)
+
+    def invoke(root, *args):
+        assert root == tmp_path
+        assert main(list(args)) == 0
+        return args, capsys.readouterr().out
+
+    return invoke
+
+
+def _check_portable_methods(root, cli, expected):
+    create_campaign(root, "diffusion", backend="cuda")
+    found, doc = _scoped(root, DIFFUSION_CUE, "--limit", "2", cli=cli)
     assert found["matched"] > len(found["items"]) == len(doc["items"]) == 2
-    assert [h["material_ref"] for h in found["items"]] == [
-        "package:inferrsi.common.skills.inference_benchmark_design",
-        "package:inferrsi.common.skills.video_diffusion_optimization",
-    ]
+    assert [h["material_ref"] for h in found["items"]] == expected
     for hit in found["items"]:
-        _, opened = _cli(tmp_path, *hit["read_args"])
+        _, opened = cli(root, *hit["read_args"])
         assert len(json.loads(opened)["content"].encode()) == hit["next_read_content_bytes"]
 
 
-def test_campaign_backend_routes_to_repository_evidence_and_can_be_overridden(tmp_path):
+def test_campaign_search_returns_portable_methods_and_records_counts(tmp_path):
+    # Unscoped Find excludes split Records, changing corpus weights for this query.
+    _check_portable_methods(tmp_path, _cli, [DIFFUSION, BENCHMARK])
+
+
+def test_released_campaign_search_preserves_portable_method_order(tmp_path, legacy_cli):
+    _check_portable_methods(tmp_path, legacy_cli, [BENCHMARK, DIFFUSION])
+
+
+def test_unscoped_campaign_routes_to_methods_without_exposing_whole_records(tmp_path):
     create_campaign(tmp_path, "target", backend="cuda")
-    found, doc = _scoped(tmp_path, "MiniMax H3 QK RMSNorm RoPE fusion", "--limit", "3")
+    found, doc = _scoped(tmp_path, "MiniMax H3 QK RMSNorm RoPE fusion", "--limit", "135")
+    assert doc["request"]["backend"] == "cuda"
+    assert len(found["items"]) == found["matched"] > 0
+    assert all(not h["material_ref"].endswith("minimax_h3_qk_norm_rope") for h in found["items"])
+    other, override = _scoped(tmp_path, "Ascend video diffusion NPU optimization",
+                              "--backend", "ascend", "--limit", "1")
+    assert override["request"]["backend"] == "ascend"
+    assert other["items"][0]["material_ref"].endswith(".skills.ascend_video_diffusion_optimization")
+
+
+def test_campaign_backend_routes_to_repository_evidence_and_can_be_overridden(tmp_path, legacy_cli):
+    create_campaign(tmp_path, "target", backend="cuda")
+    found, doc = _scoped(tmp_path, "MiniMax H3 QK RMSNorm RoPE fusion", "--limit", "3",
+                         cli=legacy_cli)
     assert doc["request"]["backend"] == "cuda"
     hit = next(h for h in found["items"] if h["material_ref"].endswith("minimax_h3_qk_norm_rope"))
-    _, output = _cli(tmp_path, *hit["read_args"])
+    _, output = legacy_cli(tmp_path, *hit["read_args"])
     opened = json.loads(output)
     assert json.loads(opened["content"])["scenario"] == "diffusion.video_generation"
     assert opened["content"].encode() == KnowledgeReader().resource(
         opened["ref"], opened["content_resource"], revision=opened["revision"],
     )
     other, _ = _scoped(tmp_path, "Ascend video diffusion NPU optimization",
-                       "--backend", "ascend", "--limit", "1")
+                       "--backend", "ascend", "--limit", "1", cli=legacy_cli)
     assert other["items"][0]["material_ref"].endswith(".skills.ascend_video_diffusion_optimization")
 
 
-def test_workload_scenario_discovers_skills_and_compatible_engine_records():
+def test_workload_scenario_discovers_skills_and_compatible_engine_records(legacy_records):
     scope = {"backend": "cuda", "scenario": "diffusion.t2i"}
-    found = find(BASELINE_CUE, load_corpus(**scope), limit=8, pin_material=True)
+    found = find(DIFFUSION_CUE, load_corpus(**scope), limit=8, pin_material=True)
     refs = {hit["material_ref"] for hit in found["items"]}
     portable = "package:inferrsi.common.skills.video_diffusion_optimization"
     assert {portable, "package:vllm_omni.common.diffusion.measurement_and_profiling"} <= refs

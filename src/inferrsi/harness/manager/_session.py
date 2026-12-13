@@ -438,7 +438,7 @@ def run_session(
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
-        if request.action in ("round", "recover"):
+        if request.action in ("round", "recover") and not getattr(request, "async_round", False):
             return state.continue_static_round(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
@@ -471,7 +471,8 @@ def run_session(
         )
     if (
         isinstance(request, ScreenServiceCandidates)
-        or request.action in ("baseline", "refresh-references", "resume", "profile")
+        or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
+        or getattr(request, "async_round", False)
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)

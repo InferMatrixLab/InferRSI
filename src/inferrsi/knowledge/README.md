@@ -4,14 +4,18 @@ InferRSI releases one verified knowledge snapshot for the CLI and Apps.
 
 ## Read
 
-- Open one of the seven runnable Tasks with `inferrsi skills enter <task>`.
+- Open one of the seven runnable Tasks with `inferrsi read --task <task>`.
   The Task's `SKILL.md` starts with the entry instructions. Open its linked
   references as needed by resolving their paths with
   `inferrsi skills resource <task> <path>`.
 - Use `inferrsi knowledge list` and `inferrsi knowledge show <id>` to inspect
   catalog records. In an installed release, use `inferrsi knowledge navigation`
   to browse the sealed L0 directory of Tasks and supporting material.
-- Search with `inferrsi find <query> --decision-cards --json`. Open a decision using
+- For Record v2, request a [scoped decision](../../../docs/knowledge-operations.md#ask-which-record-items-apply)
+  with `inferrsi find <query> --purpose action --conditions target.json`.
+  Follow the returned `read_args`. Original text requires a separate authorized
+  `read` with `--history`, `--layer L3` and a fixed revision.
+- For other material, search with `inferrsi find <query> --decision-cards --json`. Open a decision using
   the returned arguments, or use `inferrsi read <ref> --revision <rev> --layer L2`
   for the procedure. Use `--layer L3` for originals and evidence, and
   `--resource <path>` for a named attachment.

@@ -30,10 +30,10 @@ def read_frame(stream):
     return frame[:-1]
 
 
-def write_ready(directory: Path, **details) -> None:
-    temporary = directory / "ready.tmp"
+def write_ready(directory: Path, *, name: str = "ready.json", **details) -> None:
+    temporary = directory / f"{name}.tmp"
     temporary.write_text(json.dumps({"pid": os.getpid(), **details}), encoding="utf-8")
-    temporary.replace(directory / "ready.json")
+    temporary.replace(directory / name)
 
 
 class OwnedLab:
@@ -126,6 +126,7 @@ class OwnedLab:
                     "pid": self._process.pid,
                     "process_group_id": self._owner.get("process_group_id"),
                     "domain_empty": self._owner.get("domain_empty") is True,
+                    "domain_members": self._owner.get("domain_members"),
                     "returncode": self._process.poll(),
                 }
                 self._domain = None

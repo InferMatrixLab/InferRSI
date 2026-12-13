@@ -31,27 +31,33 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
-        "sha256": "cf4d78a32a3464b5d41225bf5df2fc715ab6f38b12838f528293c55422169b90"
+        "sha256": "c1813f1e889775150761e04c9630f3e9d9be7eac2a6429b65a440fc55cb4d697"
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "groups",
+        "locator": "Parallel fields lines 73–87. Model replicas and attention DP groups."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pd",
+        "locator": "PD disaggregation lines 25–57. Early and deferred slot reservation, readiness, room cleanup and retry lifetime."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "context",
+        "locator": "Runtime context guide lines 13–26. Raw inputs, resolved namespaces, flags and live topology."
       }
     ],
     "attribution": [
@@ -59,19 +65,25 @@
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "groups",
+        "locator": "Parallel fields lines 73–87. Model replicas and attention DP groups."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pd",
+        "locator": "PD disaggregation lines 25–57. Early and deferred slot reservation, readiness, room cleanup and retry lifetime."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "context",
+        "locator": "Runtime context guide lines 13–26. Raw inputs, resolved namespaces, flags and live topology."
       }
     ],
     "id": "sglang.common.llm.parallelism_and_extension",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:sglang.common.llm.parallelism_and_extension.original",
-          "revision": "sha256:3f2d35649648f08dc106930d7c8ac2228c886c43c87dea70dfb8b0598a65c8d8"
-        },
-        "identity": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.identity",
-          "revision": "sha256:810ca21ced4e35691994535a7236aeef3bd9c054a7adca2927b2496bbd3fca03"
-        },
-        "status": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.status",
-          "revision": "sha256:cf9dd03fa4607e6581630ca1566c128326d9f707b2a2e240fdcf7f0b7451915c"
-        },
-        "summary": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.summary",
-          "revision": "sha256:0305bd681103eda481a146a5e1a4f04103bbdb7ebd68da6286c5426dca66c7bc"
-        },
-        "translation": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.translation",
-          "revision": "sha256:721d9897062d595b8c677548fb4832206848f93eb254c46b0f74e623312a0231"
-        },
-        "identity-2": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.identity-2",
-          "revision": "sha256:3df131122cf905a5733a2a6cda0ea0a856076211dc99ff231c1875655580f35c"
-        },
-        "sources": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.sources",
-          "revision": "sha256:eb07b4a4dc5014e3b218121223d02643ab330853bb4741fe7500eecab1c8e92a"
-        },
-        "skill-documents": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.skill-documents",
-          "revision": "sha256:222b56145812cb4b92148ccde1bf06cd775a5abf84e75c608173b6ca976e7994"
-        },
-        "scope": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.scope",
-          "revision": "sha256:2b077386079d57ee43a43fb32d4f5204d62723221954c04c0be60149aacedead"
-        },
-        "actions": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.actions",
-          "revision": "sha256:cffc744ae08a91263b99b263df3a56d683b5ba1b8f3fd717b3b5cf31ca064216",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.validation",
-          "revision": "sha256:f531104a23c68cb608e49b3300141f385e96d30d138e8a5579a58d6b93b8d328"
-        },
-        "limits": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.limits",
-          "revision": "sha256:4408fb84ce4f52f75794a3a3e96029177f42d67a9acb3dda95aec4461f53102f"
-        },
-        "verification": {
-          "ref": "package:sglang.common.llm.parallelism_and_extension.original.verification",
-          "revision": "sha256:341ef896420aa95138549cd37aa4f0ea227060d28c0da2e65ddf8593f18224ee"
+          "revision": "sha256:4ea018fbd1c777c9ddcd59cd73bdcadf44c2477265f888026c0f84c221cf1d49"
         },
         "attachment-1": {
           "ref": "package:engine-directory.sglang.sglang-parallel-extension",
-          "revision": "sha256:a32b4e953aaa909fa587f44617d5e7522acaf7923fd8507bb062d12d3156a64f"
+          "revision": "sha256:eefee52b234d1aced6330669d63376a5958b5463d453a20e422168437c279f80"
+        },
+        "identity": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.identity",
+          "revision": "sha256:07fc0f2097d8c33afea1424cb6fe741c495b4ba6d2e871e0c18b1f2cdee90389"
+        },
+        "status": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.status",
+          "revision": "sha256:f6548ef670ecbbb5bf1f3ad926ca96a73fe11580fe5058f9b61b706c46ea36d1"
+        },
+        "summary": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.summary",
+          "revision": "sha256:c210a095ac5ffab8a439027a0f518405bd79c497cb7fe5810108a99d83affd19"
+        },
+        "translation": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.translation",
+          "revision": "sha256:869fea1a7b080ccfb2ea720eb2d602fe516346b1edbfeb07884dbb9231283919"
+        },
+        "skill-documents": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.skill-documents",
+          "revision": "sha256:c27464dce97d4541d51c9b070a4a5a00ed745eba945e37478eb992ef00fbcc4d"
+        },
+        "actions": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6995e80a1610a7b54d698175d6a66018bebc22b4188ee1ee10facbee27ee6321"
+        },
+        "validation": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.validation",
+          "revision": "sha256:315f852a9b4d32d57733a6efbefd1a348610f5f752af4a051bab670886bbe6a9"
+        },
+        "when": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.when",
+          "revision": "sha256:1a938bfb155bf7eb7c2750d83f832afca09a4bd57a082d76ec1a825e974bff95"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

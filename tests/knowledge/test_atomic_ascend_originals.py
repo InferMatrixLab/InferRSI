@@ -23,7 +23,7 @@ from tests.knowledge.test_atomic_casebooks import (
 )
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import allow
-from tools.stage_release_knowledge import _exclude_withheld_descriptors
+from tools.release.stage_release_knowledge import _exclude_withheld_descriptors
 
 RELEASE = json.loads((FIXTURES / "ascend-originals-v0.3.4.json").read_bytes())
 GRAPH_MODE_RELEASE = json.loads((FIXTURES / "ascend-graph-mode-v0.3.4.json").read_bytes())

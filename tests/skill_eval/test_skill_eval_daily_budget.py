@@ -5,8 +5,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from tests.skill_eval._budget_git_support import GitDataAPI
-from tools import skill_eval_budget as b
-from tools.skill_eval_budget_git import DailyLedgerAnchor, GitHubDailyStore
+from tools.skill_eval.pr import budget as b
+from tools.skill_eval.pr.budget_git import DailyLedgerAnchor, GitHubDailyStore
 
 KEY = b.DailyKey(123)
 PR = b.PRKey(123, 1)
