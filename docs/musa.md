@@ -87,16 +87,17 @@ and `resources/repo_packs/vllm_musa.json` (the eighth entry of `REPO_TYPES`).
 The knowledge is separate. The three `vllm_musa.*` records and the operating
 procedure ([`SKILL.md`](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-musa/SKILL.md))
 live in the packaged legacy library — `knowledge/data/skill_library/records/` and
-`knowledge/data/skill_library/systems/engines/vllm-musa/`. A default install with no checkout resolves them through
-`find`, `collect`, `read` and `skills show`, and
-`tests/repository/check_installed.py` asserts each of those operations against the
-built wheel: `find_records(repo="vllm_musa")` returns the three ids,
-`search_knowledge(repo="inferrsi", backend="musa")` returns the skill,
-`collect --repo-type vllm_musa --backend musa` packs the same three ids,
-`skills show vllm-musa` prints the skill, and `read` returns a record body and the
-skill's packaged document. It also asserts the negative that the wheel carries no
-sealed generation (`inferrsi/_atomic` is absent), so those calls are served by the
-legacy tree alone.
+`knowledge/data/skill_library/systems/engines/vllm-musa/`. A default install with no checkout carries all of them. The
+three Records are authored at schema 2, so they are validated and indexed but the legacy whole-Record
+surface deliberately does not resolve them: `find_records(repo="vllm_musa")` returns
+nothing, and the same scoped-read boundary applies to every other authored Record in
+the library. The procedure is a packaged Skill and stays served —
+`search_knowledge(repo="inferrsi", backend="musa")` returns it and
+`skills show vllm-musa` prints it. `tests/repository/check_installed.py` asserts exactly
+that split against the built wheel: the three ids are present in `authored_records`,
+absent from the legacy listing, and the Skill resolves through `read` and `skills show`.
+It also asserts the negative that the wheel carries no sealed generation
+(`inferrsi/_atomic` is absent), so the Skill is served by the legacy tree alone.
 
 That is the honest boundary for this change: **the MUSA knowledge is not in the
 sealed atomic generation (`#745`).** `pyproject.toml` sets

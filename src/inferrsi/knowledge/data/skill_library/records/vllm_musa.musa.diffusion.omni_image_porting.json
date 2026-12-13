@@ -15,17 +15,28 @@
   ],
   "sources": [
     {
+      "id": "target",
       "url": "https://github.com/MooreThreads/vllm-musa/blob/666d6f96d6e6ccc5439821f3c3ca34d049e3f176/docker/vllm-omni.Dockerfile",
       "type": "source_code",
       "commit": "666d6f96d6e6ccc5439821f3c3ca34d049e3f176",
-      "accessed_at": "2026-11-18"
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 32-35: the comment and ENV VLLM_OMNI_TARGET_DEVICE=musa."
     },
     {
-      "url": "https://github.com/MooreThreads/vllm-musa/commit/666d6f96d6e6ccc5439821f3c3ca34d049e3f176",
-      "type": "commit",
+      "id": "constraints",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/666d6f96d6e6ccc5439821f3c3ca34d049e3f176/docker/vllm-omni.Dockerfile",
+      "type": "source_code",
       "commit": "666d6f96d6e6ccc5439821f3c3ca34d049e3f176",
-      "status": "merged",
-      "accessed_at": "2026-11-18"
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 38-46: the constraint loop over the nine distributions."
+    },
+    {
+      "id": "smoke",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/666d6f96d6e6ccc5439821f3c3ca34d049e3f176/docker/vllm-omni.Dockerfile",
+      "type": "source_code",
+      "commit": "666d6f96d6e6ccc5439821f3c3ca34d049e3f176",
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 63-68: the re-check against the constraints file and the smoke import."
     }
   ],
   "applicability": {
@@ -47,23 +58,174 @@
   },
   "claims": [
     {
+      "id": "musa-target",
       "kind": "source_code",
-      "description": "The Dockerfile sets VLLM_OMNI_TARGET_DEVICE=musa for the vllm-omni build so setup.py does not fall back to CPU when no GPU is visible during the build."
+      "use": "mechanism",
+      "description": "The Dockerfile sets VLLM_OMNI_TARGET_DEVICE=musa for the vllm-omni build so setup.py does not fall back to CPU when no GPU is visible during the build.",
+      "when": {},
+      "evidence_refs": [
+        "target"
+      ],
+      "limitations": [
+        "The comment states the intent of the variable; it does not prove every extension honours it."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The build-time environment variable and its stated reason sit together.",
+        "revisit_when": [
+          "vllm-omni changes how it selects the target device"
+        ]
+      }
     },
     {
+      "id": "constraints-file",
       "kind": "source_code",
-      "description": "It writes the installed versions of flash_attn_3, flash_mla, mate, torch, torch_musa, torchada, triton, vllm and vllm-musa to a constraints file, installs vllm-omni under that constraint, and fails the build if any constrained distribution changed."
+      "use": "mechanism",
+      "description": "It writes the installed versions of flash_attn_3, flash_mla, mate, torch, torch_musa, torchada, triton, vllm and vllm-musa to a constraints file, installs vllm-omni under it, and re-checks each version afterwards.",
+      "when": {},
+      "evidence_refs": [
+        "constraints"
+      ],
+      "limitations": [
+        "Only those nine distributions are covered; a dependency they pull in can still drift."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The loop enumerates the distributions and the later comparison re-reads the same file.",
+        "revisit_when": [
+          "the distribution list changes",
+          "the image starts installing without the constraint file"
+        ]
+      }
     },
     {
+      "id": "smoke-import",
       "kind": "source_code",
-      "description": "Its smoke step imports torchada, torch, torch_musa, vllm, vllm_musa and vllm_omni and asserts torch.version.musa is not None, so a broken compat layer fails the image build rather than the serving run."
+      "use": "mechanism",
+      "description": "Its smoke step imports torchada, torch, torch_musa, vllm, vllm_musa and vllm_omni and asserts torch.version.musa is not None, so a broken compat layer fails the image build rather than the first request.",
+      "when": {},
+      "evidence_refs": [
+        "smoke"
+      ],
+      "limitations": [
+        "An import proves the modules load; it does not run a denoise step."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The smoke command asserts the musa version marker after the imports.",
+        "revisit_when": [
+          "the smoke step stops asserting the version marker"
+        ]
+      }
     }
   ],
   "recommendations": [
-    "State the image tag, the pinned constraint set and the vllm-omni revision with every Omni measurement; the constraint check makes any drift an explicit build failure.",
-    "Exclude optimization ideas whose mechanism is a CUDA-only distribution; they cannot be the cause of a change inside this lane.",
-    "Prefer engine-level levers that survive the constraint set: request and conditioning reuse, per-step work shared across denoise steps, tile or batch geometry, and the attention path the build actually ships.",
-    "Treat a CUDA Omni result as a hypothesis to re-measure here, not as an expected effect size."
+    {
+      "id": "state-image-tag",
+      "text": "State the image tag, the pinned constraint set and the vllm-omni revision with every Omni measurement; the constraint check makes any drift an explicit build failure.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "constraints-file"
+        },
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "smoke-import"
+        }
+      ],
+      "limitations": [
+        "The image tag alone is not the constraint set; both are needed."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The build fails loudly on drift, so a measurement without the tag cannot be reproduced.",
+        "revisit_when": [
+          "the Dockerfile stops pinning the constraint set"
+        ]
+      }
+    },
+    {
+      "id": "exclude-cuda-only",
+      "text": "Exclude optimization ideas whose mechanism is a CUDA-only distribution; they cannot be the cause of a change inside this lane.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "musa-target"
+        }
+      ],
+      "limitations": [
+        "flash_attn_3 and flash_mla are installed here, so 'CUDA-only' has to be judged per kernel rather than per package name."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The lane builds vllm-omni against a MUSA target, so a CUDA-only mechanism has no path to act.",
+        "revisit_when": [
+          "the constraint set starts installing a CUDA-only backend"
+        ]
+      }
+    },
+    {
+      "id": "engine-level-levers",
+      "text": "Prefer engine-level levers that survive the constraint set: request and conditioning reuse, per-step work shared across denoise steps, tile or batch geometry, and the attention backend the constraints actually ship.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "constraints-file"
+        }
+      ],
+      "limitations": [
+        "Levers that depend on a distribution not in the constraint list are not available in this lane."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The constraint list fixes which backends can be selected at run time.",
+        "revisit_when": [
+          "the constraint set changes"
+        ]
+      }
+    },
+    {
+      "id": "remeasure-omni",
+      "text": "Treat a CUDA Omni result as a hypothesis to re-measure here, not as an expected effect size.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "musa-target"
+        },
+        {
+          "ref": "package:vllm_musa.musa.diffusion.omni_image_porting",
+          "id": "smoke-import"
+        }
+      ],
+      "limitations": [
+        "A MUSA result transfers back to CUDA no better than the reverse."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The image targets MUSA and proves only imports, so a CUDA number is not evidence for it.",
+        "revisit_when": [
+          "a published MUSA measurement for the same model and steps appears"
+        ]
+      }
+    }
   ],
   "validation_plan": [
     "Record the built image digest and the printed constraint list before measuring.",
@@ -76,12 +238,18 @@
     "The Dockerfile at this commit may have been revised later; re-read it at the revision you actually use.",
     "Constraint pinning proves dependency identity, not numerical or performance equivalence."
   ],
-  "schema_version": 1,
+  "schema_version": 2,
   "repo": "vllm_musa",
   "component": "diffusion",
   "status": "imported",
   "verification": {
     "locally_verified": false,
     "evidence_level": "guidance"
-  }
+  },
+  "tier": "contribution",
+  "when": {},
+  "downstream_impact": [
+    "The Omni lane is defined by its constraint set, so a candidate is only meaningful when the image tag and those nine pinned distributions travel with the measurement.",
+    "A CUDA Omni optimization is a hypothesis here even when the source compiles, because the lane's attention and linear backends are the MUSA builds in the constraint file."
+  ]
 }
