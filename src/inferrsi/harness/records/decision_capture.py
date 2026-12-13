@@ -142,9 +142,31 @@ def check_read(request, item, display, context, *, service=False):
     return view
 
 
+def requires_verification(document):
+    """Never let an absent request flag route decision content to a resource-only check."""
+    request = document.get("request")
+    if isinstance(request, dict) and (
+        "decision" in request or request.get("mode") == "decision_view"
+    ):
+        return True
+    for field in ("contexts", "items"):
+        rows = document.get(field, [])
+        if not isinstance(rows, list):
+            raise ValueError("Invalid capture rows")
+        if any(isinstance(row, dict) and (
+            row.get("kind") == "decision_view" or "decision_receipt" in row
+        ) for row in rows):
+            return True
+    return False
+
+
 def verify(document, *, service=False):
     """Validate only the two managed decision capture shapes, never pinned resources."""
     request, contexts = document["request"], document["contexts"]
+    if not isinstance(request, dict) or "decision" not in request:
+        raise ValueError("Missing decision request")
+    if not isinstance(contexts, list) or any(not isinstance(row, dict) for row in contexts):
+        raise ValueError("Invalid decision contexts")
     retrieval = document["retrieval"]
     if service:
         service_io.no_fingerprints(document)
@@ -222,9 +244,7 @@ def service_registration(document, *, publishing=False):
 
 
 def check_service(reference, document):
-    request = document.get("request")
-    if ("decision_registration" not in reference
-            and not (isinstance(request, dict) and "decision" in request)):
+    if "decision_registration" not in reference and not requires_verification(document):
         return
     registered = service_registration(document)
     if (reference["path"] != f"knowledge/{document.get('context_id')}.json"

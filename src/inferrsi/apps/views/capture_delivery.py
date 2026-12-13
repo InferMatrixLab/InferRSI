@@ -18,6 +18,7 @@ from inferrsi.harness.records.evidence import (
 from inferrsi.harness.records.knowledge_capture import (
     MAX_CONTEXT_CAPTURE_BYTES,
     collect_envelope,
+    decision_read_args,
     delivered_resources,
     ranking_identity,
     scoped_response,
@@ -138,9 +139,13 @@ def _relocate_decision_find(line):
         for hit in result["items"]:
             args = hit["read_args"]
             if ("decision_receipt" not in hit or not isinstance(args, list)
-                    or len(args) != 8 or args[4] != "--session" or not isinstance(args[5], str)):
+                    or args.count("--session") != 1):
                 return line
-            args[5] = "."
+            pos = args.index("--session") + 1
+            if (pos >= len(args) or not all(isinstance(value, str) for value in args)
+                    or args != decision_read_args(hit, result["reference"], args[pos])):
+                return line
+            args[pos] = "."
         return stable_json(result).decode()
     except (ValueError, KeyError, TypeError, RecursionError):
         return line

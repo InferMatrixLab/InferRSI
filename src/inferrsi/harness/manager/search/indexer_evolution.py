@@ -129,7 +129,7 @@ def _verify_service_capture(raw: bytes) -> tuple[dict | None, str]:
         return None, "invalid_format"
     if any(not isinstance(item, dict) for item in items):
         return None, "invalid_format"
-    if "decision" in request:
+    if decision_capture.requires_verification(parsed):
         try:
             decision_capture.verify(parsed, service=True)
         except (KeyError, ValueError, TypeError, RecursionError):

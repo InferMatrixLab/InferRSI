@@ -114,6 +114,12 @@ def ranking_identity(policy) -> dict | None:
     return identity
 
 
+def decision_read_args(item: dict, reference: dict, session: str) -> list[str]:
+    """The only Read command a registered decision Find offers."""
+    return ["read", item["ref"], "--revision", item["revision"],
+            "--session", session, "--search-ref", reference["path"]]
+
+
 def scoped_response(document: dict, reference: dict, session: str, *, skill_root=None,
                     store=None) -> dict:
     """Render the Find or Read response from a retained session operation."""
@@ -126,8 +132,7 @@ def scoped_response(document: dict, reference: dict, session: str, *, skill_root
         for item in document["items"]:
             hit = {key: value for key, value in item.items() if key != "material_read_args"}
             if "decision" in document["request"]:
-                hit["read_args"] = ["read", item["ref"], "--revision", item["revision"],
-                                    "--session", session, "--search-ref", reference["path"]]
+                hit["read_args"] = decision_read_args(item, reference, session)
             if argv := item.get("material_read_args"):
                 argv = list(argv)
                 for flag, value in (("--skill-root", skill_root), ("--store", store)):
@@ -312,10 +317,10 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
             or not isinstance(document.get("assembled_text"), str)):
         return None, "invalid_format"
     try:
-        contexts = document["contexts"]
-        if "decision" in document["request"]:
-            from . import decision_capture
+        from . import decision_capture
 
+        contexts = document["contexts"]
+        if decision_capture.requires_verification(document):
             decision_capture.verify(document)
             contexts = []
         for context in contexts:

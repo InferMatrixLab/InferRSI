@@ -7,7 +7,7 @@ from hashlib import sha256
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.apps.views.capture_delivery import capture_event
+from inferrsi.apps.views.capture_delivery import capture_event, portable_find_return
 from inferrsi.apps.views.retrieval_projection import managed_knowledge
 from inferrsi.apps.workflows.campaign import verify_capture
 from inferrsi.harness.records import knowledge_capture
@@ -47,6 +47,38 @@ def reject(args, capsys, session):
     streams = capsys.readouterr()
     assert not streams.out and "unrecognized arguments" not in streams.err
     assert (session / "state.json").read_bytes() == before
+
+
+def test_legacy_capture_cannot_claim_unchecked_decision_content():
+    context = {"ref": "r", "revision": "v", "resources": [], "omissions": []}
+    doc = {
+        "kind": knowledge_capture.CAPTURE_KIND, "schema_version": 1, "campaign_id": "a",
+        "context_id": "b", "request": {}, "items": [], "omissions": [], "context_omissions": [],
+        "assembled_text": "", "assembled_sha256": sha256(b"").hexdigest(), "contexts": [context],
+    }
+    assert verify_capture(stable_json(doc)) == (doc, "verified")
+    for partial in (dict(doc, request={"mode": "decision_view"}),
+                    dict(doc, items=[{"decision_receipt": {}}])):
+        assert verify_capture(stable_json(partial)) == (None, "invalid_format")
+    context.update(kind="decision_view", content="unchecked", decision_receipt={})
+    doc.update(assembled_text="unchecked", assembled_sha256=sha256(b"unchecked").hexdigest())
+    assert knowledge_capture.verify_capture(stable_json(doc)) == (None, "invalid_format")
+    assert verify_capture(stable_json(doc)) == (None, "invalid_format")
+
+
+def test_relocation_only_changes_the_session_of_a_matching_find(scoped, session, capsys):
+    result = run(scoped[-1], capsys)
+    hit, = result["items"]
+    original = stable_json(result).decode()
+    args = hit["read_args"]
+    pos = args.index("--session") + 1
+    assert args[pos] == str(session)
+    args[pos] = "."
+    assert portable_find_return(original) == stable_json(result).decode()
+    args[pos] = str(session)
+    args[args.index("--search-ref") + 1] = "different"
+    edited = stable_json(result).decode()
+    assert portable_find_return(edited) == edited
 
 
 def test_read_rechecks_registered_target_and_captures_the_actual_bytes(
@@ -99,6 +131,7 @@ def test_read_rechecks_registered_target_and_captures_the_actual_bytes(
     assert not short["decision_receipt"]["delivered"]
     raw = (session / short["reference"]["path"]).read_bytes()
     assert verify_capture(raw) == (saved, "verified")
+    assert verify_capture(stable_json(dict(saved, contexts=[None]))) == (None, "invalid_format")
 
 
 def test_reject_self_consistent_forged_delivery(scoped, session, capsys, monkeypatch):

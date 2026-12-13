@@ -114,6 +114,21 @@ def registered(sealed_release, campaign, monkeypatch, tmp_path):
     return root, path, folder, hit["read_args"], clock, refs[1]
 
 
+def test_service_legacy_validation_cannot_be_used_for_decision_content():
+    context = {"ref": "r", "resources": [], "content_bytes": 0}
+    doc = {
+        "kind": "service_knowledge_context", "context_id": "b", "request": {}, "selection": {},
+        "retrieval": {"entrypoint": "read"}, "items": [], "contexts": [context],
+        "context_omissions": [], "context_bytes_used": 0,
+    }
+    assert indexer_evolution._verify_service_capture(stable_json(doc)) == (doc, "verified")
+    decision_capture.check_service({}, doc)
+    context.update(kind="decision_view", content="unchecked", decision_receipt={})
+    assert indexer_evolution._verify_service_capture(stable_json(doc)) == (None, "invalid_format")
+    with pytest.raises(ValueError):
+        decision_capture.check_service({}, doc)
+
+
 def test_service_keeps_only_the_pins_for_a_warning_that_fits(registered, campaign, sealed_release):
     root, _, folder, args, _, _ = registered
     _, (ref, _, old, latest) = sealed_release
