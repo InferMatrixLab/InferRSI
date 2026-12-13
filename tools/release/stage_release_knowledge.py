@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,10 @@ LEGACY_PACKAGE_INPUTS = ".github/release-knowledge/legacy-package"
 
 
 def _git(checkout: Path, *args: str) -> bytes:
-    return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=checkout)
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", *args], cwd=checkout,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    )
 
 
 def _export(checkout: Path, commit: str, destination: Path) -> None:
@@ -48,13 +52,17 @@ def _export(checkout: Path, commit: str, destination: Path) -> None:
             archive.extractall(destination, entries, filter="data")
 
 
+def descriptor_withheld(descriptor: dict, field: str) -> bool:
+    return (descriptor.get("authority") == "checkout"
+            and descriptor["metadata"][field]["permissions"]["redistribute"] is False)
+
+
 def _exclude_withheld_descriptors(authored: Path) -> None:
     # The exported checkout is disposable. Withheld records remain in Git.
     for family, field in (("atoms", "atom"), ("compositions", "composition")):
         for path in (authored / family).glob("*.json"):
             descriptor = json.loads(path.read_bytes())
-            if (descriptor.get("authority") == "checkout"
-                    and descriptor["metadata"][field]["permissions"]["redistribute"] is False):
+            if descriptor_withheld(descriptor, field):
                 path.unlink()
 
 
@@ -109,6 +117,34 @@ def _legacy_publication(
     return directory, frozenset(caller.proof.pin for caller in package.callers)
 
 
+def rebuild_generation(
+    checkout: Path, commit: str, root: Path, grant: dict,
+) -> tuple[Path, InstalledGeneration]:
+    """Rebuild only in a fresh temporary export. Do not mark or publish a release here."""
+    expected, pins = _publication_grant(grant)
+    staged = root / "source"
+    _export(checkout, commit, staged)
+    package = staged / "src/inferrsi"
+    authored = package / "knowledge"
+    target = package / "_atomic"
+    if target.exists() or target.is_symlink():
+        raise ValueError("Atomic release must start without a staged generation")
+    _exclude_withheld_descriptors(authored)
+    legacy_package, legacy_pins = _legacy_publication(staged, grant)
+    permitted_pins = pins | legacy_pins
+    roots = _source_directories(checkout, commit, authored, root)
+    build_generation(
+        authored, target, source_roots=roots, legacy_package=legacy_package,
+        permits=lambda pin, operation: pin in permitted_pins and operation in OPERATIONS,
+    )
+    installation = InstalledGeneration(target, expected=expected, allow_install_cache=False)
+    if {AtomPin(ref, entry["revision"]) for ref, entry in installation.catalog.items()} != pins:
+        raise ValueError("Release grant differs from the staged Bundle pins")
+    if {record.pin for record in installation.legacy_packages.values()} != legacy_pins:
+        raise ValueError("Release grant differs from the staged legacy package pins")
+    return staged, installation
+
+
 def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path, str | None]:
     # Imported lazily so tool modules still import on the package's Python 3.10 floor.
     import tomllib
@@ -135,7 +171,6 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
 
     grant_path = safe_path(settings["knowledge_grant"])
     grant = json.loads(_git(checkout, "show", f"{commit}:{grant_path}"))
-    expected, pins = _publication_grant(grant)
     destination = filesystem_root(destination)
     physical_checkout = filesystem_root(checkout)
     if (destination.resolve() != destination or destination.is_relative_to(physical_checkout)
@@ -143,35 +178,16 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
         raise ValueError("Release staging requires a fresh physical directory outside the checkout")
 
     with TemporaryDirectory(prefix="release-knowledge-", dir=destination.parent) as temporary:
-        root = Path(temporary)
-        staged = root / "source"
-        _export(checkout, commit, staged)
+        staged, installation = rebuild_generation(checkout, commit, Path(temporary), grant)
         package = staged / "src/inferrsi"
-        authored = package / "knowledge"
-        target = package / "_atomic"
-        if target.exists() or target.is_symlink():
-            raise ValueError("Atomic release must start without a staged generation")
-        _exclude_withheld_descriptors(authored)
-        legacy_package, legacy_pins = _legacy_publication(staged, grant)
-        permitted_pins = pins | legacy_pins
-        roots = _source_directories(checkout, commit, authored, root)
-        generation = build_generation(
-            authored, target, source_roots=roots, legacy_package=legacy_package,
-            permits=lambda pin, operation: pin in permitted_pins and operation in OPERATIONS,
-        )
-        installation = InstalledGeneration(target, expected=expected, allow_install_cache=False)
-        if {AtomPin(ref, entry["revision"]) for ref, entry in installation.catalog.items()} != pins:
-            raise ValueError("Release grant differs from the staged Bundle pins")
-        if {record.pin for record in installation.legacy_packages.values()} != legacy_pins:
-            raise ValueError("Release grant differs from the staged legacy package pins")
         for authoring_root in (*LEGACY_ROOTS, "knowledge/atoms", "knowledge/compositions"):
             path = owned_path(package, authoring_root)
             if path.exists():
                 shutil.rmtree(path)
         with owned_path(package, RELEASE_INTAKE_PIN).open("xb") as marker:
-            marker.write(f"{expected}\n".encode("ascii"))
+            marker.write(f"{installation.generation}\n".encode("ascii"))
         staged.rename(destination)
-    return destination, generation
+    return destination, installation.generation
 
 
 def main() -> None:
