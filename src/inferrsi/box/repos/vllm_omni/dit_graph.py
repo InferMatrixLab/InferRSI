@@ -285,15 +285,22 @@ class _BucketDescriptor:
 
 @dataclass(frozen=True)
 class DitReplayWitness:
-    """Three-state discriminator for DiT graph execution during one observation window.
+    """Witness for DiT graph execution during one observation window.
 
-    Separates:
-    - ``flag_requested_no_runner``: ``diffusion_use_graph=True`` at load time but
-      no enabled ``_denoise_graph_runner`` exists (e.g. ``warn_if_denoise_graph_unsupported``).
+    ``state`` separates:
+    - ``flag_requested_no_runner`` / ``flag_requested_runner_disabled``: graph execution
+      was requested at load time, but no enabled ``_denoise_graph_runner`` exists
+      (e.g. ``warn_if_denoise_graph_unsupported``).
     - ``eager_fallback``: an enabled runner exists, but the window recorded eager
       steps without real graph replays (or a non-zero eager fallback).
     - ``graph_replayed``: an enabled runner replayed captured denoise graph(s)
       for the declared bucket on the active fresh pool epoch.
+    - ``unverified``: the replays are real, but the key attesting them was bound by a
+      caller and proves no bucket evidence, so this bucket cannot be credited with them
+      (see ``_caller_bound_key_unverified``).
+    - ``no_graph_replay`` / ``no_denoise_window`` / ``pool_drifted``: no replay of the
+      enrolled bucket entry, no denoise step in the window, or a pool that changed
+      during the window.
     """
 
     state: str
@@ -508,7 +515,9 @@ def _validate_declared_key_shapes(key: Any, profile: DitGraphProfile) -> None:
             )
 
 
-def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> None:
+def _validate_expected_cache_key_shape(
+    key: Any, profile: DitGraphProfile, *, hint: str = ""
+) -> None:
     """Refuse an externally supplied expected cache key that does not prove the declared bucket.
 
     ``DitDenoiseGraphController`` resolves ``expected_cache_key`` by identity, so an
@@ -530,8 +539,8 @@ def _validate_expected_cache_key_shape(key: Any, profile: DitGraphProfile) -> No
     raise BoxError(
         "restart_required",
         f"expected cache key does not prove declared bucket {profile.bucket.bucket_id!r} "
-        f"(bucket dimensions: {state}); declare profile.key_shapes or bind the key through "
-        "capture_dit_profile_key",
+        f"(bucket dimensions: {state}); declare profile.key_shapes"
+        + (f", or {hint}" if hint else ""),
     )
 
 
@@ -550,11 +559,24 @@ def _validate_caller_bound_cache_key(key: Any, profile: DitGraphProfile) -> None
     them here would withdraw the caller-bound provenance contract the Wan2.2 tests pin.
     """
     if _key_bucket_dimension_state(key) == "partial":
-        _validate_expected_cache_key_shape(key, profile)
+        # The caller is already inside bind_dit_profile_cache_key, so the migration that
+        # exists here is capturing the key for the frozen request, not binding it again.
+        _validate_expected_cache_key_shape(
+            key, profile, hint="capture the key through capture_dit_profile_key"
+        )
 
 
-def _bind_profile_cache_key(graph_runner: Any, profile: DitGraphProfile, cache_key: Any) -> Any:
-    """Bind a key this adapter derived itself, after the presence and expert checks."""
+def _bind_profile_cache_key(
+    graph_runner: Any, profile: DitGraphProfile, cache_key: Any, *, source: str
+) -> Any:
+    """Bind a key, after the presence and expert checks, recording where it came from.
+
+    ``source`` is ``"capture"`` for a key a capture this adapter ran produced,
+    ``"controller"`` for a key the controller resolved from the live runner, and
+    ``"caller"`` for a key an external caller handed to ``bind_dit_profile_cache_key``.
+    Only the first two are trusted to attest a replay for a key that carries no bucket
+    evidence of its own; see ``_caller_bound_key_unverified``.
+    """
     entries = _runner_entries(graph_runner)
     if cache_key not in entries:
         raise BoxError(
@@ -566,7 +588,18 @@ def _bind_profile_cache_key(graph_runner: Any, profile: DitGraphProfile, cache_k
     if not isinstance(bound, dict):
         bound = {}
         setattr(graph_runner, "_inferrsi_bound_keys", bound)
-    bound[profile.bucket.bucket_id] = cache_key
+    bucket_id = profile.bucket.bucket_id
+    previous_key = bound.get(bucket_id)
+    sources = getattr(graph_runner, "_inferrsi_bound_key_sources", None)
+    if not isinstance(sources, dict):
+        sources = {}
+        setattr(graph_runner, "_inferrsi_bound_key_sources", sources)
+    if previous_key == cache_key and sources.get(bucket_id) == "caller" and source != "capture":
+        # The controller resolved this key from the caller's own binding, so binding it
+        # again adds no bucket evidence: provenance is not upgraded by re-binding.
+        source = "caller"
+    bound[bucket_id] = cache_key
+    sources[bucket_id] = source
     return cache_key
 
 
@@ -580,7 +613,7 @@ def bind_dit_profile_cache_key(
     ``profile.key_shapes``; see ``_validate_caller_bound_cache_key``.
     """
     _validate_caller_bound_cache_key(cache_key, profile)
-    return _bind_profile_cache_key(graph_runner, profile, cache_key)
+    return _bind_profile_cache_key(graph_runner, profile, cache_key, source="caller")
 
 
 def _key_matches_profile(
@@ -730,7 +763,7 @@ def capture_dit_profile_key(
         )
     # The key came from a capture this adapter ran for the declared frozen request, so it
     # needs no further bucket proof: bind it through the trusted binder.
-    return _bind_profile_cache_key(graph_runner, profile, chosen)
+    return _bind_profile_cache_key(graph_runner, profile, chosen, source="capture")
 
 
 def _bound_cache_key(graph_runner: Any, profile: DitGraphProfile) -> Any | None:
@@ -738,6 +771,49 @@ def _bound_cache_key(graph_runner: Any, profile: DitGraphProfile) -> Any | None:
     if isinstance(bound, Mapping):
         return bound.get(profile.bucket.bucket_id)
     return None
+
+
+def _bound_key_source(graph_runner: Any, profile: DitGraphProfile) -> str | None:
+    sources = getattr(graph_runner, "_inferrsi_bound_key_sources", None)
+    if isinstance(sources, Mapping):
+        source = sources.get(profile.bucket.bucket_id)
+        if isinstance(source, str):
+            return source
+    return None
+
+
+def _caller_bound_key_unverified(
+    graph_runner: Any, profile: DitGraphProfile, cache_key: Any
+) -> str | None:
+    """Return why a caller-bound key cannot attest a replay, or ``None`` when it can.
+
+    A key bound through ``bind_dit_profile_cache_key`` was not produced by a capture this
+    adapter ran, so it proves the bucket only when it states every bucket dimension or
+    satisfies ``profile.key_shapes``. A caller-bound key that proves neither still binds —
+    that keeps read and diagnostic callers working — but it may not manufacture a
+    ``graph_replayed`` witness: otherwise an external caller could attest a graph it never
+    captured under this profile's bucket id.
+    """
+    if _bound_key_source(graph_runner, profile) != "caller":
+        return None
+    if cache_key != _bound_cache_key(graph_runner, profile):
+        return None
+    dimension_state = _key_bucket_dimension_state(cache_key)
+    if dimension_state == "complete":
+        return None
+    if profile.key_shapes:
+        try:
+            _validate_declared_key_shapes(cache_key, profile)
+        except BoxError:
+            pass
+        else:
+            return None
+    return (
+        "cache key was bound by a caller and proves no bucket evidence "
+        f"(bucket dimensions: {dimension_state}); a capture-established "
+        "binding is required to attest a replay: declare profile.key_shapes, or capture the "
+        "key through capture_dit_profile_key"
+    )
 
 
 def _resolve_profile_entry(
@@ -1026,7 +1102,7 @@ class DitDenoiseGraphController:
         self._expected_cache_key = key
         # The key was resolved from the live runner by this adapter (and any caller-supplied
         # key already passed the constructor gate), so bind it through the trusted binder.
-        _bind_profile_cache_key(self.graph_runner, self.profile, key)
+        _bind_profile_cache_key(self.graph_runner, self.profile, key, source="controller")
         self._active_graph = self._install_entry_replay_wrapper(self.graph_runner, entry, graph)
         self.guard.stamp(self.descriptor.cg_mode, self.descriptor, self._active_graph)
         self._attached_runner = self.graph_runner
@@ -1235,8 +1311,14 @@ class DitDenoiseGraphController:
         self._active_pool = fresh_pool
         self._active_pool_id = fresh_pool_id
         self._active_key = new_key
-        # Re-resolved from the runner after this adapter's own recapture: trusted binder.
-        _bind_profile_cache_key(self.graph_runner, self.profile, new_key)
+        # The teardown above force-cleared every runner entry, so the only captured graph this
+        # resolve can find was produced by the recapture hook just run for this profile: the key
+        # now carries this adapter's own capture evidence and may attest, even when it started as
+        # a caller binding. Binding it as "controller" would keep a caller-bound key unverified
+        # and fail the verification window below.
+        _bind_profile_cache_key(
+            self.graph_runner, self.profile, new_key, source="capture"
+        )
         self._active_graph = self._install_entry_replay_wrapper(
             self.graph_runner, new_entry, new_graph
         )
@@ -1477,6 +1559,30 @@ class DitDenoiseGraphController:
                 code_epoch=self.guard.code_epoch,
                 reason="mixed eager fallback occurred alongside graph replay",
             )
+        # The replays are real, but the key attesting them must still prove this bucket.
+        # Enrollment keeps a caller binding ``caller``, so a caller-supplied dimension-free
+        # key may not be credited here any more than in the stateless witness.
+        unverified_reason = (
+            _caller_bound_key_unverified(self.graph_runner, self.profile, self._active_key)
+            if self._active_key is not None
+            else None
+        )
+        if unverified_reason is not None:
+            return DitReplayWitness(
+                state="unverified",
+                passed=False,
+                bucket_id=self.profile.bucket.bucket_id,
+                diffusion_use_graph=True,
+                runner_present=True,
+                runner_enabled=True,
+                replays=effective_replays,
+                captures=captures,
+                eager_calls=eager_calls,
+                pool_epoch=self.pool_epoch,
+                pool_id=self.active_pool_id,
+                code_epoch=self.guard.code_epoch,
+                reason=unverified_reason,
+            )
         return DitReplayWitness(
             state="graph_replayed",
             passed=True,
@@ -1560,7 +1666,21 @@ def evaluate_dit_replay_witness(
             expected_cache_key is not None
             and expected_cache_key != _bound_cache_key(graph_runner, profile)
         ):
-            _validate_expected_cache_key_shape(expected_cache_key, profile)
+            _validate_expected_cache_key_shape(
+                expected_cache_key,
+                profile,
+                hint="bind the key through bind_dit_profile_cache_key",
+            )
+        effective_expected = (
+            expected_cache_key
+            if expected_cache_key is not None
+            else _bound_cache_key(graph_runner, profile)
+        )
+        unverified_reason: str | None = None
+        if effective_expected is not None:
+            unverified_reason = _caller_bound_key_unverified(
+                graph_runner, profile, effective_expected
+            )
         _key, entry, graph = _resolve_profile_entry(
             graph_runner, profile, expected_cache_key=expected_cache_key
         )
@@ -1728,6 +1848,25 @@ def evaluate_dit_replay_witness(
             pool_id=pool_id,
             code_epoch=int(base.get("code_epoch", 0)),
             reason="control window executed no denoise steps; no drift observed",
+        )
+    if unverified_reason is not None:
+        # The replays are real, but the key that mapped them to this bucket came from a
+        # caller and proves no bucket evidence, so the witness reports unverified rather
+        # than attesting a graph this profile never captured.
+        return DitReplayWitness(
+            state="unverified",
+            passed=False,
+            bucket_id=profile.bucket.bucket_id,
+            diffusion_use_graph=True,
+            runner_present=True,
+            runner_enabled=True,
+            replays=replays,
+            captures=captures,
+            eager_calls=eager_calls,
+            pool_epoch=int(base.get("pool_epoch", 0)),
+            pool_id=pool_id,
+            code_epoch=int(base.get("code_epoch", 0)),
+            reason=unverified_reason,
         )
     return DitReplayWitness(
         state="graph_replayed",

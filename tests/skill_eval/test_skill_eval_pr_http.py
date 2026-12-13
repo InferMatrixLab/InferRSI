@@ -220,6 +220,24 @@ def test_malformed_responses_remain_unknown(monkeypatch, body):
     assert '"category": "unknown"' in text
 
 
+@pytest.mark.parametrize("excess", [False, True])
+def test_status_capacity_requires_an_entire_bounded_response(monkeypatch, excess):
+    raw = json.dumps({
+        "errors": "This SHA and context has reached the maximum number of statuses.",
+        "message": SECRET,
+    }).encode().ljust(8192, b" ")
+    failure = request_failure(monkeypatch, http_error(422, raw + (b"x" if excess else b"")))
+    assert '"category": "validation"' in failure
+    if excess:
+        assert '"reason": "unknown"' in failure
+        assert '"body_parse": "invalid-json"' in failure
+        assert "status-capacity" not in failure
+    else:
+        assert '"reason": "status-capacity"' in failure
+        assert '"errors_type": "string"' in failure
+        assert '"read_limit_reached": true' in failure
+
+
 def test_oversized_body_with_valid_json_prefix_cannot_establish_cause(monkeypatch):
     body = json.dumps({"message": "Resource not accessible by integration"}).encode()
     stream = io.BytesIO(body + b" " * 20000)

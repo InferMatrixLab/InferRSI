@@ -59,6 +59,8 @@ def _snapshot(value: Any) -> tuple[str, str]:
 
 def compact(record: dict[str, Any]) -> dict[str, Any]:
     """Store a generated schema-v1 record without its snapshot-wide fields."""
+    if record.get("schema_version") != 1 or record.get("index_type") != "packaged-skill":
+        raise ValueError("Only generated schema-v1 skills may use the stored Skill projection")
     stored = {key: value for key, value in record.items() if key != "sources"}
     stored["schema_version"] = STORED_SCHEMA
     stored["source_files"] = {
@@ -70,7 +72,8 @@ def compact(record: dict[str, Any]) -> dict[str, Any]:
 def resolve(stored: dict[str, Any], snapshot: Any) -> dict[str, Any]:
     """Rebuild the public schema-v1 record from a stored record and the shared snapshot."""
     revision, registry_sha256 = _snapshot(snapshot)
-    if stored.get("schema_version") != STORED_SCHEMA or "sources" in stored:
+    if (stored.get("index_type") != "packaged-skill"
+            or stored.get("schema_version") != STORED_SCHEMA or "sources" in stored):
         raise ValueError("Stored skill record is not a schema-v2 projection")
     files = stored.get("source_files")
     documents = stored.get("skill_documents")

@@ -261,7 +261,11 @@ Harness Box sessions (`NativeVllmBoxSearch`, `_ResidentSupervisor`, and
 `evaluation_settings["box_zygote"]["enabled"]` defaulting to `true` whenever
 runtime capability detection (`zygote_platform_capabilities()`) confirms
 fork/UDS/flock support and the built-in `npu-smi` HBM probe
-(`probe_ascend_hbm_mb` / `resolve_ascend_physical_devices`) covers every
+(`probe_ascend_hbm_mb` / `resolve_ascend_physical_devices`, constrained to
+container-mapped `/dev/davinci<N>` character devices when present via
+`discover_ascend_container_devices()` and failing closed with
+`physical_devices_not_mapped_in_container` if resolved devices fall outside the
+container mapping) covers every
 physical device in the topology (`len(physical_devices) >= TP * PP * DP`),
 falling back safely to cold launch on unsupported hosts or incompatible
 external launch prefixes when omitted, failing closed when explicitly enabled

@@ -24,9 +24,10 @@ from .generation import (
 from .json import matches_span, member_spans
 from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
 from .reader import atom_material, atom_source_span, permits_operations
+from .record_contract import index_records
 from .skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 from .skill_directory import directory_dependencies, export_directory_skill, skill_spans
-from .source_catalog import BACKENDS, packaged_skill_id
+from .source_catalog import BACKENDS, decode_record, packaged_skill_id
 
 _PUBLISH = {"read", "retain", "redistribute"}
 _RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
@@ -533,6 +534,36 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots: Mapping
             yield path.stem + "." + name, child_pin, child, False
 
 
+def _validate_pinned_records(material: dict, compositions: dict) -> None:
+    """Use the pinned originals, never the author's checkout or an unbound L3 as a target."""
+    originals = {}
+    for pin, (body, origin) in material.items():
+        path = origin["source_path"]
+        if (path.startswith(_RECORD_LIBRARY + "records/") and path.endswith(".json")
+                and _complete_original(body, origin)):
+            originals[pin] = decode_record(PurePosixPath(path).name, body)
+
+    records = []
+    for pin, bundle in compositions.items():
+        metadata = bundle.metadata
+        if metadata["kind"] != "knowledge" or metadata.get("entrypoint") != "record.json":
+            continue
+        declaration = metadata["composition"]
+        alias = declaration.get("resource_aliases", {}).get("record.json")
+        node = declaration["nodes"].get(alias)
+        target = AtomPin(node["ref"], node["revision"]) if node else None
+        record = originals.get(target)
+        if (record is None or pin.ref != "package:" + record["id"] or bundle.dependencies
+                or metadata.get("index_type") == "packaged-skill"
+                or bundle.content.get("record.json") != _json(record)):
+            raise ValueError(f"Record requires its own pinned original: {pin.ref}")
+        records.append(record)
+    index_records(records)
+    # Never publish item-level restrictions to a reader that can ignore them.
+    if any(record["schema_version"] == 2 for record in originals.values()):
+        raise ValueError("Record v2 cannot be published in the legacy generation format")
+
+
 def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path],
              legacy_package: Path | None = None):
     files, entries, material, compositions = {}, {}, {}, {}
@@ -603,6 +634,7 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                 raise ValueError(f"Multiple compositions export host skill {name}")
             skills[name] = pin.ref
             files.update(output)
+    _validate_pinned_records(material, compositions)
     missing = PUBLIC_TASKS - skills.keys()
     if missing:
         raise ValueError(f"Missing public task compositions: {', '.join(sorted(missing))}")

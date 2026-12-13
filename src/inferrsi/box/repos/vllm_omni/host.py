@@ -24,6 +24,7 @@ from ...protocol import (
     receipt,
 )
 from ..vllm_common.owned import read_frame, write_ready
+from ..vllm_common.participants import _collect_commit_errors
 from .admission import Admission
 from .config import VllmOmniConfig, parse_omni_workload
 from .engine_hook import remaining
@@ -376,9 +377,7 @@ class DiffusionParticipants:
         doc = self._mutation_receipt(
             command, reversed_frames, reversed_replies, "rolled_back", settled
         )
-        doc["details"]["commit_errors"] = {
-            k: f["error"] for k, f in committed.items() if f["error"] is not None
-        }
+        doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
         return encode(doc), settled
 
     def _mutation_receipt(

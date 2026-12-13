@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,8 +17,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, REPO / "tools" / f"{name}.py")
+def load(name, directory=REPO / "tools"):
+    spec = importlib.util.spec_from_file_location(name, directory / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -159,6 +160,69 @@ def make_suite(tmp_path):
         "gpus": 0, "ref_speedup": 1.0, "reward_class": "performance",
     }]}))
     return root
+
+
+@pytest.mark.parametrize("module", [AB, TASK])
+def test_interrupted_atomic_write_preserves_the_old_file(tmp_path, monkeypatch, module):
+    path = tmp_path / "nested" / "report.json"
+    module.atomic_write(path, "原始")
+
+    def interrupt(source, destination):
+        assert destination == path
+        assert source.parent == path.parent and source != path
+        assert source.read_bytes() == "替换".encode()
+        raise OSError("interrupted replacement")
+
+    monkeypatch.setattr(module.os, "replace", interrupt)
+    with pytest.raises(OSError, match="interrupted replacement"):
+        module.atomic_write(path, "替换")
+    assert path.read_bytes() == "原始".encode()
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_file_launch_and_real_worker_from_outside_checkout(tmp_path, monkeypatch, truncated):
+    scripts = tmp_path / "standalone"
+    scripts.mkdir()
+    launcher, worker = (shutil.copy2(module.__file__, scripts) for module in (AB, TASK))
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PYTHONUTF8", "1")
+    monkeypatch.chdir(caller)
+    scheduler = load(Path(launcher).stem, scripts)
+    task = load(Path(worker).stem, scripts)
+    root = make_suite(tmp_path)
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    out = tmp_path / "run data"
+    probe = Path(__file__).with_name("phibench_worker_probe.py")
+    write_summary(tmp_path, "kfc/fake", finished=False)
+    seed = "truncated" if truncated else str(tmp_path / "runs/kfc__fake/summary.json")
+    prefix = shlex.join([sys.executable, str(probe), seed])
+    result = subprocess.run([
+        sys.executable, launcher, "--root", str(root), "--plugin", str(plugin),
+        "--out", "../run data", "--cpu-prefix", prefix, "--max-attempts", "1",
+        "--venv", str(root), "--agent-command", "unused", "--cli", "unused",
+        "--no-calibration",
+    ], cwd=caller, capture_output=True, timeout=30)
+    log = (out / "logs/kfc__fake.log").read_text(encoding="utf-8")
+    assert f"worker-start {out.resolve()}\n" in log
+    assert f"worker-exit {int(truncated)}\n" in log, log
+    assert result.returncode == (2 if truncated else 0), (log, result.stderr)
+    assert not list(caller.iterdir())
+    assert json.loads((out / "score.json").read_bytes())["scored"] == int(not truncated)
+    summary = scheduler.task_summary(out, "kfc/fake")
+    base = out / "runs/kfc__fake"
+    if truncated:
+        assert summary == {}
+        assert "JSONDecodeError" in log and Path(worker).name in log
+        assert (base / "summary.json").read_bytes() == b'{"steps":'
+        with pytest.raises(json.JSONDecodeError):
+            task.read_json(base / "summary.json")
+        assert not (base / "suite").exists()
+    else:
+        assert scheduler.finished(summary, json.loads((out / "run.json").read_bytes()))
+        assert (base / "suite/package/task.toml").is_file()
 
 
 def test_task_worker_runs_the_whole_sequence_with_a_fake_cli(tmp_path, monkeypatch):

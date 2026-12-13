@@ -8,7 +8,10 @@ from inferrsi.box.protocol import BoxError
 from .. import evaluator
 from ..executor import execute_service_attempt
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
-from ..executor.serving._plan import is_private_service_snapshot
+from ..executor.serving._plan import (
+    is_private_service_snapshot,
+    resolve_resident_idle_timeout_seconds,
+)
 from ..executor.serving.box_resident import (
     finish_resident_batch,
     read_owner_record,
@@ -48,9 +51,7 @@ def execute(root, directory, plan, state, pending, deadline):
         DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
         if supported else None
     )
-    idle_seconds = plan["evaluation_settings"].get("box_resident", {}).get(
-        "idle_timeout_seconds", 300,
-    )
+    idle_seconds = resolve_resident_idle_timeout_seconds(plan["evaluation_settings"])
 
     def acquire(loaded, *, replace_drifted=True):
         return verify_and_acquire_resident(

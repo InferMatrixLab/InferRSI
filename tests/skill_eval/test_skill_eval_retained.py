@@ -18,7 +18,11 @@ def zipped(files):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         for name, value in files.items():
-            archive.writestr(name, value)
+            # ZipInfo(name) normalizes backslashes on Windows. Preserve the hostile
+            # name on the wire so the reader actually sees the supplied filename.
+            entry = zipfile.ZipInfo()
+            entry.filename = name
+            archive.writestr(entry, value)
     return stream.getvalue()
 
 
@@ -62,6 +66,8 @@ class HistoricalGitTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git("init", "--quiet")
+        # The replay contract binds exact blob bytes even with core.autocrlf=true.
+        (self.repo / ".gitattributes").write_bytes(b"* -text\n")
         (self.repo / "tools").mkdir()
         (self.repo / "src").mkdir()
         (self.repo / "src/empty.py").write_text("")
@@ -89,6 +95,15 @@ class HistoricalGitTests(unittest.TestCase):
         bridge._trusted_code(self.repo, self.old, self.current, self.plan, dest)
         self.assertEqual((dest / "src/empty.py").read_bytes(), b"")
         self.assertEqual((dest / "tools/skill_eval_pr.py").read_bytes(), self.adapter)
+
+    def test_working_tree_mapping_cannot_authorize_historical_replay(self):
+        mapping = b'{"uncommitted":true}'
+        (self.repo / "tools/skill_eval_pr_cases.json").write_bytes(mapping)
+        plan = {**self.plan, "mapping_sha256": bridge._hash(mapping)}
+        dest = self.root / "code"
+        with self.assertRaisesRegex(ValueError, "Historical Git blob binding mismatch"):
+            bridge._trusted_code(self.repo, self.old, self.current, plan, dest)
+        self.assertFalse(dest.exists())
 
     def test_invalid_revision_and_blob_bindings(self):
         for field in ("adapter_sha256", "mapping_sha256"):
