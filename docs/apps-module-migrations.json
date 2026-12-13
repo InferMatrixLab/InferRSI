@@ -371,6 +371,7 @@
       "src/inferrsi/apps/cli/__init__.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_session_scoped_records.py",
       "tests/benchmark/test_benchmark_compare.py",
       "tests/benchmark/test_benchmark_compare_indexer.py",
       "tests/harness/test_analyzer_manager_wiring.py"

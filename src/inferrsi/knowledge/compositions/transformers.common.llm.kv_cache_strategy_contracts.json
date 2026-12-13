@@ -31,16 +31,18 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/transformers.common.llm.kv_cache_strategy_contracts.json",
-        "sha256": "a2df26052112a9f3fc6242b2bd636ab13991442db57e56646168d6c52032d38d"
+        "sha256": "c9ab218a040997c679ee088ed619fed30b0b5d021fc9381ee25edd961858df24"
       },
       {
         "url": "https://github.com/huggingface/transformers/blob/2126f65b0ab267e113e78a002447fc7094de83d5/docs/source/en/kv_cache.md",
         "type": "technical_document",
         "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
         "accessed_at": "2026-10-15",
-        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0"
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
       }
     ],
     "attribution": [
@@ -49,7 +51,9 @@
         "type": "technical_document",
         "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
         "accessed_at": "2026-10-15",
-        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0"
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
       }
     ],
     "id": "transformers.common.llm.kv_cache_strategy_contracts",
@@ -68,87 +72,59 @@
       "nodes": {
         "original": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original",
-          "revision": "sha256:8d1224cacbcbfcc52f178ed23aa06386f0280c282a71e7e1f8052d823162fc79"
+          "revision": "sha256:740f1eaad9e0826e3f6150354b124b7ee7c7b5616b8714d0af8c3350868807b8"
         },
         "identity": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.identity",
-          "revision": "sha256:269dce76aeec8e2e7f529aaf09b84d1c9ae7b4d674e98da3e4d61797f76729a5"
+          "revision": "sha256:54691ee9cb020eca41c42586bbd30e9b7335af4e91f1a49435f13ef8854ab6e6"
         },
         "status": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.status",
-          "revision": "sha256:14a995e81bbf0233a331b47bc941e816733837f6f56e42ef4433585eb6ab315e"
+          "revision": "sha256:b4367e5746805d796b0ed8a9c2b2eb849492f8cc147985ad639efa385bc81b8f"
         },
         "summary": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.summary",
-          "revision": "sha256:82952561e8d8cb884c35505ad0201ac5c86253e2dce6dfca91bb68b1da093c2e"
+          "revision": "sha256:efa498dc7c9122bd53547bbed5dbf3e02bb118c8c579340a4e4b5f966bfaea42"
         },
-        "identity-2": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.identity-2",
-          "revision": "sha256:e531b14d0bcd2e93d6f05d74101991aeecd920ee6c65e2049755689fac0f1510"
-        },
-        "sources": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.sources",
-          "revision": "sha256:16fa78fcf2e88a8450376cbfe5983cf7313c0cb23a613a815b20752d1ff4d0d7"
-        },
-        "scope": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.scope",
-          "revision": "sha256:1546382db928cb5777e67094fd08e205d970961370134915a6b414d9826128da"
-        },
-        "claim-0": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-0",
-          "revision": "sha256:bada365c4373af2f3b794514ae711d0df7a586f17bdbd256f4beaafd8bfb4b1a",
+        "claim-static-cache": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-static-cache",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6fe87e67743b49b7458880ad20136c1f4e0e446858be8d3cb4f1856ae449fa9a"
         },
-        "claim-1": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-1",
-          "revision": "sha256:c5578e96a5ffe20785b3deb1fc71658b3ecc3c0bc6295b070aa6c24031cea0fc",
+        "claim-cache-tradeoffs": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-cache-tradeoffs",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:7f46f89517ce4fb816efc2aa686bdd89018e5b0ad0fe26dcd6e43e2c68e455b6"
         },
         "transfer": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.transfer",
-          "revision": "sha256:ef4bb2207ba660a434ff59517dec63b2500a1b21e702660d4320c3849bd57420",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:c226ebac03ef6d5ebb44903141e054cbd9f217aa879781b2b2f436f4e4f1d750"
         },
         "actions": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.actions",
-          "revision": "sha256:28d22e065a0be81ba397def1eebe81247276d89b8a52702a52e30c15b70c7469",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:c5397586b21277de293eaccc25b7e519ae9f239c65f766e831eacfb30dd58636"
         },
         "validation": {
           "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.validation",
-          "revision": "sha256:48d15e0c9d42536f9682d3fc0696ff2b69bfa1e48635bad73dc91622f399a7ed"
+          "revision": "sha256:24d27fae7c5bc5cfb7c508323cf24df1858f68d87974f514a72e3a5fbade2b5f"
         },
-        "limits": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.limits",
-          "revision": "sha256:d6706ca59a847880d4cd513db2e06081a286ff93814024114bebf94bba9776d1"
-        },
-        "verification": {
-          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.verification",
-          "revision": "sha256:e00c8959119751d7e6a17206fe07595407f3ebfd16926ac8989a0dd74b81c1a8"
+        "when": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.when",
+          "revision": "sha256:ce6bec32c54acaa8b265308fb5f9896fd90b6c543625edd01d189339430e3469"
         }
       },
       "routes": {
@@ -157,17 +133,15 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
+            "claim-static-cache",
+            "claim-cache-tradeoffs",
             "transfer",
             "actions",
             "validation"

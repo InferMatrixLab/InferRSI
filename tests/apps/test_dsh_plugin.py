@@ -241,6 +241,25 @@ def test_strict_bundle_pins_the_same_generation_in_local_and_remote_runtimes(tmp
         unavailable = json.loads(rejected.stdout)
         assert unavailable["status"] == "unavailable_revision" and unavailable["bodies"] == []
 
+    # A v2 development bundle may omit the pin. This release declares one.
+    def reject_pin():
+        refused = invoke_local("collect", "--limit", "1", "--json")
+        assert refused.returncode == 2 and not refused.stdout
+
+    (runtime / pin_path).unlink()
+    reject_pin()
+    stale = (stale_revision + "\n").encode("ascii")
+    (runtime / pin_path).write_bytes(stale)
+    wrong = json.loads(manifest)
+    wrong["files"][pin_path] = hashlib.sha256(stale).hexdigest()
+    (runtime / "manifest.json").write_text(json.dumps(wrong), encoding="utf-8")
+    reject_pin()  # Manifest and pin agree with each other but disagree with the seal.
+    (runtime / pin_path).write_bytes(pin.read_bytes())
+    reject_pin()  # The right pin with the wrong manifest checksum.
+    del wrong["files"][pin_path]
+    (runtime / "manifest.json").write_text(json.dumps(wrong), encoding="utf-8")
+    reject_pin()  # Omitting a declared release file must not disable verification.
+
 
 def _remote_invocation(package, target):
     # The remote bootstrap unpacks a fresh runtime for each command. A read

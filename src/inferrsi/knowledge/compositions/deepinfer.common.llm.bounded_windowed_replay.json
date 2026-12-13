@@ -37,151 +37,191 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/deepinfer.common.llm.bounded_windowed_replay.json",
-        "sha256": "43613225e9ccdbd34c0f7e3e0767887b9bbfd0f38b2c21684677d99e31a432f0"
+        "sha256": "beb731631930d946fd23087393b63ead3020d15b42a8bc9db1d4c176a36383d8"
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L131-L359",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2"
+        "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2",
+        "id": "rectangle",
+        "locator": "Lines 131–167, 203–229, 254–287, 350–359. SWA bounds, retained rows and input checks."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py#L67-L114",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460"
+        "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460",
+        "id": "views",
+        "locator": "Lines 67–114. Selection of consumer and mask metadata."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py#L62-L194",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218"
+        "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218",
+        "id": "settings",
+        "locator": "Lines 62–63, 129–132, 187–194. Truncation, retention and rollback defaults."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py#L93-L123",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec"
+        "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec",
+        "id": "boundary",
+        "locator": "Lines 93–123. Compacted and original boundary outputs."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py#L537-L772",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116"
+        "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116",
+        "id": "kv-pass",
+        "locator": "Lines 537–584, 672–705, 769–772. Full-layout KV pass and duplicate store guard."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py#L88-L110",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161"
+        "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161",
+        "id": "ring",
+        "locator": "Lines 88–110. Separate inference and store sizing."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py#L529-L537",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe"
+        "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe",
+        "id": "logprobs",
+        "locator": "Lines 529–537. Prompt logprob override."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py#L89-L92",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c"
+        "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c",
+        "id": "model",
+        "locator": "Lines 89–92. Preconditions on the model and keep count."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py#L106-L248",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef"
+        "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef",
+        "id": "runner",
+        "locator": "Lines 106–112, 241–248. Worker window and prompt checks."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py#L134-L150",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297"
+        "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297",
+        "id": "handoff",
+        "locator": "Lines 134–150. Consumer inputs and full normalized hidden state."
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L131-L359",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2"
+        "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2",
+        "id": "rectangle",
+        "locator": "Lines 131–167, 203–229, 254–287, 350–359. SWA bounds, retained rows and input checks."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py#L67-L114",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460"
+        "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460",
+        "id": "views",
+        "locator": "Lines 67–114. Selection of consumer and mask metadata."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py#L62-L194",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218"
+        "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218",
+        "id": "settings",
+        "locator": "Lines 62–63, 129–132, 187–194. Truncation, retention and rollback defaults."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py#L93-L123",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec"
+        "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec",
+        "id": "boundary",
+        "locator": "Lines 93–123. Compacted and original boundary outputs."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py#L537-L772",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116"
+        "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116",
+        "id": "kv-pass",
+        "locator": "Lines 537–584, 672–705, 769–772. Full-layout KV pass and duplicate store guard."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py#L88-L110",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161"
+        "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161",
+        "id": "ring",
+        "locator": "Lines 88–110. Separate inference and store sizing."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py#L529-L537",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-20",
-        "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe"
+        "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe",
+        "id": "logprobs",
+        "locator": "Lines 529–537. Prompt logprob override."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py#L89-L92",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c"
+        "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c",
+        "id": "model",
+        "locator": "Lines 89–92. Preconditions on the model and keep count."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py#L106-L248",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef"
+        "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef",
+        "id": "runner",
+        "locator": "Lines 106–112, 241–248. Worker window and prompt checks."
       },
       {
-        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py",
+        "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py#L134-L150",
         "type": "source_code",
         "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
         "accessed_at": "2026-10-22",
-        "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297"
+        "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297",
+        "id": "handoff",
+        "locator": "Lines 134–150. Consumer inputs and full normalized hidden state."
       }
     ],
     "id": "deepinfer.common.llm.bounded_windowed_replay",
@@ -200,142 +240,99 @@
       "nodes": {
         "original": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original",
-          "revision": "sha256:095d26f0972f866e6578834da0a0af6739476cd95d9d0fea152ac44684cf51a4"
+          "revision": "sha256:c1ae9dd7c8b047cd34b79e2b76d50186c13984fe88af6d5299b7780e994ba55a"
         },
         "identity": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.identity",
-          "revision": "sha256:aefc4990b9a6e716a1e6f2659e91126d931534f1e63c8e7635966d25a41dbd61"
+          "revision": "sha256:75fe0df24ae276b8d31acf6ee97ad7bee1a09705036a2d90b57477ce1486ca64"
         },
         "status": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.status",
-          "revision": "sha256:d7acd5b38b59d71397d3a93011c9ef07d2ef37ce675881aac1a78fb7a8d8c6de"
+          "revision": "sha256:8209060bbcfe82b9eb0d55dc04027e2376647eb362488690839193b8aa0b8279"
         },
         "summary": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.summary",
-          "revision": "sha256:369b64ab8d1b70e0bce80a7503661c28ab2e7db70e516cf8f5ffe54bcf17b3d3"
+          "revision": "sha256:dbe44a71a67026cd8d3be6813f53db85d4cd2376dd9a2db4e8ca0f7312bcf898"
         },
-        "identity-2": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.identity-2",
-          "revision": "sha256:19bf1597ceba3494e0d7120f2b7d4a925a31351dba14dcdd750079b8f76e5546"
-        },
-        "sources": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.sources",
-          "revision": "sha256:4ca96198d571f3c6ae1624775e86a94106eb828e3e7444942b4411909bf08061"
-        },
-        "scope": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.scope",
-          "revision": "sha256:96b00bbd626158864ea88f144c3a283d085886aebd6a5ec05df5cb25e6ad7842"
-        },
-        "claim-0": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-0",
-          "revision": "sha256:69d886ad4abf58f91495dd769746fc00d4e39d04df69aa3b6ced185eca37c8d5",
+        "claim-retention": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-retention",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:77cbfac9d9cc984372ec9473d34df3e75a8cb1ec2f01fc9a08f90c1ee119b0d0"
         },
-        "claim-1": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-1",
-          "revision": "sha256:e2fffb6879cd58663d7f3635bab0f510feaf1868179cd53712a7b5673f5d9885",
+        "claim-guards": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-guards",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:5e72619a6d204b13dcfa3679cc927f294c0ed8b30d92b3d457449232971a7fd6"
         },
-        "claim-2": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-2",
-          "revision": "sha256:2eadcb8e7b6d5593e36578af7f66a0a999f05d32fe2482a8e989102092fed90f",
+        "claim-visibility": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-visibility",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:b2826e4531671d3d62d91192d5023c62485be1b5d9ad7d8081f1381f104222ef"
         },
-        "claim-3": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-3",
-          "revision": "sha256:019e19f8c9617f136eaded71964a62052a97854c6ad27905504e182e781443ef",
+        "claim-modes": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-modes",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:fe1b7d018754be1431e570aabb18620f828c1a4cbd2df140a23798f9e2150fa2"
         },
-        "claim-4": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-4",
-          "revision": "sha256:a7773e064ca6b4c56486405a15fa9f26cf17b9fa29ea650ad9f8bdbeddd94024",
+        "claim-full-kv": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-full-kv",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:b7664bd97dd605787e4786edb6da731f0b26c9bb00dfd967584f4f54f9108bc5"
         },
-        "claim-5": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-5",
-          "revision": "sha256:f8b9ed6e73f17fb31dde7927c610680898321cf9e35f42e707c3dc32b74af41a",
+        "claim-ring-size": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-ring-size",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:3f9e9fcb99f13fa6b5926043d551dfa94aaec66dceb8747cc1f68a441f9a19d5"
         },
-        "claim-6": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-6",
-          "revision": "sha256:6b42729f654392bd8d4c361d2553e3a587182faf6c4c30224a0f2ec47a258fce",
+        "claim-prompt-output": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.claim-prompt-output",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:5ca8df8a67c463fbf27342432e15a64ded1be13ed0339c12a12c9ac18c0af3c9"
         },
         "transfer": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.transfer",
-          "revision": "sha256:a95027ad40c361177e63a235a8e6b9c87b011e7ac64d3c04d9f9353a48a7d058",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:b6fe643a087891f06a2ef3d8b47897de4a40fe5a8095395c4f7d7d40dc5cb784"
         },
         "actions": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.actions",
-          "revision": "sha256:478bfc1fd146ada61b3a05c5d286a1090230542d8d5b254957741598eab9ae31",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:88d4f38d9c70249937a29a93989a96a8974ef011ee136f53d7357547fbe0169b"
         },
         "validation": {
           "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.validation",
-          "revision": "sha256:c1f9c95978a79759e0fcf4a2bf8406c06e6b88eb20889fc18067bcf8d6130bf3"
+          "revision": "sha256:b6c37bd459ff56f60492f7c47d878ba658542a560cf2e32236f836ac74f09f13"
         },
-        "limits": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.limits",
-          "revision": "sha256:77156f8996e68978a3a5327a19f2f91139e3c04faeaf08622bece77332e33b0b"
-        },
-        "verification": {
-          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.verification",
-          "revision": "sha256:138686720cb60d8d9a49f7ad4bea38de52579a4daee3743245500645269f6326"
+        "when": {
+          "ref": "package:deepinfer.common.llm.bounded_windowed_replay.original.when",
+          "revision": "sha256:ed000f0d2de3b621d251574fb3596a3526a0fff81277b7b1393aedbee532d415"
         }
       },
       "routes": {
@@ -344,22 +341,20 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
-            "claim-4",
-            "claim-5",
-            "claim-6",
+            "claim-retention",
+            "claim-guards",
+            "claim-visibility",
+            "claim-modes",
+            "claim-full-kv",
+            "claim-ring-size",
+            "claim-prompt-output",
             "transfer",
             "actions",
             "validation"

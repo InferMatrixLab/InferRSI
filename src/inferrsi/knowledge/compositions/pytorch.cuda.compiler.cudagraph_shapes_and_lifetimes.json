@@ -32,23 +32,27 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.json",
-        "sha256": "7fef4122ff794967e61f55d02a4a6b558d7e498d9513607f5ca86db6386928a8"
+        "sha256": "6f29bb8a7711d4bb512b88ba80837fdfd91ab2e8a3cf02fe397c70796478334c"
       },
       {
         "url": "https://github.com/pytorch/pytorch/blob/f15b476814ebc5eade36fb40512e379ebf79dd60/docs/source/user_guide/torch_compiler/torch.compiler_cudagraph_trees.md",
         "type": "technical_document",
         "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
         "accessed_at": "2026-10-15",
-        "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5"
+        "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5",
+        "id": "graph-trees",
+        "locator": "torch.compiler_cudagraph_trees.md lines 23–37, 65–76 and 100–123. Shared pool, replay invariants and handling of mutated inputs."
       },
       {
         "url": "https://github.com/pytorch/pytorch/blob/f15b476814ebc5eade36fb40512e379ebf79dd60/docs/source/user_guide/torch_compiler/compile/programming_model.recompilation.md",
         "type": "technical_document",
         "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
         "accessed_at": "2026-10-15",
-        "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59"
+        "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59",
+        "id": "recompiles",
+        "locator": "programming_model.recompilation.md lines 22–56 and 66–83. Recompile logs, dynamic shapes and changing Python scalars."
       }
     ],
     "attribution": [
@@ -57,14 +61,18 @@
         "type": "technical_document",
         "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
         "accessed_at": "2026-10-15",
-        "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5"
+        "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5",
+        "id": "graph-trees",
+        "locator": "torch.compiler_cudagraph_trees.md lines 23–37, 65–76 and 100–123. Shared pool, replay invariants and handling of mutated inputs."
       },
       {
         "url": "https://github.com/pytorch/pytorch/blob/f15b476814ebc5eade36fb40512e379ebf79dd60/docs/source/user_guide/torch_compiler/compile/programming_model.recompilation.md",
         "type": "technical_document",
         "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
         "accessed_at": "2026-10-15",
-        "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59"
+        "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59",
+        "id": "recompiles",
+        "locator": "programming_model.recompilation.md lines 22–56 and 66–83. Recompile logs, dynamic shapes and changing Python scalars."
       }
     ],
     "id": "pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes",
@@ -83,87 +91,59 @@
       "nodes": {
         "original": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original",
-          "revision": "sha256:2825a002d2b2adb1db39c6fa7aac9ce1eb2268754593f257e5e2d2901eaa9580"
+          "revision": "sha256:a663b8f9302f06e1d2079c9af34f003ac4e6f2032d69633238009bd7df6d06fb"
         },
         "identity": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.identity",
-          "revision": "sha256:3438b4a745ea22d5acfe260461b44de843a17a799544e8f3c2d73c1bf3407d7b"
+          "revision": "sha256:0ba4da9e4ccbffabfdcc1daf6ec6e8c00333457f2f7cc9809671a8b0352a7f0d"
         },
         "status": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.status",
-          "revision": "sha256:768d0b452ee2d56ec37b5736cd5e78ec6fddfa60812595acf58805434ac34be5"
+          "revision": "sha256:e47f970d93622a7c87fde5747ac252ed7ff43dfed70fac0f5e92defc1a129269"
         },
         "summary": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.summary",
-          "revision": "sha256:f96ca8c7d4777125e7029cb7199a78b0ec3cfc4e821f1aacf4e8283e7eab2bc7"
+          "revision": "sha256:cd6c23748fcc099c1dd7b8e29685e7c9cec42bbcd5b819fff88a8adac33ca508"
         },
-        "identity-2": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.identity-2",
-          "revision": "sha256:8685b5f838e4a91702330a0f32e669558c8d6d2b29b7cfb0c78e25f91799ebad"
-        },
-        "sources": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.sources",
-          "revision": "sha256:811bcb5d42de0781f0f948b5e99e920c9ea802acf47444c9dd8d9176edd161be"
-        },
-        "scope": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.scope",
-          "revision": "sha256:ecb8cd822450f70be3c0114b7b981b2de270d630515c7fef6c18946af65ece53"
-        },
-        "claim-0": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.claim-0",
-          "revision": "sha256:97fa540d46b339d23e8996a437969d7036f341b0e11dd0c213735403e8f15699",
+        "claim-replay-lifetime": {
+          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.claim-replay-lifetime",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:55eb6bc8cfc18c2f200755875986eff32979ac09f05bc9160b9c9ad9f5ce6cb6"
         },
-        "claim-1": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.claim-1",
-          "revision": "sha256:1f90d2fed6fb931ffff772263c77f7d2e140d3f01a2fd08b32fc345e8d88fc53",
+        "claim-guard-diagnostics": {
+          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.claim-guard-diagnostics",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:5234b304b6940223b9bf35a78f85e7b64c5d1f48e5e52e0a27595434529a269d"
         },
         "transfer": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.transfer",
-          "revision": "sha256:5dc4f393f1599e167dc6118a950f1e44ebade281cb3c530f45c326d063819cf0",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:9c85db1c5d0948cdd9cfd1b09c065c3955bfc19150a28d307e132e9a09064d28"
         },
         "actions": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.actions",
-          "revision": "sha256:8dcff034a69c834faa254c7ba1d252b8538d6a4fbc0f0f9cd3cc0782480f3c4e",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:39de6d79e51c304e1c6008c06605ed623d5ce8fbdc568523f64866ba14ed2250"
         },
         "validation": {
           "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.validation",
-          "revision": "sha256:6988295d6b063b43cf7a23e0cd1ff9dccedbd733e948b04c16a8a6c04b60fbea"
+          "revision": "sha256:a2ab4291bcf463b09f5a1c25291071c835d825d11f95906e078af997824060d7"
         },
-        "limits": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.limits",
-          "revision": "sha256:4a865ec215a011963eb9ad6799e9b4601b5492973dfb8cbc3f322b33f667ee94"
-        },
-        "verification": {
-          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.verification",
-          "revision": "sha256:a1ce3ad1ba366a257fbc70be9f59f090fc199fe105a4962973cd6b8c2b1a2533"
+        "when": {
+          "ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.original.when",
+          "revision": "sha256:ca7a56e4392ec18bef01b12b480766f13cedc853755a2a20ac59336f57cc5353"
         }
       },
       "routes": {
@@ -172,17 +152,15 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
+            "claim-replay-lifetime",
+            "claim-guard-diagnostics",
             "transfer",
             "actions",
             "validation"

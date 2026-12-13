@@ -52,6 +52,7 @@ def _setup_synthetic_compare(
     if include_knowledge_delivery:
         qwen = actual / "benchmark/tasks/qwen21-denoise-npu/task.json"
         requirement = json.loads(qwen.read_text(encoding="utf-8"))["knowledge_delivery"]
+        requirement.pop("decision")  # The fixture replays the archived v1 catalog.
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True, exist_ok=True)
@@ -549,28 +550,43 @@ def test_indexer_compare_cli_rejects_invalid_option_combinations(tmp_path, capsy
         assert not out_dir.exists()
 
 
+@pytest.mark.parametrize("obstacle", ["changed", "symlink"])
 def test_indexer_compare_retry_preserves_and_verifies_ranking_policy_file(
-    tmp_path, monkeypatch, capsys,
+    tmp_path, monkeypatch, capsys, obstacle,
 ):
     """Retrying a candidate indexer trial copies and hash-verifies its frozen policy file."""
+    if obstacle == "symlink":
+        probe = tmp_path / "link"
+        try:
+            probe.symlink_to(Path(__file__).resolve())
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("This Windows account cannot create symbolic links")
+            raise
+        probe.unlink()
     root, initial, capsys = _setup_synthetic_compare(tmp_path, monkeypatch, capsys)
     cand_trial = initial["trials"][0]
     _complete_trial(root, capsys, cand_trial["id"], factor=2.0, override_ranking_policy="default")
 
-    # Symlinked ranking_policy.json in a pre-existing retry destination is refused.
+    # A pre-existing retry destination must contain an intact, regular policy file.
     attempt2_ws = root / (cand_trial["workspace"] + "-attempt-002")
     attempt2_ws.mkdir(parents=True)
     shutil.copytree(
         root / cand_trial["workspace"] / "runtime", attempt2_ws / "runtime",
     )
-    (attempt2_ws / "ranking_policy.json").symlink_to(
-        root / cand_trial["workspace"] / "ranking_policy.json",
-    )
+    policy = attempt2_ws / "ranking_policy.json"
+    original = root / cand_trial["workspace"] / "ranking_policy.json"
+    if obstacle == "symlink":
+        policy.symlink_to(original)
+    else:
+        policy.write_bytes(original.read_bytes() + b" ")
     with pytest.raises(SystemExit) as exc:
         main(["benchmarks", "compare", "--output", str(root),
               "--action", "retry", "--trial", cand_trial["id"]])
     assert exc.value.code == 2
     assert "already exists with other content" in capsys.readouterr().err
+    if obstacle == "symlink":
+        return
     shutil.rmtree(attempt2_ws)
 
     # Clean retry creates attempt-002 workspace with the frozen ranking_policy.json intact.

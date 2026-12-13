@@ -17,8 +17,8 @@
       ]
     },
     "limitations": [
-      "This record imports review guidance; it is not a benchmark or an accelerator support claim.",
-      "Local regression and E2E results belong to the review-response report and its pinned evidence, not this portable record."
+      "These are review procedures distilled from a diffusion change. They establish neither hardware support nor measured quality or speed.",
+      "The source project owns experiment payloads. Historical measurements apply only to the cited revision pair."
     ],
     "state": "imported",
     "verification": {
@@ -32,71 +32,285 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.upstream_review_gates.json",
-        "sha256": "5127709bb85ce31008d19468e1b4fcb5454a71776f69f991841cd9ef7558f9c4"
+        "sha256": "62848cff3fc6db3caa290ccde016293d989068636f5e47e58d450f421c3f58b0"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "init",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4239738690",
         "type": "review_guidance",
-        "commit": "443b3e97c09af3f5bd9399ef3b3ec8e7b0215852",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "Dong1017"
+        ],
+        "content_sha256": "bea82cae51bf091b640246b4fed4347686190a2e077150d16463ed05effd1c81",
+        "locator": "UTF-8 body, factory.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, symmetric memory prerequisites and rank agreement",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "owner",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245313393",
         "type": "review_guidance",
-        "commit": "d57480f5054e6c377a04225840b24e6355244dd9",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "d0067a594bea692019427f315a71af7249e0d4c6c48b1daf9703ba4277624f52",
+        "locator": "UTF-8 body, qwen_image_21_transformer.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, weak ownership, finalization and step mode",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "reuse",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312666",
         "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "ba03065abff494a45d54470273ad4737322b6fad19e56457dc116168ed1d2f30",
+        "locator": "UTF-8 body, autoencoder_kl_qwenimage21.py at 443b3e97c, Qwen and Wan normalization split",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operators",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312877",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "2f287a4d734a54b4f0855f702ef18992aab25f4ae3b0b24534e2d580f2411d1a",
+        "locator": "UTF-8 body, exact_bf16_pointwise.py at 443b3e97c, BF16 operator guards",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "consumer",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6120179446",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "bdd6bd804f14fc6b8951ab8a9a063a89df014d4fcc77c769b3f29abb812be7aa",
+        "locator": "UTF-8 body, framework dispatch, other consumers and coverage gaps",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "trial",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119846759",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "32c3e640a6d7cf0657e1539c9fbccc01b778399fdbfaa648fb9f85f33c57a217",
+        "locator": "UTF-8 body, measured d57480f5054e6c377a04225840b24e6355244dd9, source identity, workers and output ownership under Exact image validation. Cross-check InferMatrixLab/InferRSI@4c8e1285b15f6305eb62e41d133661e6c87620b5, src/omnirsi/infra/targets/git.py L31–43, examples/qwen21_turbo_quality.py L24–74 and examples/qwen21_turbo_b300.py L207–247.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "reproduce",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119754582",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "8ad2d439a32142c9edfe84c25ec76db87038a4df61c21a0141079b72cb69fb2c",
+        "locator": "UTF-8 body, A/B test plan and revision scope",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "separation",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246509872",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "d066e48cbedc4e15b3e1470b940e6b8efa92ef859a398e3272cb71465f99de3e",
+        "locator": "UTF-8 body, image_e2e.py at e1449ffbe, independent benchmark review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "coverage",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246440583",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "272bdd87d79f4337f40d88f5d9bbdef0ed084731f85f6d63119361f4cd0a1ab7",
+        "locator": "UTF-8 body, test_pointwise.py at e1449ffbe, test duplication",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "focused",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6139960486",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "dcbdd9e6639f6d51c7ad977d6cd829fc89418b8f1420aa4ad996b556f2e821af",
+        "locator": "UTF-8 body, retained boundary tests and removed evaluator",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "helpers",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6144861780",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "49641a2091336b4673c22c7c96fd0430d24749b375c8848de81900434b1da961",
+        "locator": "UTF-8 body, review of e36d48ba47eef4b4954b6c4d97fd42471525fd30, import, BF16, eligibility and request ownership review replies",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6550e3f626e5c38fb7bf8a487f397797447fde33",
+        "type": "source_code",
         "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "pipeline_qwen_image_21.py and test_prompt_embedding_cache.py, resolved offload policy",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
-        "type": "review_guidance",
+        "id": "scope",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+        "type": "source_code",
         "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "image_e2e.py and test_image_e2e_benchmark.py removal",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "init",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4239738690",
         "type": "review_guidance",
-        "commit": "443b3e97c09af3f5bd9399ef3b3ec8e7b0215852",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "Dong1017"
+        ],
+        "content_sha256": "bea82cae51bf091b640246b4fed4347686190a2e077150d16463ed05effd1c81",
+        "locator": "UTF-8 body, factory.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, symmetric memory prerequisites and rank agreement",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "owner",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245313393",
         "type": "review_guidance",
-        "commit": "d57480f5054e6c377a04225840b24e6355244dd9",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "d0067a594bea692019427f315a71af7249e0d4c6c48b1daf9703ba4277624f52",
+        "locator": "UTF-8 body, qwen_image_21_transformer.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, weak ownership, finalization and step mode",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "reuse",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312666",
         "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "ba03065abff494a45d54470273ad4737322b6fad19e56457dc116168ed1d2f30",
+        "locator": "UTF-8 body, autoencoder_kl_qwenimage21.py at 443b3e97c, Qwen and Wan normalization split",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operators",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312877",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "2f287a4d734a54b4f0855f702ef18992aab25f4ae3b0b24534e2d580f2411d1a",
+        "locator": "UTF-8 body, exact_bf16_pointwise.py at 443b3e97c, BF16 operator guards",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "consumer",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6120179446",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "bdd6bd804f14fc6b8951ab8a9a063a89df014d4fcc77c769b3f29abb812be7aa",
+        "locator": "UTF-8 body, framework dispatch, other consumers and coverage gaps",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "trial",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119846759",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "32c3e640a6d7cf0657e1539c9fbccc01b778399fdbfaa648fb9f85f33c57a217",
+        "locator": "UTF-8 body, measured d57480f5054e6c377a04225840b24e6355244dd9, source identity, workers and output ownership under Exact image validation. Cross-check InferMatrixLab/InferRSI@4c8e1285b15f6305eb62e41d133661e6c87620b5, src/omnirsi/infra/targets/git.py L31–43, examples/qwen21_turbo_quality.py L24–74 and examples/qwen21_turbo_b300.py L207–247.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "reproduce",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119754582",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "8ad2d439a32142c9edfe84c25ec76db87038a4df61c21a0141079b72cb69fb2c",
+        "locator": "UTF-8 body, A/B test plan and revision scope",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "separation",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246509872",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "d066e48cbedc4e15b3e1470b940e6b8efa92ef859a398e3272cb71465f99de3e",
+        "locator": "UTF-8 body, image_e2e.py at e1449ffbe, independent benchmark review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "coverage",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246440583",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "272bdd87d79f4337f40d88f5d9bbdef0ed084731f85f6d63119361f4cd0a1ab7",
+        "locator": "UTF-8 body, test_pointwise.py at e1449ffbe, test duplication",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "focused",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6139960486",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "dcbdd9e6639f6d51c7ad977d6cd829fc89418b8f1420aa4ad996b556f2e821af",
+        "locator": "UTF-8 body, retained boundary tests and removed evaluator",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "helpers",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6144861780",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "49641a2091336b4673c22c7c96fd0430d24749b375c8848de81900434b1da961",
+        "locator": "UTF-8 body, review of e36d48ba47eef4b4954b6c4d97fd42471525fd30, import, BF16, eligibility and request ownership review replies",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6550e3f626e5c38fb7bf8a487f397797447fde33",
+        "type": "source_code",
         "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "pipeline_qwen_image_21.py and test_prompt_embedding_cache.py, resolved offload policy",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
-        "type": "review_guidance",
+        "id": "scope",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+        "type": "source_code",
         "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "image_e2e.py and test_image_e2e_benchmark.py removal",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.common.diffusion.upstream_review_gates.original",
@@ -118,9 +332,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.upstream_review_gates.json",
         "byte_range": [
           0,
-          7614
+          22307
         ],
-        "sha256": "5127709bb85ce31008d19468e1b4fcb5454a71776f69f991841cd9ef7558f9c4"
+        "sha256": "62848cff3fc6db3caa290ccde016293d989068636f5e47e58d450f421c3f58b0"
       }
     }
   },
@@ -139,24 +353,26 @@
         "/repo",
         "/backend",
         "/component",
-        "/scenario"
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        271
+        476
       ],
-      "sha256": "90d2a4bb2e8b706ec22d926d4c51ba18280d635a2a653c6fde8692f2ab957393"
+      "sha256": "b89421666b204f14ebed34878f81a053f590d64226f41c3ae9f37342748abdf6"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
+        "/status",
+        "/verification"
       ],
       "byte_range": [
-        275,
-        295
+        713,
+        810
       ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
     },
     "summary": {
       "layer": "L1",
@@ -164,187 +380,175 @@
         "/summary"
       ],
       "byte_range": [
-        299,
-        528
+        480,
+        709
       ],
       "sha256": "f74dbb4d349aa63f0884ac265a9c166659544b8729c21bb5d63126ba6019d5ac"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        532,
-        733
-      ],
-      "sha256": "950ba6ed6cba5b916e572c86382735361271e405a7a096097545b3f176837c52"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        737,
-        1638
-      ],
-      "sha256": "11c39e9b8d325b5067812a42c566f86cd1e8bb37775a956379f69aae09db8578"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        1642,
-        2002
-      ],
-      "sha256": "15d38c0099aa9f6347325c986325a5c19c4fdab2a78781cf4f2cb62207b35838"
-    },
-    "claim-0": {
-      "summary": "A hardware/dtype match does not establish compiler, header, library or collective availability. Keep optional acceleration opt-in, or coordinate one initialization decision across all ranks.",
+    "claim-rank-agreement": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        2022,
-        2269
+        7136,
+        7867
       ],
-      "sha256": "ac3689e2af9fa29520f6ecb375fa769a15e3764612f95d1c12bda5f62ce7d5a0"
+      "sha256": "d89f36238d5013131580f0d39f97bd5c9aa0524b77c5b29921645e0b849a0ef6"
     },
-    "claim-1": {
-      "summary": "Singleton model state must not extend request prefix-KV lifetime. Use request ownership or weak identity and cleanup on success, error, cancellation and dropped step-mode requests; keep graph buffers separate.",
+    "claim-cache-owner": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        2275,
-        2541
+        7873,
+        8576
       ],
-      "sha256": "e978b6fb4c4b98b3412827679f96efb9ccb0a6b01bc92de06ecc6adee84a4028"
+      "sha256": "d9778cd2f588447c1120cd85290db42ce47fdbfe3880fc341eb07f5a534c32bd"
     },
-    "claim-2": {
-      "summary": "Reusable math belongs in the target common operator layer; model-specific dispatch and approximation policy stay in adapters. Preserve reduction order, casts and dtype/compile/autograd fallbacks.",
+    "claim-shared-math": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2547,
-        2799
+        8582,
+        9240
       ],
-      "sha256": "76cbaf54f7aa5fddbfdb4dab880180436fc2b120ee2eac711cbe085221324eea"
+      "sha256": "e7250eef4e2da9cf7567c398c3aa9fcc2af3fc3f5bd7abe2741d49a4de49ea1b"
     },
-    "claim-3": {
-      "summary": "Tracked source changes remain in the fingerprint even if output directories overlap source. Exclude only the active run untracked artifact directory.",
+    "claim-source-identity": {
       "layer": "L1",
       "pointers": [
         "/claims/3"
       ],
       "byte_range": [
-        2805,
-        3011
+        9246,
+        9919
       ],
-      "sha256": "a1304d5a1b9fae2297324055c2bc52624b75002ed8626719daaf6ad9972a2ef6"
+      "sha256": "6b07ef4a84a361307fb9345a99d80ae90beba0e9ef377b4459d78f22d5c6f0ad"
     },
-    "claim-4": {
-      "summary": "Generated files resolve beneath their own trial; references and duplicate/cross-trial paths cannot substitute for independent outputs. Final integrity or cleanup errors still produce failed records.",
+    "claim-output-ownership": {
       "layer": "L1",
       "pointers": [
         "/claims/4"
       ],
       "byte_range": [
-        3017,
-        3272
+        9925,
+        10565
       ],
-      "sha256": "cea58b5e544b2ec614504428299c236b8b5040e601a2b1a8f3b5cce618b98f1f"
+      "sha256": "ae1341704af0c56723bd6786ade7daaed089ed1aacaf88afdf4b4b4280136b17"
     },
-    "claim-5": {
-      "summary": "Published evidence uses portable paths, complete before/after timings, image checksums and frozen validators. Historical source-pair claims are distinct from rebased-head comparisons.",
+    "claim-final-checks": {
       "layer": "L1",
       "pointers": [
         "/claims/5"
       ],
       "byte_range": [
-        3278,
-        3518
+        10571,
+        11199
       ],
-      "sha256": "8cf6da952802e5bb90a43f5215e8f60590126cf8002b8761af603caa6f7004a8"
+      "sha256": "a12eaf5f8036c16381ecfaa99ca2561c89232d79a61cf0fdf56455309bf40604"
     },
-    "claim-6": {
-      "summary": "Framework dispatch and framework tests remain model-neutral. Reuse explicit common configuration; keep model policy in adapters and topology/build prerequisites in the owning backend instead of duplicating model/device/version condition chains.",
+    "claim-revision-pair": {
       "layer": "L1",
       "pointers": [
         "/claims/6"
       ],
       "byte_range": [
-        3524,
-        3825
+        11205,
+        11880
       ],
-      "sha256": "1994497bbc90ecfca2ca3ad2b283740ea8e912b491e86eb16229176e05dc2fc2"
+      "sha256": "fdf85133da9c4971b7e0ffe8b849e0f198345df618a3a79b67c8d728e4e5dbc2"
     },
-    "claim-7": {
-      "summary": "Shared component or script changes require a direct and transitive consumer inventory, regression evidence for other affected models, and explicit coverage gaps. One model E2E result cannot establish another model quality or performance.",
+    "claim-dispatch-policy": {
       "layer": "L1",
       "pointers": [
         "/claims/7"
       ],
       "byte_range": [
-        3831,
-        4125
+        11886,
+        12607
       ],
-      "sha256": "d886c2abece85ec79508af3d0065228e404bf4192aceca27801907fe691ccfe0"
+      "sha256": "004fdc4709721c6e4cba1a8079a5b7d46213fc050d0cb75125a9693a155ff794"
     },
-    "claim-8": {
-      "summary": "Keep benchmark code and acceptance criteria outside the candidate optimization change. Pin the same independently reviewed evaluator for both arms; archive historical results without treating them as validation of a later revision.",
+    "claim-consumer-map": {
       "layer": "L1",
       "pointers": [
         "/claims/8"
       ],
       "byte_range": [
-        4131,
-        4419
+        12613,
+        13282
       ],
-      "sha256": "e4c3146eedd400018a05b81ee4b905b48016bf3ca2ed84aff40091f83ab10376"
+      "sha256": "9be85e1bbfaeb51e3c30948c25659b1c97714aa4639148e8fef1bc5a136e95b0"
     },
-    "claim-9": {
-      "summary": "Prefer full-model E2E coverage for normal model behavior. Add focused tests for cache invalidation, errors, fallback selection and shared consumers only where E2E does not exercise the contract; avoid repeated production-shape matrices.",
+    "claim-independent-evaluator": {
       "layer": "L1",
       "pointers": [
         "/claims/9"
       ],
       "byte_range": [
-        4425,
-        4718
+        13288,
+        13977
       ],
-      "sha256": "da0c2bad835a078bb8cde74e25f9e4358974ce9498480590b2824838628adb95"
+      "sha256": "9557ffab76e0859bc0dbc4a46ec5bdc9908b8deec1cabd36e264a754a3a32912"
     },
-    "claim-10": {
-      "summary": "Prefer module-level imports for ordinary dependencies; retain documented lazy imports where transitive optional kernels or backend libraries would otherwise become unconditional platform requirements.",
+    "claim-coverage-gap": {
       "layer": "L1",
       "pointers": [
         "/claims/10"
       ],
       "byte_range": [
-        4724,
-        4981
+        13983,
+        14684
       ],
-      "sha256": "ada27fbff138924334ec56c3da0b90ce069a10f50a1a3ac34690a4dc2ec684dc"
+      "sha256": "4e926475272bc0495c8343152e2810454b0e157793bb91c8a937fb909718493b"
     },
-    "claim-11": {
-      "summary": "Share identical kernel eligibility predicates across consumers. Colocate small ownership-only types with their consumer instead of adding modules for speculative growth. Explain low-precision round trips that reproduce eager intermediate rounding.",
+    "claim-optional-imports": {
       "layer": "L1",
       "pointers": [
         "/claims/11"
       ],
       "byte_range": [
-        4987,
-        5291
+        14690,
+        15349
       ],
-      "sha256": "f7334185ac81322ceace95d07c60d17e7a15715bb184fd2d2df8d58570623353"
+      "sha256": "f191f08bc95a3037a45401543a261025571e14915cbc9213d0dbb0ae29b56364"
+    },
+    "claim-eligibility": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/12"
+      ],
+      "byte_range": [
+        15355,
+        15895
+      ],
+      "sha256": "634c1aceb8c6ae44814a9d7bb7636029149c9d5fed009745098da17327f70fd3"
+    },
+    "claim-local-owner": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/13"
+      ],
+      "byte_range": [
+        15901,
+        16482
+      ],
+      "sha256": "91ada9877a781a080e66fcad64396e44f294ce088e023dff0add6e58806198df"
+    },
+    "claim-rounding": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/14"
+      ],
+      "byte_range": [
+        16488,
+        17114
+      ],
+      "sha256": "5ca716caa0c74eed696f0d489b0bfb52048041f126448561258c7d8438a2039c"
     },
     "actions": {
       "layer": "L2",
@@ -352,10 +556,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        5299,
-        6003
+        17122,
+        21035
       ],
-      "sha256": "91ce55fa73df531dfb098c2477058b5aa9549998c67c521f73629474f14e26b2"
+      "sha256": "8305237d6c3b5c79d0bed1582c2cf18a97a57c44124fa83f127a03f96d59a1f6"
     },
     "validation": {
       "layer": "L2",
@@ -363,32 +567,24 @@
         "/validation_plan"
       ],
       "byte_range": [
-        6007,
-        7272
+        21039,
+        22304
       ],
       "sha256": "6b6368a189e04423fea21ed11cfff02c754c9ce55371a40df172c7df3f5f5298"
     },
-    "limits": {
+    "when": {
       "layer": "L1",
       "pointers": [
-        "/limitations"
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
       ],
       "byte_range": [
-        7276,
-        7522
+        814,
+        7116
       ],
-      "sha256": "6db3048e79c7af8fcc235ac38e1f5b432c314b3683ec47fc4f61217580173b50"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
-        "/verification"
-      ],
-      "byte_range": [
-        7526,
-        7611
-      ],
-      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+      "sha256": "7bc686924aedea22d01ffe315e39e92216348fdc228560c9898067c3b2732778"
     }
   }
 }

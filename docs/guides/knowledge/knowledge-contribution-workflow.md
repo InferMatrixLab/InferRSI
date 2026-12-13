@@ -253,6 +253,10 @@ Review the JSON in this order.
    that grew in this comparison. A standalone run has no delta.
    Use `budget_regressions` to review this PR and `budget_over` to check
    the cumulative release limits. A zero delta does not waive an excess.
+   Compare `vs_baseline` with the original `47c8b60d` byte counts and
+   `vs_limit` with the [approved ceilings](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255).
+   Only source and fixtures received additional space. Recheck all six
+   buckets before default cutover and at the first release that includes it.
    The three baseline fixture directories always count. Check
    `extra_fixture_bytes` against the diff. To catch relocated examples,
    the tool also charges the full size of new or edited fixture paths,

@@ -20,10 +20,10 @@ from inferrsi.harness.records import (
     service_io,
 )
 from inferrsi.knowledge.atomic import (
+    atom_parts,
     decision_view,
     knowledge_find,
     knowledge_operations,
-    reader,
     records,
     retained_decisions,
 )
@@ -74,7 +74,7 @@ def package_only(monkeypatch, sealed_release):
     for module in (artifact_primitives, artifacts, evidence, knowledge_capture,
                    decision_capture, knowledge_find):
         monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=refuse))
-    for module in knowledge_operations, reader:
+    for module in knowledge_operations, atom_parts:
         monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=release_hash))
     for module in decision_view, retained_decisions:
         monkeypatch.setattr(module, "sha256", release_hash)
@@ -112,6 +112,17 @@ def registered(sealed_release, campaign, monkeypatch, tmp_path):
     }
     target.unlink()
     return root, path, folder, hit["read_args"], clock, refs[1]
+
+
+def test_sealed_service_find_never_opens_legacy_catalog(registered, campaign):
+    root = registered[0]
+    before = (root / "state.json").read_bytes()
+    files = set(root.rglob("*"))
+    assert rejected(["find", "cache", "--session", str(root)]) == 2
+    streams = campaign["capsys"].readouterr()
+    assert "--purpose" in streams.err and not streams.out
+    assert (root / "state.json").read_bytes() == before
+    assert set(root.rglob("*")) == files
 
 
 def test_service_legacy_validation_cannot_be_used_for_decision_content():

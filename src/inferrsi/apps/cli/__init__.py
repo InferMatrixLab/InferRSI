@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -35,17 +36,24 @@ def _print(value: object, *, compact: bool = False, canonical: bool = False) -> 
     if canonical:
         from ...knowledge.atomic.json import stable_json
 
-        print(stable_json(value).decode("utf-8"))
-        return
-    print(
-        json.dumps(
+        text = stable_json(value).decode("utf-8")
+    else:
+        text = json.dumps(
             value,
             ensure_ascii=False,
             allow_nan=False,
             indent=None if compact else 2,
             separators=(",", ":") if compact else None,
         )
-    )
+    # Isolated Python can use a legacy locale on pipes. Keep the JSON wire
+    # encoding independent of it without reconfiguring the caller's stream.
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper) and stream.encoding != "utf-8" and not stream.isatty():
+        stream.flush()
+        stream.buffer.write((text + "\n").encode("utf-8"))
+        stream.buffer.flush()
+    else:
+        print(text)
 
 
 def _skill_library(root: Path | None, bundled_seal: str | None):
@@ -242,8 +250,8 @@ def _session_find(args):
         if args.skill_root or args.store:
             raise ValueError("Delegated Find uses the installed generation")
         return issue_ticket(args.session, options)
-    return find_in_session(args, _knowledge_reader(args), options,
-                           sealed_source_for=AtomicKnowledgeCLI.installed)
+    reader = _knowledge_reader(args, include_package=_include_legacy_catalog(None))
+    return find_in_session(args, reader, options, sealed_source_for=AtomicKnowledgeCLI.installed)
 
 
 def _session_read(args):
@@ -1083,7 +1091,7 @@ def main(
             if args.benchmark_action == "compare":
                 from ..workflows.benchmark_compare import compare_command
 
-                _print(compare_command(args))
+                _print(compare_command(args, bundled_seal=bundled_seal))
                 return 0
             if args.benchmark_action == "indexer-compare":
                 from ..workflows.indexer_comparison import indexer_compare_command

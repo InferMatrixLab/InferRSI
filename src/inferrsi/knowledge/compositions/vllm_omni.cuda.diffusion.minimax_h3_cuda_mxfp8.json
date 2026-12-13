@@ -2,7 +2,7 @@
   "metadata": {
     "kind": "knowledge",
     "title": "MiniMax-H3 online CUDA MXFP8 is an opt-in approximate deployment lane",
-    "summary": "A Blackwell MXFP8 candidate quantizes selected DiT projections after loading/fixed-adapter fusion and preserves sensitive components; small/shared-host observations do not establish stable speed or quality equivalence.",
+    "summary": "Online CUDA MXFP8 targets selected DiT projections after checkpoint loading and fixed-adapter fusion. TP1 activation fusion and TP2 inference exercise different paths.",
     "applicability": {
       "hardware": [
         "NVIDIA device reported as NVIDIA Graphics Device, compute capability 12.0, approximately 71.12 GiB/device; exact SKU unspecified"
@@ -22,9 +22,9 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; broad quality/performance coverage and human review remain pending.",
-      "Reported SM12.0 hardware is not evidence for H200 or B200.",
-      "Shared-host observations, one prompt and a microbenchmark do not support production speed/quality claims."
+      "Source candidate 0c248c84, imported as a draft. Verify support on the target checkout.",
+      "The device name leaves the commercial SKU unknown.",
+      "A shared host, one prompt and a separate kernel test leave production speed and quality open."
     ],
     "state": "imported",
     "verification": {
@@ -38,27 +38,87 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.json",
-        "sha256": "e4c538f03f4ab90a4acc8e3d8721bbd226aec1ee9bde45757a7c27d3d970821d"
+        "sha256": "f0e77e419b1bbba355a98319dd86bed6de52640519fe78e6ac0849c16bc42515"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7988",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "2ea1d4a4866f07fda91ebc8c35c90269dbfa7e3d25cc667842777f80513f3b8e",
+        "locator": "UTF-8 body, Purpose, Test Plan, Test Result and Microbenchmark. Reviewed head 0c248c848b5dfadef7066d54cfeae1d78c898757.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "prefix",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/quantization.py",
         "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 9–15, online CUDA projection selection",
+        "content_sha256": "8c14232921b007fb5fc2d861ab0201bd1ed2aca5b95bf0158f23c77078da2e0a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mlp",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+        "type": "source_code",
+        "locator": "Lines 722–753, MLP selection and fallbacks",
+        "content_sha256": "7b71ce1986a245675bd3435fa64665996a1769f696995c33d5d1df09ff59184d",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "layer",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/layers/mxfp8.py",
+        "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+        "type": "source_code",
+        "locator": "Lines 247–296, scaled_mm and silu_mxfp8_linear",
+        "content_sha256": "d13074c71873521a396c5ac743d311edcc30b098a690fce4cb79e0ea3f136ca1",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7988",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "2ea1d4a4866f07fda91ebc8c35c90269dbfa7e3d25cc667842777f80513f3b8e",
+        "locator": "UTF-8 body, Purpose, Test Plan, Test Result and Microbenchmark. Reviewed head 0c248c848b5dfadef7066d54cfeae1d78c898757.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "prefix",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/quantization.py",
         "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 9–15, online CUDA projection selection",
+        "content_sha256": "8c14232921b007fb5fc2d861ab0201bd1ed2aca5b95bf0158f23c77078da2e0a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mlp",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+        "type": "source_code",
+        "locator": "Lines 722–753, MLP selection and fallbacks",
+        "content_sha256": "7b71ce1986a245675bd3435fa64665996a1769f696995c33d5d1df09ff59184d",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "layer",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/layers/mxfp8.py",
+        "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+        "type": "source_code",
+        "locator": "Lines 247–296, scaled_mm and silu_mxfp8_linear",
+        "content_sha256": "d13074c71873521a396c5ac743d311edcc30b098a690fce4cb79e0ea3f136ca1",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8",
@@ -77,113 +137,99 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original",
-          "revision": "sha256:19272bb3fdb1daf274eed40f1e544eed4d7034ff7f85f0abfffe7baa3bedc400"
+          "revision": "sha256:251d23aa4d5dee97ef006cb81b3b678b8411d3653d8e13f9dbfcca64caebe12d"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.identity",
-          "revision": "sha256:271be436b959e38e6d5b7712459750c04be1708440757e72fd5310c746472f7b"
+          "revision": "sha256:d56da28accb535a7aee9216494dbe0d577b78f016b8792665818820c65b347ee"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.summary",
-          "revision": "sha256:55559de55ad98b80bf5dc6f721ab7b7ed2a18016c75dd80f8acef6ca343c249a"
+          "revision": "sha256:076a316ca75c7d3344618daa1bbcb310b75af4e1fc961bb5a4e166b0e8b3f7b4"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.identity-2",
-          "revision": "sha256:5286820a82078a45286001771336f11f97db422610c375246c759bb2d074b462"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.sources",
-          "revision": "sha256:1b1f56786baae0364d62f9ab9180bb6eca301040166d055d3b79e8abe2229311"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.scope",
-          "revision": "sha256:08ea081f5f9d50ef3c64eb6da6f5ba7333cd70a22341f2274ca36fb8820e4625"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-0",
-          "revision": "sha256:6e5f908db92c68e5e8224ba4d6cc4cd7938db704bf7874fd9e01585026bb353e",
+        "claim-unit-coverage": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-unit-coverage",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:f2cb89a2c5e111307ecf8d35d70fad5884a0b05460e00368cdcd7a2513ce4720"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-1",
-          "revision": "sha256:aa179af07de76b815e9aed7a6e98355a2564d3afba199211155f3c170e87b466",
+        "claim-tp2-decode": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-tp2-decode",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:a4e043fc0372dee0c9914c9d2710a0684a2261e25e48c371e31f3d22d293a84b"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-2",
-          "revision": "sha256:9a0e424acfc753aeeb860e3b679b29b5a3ed951c32ef47e04ed6771f77897061",
+        "claim-warm-wall": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-warm-wall",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:7f184b9a14f38c65a39d8f8200c615b534b5cca1e4a505583393169a705832e5"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-3",
-          "revision": "sha256:377f8227b5d64464992996b6e74f793c03a9be72401f2ba2ff403ca3960117ee",
+        "claim-decoded-drift": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-decoded-drift",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:ae070b0edc5255061a135a82eedf6555ec7e8a679496267a0e6df52d2755ae30"
         },
-        "claim-4": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-4",
-          "revision": "sha256:47450892933724b24a454414ba03d1ec63685940a1f678f46dd633e7540c4660",
+        "claim-fusion-peak": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-fusion-peak",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:095f162ca26092b74413158d4a92a262210d07c8933ab542ac290bbf71556403"
+        },
+        "claim-linear-kernel": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-linear-kernel",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:377f4592e43831994045941d33366be5236aa4d34fc81185404cd2570c18a497"
+        },
+        "claim-projection-routing": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-projection-routing",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:2a46e05cfec07e9e6735927cc28c3ae51100193898346bddc0e4a5b2a57a52b2"
+        },
+        "claim-activation-dispatch": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.claim-activation-dispatch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:16297aa1fa599ef8442fe4036d946df22da3f14e27abf2dacd071d490ba5e689"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.actions",
-          "revision": "sha256:e20e747b364e7902bdc51f759716dc30e8670eae79974d34c861526e962b7a38",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:795094bf7536893418bf2f32ad64c8dba55bc4dc0b921e7fbb14dc8d317e57b3"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.validation",
-          "revision": "sha256:326fbc1f15430115e2c5eb793e0e9de8f99f70dd4bbf7a75a97101a08b5c0157"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.limits",
-          "revision": "sha256:15e0bd48ddcfacb3672e44ccae30f3b2120585688179a1400fab256b2db833b5"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.identity-3",
-          "revision": "sha256:08ce4340f47f644191e4effdf8895e7ac1f5e7f4a028c2e0d7a80ba91e66a40d"
+          "revision": "sha256:d372d565ee71ea3cfb8dd24426ce2b61331380041f06f4523d07a7cef0695881"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.status",
-          "revision": "sha256:c610a2e9dd650a4e332a3f508aaa7bc7941a4ad3a184d4295275877e2f06f4e9"
+          "revision": "sha256:cc0f5366484d8180037fccb95b3aa2ee04f96a17f89cc5035851bdb92cf4a665"
         },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.verification",
-          "revision": "sha256:f07ec15eceb007efab4ecd2d092044dce935284d045bced276c558b12cccb638"
+        "when": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8.original.when",
+          "revision": "sha256:5c0af88fde3a87b59510138d78c8a8484d020b309cefbf8f9871868f747ea73f"
         }
       },
       "routes": {
@@ -192,21 +238,21 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
-            "claim-4",
+            "claim-unit-coverage",
+            "claim-tp2-decode",
+            "claim-warm-wall",
+            "claim-decoded-drift",
+            "claim-fusion-peak",
+            "claim-linear-kernel",
+            "claim-projection-routing",
+            "claim-activation-dispatch",
             "actions",
             "validation"
           ]
