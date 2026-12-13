@@ -280,6 +280,9 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     assert not json.loads(info.stdout)["optional_skills_dependency"]
     found = invoke(distribution, tmp_path, "find", "Qwen", "--kinds", "record",
                    "--limit", "1", "--no-external", "--json")
+    assert found.returncode == 0 and not json.loads(found.stdout)["items"]
+    found = invoke(distribution, tmp_path, "find", "performance-ceiling-analysis",
+                   "--kinds", "skill", "--limit", "1", "--no-external", "--json")
     assert found.returncode == 0, found.stderr
     hit, = json.loads(found.stdout)["items"]
     opened = invoke(distribution, tmp_path, *hit["read_args"])
