@@ -52,24 +52,27 @@ request also proposes a new operator. Otherwise, a request for a new CANN/ACLNN
 operator or native vLLM-Ascend integration runs this preflight even if the
 current turn ends after local inspection or reading the implementation guide.
 
-1. Inspect the target checkout read-only. For an ordinary local turn with
-   retrieval allowed, enter the Task through the installed launcher using
-   `skills enter task-performance --native <cann|vllm-ascend> --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
+1. Identify the intended checkout from the request, an existing Task binding,
+   or project identity in the local build or package metadata. A matching tag
+   alone is insufficient. If you cannot confirm the intended checkout, report
+   the missing evidence and stay in read-only preparation. For an ordinary
+   local turn with retrieval allowed, enter the Task from that checkout
+   through the installed launcher using
+   `read --task task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
    Keep an explicit target revision from the request across preflight and
    retries. Use the inspected commit only when the request leaves the target
-   revision open. The command verifies the checkout, runs local Find and
-   completes both pinned Reads.
+   revision open. The command checks the checkout against the confirmed root
+   and revision before local Find and both pinned Reads.
 2. Wait for the command to exit. Read the returned `instructions` and
    `native_preflight.guide`. Check the target versions, caller contract and
    authorized checks using the Task preflight. Keep source files unchanged
    until `native_preflight.status` is `guide_ready` for the requested revision
    and the guide applies to the checkout. Stay in read-only preparation while
-   the command runs. On `target_version_unavailable` or
-   `checkout_revision_mismatch`, finish the turn by reporting the requested
-   revision and observed checkout. Ask for the matching checkout or an
-   explicit change to the target revision before proceeding. For other
-   failures, report the missing preflight input and keep source files unchanged.
-3. For a managed or frozen turn, enter with `skills enter task-performance`
+   the command runs. On a checkout or revision failure, report the requested
+   target and the observed checkout. Ask for the matching checkout or an
+   explicit target change before proceeding. For other failures, report the
+   missing preflight input and keep source files unchanged.
+3. For a managed or frozen turn, enter with `read --task task-performance`
    and follow the assigned Knowledge condition. When allowed, use the
    [session-scoped Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
    and complete its pinned Reads before editing. With retrieval disabled,
@@ -111,14 +114,14 @@ If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `skills enter task-performance` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `read --task task-performance` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload, acceptance criteria and authorized scope.
 Follow the Task's directions to load supporting material only as needed. Frozen

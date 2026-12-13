@@ -22,12 +22,37 @@ from ..protocol import BoxError, source_hash
 from . import jit, syntax
 from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal, walk_containers
-from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+from .swap import (
+    ManagedModule,
+    SourcePlan,
+    _has_alias,
+    _resolve,
+    arm_closures,
+    restore_closures,
+    validate_method_removals,
+    verify_captures,
+)
 
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
 _IMPORT_AUDIT_STATUS: str | None = None
 _AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
+_MAX_ROLLBACK_REASON_CHARS = 256
+
+
+def _rollback_reason(exc: BaseException) -> str:
+    try:
+        msg = " ".join(str(exc).split())
+    except Exception:
+        msg = ""
+    if isinstance(exc, BoxError):
+        detail = f"{exc.code}: {msg}" if msg and msg != exc.code else exc.code
+    else:
+        name = type(exc).__name__
+        detail = f"{name}: {msg}" if msg else name
+    if len(detail) <= _MAX_ROLLBACK_REASON_CHARS:
+        return detail
+    return f"{detail[: _MAX_ROLLBACK_REASON_CHARS - 3]}..."
 
 
 def _ensure_import_audit_hook() -> None:
@@ -542,9 +567,17 @@ class TransactionLog:
                         repair.verify_uninstall()
                     else:
                         repair.resolve()
-                for capture in change.plan.captures.values():
-                    capture.verify(undo=undo)
-                if not undo:
+            verify_captures(
+                tuple(
+                    capture
+                    for change in changes
+                    for capture in change.plan.captures.values()
+                ),
+                undo=undo,
+                changes=changes,
+            )
+            if not undo:
+                for change in changes:
                     if change.plan.retained_imports:
                         change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
@@ -630,10 +663,9 @@ class TransactionLog:
             if owners.escaped(id(function), sys.getrefcount(function) - internal):
                 raise BoxError("in_doubt", "added constructor escaped")
 
-    def _restore_closures(self, closures, checkpoint, journal):
+    def _restore_closures(self, closures, checkpoint, journal, *, changes=None):
         owners = cache(lambda: self._owned_references(checkpoint))
-        for closure in closures:
-            closure.restore(journal, owners)
+        restore_closures(closures, journal, owners, changes=changes)
 
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
@@ -644,10 +676,18 @@ class TransactionLog:
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
             if mutated and checkpoint.closures:
-                for change in checkpoint.changes:
-                    for capture in change.plan.captures.values():
-                        capture.verify(undo=True)
-            self._restore_closures(checkpoint.closures, checkpoint, Journal())
+                verify_captures(
+                    tuple(
+                        capture
+                        for change in checkpoint.changes
+                        for capture in change.plan.captures.values()
+                    ),
+                    undo=True,
+                    changes=checkpoint.changes,
+                )
+            self._restore_closures(
+                checkpoint.closures, checkpoint, Journal(), changes=checkpoint.changes
+            )
         finally:
             checkpoint.journal.undo_to(0)
         if checkpoint.unverified_cold_imports:
@@ -805,8 +845,7 @@ class TransactionLog:
                 stack[-1].closures = checkpoint.closures = tuple(
                     chain.from_iterable(change.plan.reversals for change in changes)
                 )
-                for closure in checkpoint.closures:
-                    closure.arm()
+                arm_closures(changes)
                 if not self.auto_bind_modules:
                     # Legacy lazy registrations outlive the installed patch.
                     mark = journal.mark()
@@ -872,7 +911,9 @@ class TransactionLog:
                                 if name not in change.plan.imports
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
-                    self._restore_closures(entry.closures, checkpoint, journal)
+                    self._restore_closures(
+                        entry.closures, checkpoint, journal, changes=entry.changes
+                    )
                     for change in reversed(entry.changes):
                         for repair, _ in change.plan.repairs.values():
                             repair.revert(journal, existing=True)
@@ -903,9 +944,7 @@ class TransactionLog:
                 self._restore(checkpoint)
                 if isinstance(exc, BoxError) and exc.code == "in_doubt":
                     raise exc
-                proof = self._reverse_proof(
-                    checkpoint, exc.code if isinstance(exc, BoxError) else "mutation failed"
-                )
+                proof = self._reverse_proof(checkpoint, _rollback_reason(exc))
             except BaseException as restore_exc:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc
             if not isinstance(exc, Exception):

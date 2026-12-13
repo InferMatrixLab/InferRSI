@@ -431,7 +431,7 @@ def plugin(tmp_path_factory):
     """A real built InferRSI Codex plugin, as a user would install it."""
     out = tmp_path_factory.mktemp("plugin") / "inferrsi"
     repo = Path(__file__).resolve().parents[2]
-    subprocess.run([sys.executable, str(repo / "tools" / "build_codex_plugin.py"),
+    subprocess.run([sys.executable, str(repo / "tools" / "plugins/build_codex_plugin.py"),
                     "--output", str(out)], check=True, capture_output=True, text=True)
     return out
 
@@ -488,7 +488,7 @@ def test_rootless_agent_with_and_without_inferrsi(suite, tmp_path, plugin):
     arm = ext.run_mode(task, "agent", tmp_path / "arm", **options, inferrsi_plugin=plugin,
                        agent_command="test ! -e /tests && test ! -e /solution && "
                                      f"grep -q {launcher} /app/instruction.md && "
-                                     f"python3 -X utf8 {launcher} skills enter task-performance "
+                                     f"python3 -X utf8 {launcher} read --task task-performance "
                                      "> /tmp/enter.json && " + edit)
     for result in (control, arm):
         assert result["status"] == "graded", result

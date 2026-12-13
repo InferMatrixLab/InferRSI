@@ -2313,3 +2313,186 @@ def test_default_hbm_tolerance_is_2048_and_fails_closed_above_threshold(tmp_path
         0.2,
     )
     assert tight_ok is False and tight_reason is not None and "128.0 MB" in tight_reason
+
+
+@POSIX_ONLY
+def test_zygote_prefork_thread_hygiene_observability_and_python_thread_guard(tmp_path: Path):
+    """Preload clamps thread-pool env defaults without leaking them into children,
+    reports python/OS thread telemetry, and fails closed before os.fork() if live
+    Python background threads exist in the Zygote process.
+    """
+    mod_root = tmp_path / "thread_mods"
+    mod_root.mkdir()
+    (mod_root / "clean_preload_mod.py").write_text(
+        "import os\n"
+        "SEEN_DEFAULTS = {\n"
+        "    k: os.environ.get(k)\n"
+        "    for k in (\n"
+        "        'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',\n"
+        "        'NUMEXPR_NUM_THREADS', 'TOKENIZERS_PARALLELISM',\n"
+        "    )\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (mod_root / "child_env_probe.py").write_text(
+        "import json, os, sys\n"
+        "import clean_preload_mod\n"
+        "keys = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',\n"
+        "        'NUMEXPR_NUM_THREADS', 'TOKENIZERS_PARALLELISM')\n"
+        "payload = {\n"
+        "    'preload': clean_preload_mod.SEEN_DEFAULTS,\n"
+        "    'child': {k: os.environ.get(k) for k in keys},\n"
+        "}\n"
+        "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(payload))\n",
+        encoding="utf-8",
+    )
+    (mod_root / "spawns_py_thread.py").write_text(
+        "import threading, time\n"
+        "t = threading.Thread(target=lambda: time.sleep(60), name='leaked-bg', daemon=True)\n"
+        "t.start()\n",
+        encoding="utf-8",
+    )
+
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+            "TOKENIZERS_PARALLELISM",
+        }
+    }
+    clean_env["PYTHONPATH"] = f"{mod_root}{os.pathsep}{SRC}"
+
+    # 1. Clean single-Python-thread Zygote: preload sees clamps, child does not inherit
+    #    unset preload clamps, and ping/spawn report thread telemetry cleanly.
+    out_file = tmp_path / "env_probe.json"
+    cfg_ok = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "camp_clean_threads",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("clean_preload_mod",),
+            enable_forksafe_npu=False,
+        ),
+        env=clean_env,
+        use_watchdog_pipe=False,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg_ok, hbm_probe=_fake_hbm_probe) as camp:
+        ping = zygote_rpc(camp.socket_path, {"cmd": "ping"}, timeout_s=5.0)
+        assert ping["python_threads"] == 1
+        assert ping["preload"]["python_threads"] == 1
+        assert isinstance(ping["os_thread_names"], list)
+        assert "TOKENIZERS_PARALLELISM" not in ping["preload"]["import_mutated_env"]
+
+        resp = zygote_rpc(
+            camp.socket_path,
+            {
+                "cmd": "spawn",
+                "entrypoint": "python_module",
+                "module": "child_env_probe",
+                "argv": [str(out_file)],
+                "cwd": str(mod_root),
+                "env": clean_env,
+                "stdout_path": str(tmp_path / "clean.stdout"),
+                "stderr_path": str(tmp_path / "clean.stderr"),
+            },
+            timeout_s=15.0,
+        )
+        assert resp.get("ok") is True
+        assert resp["python_threads_before_fork"] == 1
+        assert isinstance(resp["threads_before_fork"], int)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not out_file.is_file():
+            time.sleep(0.05)
+        assert out_file.is_file(), (tmp_path / "clean.stderr").read_text(encoding="utf-8")
+        probe = json.loads(out_file.read_text(encoding="utf-8"))
+        assert probe["preload"] == {
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+        }
+        assert all(val is None for val in probe["child"].values())
+
+        # Explicit child override for a preload-clamped key is preserved in the child.
+        override_out = tmp_path / "env_override.json"
+        resp_ov = zygote_rpc(
+            camp.socket_path,
+            {
+                "cmd": "spawn",
+                "entrypoint": "python_module",
+                "module": "child_env_probe",
+                "argv": [str(override_out)],
+                "cwd": str(mod_root),
+                "env": {**clean_env, "TOKENIZERS_PARALLELISM": "true", "MKL_NUM_THREADS": "4"},
+                "stdout_path": str(tmp_path / "ov.stdout"),
+                "stderr_path": str(tmp_path / "ov.stderr"),
+            },
+            timeout_s=15.0,
+        )
+        assert resp_ov.get("ok") is True
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not override_out.is_file():
+            time.sleep(0.05)
+        assert override_out.is_file(), (tmp_path / "ov.stderr").read_text(encoding="utf-8")
+        ov_probe = json.loads(override_out.read_text(encoding="utf-8"))
+        assert ov_probe["child"]["TOKENIZERS_PARALLELISM"] == "true"
+        assert ov_probe["child"]["MKL_NUM_THREADS"] == "4"
+        assert ov_probe["child"]["OMP_NUM_THREADS"] is None
+
+    # 2. Zygote with a live Python background thread refuses os.fork() fail-closed
+    #    and ZygoteProcessDomain falls back cleanly to cold launch.
+    cfg_bad = ZygoteCampaignConfig(
+        campaign_dir=tmp_path / "camp_py_thread",
+        device_id="npu-0",
+        policy=ZygotePreloadPolicy(
+            base_modules=("spawns_py_thread",),
+            enable_forksafe_npu=False,
+        ),
+        env=clean_env,
+        use_watchdog_pipe=False,
+        startup_timeout_seconds=30.0,
+    )
+    with ZygoteCampaign(cfg_bad, hbm_probe=_fake_hbm_probe) as camp:
+        ping = zygote_rpc(camp.socket_path, {"cmd": "ping"}, timeout_s=5.0)
+        assert ping["python_threads"] >= 2
+        refused = zygote_rpc(
+            camp.socket_path,
+            {
+                "cmd": "spawn",
+                "entrypoint": "python_module",
+                "module": "child_env_probe",
+                "argv": [str(tmp_path / "should_not_exist.json")],
+                "cwd": str(mod_root),
+                "env": clean_env,
+            },
+            timeout_s=10.0,
+        )
+        assert refused["ok"] is False
+        assert refused["error"] == "python_threads_active_before_fork"
+        assert refused["python_threads"] >= 2
+        assert "leaked-bg" in refused["python_thread_names"]
+        assert not (tmp_path / "should_not_exist.json").exists()
+
+        from contextlib import contextmanager
+
+        cold_calls: list[list[str]] = []
+
+        @contextmanager
+        def _cold(argv, _launch_num):
+            cold_calls.append(list(argv))
+            yield None, {}
+
+        launcher = camp.launcher(cold_launch=_cold, changed_files=())
+        with launcher([sys.executable, "-m", "child_env_probe", "x"], 1) as (_proc, owner):
+            assert owner["zygote_route"]["mode"] == "cold"
+            assert (
+                owner["zygote_route"]["reason"]
+                == "zygote_spawn_rejected:python_threads_active_before_fork"
+            )
+        assert len(cold_calls) == 1

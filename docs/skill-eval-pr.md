@@ -1,5 +1,20 @@
 # Skill PR planning and feedback
 
+Use `python -m tools.skill_eval.pr` from a trusted checkout. Version 2 of the
+controller manifest binds the PR and comparison entry points, their supporting
+code, the shared GitHub error parser, `cases.json` and `auto_config.json`.
+The case map and adapter also retain their independent Git blob bindings. A
+missing auto policy can be recorded as null only for a blocked advisory. It
+cannot authorize a reservation or a retained execution report.
+
+Retained version-one reports use the original adapter and comparison reader
+from a verified ancestor of the trusted renderer. The bridge checks the original
+Git blobs, frozen hashes and controller set before regrading. Unknown versions,
+mixed paths and missing data fail closed. Never update a historical approval or
+digest to make it match a newer checkout. After a layout transition, rerun an
+incomplete planning job from a single trusted revision before considering a
+new authorization.
+
 The advisory [Skill PR workflow](../.github/workflows/skill-eval-pr.yml) connects
 skill changes to the existing [comparison command](guides/skill-evaluation/skill-eval-comparison.md).
 It does not add an execution engine or a required efficacy gate. Refs #101; parent #88.
@@ -19,7 +34,7 @@ flowchart LR
 `pull_request_target` uses the workflow implementation on trusted main. It reads
 PR commits as raw Git objects without checking out PR files, importing PR Python,
 running PR graders, or invoking a model. The small
-[mapping](../tools/skill_eval_pr_cases.json) owns skill/resource paths and the
+[mapping](../tools/skill_eval/pr/cases.json) owns skill/resource paths and the
 existing case file. A new entrypoint selects absent/new; an existing entrypoint
 selects old/new. Declared resource/dependency paths can select the same comparison.
 Add mappings only when the named cases actually cover that skill's behavior.
@@ -67,13 +82,17 @@ case is not a source-fidelity check merely because a skill metadata file changed
 The author and independent reviewer must disposition that relevance explicitly.
 
 For canonical library or generated-index changes, the planner may show the existing
-`python tools/build_skill_index.py --source-revision <declared-commit> --check`
+`python tools/knowledge/build_skill_index.py --source-revision <declared-commit> --check`
 with an **actual** immutable pin. It reads the declared pin as bounded Git data from
 the generated `_provenance.json` snapshot, or from the generated README when no
 snapshot exists, requires that source commit in the frozen head's ancestor closure,
 and checks that the entire canonical library has identical Git bytes/modes at that
-pin and the PR head. It does not
-execute the generator or establish that generated records are correct. Plan and
+pin and the PR head. The planner reads the Git tree at that exact PR head to
+select the builder path. For a head predating the tools move, the command names
+the builder at its original location. Exactly one of the two fixed paths must be
+present as a `100644` blob. Otherwise the check is `unavailable` and the planner
+withholds the command. Planning never runs the candidate builder or establishes
+that the generated records are correct. Plan and
 publish both fetch full history before preparing the same fingerprint; a shallow
 boundary must not make a declared ancestor disappear in only one job. At the
 identified PR checkout, with the reviewed tool and documented development/skills
@@ -341,7 +360,7 @@ path-filtered notification starts another workflow. Already in-flight calls
 cannot be revoked. Closed events never start preparation or paid work.
 
 The earlier bounded PR 159/160 rollout had owner-reviewed configuration and
-PR ledger anchors. The [checked-in configuration](../tools/skill_eval_auto_config.json)
+PR ledger anchors. The [checked-in configuration](../tools/skill_eval/pr/auto_config.json)
 now includes the daily anchor and records an expiry of 2026-10-29 10:53:48 UTC.
 That configuration supports historical plan reconstruction. New paid admission
 requires current owner approval, credentials, reviewed pricing and verified ledgers.

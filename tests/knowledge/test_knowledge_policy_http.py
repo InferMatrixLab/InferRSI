@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 
 
 def failure(code, message="", headers=None):

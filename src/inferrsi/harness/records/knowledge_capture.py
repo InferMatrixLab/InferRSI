@@ -114,15 +114,25 @@ def ranking_identity(policy) -> dict | None:
     return identity
 
 
+def decision_read_args(item: dict, reference: dict, session: str) -> list[str]:
+    """The only Read command a registered decision Find offers."""
+    return ["read", item["ref"], "--revision", item["revision"],
+            "--session", session, "--search-ref", reference["path"]]
+
+
 def scoped_response(document: dict, reference: dict, session: str, *, skill_root=None,
                     store=None) -> dict:
     """Render the Find or Read response from a retained session operation."""
     observation = document["retrieval"]
     display = observation["display"]
+    if document.get("kind") == "service_knowledge_context" and "decision" in document["request"]:
+        display = {**display, "prepared_not_consumed": True}
     if observation["entrypoint"] == "find":
         hits = []
         for item in document["items"]:
             hit = {key: value for key, value in item.items() if key != "material_read_args"}
+            if "decision" in document["request"]:
+                hit["read_args"] = decision_read_args(item, reference, session)
             if argv := item.get("material_read_args"):
                 argv = list(argv)
                 for flag, value in (("--skill-root", skill_root), ("--store", store)):
@@ -134,6 +144,10 @@ def scoped_response(document: dict, reference: dict, session: str, *, skill_root
         if "context_bytes_used" in display:
             summary = {"hits": len(hits), "context_bytes_used": display["context_bytes_used"]}
         return {**summary, "reference": reference, **display, "items": hits}
+    if document["request"].get("mode") == "decision_view":
+        contexts = document["contexts"]
+        return {**display, "reference": reference, "search_ref": document["request"]["search_ref"],
+                "decision_view": json.loads(contexts[0]["content"]) if contexts else None}
     response = {"reference": reference}
     if "next_read_args" in display:
         continuation = list(display["next_read_args"])
@@ -259,10 +273,21 @@ def valid_content_range(bounds, content):
             and 1 <= line <= start + 1 and end - start == len(content.encode("utf-8")))
 
 
+def delivered_resources(context):
+    """Project visible text for trace/report consumers, never for source verification."""
+    if context.get("kind") == "decision_view":
+        resource = {"path": "decision_view", "role": "decision_view", "content": context["content"]}
+        if "sha256" in context["decision_receipt"]:
+            resource["sha256"] = context["decision_receipt"]["sha256"]
+        return [resource]
+    return context["resources"]
+
+
 def delivered_contexts(capture):
     """Yield contexts with returned resource content."""
     return (context for context in capture["contexts"]
-            if any(resource["content"] for resource in context["resources"]))
+            if (context["content"] if context.get("kind") == "decision_view" else
+                any(resource["content"] for resource in context["resources"])))
 
 
 def verify_capture(raw: bytes) -> tuple[dict | None, str]:
@@ -292,7 +317,13 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
             or not isinstance(document.get("assembled_text"), str)):
         return None, "invalid_format"
     try:
-        for context in document["contexts"]:
+        from . import decision_capture
+
+        contexts = document["contexts"]
+        if decision_capture.requires_verification(document):
+            decision_capture.verify(document)
+            contexts = []
+        for context in contexts:
             for key in ("ref", "revision"):
                 if not isinstance(context[key], str):
                     return None, "invalid_format"
@@ -316,14 +347,14 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
                     return None, "invalid_format"
         # Resource bodies were encoded above. The labels around them must be
         # valid Unicode too, checked only after every resource hash.
-        for context in document["contexts"]:
+        for context in contexts:
             labels = [context["ref"], context["revision"]]
             labels += [resource["path"] for resource in context["resources"]]
             for omission in context["omissions"]:
                 labels += [omission["path"], omission["reason"]]
             for label in labels:
                 label.encode("utf-8")
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except (KeyError, TypeError, AttributeError, ValueError, RecursionError):
         return None, "invalid_format"
     try:
         digest = hashlib.sha256(document["assembled_text"].encode("utf-8")).hexdigest()

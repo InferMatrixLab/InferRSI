@@ -75,7 +75,16 @@ def _op(request, **options):
     return run(request, project=None, **options)
 
 
-def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None, formal=None):
+def _resident_campaign(
+    tmp_path,
+    *,
+    idle_timeout_seconds=60.0,
+    fault=None,
+    formal=None,
+    omit_resident_idle=False,
+    omit_box_resident=False,
+    box_zygote=None,
+):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -124,10 +133,14 @@ def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None, forma
     ]
     configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
     configuration["ranking"] = ["latency"]
-    configuration["box_resident"] = {
-        "enabled": True,
-        "idle_timeout_seconds": idle_timeout_seconds,
-    }
+    if not omit_box_resident:
+        configuration["box_resident"] = (
+            {"enabled": True}
+            if omit_resident_idle
+            else {"enabled": True, "idle_timeout_seconds": idle_timeout_seconds}
+        )
+    if box_zygote is not None:
+        configuration["box_zygote"] = box_zygote
     shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
     profile = BoxSearchProfile(
         id="cpu-resident-fixture", qualification="synthetic-cpu-conformance",
@@ -143,7 +156,7 @@ def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None, forma
     )
     configuration["box_search_profile"] = profile.registration
     if formal == "off":
-        configuration.pop("box_resident")
+        configuration.pop("box_resident", None)
         configuration.pop("box_search_profile")
     config_path = tmp_path / "evaluation.json"
     atomic_write_json(config_path, configuration)
@@ -1618,3 +1631,166 @@ def test_retire_resident_box_waits_for_supervisor_lease_release_and_fails_closed
         failed_rec = read_owner_record(root)
         assert failed_rec is not None
         assert failed_rec["state"] == "unverified_terminal"
+
+
+def test_resolve_resident_idle_timeout_seconds_precedence_and_validation():
+    from inferrsi.harness.executor.serving._plan import (
+        DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS,
+        parse_box_zygote_settings,
+        resolve_resident_idle_timeout_seconds,
+        validate_service_settings,
+    )
+
+    assert resolve_resident_idle_timeout_seconds(None) == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    assert resolve_resident_idle_timeout_seconds({}) == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    assert (
+        resolve_resident_idle_timeout_seconds({"box_resident": None})
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+    assert (
+        resolve_resident_idle_timeout_seconds({"box_resident": {"enabled": True}})
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+    assert (
+        resolve_resident_idle_timeout_seconds(
+            {"box_resident": {"enabled": True, "idle_timeout_seconds": None}},
+        )
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+    # Default Zygote timeout (no explicit box_zygote.idle_timeout_seconds) preserves 300s default.
+    assert (
+        resolve_resident_idle_timeout_seconds({"box_zygote": {"enabled": True}})
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+    assert (
+        resolve_resident_idle_timeout_seconds(
+            {"box_zygote": {"enabled": True, "idle_timeout_seconds": None}},
+        )
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+    # Disabled Zygote does not override the resident default.
+    assert (
+        resolve_resident_idle_timeout_seconds(
+            {"box_zygote": {"enabled": False, "idle_timeout_seconds": 1800}},
+        )
+        == DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    )
+
+    # Enabled Zygote with explicit idle_timeout_seconds aligns omitted resident idle timeout.
+    assert resolve_resident_idle_timeout_seconds(
+        {"box_zygote": {"enabled": True, "idle_timeout_seconds": 1800}},
+    ) == 1800.0
+    assert resolve_resident_idle_timeout_seconds(
+        {"box_zygote": {"idle_timeout_seconds": 120}},
+    ) == 120.0
+    assert resolve_resident_idle_timeout_seconds(
+        {
+            "box_resident": {"enabled": True},
+            "box_zygote": {"enabled": True, "idle_timeout_seconds": 1800},
+        },
+    ) == 1800.0
+    assert resolve_resident_idle_timeout_seconds(
+        {
+            "box_resident": {"enabled": True, "idle_timeout_seconds": None},
+            "box_zygote": {"enabled": True, "idle_timeout_seconds": 1800},
+        },
+    ) == 1800.0
+
+    # Explicit box_resident.idle_timeout_seconds always wins (shorter or longer).
+    assert resolve_resident_idle_timeout_seconds(
+        {
+            "box_resident": {"enabled": True, "idle_timeout_seconds": 45},
+            "box_zygote": {"enabled": True, "idle_timeout_seconds": 1800},
+        },
+    ) == 45.0
+    assert resolve_resident_idle_timeout_seconds(
+        {
+            "box_resident": {"enabled": True, "idle_timeout_seconds": 3600},
+            "box_zygote": {"enabled": True, "idle_timeout_seconds": 1800},
+        },
+    ) == 3600.0
+
+    for bad in (
+        {"box_resident": "invalid"},
+        {"box_resident": 123},
+        {"box_resident": ["bad"]},
+        {"box_resident": True},
+        {"box_resident": {"enabled": "yes"}},
+        {"box_resident": {"enabled": 1}},
+        {"box_resident": {"enabled": None}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": 0}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": -5}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": True}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": False}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": float("nan")}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": float("inf")}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": 10**400}},
+        {"box_resident": {"enabled": True, "idle_timeout_seconds": "60"}},
+        {"box_resident": {"enabled": False, "idle_timeout_seconds": -1}},
+    ):
+        with pytest.raises(ValueError, match="box_resident"):
+            resolve_resident_idle_timeout_seconds(bad)
+
+    with pytest.raises(ValueError, match="finite"):
+        parse_box_zygote_settings({"box_zygote": {"idle_timeout_seconds": 10**400}})
+
+    cfg = settings()
+    cfg["box_resident"] = {"enabled": True}
+    cfg["box_zygote"] = {"enabled": True, "idle_timeout_seconds": 1800}
+    validate_service_settings(cfg)
+
+    for bad_resident in (
+        "invalid",
+        {"enabled": "yes"},
+        {"enabled": True, "idle_timeout_seconds": True},
+        {"enabled": True, "idle_timeout_seconds": 0},
+    ):
+        bad_cfg = {**settings(), "box_resident": bad_resident}
+        with pytest.raises(ValueError, match="box_resident"):
+            validate_service_settings(bad_cfg)
+
+
+def test_resident_supervisor_inherits_explicit_zygote_idle_timeout_in_screen_and_round(
+    tmp_path, monkeypatch,
+):
+    # 1. screen-candidates with box_resident.idle_timeout_seconds omitted inherits Zygote timeout.
+    screen_dir = tmp_path / "screen"
+    root, _, candidates, _, profile_path, lease = _resident_campaign(
+        screen_dir,
+        omit_resident_idle=True,
+        box_zygote={"enabled": True, "idle_timeout_seconds": 1800.0},
+    )
+    try:
+        screen_res = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+        assert screen_res["status"] == "completed", screen_res
+        owner = read_owner_record(root)
+        assert owner is not None and owner["state"] == "idle_ready"
+        assert owner["idle_timeout_seconds"] == 1800.0
+        bootstrap = json.loads(
+            (root / owner["path"] / "supervisor-bootstrap.json").read_text(encoding="utf-8"),
+        )
+        assert bootstrap["idle_timeout_seconds"] == 1800.0
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True
+
+    # 2. formal session round with box_resident omitted completely also inherits Zygote timeout.
+    round_dir = tmp_path / "round"
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(round_dir / "leases"))
+    round_root, _, round_candidates, _, _, _ = _resident_campaign(
+        round_dir,
+        formal="reject",
+        omit_box_resident=True,
+        box_zygote={"enabled": True, "idle_timeout_seconds": 1800.0},
+    )
+    try:
+        completed, _ = _run_cli_round(round_root, round_candidates[0][0])
+        assert completed.returncode == 0, completed.stderr
+        owner = read_owner_record(round_root)
+        assert owner is not None and owner["state"] == "idle_ready"
+        assert owner["idle_timeout_seconds"] == 1800.0
+        bootstrap = json.loads(
+            (round_root / owner["path"] / "supervisor-bootstrap.json").read_text(encoding="utf-8"),
+        )
+        assert bootstrap["idle_timeout_seconds"] == 1800.0
+    finally:
+        assert retire_resident_box(round_root, timeout=10.0) is True

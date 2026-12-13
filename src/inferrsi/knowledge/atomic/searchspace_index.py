@@ -402,7 +402,7 @@ class SearchspaceIndex:
     def require_current(self) -> None:
         """Check the checkout after reading a corpus from the verified inputs."""
         regenerate = (
-            "Run `python tools/build_skill_coverage.py --searchspace-index` "
+            "Run `python tools/knowledge/build_skill_coverage.py --searchspace-index` "
             "in that checkout and retry."
         )
         try:
@@ -528,7 +528,8 @@ def load_searchspace_index_for_skill_root(
             f"{LIBRARY.as_posix()} in a matching InferRSI checkout"
         )
     checkout = root.parents[len(LIBRARY.parts) - 1]
-    regenerate = "Run `python tools/build_skill_coverage.py --searchspace-index` in that checkout."
+    regenerate = ("Run `python tools/knowledge/build_skill_coverage.py --searchspace-index` "
+                  "in that checkout.")
     try:
         return load_searchspace_index(checkout)
     except MissingSkillsExtra:

@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from tools import skill_eval_qualify as qualify
+from tools.skill_eval.cloud import qualify
 
 
 def controls():

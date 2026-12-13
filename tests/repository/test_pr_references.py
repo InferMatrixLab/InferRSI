@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import check_pr_references as check
+from tools.governance import check_pr_references as check
 
 ROOT = Path(__file__).resolve().parents[2]
 

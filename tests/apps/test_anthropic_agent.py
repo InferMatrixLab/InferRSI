@@ -11,8 +11,8 @@ from inferrsi.apps.storage.artifacts import sha256, write_json
 from inferrsi.apps.workflows import skill_evaluation as evaluation
 from inferrsi.harness.executor import skill_evaluation as harness
 from tests.fixtures.skill_eval_compare_support import configuration
-from tools import skill_eval_compare as compare
-from tools.skill_eval_pilot import SCHEMA
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare.pilot import SCHEMA
 
 MODEL = "claude-opus-5-5"
 SCHEMA_SMALL = {"type": "object", "properties": {"answer": {"type": "string"}},

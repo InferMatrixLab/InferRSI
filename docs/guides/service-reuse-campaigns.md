@@ -551,7 +551,7 @@ and ownership/run IDs without content fingerprints.
 
 `dashboard --input <campaign>` displays separate objective units, stage results,
 selection, repair history, reference epoch, reminders and final prerequisites.
-There is no summed multi-objective speedup. Service-mode knowledge capture retains
+There is no summed multi-objective speedup. Legacy knowledge capture retains
 source text and existing commit attribution without the old content-identity
 reader. Find ranks the package catalog and retains the selected source files
 before publishing its receipt. Read and its page continuations use that source
@@ -562,6 +562,19 @@ fingerprint fields. A historical search without retained source files must be
 repeated to supply new reads; its saved deliveries remain readable.
 Checkout and store sources require content identity
 and are unavailable in this mode.
+
+For [scoped Record decisions](../knowledge-operations.md#ask-which-record-items-apply),
+Knowledge verifies the original sealed generation and its permissions.
+Read compares the retained sources with those authorized values, rechecks
+eligibility and verifies the prepared text by value. Service records contain
+the approved view and source attribution without adding content fingerprints
+to service data or embedding an ordinary receipt in text. A source commit
+alone cannot establish that the text is unchanged.
+
+After cleanup, saved deliveries remain visible. A detached observation reports
+that it cannot recheck the source. It does not prove model consumption.
+If the original authorization, generation or retained inputs are unavailable,
+start a new Find. A later installation cannot complete the earlier search.
 Captured material proves preparation, not model consumption.
 
 `summary.usage` covers caller-supplied round-attempt exports, including explicit
