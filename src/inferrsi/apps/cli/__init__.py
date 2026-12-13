@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -35,17 +36,24 @@ def _print(value: object, *, compact: bool = False, canonical: bool = False) -> 
     if canonical:
         from ...knowledge.atomic.json import stable_json
 
-        print(stable_json(value).decode("utf-8"))
-        return
-    print(
-        json.dumps(
+        text = stable_json(value).decode("utf-8")
+    else:
+        text = json.dumps(
             value,
             ensure_ascii=False,
             allow_nan=False,
             indent=None if compact else 2,
             separators=(",", ":") if compact else None,
         )
-    )
+    # Isolated Python can use a legacy locale on pipes. Keep the JSON wire
+    # encoding independent of it without reconfiguring the caller's stream.
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper) and stream.encoding != "utf-8" and not stream.isatty():
+        stream.flush()
+        stream.buffer.write((text + "\n").encode("utf-8"))
+        stream.buffer.flush()
+    else:
+        print(text)
 
 
 def _skill_library(root: Path | None, bundled_seal: str | None):

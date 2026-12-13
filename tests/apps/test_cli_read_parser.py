@@ -15,6 +15,28 @@ from inferrsi.apps.cli import arguments
 from inferrsi.apps.workflows import session_knowledge
 
 
+@pytest.mark.parametrize("options", [{}, {"compact": True}, {"canonical": True}])
+def test_redirected_read_json_is_utf8_even_with_a_legacy_locale(options):
+    from inferrsi.knowledge.atomic.json import stable_json
+
+    value = {"revision": "r1", "content": "带宽与时延"}
+    capture = io.StringIO()
+    with contextlib.redirect_stdout(capture):
+        cli._print(value, **options)
+    expected = capture.getvalue().encode("utf-8")
+    assert json.loads(expected) == value
+    if options.get("canonical"):
+        assert expected == stable_json(value) + b"\n"
+
+    raw = io.BytesIO()
+    with io.TextIOWrapper(raw, encoding="cp936", newline="\n") as stream:
+        with contextlib.redirect_stdout(stream):
+            cli._print(value, **options)
+        stream.flush()
+        assert stream.encoding == "cp936"
+        assert raw.getvalue() == expected
+
+
 def _capture(argv, *, entry_protocol=None):
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
