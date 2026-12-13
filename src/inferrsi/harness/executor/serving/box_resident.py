@@ -1733,11 +1733,16 @@ def _pid_is_alive(pid: object) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        state = stat_text.rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state not in ("Z", "X")
 
 
 def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None:

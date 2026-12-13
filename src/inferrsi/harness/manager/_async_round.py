@@ -390,6 +390,20 @@ def spawn_async_worker(
     raise ValueError(f"Async round worker did not acknowledge attempt {attempt_id} before timeout")
 
 
+def _matched_worker_running(root: Path, matched: dict) -> bool:
+    """Return True iff the detached worker for a settled attempt still holds its lock."""
+    relative = matched.get("path")
+    if not isinstance(relative, str) or not relative:
+        return False
+    try:
+        lock_path = service_io.safe_path(
+            service_io.safe_path(root, relative), _round_worker.LOCK,
+        )
+    except ValueError:
+        return False
+    return _probe_lock_held_readonly(lock_path)
+
+
 def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, until: str) -> dict:
     from ._state import _service_round_view, _service_status
 
@@ -457,7 +471,34 @@ def wait_service_round(
             None,
         )
         if matched is not None:
-            return _settled_wait_payload(root, plan, state, matched, until)
+            if not _matched_worker_running(root, matched):
+                return _settled_wait_payload(root, plan, state, matched, until)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    matched_path = matched.get("path")
+                    matched_progress = (
+                        read_progress(root, matched_path, target_id)
+                        if isinstance(matched_path, str) and matched_path
+                        else None
+                    )
+                    return {
+                        "session": str(root),
+                        "attempt_id": target_id,
+                        "round_number": matched.get("round_number"),
+                        "wait_target": until,
+                        "timed_out": True,
+                        "worker_running": True,
+                        "authoritative": False,
+                        "verdict": None,
+                        "next_action": "wait_for_pending_round",
+                        "progress": matched_progress,
+                        "exit_code": 124,
+                    }
+                time.sleep(min(poll_interval, remaining))
+            else:
+                time.sleep(poll_interval)
+            continue
 
         pending = state.get("pending")
         if pending is None or pending.get("attempt_id") != target_id:
@@ -641,8 +682,9 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
             live_pending = live_state.get("pending")
             if live_pending is not None and live_pending.get("attempt_id") == attempt_id:
                 _service_settle(root, live_plan, live_state, live_pending, result)
-                emitter.mark_settled()
                 settled = True
+    if settled:
+        emitter.mark_settled()
     durable_write_json(
         directory / _round_worker.FINISHED,
         {"attempt_id": attempt_id, "status": _round_worker.SUCCEEDED if settled else "superseded"},

@@ -672,17 +672,19 @@ def test_david_interleaved_ab_crash_recover_wait_binding_and_stale_settle(tmp_pa
     except ChildProcessError:
         pass
 
+    from inferrsi.harness.executor.serving.box_resident import _pid_is_alive
+
     # Supervisor reclaims abandoned busy -> unverified_terminal and exits
     reclaimed = _wait_owner_state(root, "unverified_terminal", timeout=10.0)
     assert reclaimed["domain_empty"] is True
-    sup_pid = reclaimed["supervisor_pid"]
-    wait_exit = time.monotonic() + 5.0
-    while time.monotonic() < wait_exit:
-        try:
-            os.kill(sup_pid, 0)
-            time.sleep(0.02)
-        except ProcessLookupError:
-            break
+    resident_pids = [
+        pid for key in ("supervisor_pid", "service_pid")
+        if isinstance((pid := reclaimed.get(key)), int) and pid > 0
+    ]
+    wait_exit = time.monotonic() + 10.0
+    while time.monotonic() < wait_exit and any(_pid_is_alive(pid) for pid in resident_pids):
+        time.sleep(0.02)
+    assert not any(_pid_is_alive(pid) for pid in resident_pids)
 
     # 1. Both --until measured and --until settled bound to dead A MUST return exit_code 2
     #    (never exit 0 on leftover measured progress) while preserving progress for diagnosis.
@@ -1030,7 +1032,7 @@ def test_wait_readonly_when_worker_lock_absent_leaves_dir_unchanged(tmp_path, mo
     ))
     assert settled_a["exit_code"] == 0
     aid_a = r_settled["attempt_id"]
-    _wait_file(root / settled_a["observation"]["path"] / _round_worker.FINISHED)
+    assert (root / settled_a["observation"]["path"] / _round_worker.FINISHED).is_file()
 
     attempt_rel = "rounds/round-02/attempt-missing-lock"
     attempt_dir = root / attempt_rel
@@ -1182,3 +1184,60 @@ def test_worker_lock_retries_transient_readonly_shared_probe(tmp_path):
         with pytest.raises(BlockingIOError):
             async_round._acquire_worker_lock(attempt_dir, timeout=1.0, interval=0.005)
         assert time.monotonic() - started < 0.5
+
+
+def test_wait_settled_waits_for_worker_lock_release_before_returning(tmp_path, monkeypatch):
+    """wait --until settled must not return while the worker still holds its lock after commit."""
+    import threading
+
+    from inferrsi.harness.manager import _round_worker
+
+    root, _repo, candidates, _lease_dir = _async_campaign(
+        tmp_path, monkeypatch, repetitions=1, warmups=1,
+    )
+    cand_a, _ = candidates[0]
+    r1 = _op(EvaluateSessionRound(
+        session=root, candidate=cand_a, hypothesis="settle handoff", async_round=True,
+    ))
+    settled_1 = _op(WaitSession(
+        session=root, until="settled", attempt=r1["attempt_id"], timeout=20.0,
+    ))
+    assert settled_1["exit_code"] == 0
+    lock_path = root / settled_1["observation"]["path"] / _round_worker.LOCK
+    assert (root / settled_1["observation"]["path"] / _round_worker.FINISHED).is_file()
+
+    # Simulate a worker that has written state.json but has not yet released .runtime-worker.lock.
+    held = threading.Event()
+    release = threading.Event()
+
+    def _hold_worker_lock():
+        with file_lock(lock_path):
+            held.set()
+            release.wait(timeout=3.0)
+
+    holder = threading.Thread(target=_hold_worker_lock, daemon=True)
+    holder.start()
+    assert held.wait(timeout=2.0)
+
+    timed = _op(WaitSession(
+        session=root, until="settled", attempt=r1["attempt_id"], timeout=0.05,
+    ))
+    assert timed["exit_code"] == 124
+    assert timed["timed_out"] is True
+    assert timed["worker_running"] is True
+    assert timed["authoritative"] is False
+
+    def _release_soon():
+        time.sleep(0.08)
+        release.set()
+
+    releaser = threading.Thread(target=_release_soon, daemon=True)
+    releaser.start()
+    done = _op(WaitSession(
+        session=root, until="settled", attempt=r1["attempt_id"], timeout=5.0,
+    ))
+    assert done["exit_code"] == 0
+    assert done["authoritative"] is True
+    assert done["verdict"] == "PASS"
+    holder.join(timeout=2.0)
+    releaser.join(timeout=2.0)
