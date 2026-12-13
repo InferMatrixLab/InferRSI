@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 from ..evaluator.measurement import explain, profile_evidence, validate_mechanism
-from ..profiler import project, select_trace
+from ..profiler.summary import project_with_paths, select_trace
 from ..records import load_profile_receipt, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
@@ -77,6 +77,7 @@ def compare_diagnostics(
     manifest_sha256: str | None = None,
     reference_regions: Sequence[str] = (),
     family_size: int = 1,
+    scope_domain: str | None = None,
 ) -> dict:
     """Compare elapsed quantities on matching retained trace windows."""
     return _compare_profiles(
@@ -84,12 +85,24 @@ def compare_diagnostics(
         baseline_revision=baseline_revision, candidate_revision=candidate_revision,
         repetitions=repetitions, scopes=scopes, manifest=manifest,
         manifest_sha256=manifest_sha256, reference_regions=reference_regions,
-        family_size=family_size,
+        family_size=family_size, scope_domain=scope_domain,
     ).evidence
 
 
 def _unavailable(reason: str, *, coverage_gap: str | None = None) -> _Comparison:
     return _Comparison({"status": "unavailable", "reason": reason}, coverage_gap=coverage_gap)
+
+
+def _matches_binding(
+    binding: object, capture: DiagnosticCapture, revision: str, scope_domain: str | None
+) -> bool:
+    if not isinstance(binding, dict) or type(binding.get("repetition")) is not int:
+        return False
+    fields = {"member": None, **binding}
+    # Leave an undeclared domain (even null) in fields so exact equality rejects it.
+    if scope_domain is not None and fields.pop("scope_domain", None) != scope_domain:
+        return False
+    return fields == {**asdict(capture), "revision": revision}
 
 
 def _compare_profiles(
@@ -106,6 +119,7 @@ def _compare_profiles(
     reference_regions: Sequence[str] = (),
     family_size: int = 1,
     include_analysis: bool = False,
+    scope_domain: str | None = None,
 ) -> _Comparison:
     if (
         not repetitions
@@ -180,22 +194,12 @@ def _compare_profiles(
                 if c.clock != summary["coverage"]["clock"]:
                     raise ValueError("Diagnostic clock does not match the trace")
                 binding = planned.get(receipt.attempt_id)
-                entry = {**asdict(c), "revision": receipt.revision}
-                if (
-                    not isinstance(binding, dict)
-                    or type(binding.get("repetition")) is not int
-                    or {"member": None, **binding} != entry
-                ):
+                if not _matches_binding(binding, c, receipt.revision, scope_domain):
                     return _unavailable(
                         "Capture does not match its frozen diagnostic binding",
                         coverage_gap=f"Frozen binding mismatch for {arm} repetition {rep}",
                     )
-                projected = project(summary, scopes)
-                paths = sorted(
-                    (row["domain"], tuple(row["path"]))
-                    for row in summary["scopes"]
-                    if row["path"][-1] in projected["breakdown"]
-                )
+                projected, paths = project_with_paths(summary, scopes, scope_domain=scope_domain)
                 if scope_identity is not None and paths != scope_identity:
                     raise ValueError("Diagnostic scope path or clock domain mismatch")
                 scope_identity = paths
@@ -215,8 +219,7 @@ def _compare_profiles(
         evidence = profile_evidence(
             *sides, reference_regions=reference_regions, family_size=family_size
         )
-        scope_paths = {path[-1]: (domain, path) for domain, path in scope_identity or ()}
-        return _Comparison(evidence, references, scope_paths)
+        return _Comparison(evidence, references, scope_identity or {})
     except (OSError, ValueError, RecursionError) as error:
         return _unavailable(str(error))
 
@@ -313,6 +316,8 @@ def _analysis_report(
     }
     if comparison.references:
         capture = baseline[0]
+        if "scope_domain" in options:
+            conditions["scope_domain"] = options["scope_domain"]
         conditions.update({
             "bindings_sha256": bindings_sha256,
             "comparison": capture.comparison,
@@ -398,6 +403,10 @@ def compare_manifest(
                          for s in mechanism["expect"] if "region" in s):
         raise ValueError("mechanism cites a scope outside the projection")
     try:
+        if "scope_domain" in doc:
+            if doc["scope_domain"] not in ("host", "device"):
+                raise ValueError("expected scope_domain to be host or device")
+            options["scope_domain"] = doc["scope_domain"]
         frozen = root / "plan.json"
         if frozen.is_symlink() or frozen.exists():
             plan_doc, _ = bounded_json(frozen, service_io.JSON_SIZE_LIMIT)

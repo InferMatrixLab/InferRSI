@@ -53,8 +53,18 @@ def select_trace(
     return selected_member, selected_summary
 
 
-def project(summary: ProfileSummary, scopes: Sequence[str]) -> dict:
+def project(
+    summary: ProfileSummary, scopes: Sequence[str], *, scope_domain: str | None = None
+) -> dict:
     """Project unambiguous named scope totals (microseconds) from one capture."""
+    projected, _ = project_with_paths(summary, scopes, scope_domain=scope_domain)
+    return projected
+
+
+def project_with_paths(
+    summary: ProfileSummary, scopes: Sequence[str], *, scope_domain: str | None = None
+) -> tuple[dict, dict[str, tuple[str, tuple[str, ...]]]]:
+    """Resolve each duration and its clock domain and path from the same unique row."""
     if summary["decoder_version"] not in (
         DecoderVersion.KINETO_SUMMARY,
         DecoderVersion.NSYS,
@@ -66,12 +76,23 @@ def project(summary: ProfileSummary, scopes: Sequence[str]) -> dict:
         raise ValueError("expected a sequence of scope names")
     if len(set(scopes)) != len(scopes):
         raise ValueError("duplicate requested scope")
+    if scope_domain is not None:
+        if scope_domain not in ("host", "device"):
+            raise ValueError("expected scope_domain to be host or device")
+        if summary["decoder_version"] != DecoderVersion.KINETO_SUMMARY or not scopes:
+            raise ValueError("scope_domain requires named Kineto scopes")
     if scopes and not summary["coverage"]["scopes_complete"]:
         raise ValueError("incomplete scope coverage")
     breakdown = {}
+    paths = {}
     for name in scopes:
-        matches = [row for row in summary["scopes"] if row["path"][-1] == name]
+        matches = [
+            row for row in summary["scopes"]
+            if row["path"][-1] == name and (scope_domain is None or row["domain"] == scope_domain)
+        ]
         if len(matches) != 1:
             raise ValueError(f"missing or ambiguous profile scope {name!r}")
-        breakdown[name] = matches[0]["total_us"]
-    return {"breakdown": breakdown, "counters": dict(summary["counters"])}
+        row = matches[0]
+        breakdown[name] = row["total_us"]
+        paths[name] = (row["domain"], tuple(row["path"]))
+    return {"breakdown": breakdown, "counters": dict(summary["counters"])}, paths
