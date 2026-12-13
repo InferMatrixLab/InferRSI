@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,18 @@ def _bound(path: Path, revision: str, field: str) -> list:
     return doc[field]
 
 
+def _events(path: Path, revision: str) -> set[str]:
+    """Never interpolate dispatch values into the shared report, including on error."""
+    urls = _bound(path, revision, "urls")
+    for url in urls:
+        if not isinstance(url, str) or not re.fullmatch(
+            r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::443)?"
+            r"(?:/[^\s\\?#\x00-\x1f\x7f]*)?(?:#[\w.-]+)?", url,
+        ):
+            raise ValueError("expected HTTPS source URLs without credentials or query strings")
+    return set(urls)
+
+
 def _summary(report: dict) -> dict:
     def count(name):
         return sum(item["next"] is not None
@@ -44,8 +57,9 @@ def _summary(report: dict) -> dict:
            for scope, changes in (report["impact"] or {}).items()},
         **{scope + "_trial_review": len(trials["unconfirmed"])
            for scope, trials in report["trials"].items()},
-        "unmatched_events": len(report["unmatched_events"]),
+        "unmatched_events": report["unmatched_events"],
         "budget_over": report["capacity"]["over_limit"],
+        "budget_regressions": report["capacity"]["regressions"],
         "budget_unknown": report["capacity"]["unknown"],
     }
 
@@ -63,10 +77,7 @@ def _audit(args, report: dict) -> None:
         raise ValueError("--decisions requires a PR comparison")
     report["proposal"] = proposal_report
     tree = Tree.load(pins.get("candidate", pins["head"]))
-    urls = _bound(args.events, tree.revision, "urls") if args.events else []
-    if not all(isinstance(url, str) and url.strip() for url in urls):
-        raise ValueError("expected exact source URLs")
-    events = set(urls)
+    events = _events(args.events, tree.revision) if args.events else set()
     authored = Records.load(tree)
     report["authored"] = authored.inventory(as_of, changed_urls=events)
     prior = previous = None
@@ -86,7 +97,7 @@ def _audit(args, report: dict) -> None:
     referenced = {s["url"] for records in (authored, release.records)
                   for row in records.rows.values() for s in row["sources"]}
     report.update(
-        unmatched_events=sorted(events - referenced),
+        unmatched_events=len(events - referenced),
         generation=release.generation, previous_generation=prior.generation if prior else None,
         catalog=release.catalog, legacy=release.legacy,
         pinned=release.records.inventory(as_of, changed_urls=events),
@@ -128,7 +139,7 @@ def main(argv=None) -> int:
     parser.add_argument("--head", required=True, help="full commit ID, PR head in comparison mode")
     parser.add_argument("--base", help="full PR base ID, requires ordered merge at HEAD")
     parser.add_argument("--as-of", required=True, help="UTC, YYYY-MM-DDTHH:MM:SSZ")
-    parser.add_argument("--events", type=Path, help="reviewed change list {revision, urls}")
+    parser.add_argument("--events", type=Path, help="public HTTPS sources {revision, urls}")
     parser.add_argument("--retire", type=Path, help="advisory preview {revision, targets}")
     parser.add_argument("--decisions", type=Path, help="proposal scopes {fork, head, scopes}")
     parser.add_argument("--fixture", action="append", default=[], help="additional fixture path")

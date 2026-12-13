@@ -59,7 +59,9 @@ def test_all_surviving_edges_and_a_shared_method_are_visible(repo):
         {"from": edge(second, "audit"), "to": edge(first), "via": "requires"},
         {"from": "package:another", "to": ref + ".original.claim", "via": "node"},
     ]
-    assert report["methods"] == {KNOWLEDGE + METHOD: [key(second)[0]]}
+    assert report["methods"][KNOWLEDGE + METHOD] == {
+        "authored": [key(second)[0]], "pinned": [key(second)[0]], "catalog": [],
+    }
     assert report["grants"] == [ref, ref + ".original", ref + ".original.claim"]
     assert set(report["files"]) == {source(first), DESCRIPTOR, COMPOSER}
     assert report["tracked_bytes_if_removed"] is None
@@ -94,7 +96,9 @@ def test_same_original_in_old_grant_cannot_be_reported_as_cleaned_up(repo):
     before = view(first, second)
     ref = key(first)[0]
     planned = preview(before, [{"ref": ref}])
-    assert planned["methods"] == {KNOWLEDGE + METHOD: []}
+    assert planned["methods"][KNOWLEDGE + METHOD] == {
+        "authored": [], "pinned": [], "catalog": [],
+    }
     assert planned["tracked_bytes_if_removed"] == Path(source(first)).stat().st_size + 15
     assert planned["installed_bytes_if_removed"] is None
     Path(source(first)).unlink()
@@ -105,7 +109,7 @@ def test_same_original_in_old_grant_cannot_be_reported_as_cleaned_up(repo):
     assert first_stage["pinned"] == []
     assert first_stage["remaining_grants"] == planned["grants"]
     assert first_stage["detached_methods"][KNOWLEDGE + METHOD] == {
-        "authored": [], "pinned": [ref], "tracked": True,
+        "authored": [], "pinned": [ref], "catalog": [], "tracked": True,
     }
     assert set(first_stage["remaining_files"]) == {COMPOSER, DESCRIPTOR}
     assert first_stage["installed_delta"] == 0
@@ -120,7 +124,7 @@ def test_same_original_in_old_grant_cannot_be_reported_as_cleaned_up(repo):
     assert final["remaining_grants"] == final["remaining_files"] == []
     assert final["installed_delta"] == -36
     assert final["detached_methods"][KNOWLEDGE + METHOD] == {
-        "authored": [], "pinned": [], "tracked": True,
+        "authored": [], "pinned": [], "catalog": [], "tracked": True,
     }
     assert final["inspect"] == ["docs/consumer.md", "evidence/frozen/history"]
     assert Path(KNOWLEDGE + METHOD).exists() and Path("evidence/frozen/history").exists()
@@ -136,8 +140,33 @@ def test_detaching_one_document_does_not_retire_another_consumer(repo):
     report = changes(before, after)
     assert report["authored"] == report["pinned"] == []
     assert report["detached_methods"][KNOWLEDGE + METHOD] == {
-        "authored": [key(second)[0]], "pinned": [key(second)[0]], "tracked": True,
+        "authored": [key(second)[0]], "pinned": [key(second)[0]], "catalog": [], "tracked": True,
     }
+
+
+def test_method_keeps_standalone_composition_and_part_grants_without_record_citations(repo):
+    row = record()
+    ref = key(row)[0]
+    path = KNOWLEDGE + METHOD
+
+    def snapshot():
+        result = view(row)
+        result.release.catalog.update({
+            "checkout:skill": {"source": {"path": path}, "revision": "a"},
+            "checkout:skill.part": {"parent": "checkout:skill", "revision": "b"},
+            "checkout:consumer": {"requires": ["checkout:skill.part"], "revision": "c"},
+        })
+        return result
+
+    before = snapshot()
+    before.release.catalog[ref]["requires"].append("checkout:skill")
+    retained = ["checkout:consumer", "checkout:skill", "checkout:skill.part"]
+    planned = preview(before, [{"ref": ref}])
+    assert planned["methods"][path] == {"authored": [], "pinned": [], "catalog": retained}
+    after = snapshot()
+    detached = changes(before, after)["detached_methods"][path]
+    assert detached == {"tracked": True, "authored": [], "pinned": [], "catalog": retained}
+    assert changes(after, after)["detached_methods"] == {}
 
 
 def test_removed_action_still_pinned_until_the_grant_changes(repo):

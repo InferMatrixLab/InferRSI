@@ -98,10 +98,24 @@ def capacity(current: Measurement, previous: Measurement | None = None) -> dict:
             "delta": after - before if None not in (before, after) else None,
             "vs_limit": after - limit if after is not None else None,
         }
+    before_extra = set(previous.extra_fixtures) if previous else set()
+    after_extra = set(current.extra_fixtures)
+    # A single snapshot can exceed a ceiling but cannot establish a regression.
+    regressions = [name for name in over if buckets[name]["delta"] is not None
+                   and buckets[name]["delta"] > 0] if previous else None
     return {
         "baseline": BASELINE, "buckets": buckets, "unknown": unknown, "over_limit": over,
+        "regressions": regressions,
         "changed_files": len(compare(previous.tree, current.tree)) if previous else None,
         "source_edits": _edits(previous.tree, current.tree) if previous else None,
         "declarations": _declarations(previous, current) if previous else None,
-        "extra_fixtures": current.extra_fixtures, "current": current.totals,
+        "extra_fixtures": current.extra_fixtures,
+        "extra_fixture_bytes": {
+            path: {
+                "before": previous.tree.files[path].size if path in before_extra else None,
+                "after": current.tree.files[path].size if path in after_extra else None,
+            }
+            for path in sorted(before_extra | after_extra)
+        },
+        "current": current.totals,
     }

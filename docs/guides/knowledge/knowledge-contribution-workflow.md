@@ -242,10 +242,16 @@ Review the JSON in this order.
    before relying on the report. Exit 0 includes `review` and `checked`.
    Exceeding any fixed budget alone produces `review`, even if the PR
    shrinks that category. Neither status grants approval. Inspect the
-   six totals, deltas and overages separately. Check `extra_fixtures`
-   against the diff. It includes possible fixtures such as edited test
-   helpers in fixture directories, counted at full size. Declare missing
-   paths with repeated `--fixture` options.
+   six totals, deltas and overages separately. `budget_over` includes
+   inherited excess. `budget_regressions` lists only over-limit buckets
+   that grew in this comparison. A standalone run has no delta.
+   The three baseline fixture directories always count. Check
+   `extra_fixture_bytes` against the diff. To catch relocated examples,
+   the tool also charges the full size of new or edited fixture paths,
+   non-Python test files and copies of baseline examples, even when a
+   changed helper or guide turns out to contain no new example. Identify
+   such cases in review. Declare missing paths with repeated `--fixture`
+   options.
 2. Compare `authored` with `pinned` and `reconciliation`. A source edit
    alone cannot update the installed answer. Inspect the next review work
    per claim and action. A deadline or changed upstream citation calls
@@ -258,8 +264,10 @@ Review the JSON in this order.
 4. For retirements, inspect blocked dependants, shared methods, citations
    and grants. The file estimate excludes individual JSON members. Their
    `member_bytes` counts original spans before reformatting or repinning.
-   Review `detached_methods` for remaining author and package consumers,
-   including uses outside Records, before considering removal. Check
+   Inspect `methods` in the preview and `detached_methods` in the actual
+   comparison. Check citations in authored and pinned Records separately
+   from `catalog` grants for the Skill original, parts and compositions
+   that use either. Check for other callers before considering removal. Check
    `removals` and measured installed bytes after editing
    the source and distribution together. A preview cannot prove recovery
    or authorize deletion. Verify recovery before releasing archive data.
@@ -285,13 +293,15 @@ commit for `revision`, which is the merge commit in comparison mode.
 
 | Input | Contents |
 |---|---|
-| `--events` | `revision` and `urls`, an array of exact changed source URLs. Check `unmatched_events` for spelling or scope differences. |
+| `--events` | `revision` and `urls`, exact public HTTPS URLs without credentials or query strings. Preserve line anchors. `unmatched_events` counts distinct misses. Check spelling and scope locally. |
 | `--retire` | `revision` and `targets`, an array of objects with Record `ref` and optional item `id`. Omit the ID for a whole Record. |
 | `--decisions` | PR only. Bind `fork` and `head` to the exact proposal SHAs. Each entry in `scopes` supplies a repository decision URL in `decision`, the evidence directory in `object`, exact repository paths in `files`, `purpose` and `trials`. Use string trial identifiers for `archive`, the record ID for `feedback` or round numbers as strings for `attribution`. Each list covers only its own object. |
 
 Ready CI retains the comparison for seven days. Nightly checks the current
 snapshot even on days without a PR. Manual Nightly dispatch accepts the
-events JSON in `knowledge_events`. Inspect the temporary artifacts and
+events JSON in `knowledge_events`. Only submit public links. Workflow inputs
+may appear in run metadata or logs. The report omits submitted URLs.
+Inspect the temporary artifacts and
 link decisions to the owning change. Keep generated reports out of Git.
 
 ## Packaged format

@@ -41,6 +41,11 @@ def test_totals_are_against_fixed_limits_even_if_latest_change_shrinks(repo):
     assert report["baseline"] == BASELINE and report["over_limit"] == ["installed"]
     assert report["buckets"]["fixtures"]["after"] == 7 + 7 + 4 + 3 + 3
     assert report["buckets"]["fixtures"]["delta"] == 17
+    assert report["extra_fixture_bytes"]["tests/examples/a.txt"] == {"before": None, "after": 3}
+    assert report["regressions"] == []
+    assert capacity(before, after)["regressions"] == ["installed"]
+    unchanged = capacity(before, before)
+    assert unchanged["over_limit"] == ["installed"] and unchanged["regressions"] == []
     assert report["buckets"]["installed"]["delta"] == -8
     assert report["buckets"]["installed"]["vs_limit"] == 2
     assert report["buckets"]["source"]["delta"] == 0
@@ -72,6 +77,7 @@ def test_single_revision_can_report_expansion_without_claiming_a_delta(repo):
     report = capacity(measure(tree, {"bytes": 12}, anchor=anchor))
     assert report["buckets"]["source"]["vs_limit"] == 7 - 5934508
     assert report["buckets"]["source"]["delta"] is None
+    assert report["regressions"] is None
     assert report["source_edits"] is None and report["changed_files"] is None
     assert report["declarations"] is None
     partial = capacity(measure(tree, {"bytes": 12}, anchor=None))

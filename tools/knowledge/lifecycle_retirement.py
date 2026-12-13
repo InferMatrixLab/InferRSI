@@ -53,15 +53,37 @@ def _methods(records: Records) -> dict[str, set[str]]:
     return methods
 
 
+def _consumers(snapshot: Snapshot) -> dict[str, dict[str, set[str]]]:
+    """Track Record citations and the independent grants that still expose a method."""
+    authored = _methods(snapshot.authored)
+    pinned = _methods(snapshot.release.records)
+    catalog = snapshot.release.catalog
+    roots = {}
+    for ref, row in catalog.items():
+        path = row.get("source", {}).get("path", "")
+        if path.endswith("/SKILL.md") or path in authored or path in pinned:
+            roots[ref] = path
+    atoms = {ref: roots[row["parent"]] for ref, row in catalog.items()
+             if row.get("parent") in roots and row.get("revision")}
+    atoms.update(roots)
+    grants = {}
+    for ref, path in atoms.items():
+        grants.setdefault(path, set()).add(ref)
+    for ref, row in catalog.items():
+        for node in row.get("requires", ()):
+            if node in atoms:
+                grants[atoms[node]].add(ref)
+    return {"authored": authored, "pinned": pinned, "catalog": grants}
+
+
 def _released_methods(before: Snapshot, after: Snapshot) -> dict:
     """Surface detached methods at both commits, including edits to a surviving Record."""
-    old = _methods(before.authored), _methods(before.release.records)
-    author, pin = _methods(after.authored), _methods(after.release.records)
-    paths = {path for prior, current in zip(old, (author, pin))
-             for path, users in prior.items() if users - current.get(path, set())}
+    current = _consumers(after)
+    paths = {path for scope, prior in _consumers(before).items()
+             for path, users in prior.items() if users - current[scope].get(path, set())}
     return {
-        path: {"tracked": path in after.tree.files, "authored": sorted(author.get(path, ())),
-               "pinned": sorted(pin.get(path, ()))}
+        path: {"tracked": path in after.tree.files,
+               **{key: sorted(users.get(path, ())) for key, users in current.items()}}
         for path in sorted(paths)
     }
 
@@ -111,8 +133,11 @@ def preview(before: Snapshot, targets: list[dict]) -> dict:
         for dependency in catalog[ref].get("requires", []):
             if dependency in related:
                 blocked.append({"from": ref, "to": dependency, "via": "node"})
-    methods = {path: sorted(users - refs) for path, users in _methods(records).items()
-               if users & refs}
+    consumers = _consumers(before)
+    affected = {path for scope in consumers.values() for path, users in scope.items()
+                if users & (refs | related)}
+    methods = {path: {key: sorted(users.get(path, set()) - refs - related)
+                      for key, users in consumers.items()} for path in sorted(affected)}
     return {
         "files": files, "members": members, "methods": methods,
         "grants": sorted(ref for ref in related if catalog[ref].get("revision")),

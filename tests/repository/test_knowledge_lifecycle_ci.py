@@ -43,16 +43,26 @@ def test_knowledge_check_preserves_inputs_exit_status_and_report(tmp_path, pr):
         }
         env.update(PR_BASE="a" * 40, PR_HEAD="b" * 40)
     else:
-        assert step["env"] == {"EVENTS": "$" + "{{ inputs.knowledge_events }}"}
-        env["EVENTS"] = json.dumps({"revision": "c" * 40, "urls": ["$(touch execute)"]})
-    # Override only the CLI. The workflow still assembles and quotes the complete argv.
-    run = 'function python() { printf "%s\\n" "$@"; return 3; }\n' + step["run"]
-    for events in ([env["EVENTS"], ""] if not pr else [""]):
+        assert "env" not in step
+        env["GITHUB_EVENT_PATH"] = "event.json"
+    # Override only the CLI. Exercise the real dispatch reader and argument assembly.
+    run = """
+    function python() {
+        if [[ "$1" == "-I" ]]; then command python "$@"; return; fi
+        printf "%s\\n" "$@"
+        return 3
+    }
+    """ + step["run"]
+    payload = json.dumps({"revision": "c" * 40, "urls": ["$(touch execute)"]})
+    for events in ([payload, "", None] if not pr else [None]):
+        event = {} if events is None else {"inputs": {"knowledge_events": events}}
+        (tmp_path / "event.json").write_text(json.dumps(event), encoding="utf-8")
         result = subprocess.run(
             [_bash(), "-eu", "-o", "pipefail", "-c", run], cwd=tmp_path,
-            env={**os.environ, **env, "EVENTS": events},
+            env={**os.environ, **env}, capture_output=True,
         )
-        assert result.returncode == 3
+        assert b"touch execute" not in result.stdout + result.stderr
+        assert result.returncode == 3, result.stderr
         args = (tmp_path / "knowledge-lifecycle.json").read_text().splitlines()
         assert args[:3] == ["-B", "-m", ENTRY]
         assert args[args.index("--head") + 1] == ("b" if pr else "c") * 40

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       knowledge_events:
-        description: 'Optional reviewed JSON with revision and changed source URLs in urls'
+        description: 'Optional reviewed JSON with revision and public HTTPS urls only. No secrets or query strings.'
         required: false
         type: string
 
@@ -83,13 +83,18 @@ jobs:
       - name: Check Knowledge review deadlines and source changes
         if: ${{ !cancelled() }}
         shell: bash
-        env:
-          EVENTS: ${{ inputs.knowledge_events }}
         run: |
+          # Keep raw dispatch values out of the step environment and echoed commands.
+          events="$RUNNER_TEMP/knowledge-events.json"
+          python -I -S - "$GITHUB_EVENT_PATH" "$events" <<'PY'
+          import json, sys
+          from pathlib import Path
+          inputs = json.loads(Path(sys.argv[1]).read_bytes()).get("inputs") or {}
+          Path(sys.argv[2]).write_text(inputs.get("knowledge_events", ""), encoding="utf-8")
+          PY
           args=()
-          if [[ -n "$EVENTS" ]]; then
-            printf '%s\n' "$EVENTS" > "$RUNNER_TEMP/knowledge-events.json"
-            args+=(--events "$RUNNER_TEMP/knowledge-events.json")
+          if [[ -s "$events" ]]; then
+            args+=(--events "$events")
           fi
           PYTHONPATH=src python -B -m tools.knowledge.check_knowledge_lifecycle \
             --head "$GITHUB_SHA" --as-of "$(date -u +%FT%TZ)" "${args[@]}" \

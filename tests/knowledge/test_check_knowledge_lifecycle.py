@@ -151,9 +151,27 @@ def test_budget_overage_alone_requires_review(anchored_head, capsys, monkeypatch
 def test_unmatched_event_cannot_silently_renew_a_source(source, anchored_head, capsys):
     head = anchored_head
     exact = source["sources"][0]["url"]
-    put("events.json", {"revision": head, "urls": [exact + "/"]})
-    report = check(capsys, head, "--events", "events.json")
+    url = exact + "/private-example#L1-L3"
+    put("events.json", {"revision": head, "urls": [url, url]})
+    # No other finding requires review before the deadline.
+    code = main(["--head", head, "--as-of", "2025-02-14T00:00:00Z", "--events", "events.json"])
+    out, err = capsys.readouterr()
+    assert code == 0 and "private-example" not in out + err
+    report = json.loads(out)
     assert report["status"] == "review"
-    assert report["unmatched_events"] == [exact + "/"]
-    assert report["summary"]["unmatched_events"] == 1
-    assert report["authored"][key(source)[0]]["items"][0]["reasons"] == ["expired"]
+    assert report["summary"]["unmatched_events"] == report["unmatched_events"] == 1
+    assert report["authored"][key(source)[0]]["items"][0]["reasons"] == []
+
+
+@pytest.mark.parametrize("bad", [
+    None, {}, 42, "", "http://example.org/hidden", "https://hidden@example.org/a",
+    "https://example.org/a?token=hidden", "https://example.org/hidden\n",
+    r"https://example.org\hidden", "https://example.org/#key=hidden",
+    "https://example.org:8443/hidden", "https:///hidden",
+])
+def test_invalid_event_is_rejected_without_echoing_dispatch_input(bad, anchored_head, capsys):
+    put("events.json", {"revision": anchored_head, "urls": ["https://example.org/hidden", bad]})
+    code = main(["--head", anchored_head, "--as-of", DEADLINE, "--events", "events.json"])
+    out, err = capsys.readouterr()
+    assert code == 2 and json.loads(out)["status"] == "invalid"
+    assert "hidden" not in out + err
