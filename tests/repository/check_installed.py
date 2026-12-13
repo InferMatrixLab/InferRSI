@@ -1269,6 +1269,97 @@ def check_installed_indexer_compare(
         assert not plain_remote_out.exists()
 
 
+def check_installed_record(package, expected):
+    """Exercise a real sealed Record using only the wheel, including its default pin."""
+    name = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
+    ref = "package:" + name
+    root = package / "_atomic" / "knowledge"
+    original = (root / "atoms" / f"{name}.original" / "record.json").read_bytes()
+    seal = json.loads((root / "generation.json").read_bytes())
+    schema = json.loads(original)["schema_version"]
+    if schema == 1:
+        assert seal["format"] == 2
+        return  # The previous grant predates scoped Records.
+    assert schema == 2 and seal["format"] == 3
+    revision = seal["entries"][ref]["revision"]
+    digest = hashlib.sha256(original).hexdigest()
+    env = os.environ.copy()
+    env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
+
+    def cli(*args, allow_number=False, denial=None):
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "inferrsi", *args],
+            cwd=workspace, env=env, capture_output=True, timeout=180,
+        )
+        if denial:
+            assert result.returncode == 2 and not result.stdout and denial in result.stderr
+            return
+        assert result.returncode == 0, result.stderr[-500:]
+        assert allow_number or b"15.80%" not in result.stdout
+        value = json.loads(result.stdout)
+        assert value["knowledge_generation"] == expected
+        return value
+
+    def verify(row, purpose, required):
+        receipt = row["decision_receipt"]
+        if "content" in row:
+            data = row["content"].encode()
+            assert row["content_bytes"] == len(data)
+            view = json.loads(data)
+        else:
+            view = row["decision_view"]
+            data = json.dumps(
+                view, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode()
+        assert receipt["bytes"] == len(data)
+        assert receipt["sha256"] == hashlib.sha256(data).hexdigest()
+        binding = receipt["binding"]
+        assert binding == view["binding"] and binding["purpose"] == purpose
+        assert binding["ref"] == ref and binding["revision"] == revision
+        assert binding["generation"] == expected and binding["sha256"] == digest
+        assert receipt["as_of"] == view["as_of"]
+        ids = [item["id"] for item in view["items"]]
+        assert required in ids and [item["id"] for item in receipt["delivered"]] == ids
+        return {k: v for k, v in view.items() if k != "as_of"}
+
+    with tempfile.TemporaryDirectory() as workspace:
+        collect = ("collect", "--id", ref, "--limit", "1", "--json")
+        find_args = ("find", "MiniMax-H3 reference KV Ulysses", "--limit", "1",
+                     "--no-external", "--json")
+        inventory, = cli(*collect)["items"]
+        assert inventory["requires_decision"] and inventory["revision"] == revision
+        assert "read_args" not in inventory
+        assert all(ref not in h.get("read_args", []) for h in cli(*find_args)["items"])
+        read = ("read", ref, "--revision", revision, "--layer", "L3")
+        cli(*read, denial=b"decision query")
+        target = Path(workspace) / "target.json"
+        facts = dict(model="MiniMax-H3", engine_version="0.30.0", hardware="910B3",
+                     dtype="BF16", backend="ascend", workload="4-images")
+        target.write_text(json.dumps(facts), encoding="utf-8")
+        action = ("--purpose", "action", "--conditions", str(target))
+        hit, = cli(*find_args, *action)["items"]
+        method = verify(hit, "action", "audit-shards")
+        context, = cli(*collect, *action)["contexts"]
+        assert verify(context, "action", "audit-shards") == method
+        for purpose in ("effect", "quality"):
+            denied = cli(*collect, "--purpose", purpose, "--conditions", str(target))
+            assert not denied["items"] and not denied["contexts"]
+
+        # Changing the facts file after Find must not retarget its pinned Read.
+        facts["engine_version"] = "0.28.0"
+        target.write_text(json.dumps(facts), encoding="utf-8")
+        assert verify(cli(*hit["read_args"]), "action", "audit-shards") == method
+        observed, = cli(*collect, "--purpose", "observation", "--conditions", str(target),
+                        allow_number=True)["contexts"]
+        verify(observed, "observation", "kv-028-4img")
+        assert "15.80%" in observed["content"] and "One request" in observed["content"]
+        history = cli(*read, "--history", allow_number=True)
+        assert history["status"] == "delivered" and history["revision"] == revision
+        assert history["bodies"][0]["text"].encode() == original
+        assert history["receipt"]["body_bytes"] == len(original)
+        assert history["receipt"]["delivered"][0]["sha256"] == digest
+
+
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
 atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"
 if atomic_release:
@@ -1279,6 +1370,7 @@ if atomic_release:
     atomic = InstalledGeneration(package / "_atomic", expected=expected)
     assert atomic.catalog and atomic.release_pinned
     assert (package / RELEASE_INTAKE_PIN).read_bytes() == f"{expected}\n".encode("ascii")
+    check_installed_record(package, expected)
     for legacy in ("knowledge/data/skill_library", "data/skill_library"):
         assert not (package / legacy).exists(), legacy
     env = dict(os.environ, INFERRSI_KNOWLEDGE_GENERATION=expected)
