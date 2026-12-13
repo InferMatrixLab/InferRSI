@@ -12,7 +12,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
-from inferrsi.knowledge.atomic.build import _complete_original
+from inferrsi.knowledge.atomic.atom_parts import atom_material, complete_original
 from inferrsi.knowledge.atomic.generation import (
     RELEASE_INTAKE_PIN,
     SEAL,
@@ -20,7 +20,6 @@ from inferrsi.knowledge.atomic.generation import (
     filesystem_root,
     inventory,
 )
-from inferrsi.knowledge.atomic.reader import atom_material
 from tools.knowledge.lifecycle_inputs import GRANT, KNOWLEDGE, RECORDS, Incomplete, Tree, parse_json
 from tools.knowledge.lifecycle_records import Records
 from tools.release.stage_release_knowledge import descriptor_withheld, rebuild_generation
@@ -98,7 +97,7 @@ def _installed(described: dict, installation: InstalledGeneration) -> Records:
         row["source"] = {
             "path": path, "commit": origin["source"]["commit"], "sha256": origin["sha256"],
         }
-        if path.startswith(RECORDS) and path.endswith(".json") and _complete_original(body, origin):
+        if path.startswith(RECORDS) and path.endswith(".json") and complete_original(body, origin):
             if path in originals:
                 raise ValueError(f"duplicate Record original: {path}")
             originals[path] = body

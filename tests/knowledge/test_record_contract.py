@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 
 from inferrsi.knowledge.atomic import _source_snapshot, source_catalog
-from inferrsi.knowledge.atomic.build import _validate_pinned_records
+from inferrsi.knowledge.atomic.atom_parts import validate_pinned_records
 from inferrsi.knowledge.atomic.composition import AtomPin
 from inferrsi.knowledge.atomic.generation import digest
 from inferrsi.knowledge.atomic.knowledge_operations import Bundle
@@ -343,11 +343,20 @@ def test_pinned_graph_uses_compositions_not_unbound_originals_and_never_seals_as
         a["skill_documents"] = {"original": "data/skill_library/manual/SKILL.md"}
     a["recommendations"] = [action(edge(b))]
     material, compositions = pinned([a, b])
-    with pytest.raises(ValueError, match="legacy generation"):
-        _validate_pinned_records(material, compositions)
+    assert validate_pinned_records(material, compositions) == material.keys()
     partial = deepcopy(compositions)
     partial.pop(next(pin for pin in partial if pin.ref == key(b)[0]))
     with pytest.raises(ValueError, match="unresolved claim"):
-        _validate_pinned_records(material, partial)
-    with pytest.raises(ValueError, match="legacy generation"):
-        _validate_pinned_records(material, {})
+        validate_pinned_records(material, partial)
+    with pytest.raises(ValueError, match="fully bound"):
+        validate_pinned_records(material, {})
+
+
+def test_reviewed_record_cannot_use_an_unrelated_atom_as_its_original():
+    material, compositions = pinned([record()])
+    (pin, value), = material.items()
+    other = AtomPin("package:other.original", pin.revision)
+    bundle, = compositions.values()
+    bundle.metadata["composition"]["nodes"]["original"]["ref"] = other.ref
+    with pytest.raises(ValueError, match="own pinned original"):
+        validate_pinned_records({other: value}, compositions)

@@ -11,11 +11,20 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from importlib.util import MAGIC_NUMBER, source_hash
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from .atom_parts import (
+    atom_material,
+    atom_part,
+    record_path,
+    record_target,
+    validate_pinned_records,
+)
 from .composition import AtomPin
+from .json import member_spans
 from .knowledge_operations import Bundle, UnavailableRevision, _json, safe_path
 
 PUBLIC_TASKS = frozenset({
@@ -25,7 +34,8 @@ PUBLIC_TASKS = frozenset({
 GENERATION_SELECTOR = "INFERRSI_KNOWLEDGE_GENERATION"
 SEAL = "knowledge/generation.json"
 RELEASE_INTAKE_PIN = "_release_intake_generation.txt"
-FORMAT = 2
+LEGACY_FORMAT = 2
+FORMAT = 3
 LEGACY_PACKAGE_PATH = "knowledge/legacy-package"
 
 
@@ -259,7 +269,9 @@ class InstalledGeneration:
         root = filesystem_root(root).resolve(strict=True)
         seal = json.loads(owned_path(root, SEAL).read_bytes())
         generation = seal.pop("generation")
-        if seal.get("format") != FORMAT or generation != "sha256:" + digest(_json(seal)):
+        version = seal.get("format")
+        if (type(version) is not int or version not in (LEGACY_FORMAT, FORMAT)
+                or generation != "sha256:" + digest(_json(seal))):
             raise ValueError("Invalid Knowledge generation seal")
         if expected is not None and expected != generation:
             raise UnavailableRevision(f"Requested generation is unavailable: {expected}")
@@ -275,8 +287,16 @@ class InstalledGeneration:
         self._skills = seal["skills"]
         self._bundles = {}
         exports = {}
-        for ref, entry in self._catalog.items():
+        originals, compositions, parts = {}, {}, {}
+        # Load independent atoms before compositions, regardless of catalog order.
+        for ref in sorted(self._catalog, key=lambda key: "layer" not in self._catalog[key]):
+            entry = self._catalog[ref]
             pin = AtomPin(ref, entry["revision"])
+            if "record_part" in entry:
+                if version != FORMAT or "manifest" in entry:
+                    raise ValueError(f"Invalid installed Record part: {ref}")
+                parts[pin] = entry
+                continue
             path = safe_path(entry["manifest"])
             manifest = json.loads(files[path])
             metadata = manifest["metadata"]
@@ -285,18 +305,47 @@ class InstalledGeneration:
                 content = {name: files[directory_skill_path(metadata, name)]
                            for name in manifest["resources"]}
             else:
-                content = {name: files[path.removesuffix(".json") + "/" + safe_path(name)]
-                           for name in manifest["resources"]}
+                prefix = path.removesuffix(".json") + "/"
+                canonical = (version == FORMAT and "composition" in metadata
+                             and metadata["kind"] == "knowledge"
+                             and metadata.get("entrypoint") == "record.json")
+                content = {name: files[prefix + safe_path(name)] for name in manifest["resources"]
+                           if not (canonical and name == "record.json")}
+                if canonical:
+                    target = record_target(metadata)
+                    if target not in originals or prefix + "record.json" in files:
+                        raise ValueError(f"Expected one pinned Record original: {ref}")
+                    content["record.json"] = _json(json.loads(originals[target][0]))
             bundle = Bundle(manifest["metadata"], content, manifest["dependencies"])
             if (ref.partition(":")[2] != bundle.metadata["id"] or bundle.manifest() != manifest
+                    or (version == FORMAT and entry.get("kind") != metadata["kind"])
                     or bundle.revision != pin.revision):
                 raise ValueError(f"Installed Bundle differs from its catalog entry: {ref}")
             self._bundles[pin] = bundle
+            if "composition" in metadata:
+                compositions[pin] = bundle
+            elif record_path(metadata["atom"]["source_span"]["path"]):
+                if version == FORMAT and (entry.get("source_range_verified") is not True
+                                          or metadata["kind"] != "knowledge"
+                                          or entry.get("layer") != "L3"):
+                    raise ValueError(f"Invalid installed Record original: {ref}")
+                originals[pin] = atom_material(bundle, bundle.view())
             if skill is not None:
                 name = metadata["id"] if skill == {"directory_entry": True} else skill["name"]
                 if name in exports or f"skills/{name}/SKILL.md" not in files:
                     raise ValueError(f"Invalid host skill export: {name}")
                 exports[name] = ref
+        reviewed = validate_pinned_records(originals, compositions)
+        if bool(reviewed) != (version == FORMAT):
+            raise ValueError("Record schema differs from Knowledge generation format")
+        self._restore_parts(parts, originals, reviewed)
+        if reviewed:
+            # A missing recipe must fail installation, even if its route was never selected.
+            for owner, bundle in compositions.items():
+                for node in bundle.metadata["composition"]["nodes"].values():
+                    target = AtomPin(node["ref"], node["revision"])
+                    if target not in self._bundles or target in compositions:
+                        raise ValueError(f"Missing pinned atom {target.ref} for {owner.ref}")
         if exports != self._skills or PUBLIC_TASKS - exports.keys():
             raise ValueError("Installed skill catalog differs from the public composition exports")
         self._release_pinned = expected is not None
@@ -316,6 +365,45 @@ class InstalledGeneration:
                 bound_legacy = package.bind(self)
                 if allow_legacy:
                     self.legacy_packages = bound_legacy
+
+    def _restore_parts(self, parts: dict, originals: dict, reviewed: set[AtomPin]) -> None:
+        members = {}
+        for pin, entry in parts.items():
+            recipe = entry["record_part"]
+            if not isinstance(recipe, dict) or recipe.keys() != {"ref", "revision", "part"}:
+                raise ValueError(f"Invalid Record recipe: {pin.ref}")
+            parent = AtomPin(recipe["ref"], recipe["revision"])
+            name = pin.ref.removeprefix(parent.ref + ".")
+            if parent not in reviewed or name == pin.ref:
+                raise ValueError(f"Invalid Record part parent: {pin.ref}")
+            source = self._bundles[parent]
+            part = recipe["part"]
+            required = {"byte_range", "pointers", "layer", "sha256"}
+            if (not isinstance(part, dict)
+                    or not required <= part.keys()
+                    or part.keys() - required - {"title", "summary"}
+                    or part["layer"] not in ("L0", "L1", "L2")
+                    or len(source.content) != 1 or source.dependencies):
+                raise ValueError(f"Invalid Record part declaration: {pin.ref}")
+            raw, _ = originals[parent]
+            if parent not in members:
+                members[parent] = member_spans(raw)
+            child = atom_part(source, raw, name, part, members[parent])
+            view = child.view()
+            atom_material(child, view)
+            if (child.revision != pin.revision or entry.get("source_range_verified") is not True
+                    or entry.get("layer") != part["layer"]
+                    or any(entry.get(k) != view[k] for k in ("kind", "title", "summary"))):
+                raise ValueError(f"Record part differs from its catalog entry: {pin.ref}")
+            self._bundles[pin] = child
+
+    def part_parent(self, pin: AtomPin) -> AtomPin | None:
+        """The exact original also required for a derived part, never an extra delivery."""
+        entry = self._catalog.get(pin.ref, {})
+        if entry.get("revision") != pin.revision or "record_part" not in entry:
+            return None
+        recipe = entry["record_part"]
+        return AtomPin(recipe["ref"], recipe["revision"])
 
     @staticmethod
     def _release_pin(package: Path) -> str | None:
@@ -367,7 +455,8 @@ class InstalledGeneration:
 
     @property
     def catalog(self) -> dict:
-        return {ref: dict(entry) for ref, entry in self._catalog.items()}
+        return {ref: deepcopy(entry) if "record_part" in entry else dict(entry)
+                for ref, entry in self._catalog.items()}
 
     @property
     def compositions(self) -> dict:
