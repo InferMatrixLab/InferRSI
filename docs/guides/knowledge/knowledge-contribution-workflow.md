@@ -5,6 +5,31 @@ and regenerate the inputs for a registered Skill change. The workflow builds
 on the earlier projection format discussed in
 [issue #355](https://github.com/InferMatrixLab/InferRSI/issues/355#issuecomment-6730172305).
 
+## Choose the submission
+
+Start with the reader's question. Look for the existing answer and its sources.
+If search missed a usable answer, fix discovery. If the judgment, applicability,
+attribution and evidence are unchanged, there is nothing to submit.
+
+| What changed | Where the material goes |
+|---|---|
+| A fact, counterexample, scope, method or review decision | Update the owning Record, Case or Skill. Keep raw logs and trial bundles in the source project. Link an immutable source and location. |
+| The user explicitly chose to share a run or prompt | Follow [feedback submission](../../../.agents/skills/submit-optimization-record/SKILL.md) for separate redaction and approval. A prompt case can stand alone. |
+| A reviewed round needs portable retrieval attribution | Follow [Dashboard capture](../../dashboard.md) for just that round. Keep private traces local. |
+| Formal acceptance or a separately commissioned archive | Cite the decision covering the object, paths, purpose and trials. Follow the [archive rules](../evidence-archiving.md), including unsuccessful trials and recovery checks. |
+
+For example, a measurement on engine 0.28 and a port to 0.30 support different
+answers. Keep the measured comparison scoped to 0.28. Cite the port for the
+mechanism. Leave the current benefit on 0.30 open until a matching measurement
+exists. In the PR describe the question, the previous answer, the correction,
+the pinned source and the limits. A new campaign or materials PR is unnecessary.
+
+For ordinary human and bot submissions, run
+`git diff --exit-code "$BASE...$HEAD" -- evidence/` with full history.
+Check for raw copies in tests, Knowledge and managed storage too. An exception
+only covers the approved portion of a mixed PR. A campaign-shaped path grants
+no permission to add or remove files.
+
 ## Preview a local contribution
 
 Edit the canonical Skill for a procedure, a Case for a set of trial results,
@@ -184,6 +209,90 @@ returned by Find. Reviewers can compare its card and original using the
 
 4. Write the declaration in the PR body with the reported `head_sha`. Update it after
    every new commit.
+
+## Check a snapshot or a proposed change
+
+Run the maintenance check at the repository root with the development
+dependencies and full Git history, including the fixed capacity baseline
+`47c8b60dabfa6557fb170a2a4ce0e9d6c632a7e5` and the commits named by the
+publication grants. Use a fixed UTC instant to replay a result. The check
+reads committed bytes and rebuilds the released view in temporary storage.
+It works offline. It does not run device trials, grant publication rights,
+write back to Knowledge or remove evidence.
+
+```sh
+export PYTHONPATH=src
+python -B -m tools.knowledge.check_knowledge_lifecycle \
+  --head "$(git rev-parse HEAD)" --as-of "$AS_OF" > snapshot.json
+python -B -m tools.knowledge.check_knowledge_lifecycle \
+  --base "$PR_BASE" --head "$PR_HEAD" --as-of "$AS_OF" > comparison.json
+```
+
+Set `AS_OF` to a value such as `2026-12-12T19:20:06Z`. For the second
+command check out the event's merge commit first. Its two parents must
+equal the full base and head SHAs in that order. The proposal covers the
+unique merge base through the submitted head. Publication, removals and
+capacity compare the event base with the merge result. Comparing the two
+branch tips directly can charge a contributor for unrelated changes.
+
+Review the JSON in this order.
+
+1. Check `status` and the pinned revisions. Exit 2 means invalid input or
+   structure. Exit 3 means incomplete verification. Both require correction
+   before relying on the report. Exit 0 includes `review` and `checked`.
+   Exceeding any fixed budget alone produces `review`, even if the PR
+   shrinks that category. Neither status grants approval. Inspect the
+   six totals, deltas and overages separately. Check `extra_fixtures`
+   against the diff. It includes possible fixtures such as edited test
+   helpers in fixture directories, counted at full size. Declare missing
+   paths with repeated `--fixture` options.
+2. Compare `authored` with `pinned` and `reconciliation`. A source edit
+   alone cannot update the installed answer. Inspect the next review work
+   per claim and action. A deadline or changed upstream citation calls
+   for review and cannot establish a performance result. For v2 changes,
+   inspect `impact` for old and new consumers even where an edit only
+   narrows a condition. Check legacy changes by file digest and pointer.
+3. Inspect `proposal.review` and the diff for copied or renamed material.
+   Detection of raw payloads is heuristic. Review each exception against
+   its actual decision and verify consent, scope and redaction separately.
+4. For retirements, inspect blocked dependants, shared methods, citations
+   and grants. The file estimate excludes individual JSON members. Their
+   `member_bytes` counts original spans before reformatting or repinning.
+   Review `detached_methods` for remaining author and package consumers,
+   including uses outside Records, before considering removal. Check
+   `removals` and measured installed bytes after editing
+   the source and distribution together. A preview cannot prove recovery
+   or authorize deletion. Verify recovery before releasing archive data.
+
+Compare `trials` in the two snapshots separately. To group measurements
+in v2, cite the original result file's `content_sha256`, an exact
+`locator` for the arm and an optional `trial` in that source, for example
+`{"project":"org/engine","session":"experiment-7","id":"3","arm":"base"}`.
+Use the original project's identifiers for the experiment or session,
+trial and arm. Keep them unchanged in excerpts, charts and follow-up PRs.
+Omit `trial` when the original identity or digest is unknown. If supplied,
+all four keys must be present with nonempty, unpadded string values, no
+extra fields and a valid `content_sha256` on the source.
+The tool groups consistent pins for review and lists missing or conflicting
+attribution as `unconfirmed`. Never add groups across snapshots or count
+citations, arms or unconfirmed results as independent repetitions. Check
+the raw samples and stated precision before comparing rounded values.
+Explain different metrics, denominators and aggregations separately even
+when they use the same samples. Grouping alone cannot verify a measurement.
+
+The following optional inputs are local JSON files. Use the audited
+commit for `revision`, which is the merge commit in comparison mode.
+
+| Input | Contents |
+|---|---|
+| `--events` | `revision` and `urls`, an array of exact changed source URLs. Check `unmatched_events` for spelling or scope differences. |
+| `--retire` | `revision` and `targets`, an array of objects with Record `ref` and optional item `id`. Omit the ID for a whole Record. |
+| `--decisions` | PR only. Bind `fork` and `head` to the exact proposal SHAs. Each entry in `scopes` supplies a repository decision URL in `decision`, the evidence directory in `object`, exact repository paths in `files`, `purpose` and `trials`. Use string trial identifiers for `archive`, the record ID for `feedback` or round numbers as strings for `attribution`. Each list covers only its own object. |
+
+Ready CI retains the comparison for seven days. Nightly checks the current
+snapshot even on days without a PR. Manual Nightly dispatch accepts the
+events JSON in `knowledge_events`. Inspect the temporary artifacts and
+link decisions to the owning change. Keep generated reports out of Git.
 
 ## Packaged format
 

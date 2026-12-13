@@ -11,7 +11,15 @@ from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from .eligibility import POLICY_VERSION, AuthorizedSnapshot, Decision, Selection, select_ranked
+from .eligibility import (
+    POLICY_VERSION,
+    AuthorizedSnapshot,
+    Decision,
+    Selection,
+    has_scoped_limits,
+    reviewed_evidence,
+    select_ranked,
+)
 from .json import stable_json
 from .record_contract import Key, RecordItem, _items, _validate_edges
 from .source_catalog import decode_record
@@ -38,14 +46,7 @@ class RecordPin:
         The source pin authenticates bytes, not the type of evidence. Neither
         locally_verified nor the intended use attests a measurement.
         """
-        verified, measured = set(), set()
-        for item in _items(record):
-            evidence = item.body["review"].get("evidence")
-            if evidence in ("source", "measurement"):
-                verified.add(item.revision)
-            if evidence == "measurement":
-                measured.add(item.revision)
-        return cls(ref, revision, digest, frozenset(verified), frozenset(measured))
+        return cls(ref, revision, digest, *reviewed_evidence(_items(record)))
 
     def identity(self, *, by_value: bool = False) -> dict:
         identity = {"ref": self.ref, "revision": self.revision}
@@ -108,16 +109,6 @@ class DecisionCandidate:
 
 def _dependencies(item: RecordItem) -> tuple[Key, ...]:
     return (*item.requires, item.replacement) if item.replacement else item.requires
-
-
-def _has_limits(record: dict, item: RecordItem) -> bool:
-    limits = item.body.get("limitations", [])
-    if not isinstance(limits, list) or not all(
-        isinstance(limit, str) and limit.strip() for limit in limits
-    ):
-        raise ValueError("Invalid item limitations")
-    # Never copy record-wide prose or drop its qualifiers to make an item fit.
-    return bool(limits) or not record.get("limitations")
 
 
 def _citations(record: dict, item: RecordItem, *, by_value: bool) -> list[dict]:
@@ -317,7 +308,7 @@ class DecisionReader:
                 index[item.key] = item
                 if refs:
                     pending.extend(key[0] for key in _dependencies(item))
-                if not _has_limits(record, item):
+                if not has_scoped_limits(record, item):
                     unscoped.add(item.key)
                 if item.revision in pin.verified:
                     verified.add(item.revision)

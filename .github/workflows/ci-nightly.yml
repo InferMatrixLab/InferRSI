@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      knowledge_events:
+        description: 'Optional reviewed JSON with revision and changed source URLs in urls'
+        required: false
+        type: string
 
 concurrency:
   group: nightly-main
@@ -32,6 +37,9 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -71,4 +79,26 @@ jobs:
         with:
           name: issue-label-audit
           path: ${{ runner.temp }}/issue-label-audit.json
+          if-no-files-found: error
+      - name: Check Knowledge review deadlines and source changes
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          EVENTS: ${{ inputs.knowledge_events }}
+        run: |
+          args=()
+          if [[ -n "$EVENTS" ]]; then
+            printf '%s\n' "$EVENTS" > "$RUNNER_TEMP/knowledge-events.json"
+            args+=(--events "$RUNNER_TEMP/knowledge-events.json")
+          fi
+          PYTHONPATH=src python -B -m tools.knowledge.check_knowledge_lifecycle \
+            --head "$GITHUB_SHA" --as-of "$(date -u +%FT%TZ)" "${args[@]}" \
+            > "$RUNNER_TEMP/knowledge-lifecycle.json"
+      - name: Retain temporary review list
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-knowledge-lifecycle
+          path: ${{ runner.temp }}/knowledge-lifecycle.json
+          retention-days: 7
           if-no-files-found: error
