@@ -164,10 +164,10 @@ returned by Find. Reviewers can compare its card and original using the
 2. Regenerate from that commit and check:
 
    ```bash
-   python tools/build_skill_index.py --source-revision <source-commit>
-   python tools/build_skill_coverage.py
-   python tools/build_skill_index.py --source-revision <source-commit> --check
-   python tools/build_skill_coverage.py --check
+   python tools/knowledge/build_skill_index.py --source-revision <source-commit>
+   python tools/knowledge/build_skill_coverage.py
+   python tools/knowledge/build_skill_index.py --source-revision <source-commit> --check
+   python tools/knowledge/build_skill_coverage.py --check
    ```
 
    The recorded prefix is `src/inferrsi/knowledge/data/skill_library/`, the same
@@ -177,7 +177,7 @@ returned by Find. Reviewers can compare its card and original using the
 3. Commit the generated changes. List the declaration paths for the final head:
 
    ```bash
-   python tools/knowledge_declaration_paths.py --base origin/main --head HEAD
+   python tools/governance/knowledge_declaration_paths.py --base origin/main --head HEAD
    ```
    The path lists overlap: under the current policy every generated path is also a
    protected path. Do not add their counts.

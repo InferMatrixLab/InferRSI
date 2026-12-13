@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from tools import build_dsh_plugin
-from tools.build_antigravity_plugin import build_plugin as build_antigravity_plugin
-from tools.build_codex_plugin import build_plugin as build_codex_plugin
-from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.plugin_bundle import PROJECT, _io_path
+from tools.plugins import build_dsh_plugin
+from tools.plugins.build_antigravity_plugin import build_plugin as build_antigravity_plugin
+from tools.plugins.build_codex_plugin import build_plugin as build_codex_plugin
+from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
+from tools.plugins.plugin_bundle import PROJECT, _io_path
 
 SOURCE_VERSION = "0.0.0+source"
 GENERATED_VERSION = "0.2.0"

@@ -1,6 +1,7 @@
 """Local handoff CLI and API tests with synthetic inputs and verifier results."""
 
 import json
+import runpy
 import shutil
 import sys
 
@@ -11,8 +12,8 @@ from inferrsi.apps.workflows import skill_eval_engineering as artifact_check
 from inferrsi.benchmark import skill_eval_engineering as engineering
 from inferrsi.harness.executor import artifact_sandbox as sandbox
 from tests.fixtures.skill_eval_compare_support import configuration
-from tools import skill_eval_compare as compare
-from tools import skill_eval_local as local
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare import local
 
 CORRECT_CONTROL = "# hand-authored synthetic correct control; no model execution\n"
 
@@ -65,7 +66,7 @@ def test_manual_handoff_keeps_artifact_and_author_provenance_separate(tmp_path, 
         workspace = tmp_path / role
         local.stage(output, digest, "parser", role, 1, workspace, head)
         if role == "candidate":
-            (workspace / "parser.py").write_text("# authored correct fixture\n")
+            (workspace / "parser.py").write_bytes(b"# authored correct fixture\n")
         result = local.capture(output, digest, "parser", role, 1, workspace, head, logs)
     assert result["counts"]["artifact_improved"] == 1
     assert "do not prove skill causality" in result["claim"]
@@ -210,7 +211,7 @@ def test_valid_artifact_does_not_erase_failed_or_overbudget_author_run(
     monkeypatch.setattr(artifact_check, "verify", fake_verify)
     workspace = tmp_path / "baseline"
     local.stage(output, digest, "parser", "baseline", 1, workspace, head)
-    (workspace / "parser.py").write_text("# authored correct fixture\n")
+    (workspace / "parser.py").write_bytes(b"# authored correct fixture\n")
     logs = submission(tmp_path, output)
     metadata = json.loads((logs / "execution.json").read_text())
     metadata[field] = value
@@ -275,7 +276,7 @@ def test_report_replays_artifact_after_blocked_capture_without_rewriting_attempt
     output, digest, head = prepared(tmp_path)
     workspace = tmp_path / "baseline"
     local.stage(output, digest, "parser", "baseline", 1, workspace, head)
-    (workspace / "parser.py").write_text("# authored correct fixture\n")
+    (workspace / "parser.py").write_bytes(b"# authored correct fixture\n")
 
     def unavailable(*_):
         raise sandbox.SandboxUnavailable("capture host blocked")
@@ -328,7 +329,7 @@ def test_stage_frozen_inputs_ignore_host_newline_translation(tmp_path, monkeypat
 
 def cli(monkeypatch, capsys, *args):
     monkeypatch.setattr(sys, "argv", ["skill_eval_compare", *map(str, args)])
-    compare.main()
+    runpy.run_module("tools.skill_eval.compare", run_name="__main__")
     stdout = capsys.readouterr().out
     return json.loads(stdout) if stdout else None
 
@@ -377,7 +378,7 @@ def test_cli_two_arm_capture_and_report_keep_synthetic_provenance(
         args = handoff_args(output, digest, head, role)
         cli(monkeypatch, capsys, *args, "--stage-local", workspace)
         if role == "candidate":
-            (workspace / "parser.py").write_text(CORRECT_CONTROL, encoding="utf-8")
+            (workspace / "parser.py").write_bytes(CORRECT_CONTROL.encode("utf-8"))
         source = (workspace / "parser.py").read_bytes()
         retained_sources.append(source.decode("utf-8"))
         logs = tmp_path / (role + "-submission")

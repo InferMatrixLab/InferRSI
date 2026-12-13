@@ -307,7 +307,7 @@ candidate, round, and independent evaluation `run_id`.
 ## Build from the InferRSI source checkout
 
 ```text
-python tools/build_codex_plugin.py
+python tools/plugins/build_codex_plugin.py
 ```
 
 This writes a fresh `dist/codex-plugin/` standalone plugin directory and
@@ -369,7 +369,7 @@ registers no MCP server, hooks, daemon or scheduled task.
 
 | Observation | Next step |
 | --- | --- |
-| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/build_codex_plugin.py` from the updated source. |
+| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/plugins/build_codex_plugin.py` from the updated source. |
 | Python cannot be found or is too old | Select/install Python 3.10+ and use its executable consistently |
 | Incomplete bundle or version mismatch | Rebuild/reinstall the distribution; do not substitute an unrelated installed runtime |
 | PyYAML is missing | Use `skills enter <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |

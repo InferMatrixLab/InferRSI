@@ -19,7 +19,7 @@ from inferrsi.knowledge.searchspace_index import (
     StaleSearchspaceIndex,
     load_searchspace_coordinate,
 )
-from tools.build_skill_coverage import render_coordinate_index
+from tools.knowledge.build_skill_coverage import render_coordinate_index
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / LIBRARY
@@ -152,7 +152,7 @@ def test_cli_rejects_an_exclusion_written_after_index_load(checkout, monkeypatch
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "SearchSpace sources changed during Find" in captured.err
-    assert "python tools/build_skill_coverage.py --searchspace-index" in captured.err
+    assert "python tools/knowledge/build_skill_coverage.py --searchspace-index" in captured.err
 
 
 @pytest.mark.parametrize("path", (MATRIX, CATALOG))
@@ -234,7 +234,7 @@ def test_cli_reports_actionable_index_failures(tmp_path, capsys, case, diagnosti
     assert exc.value.code == 2
     text = capsys.readouterr().err
     assert diagnostic in text
-    assert "python tools/build_skill_coverage.py --searchspace-index" in text
+    assert "python tools/knowledge/build_skill_coverage.py --searchspace-index" in text
 
 
 @pytest.mark.parametrize("args, stage, diagnostic", [

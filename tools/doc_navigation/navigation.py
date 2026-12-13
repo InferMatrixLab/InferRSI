@@ -24,6 +24,7 @@ ENTRIES = {
     "AGENTS.md": Entry("repository"),
     "README.md": Entry("repository"),
     "docs/README.md": Entry("repository"),
+    "tools/README.md": Entry("repository"),
     OPERATIONS: Entry("repository", CLI),
     PROMPTS: Entry("repository", "sibling case pages", "exhaustive under #cases"),
     KNOWLEDGE[0]: Entry("repository", REGISTRY),

@@ -16,7 +16,7 @@ stamp the native manifest and bundled runtime with the same release version.
 For a local build from the InferRSI source checkout:
 
 ```text
-python tools/build_workswarm_plugin.py
+python tools/plugins/build_workswarm_plugin.py
 ```
 
 The local deliverable is `dist/workswarm-plugin.zip`. Its inspectable package

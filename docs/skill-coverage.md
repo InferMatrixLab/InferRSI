@@ -5,8 +5,8 @@ matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
 - Input digest: `sha256:da6bacffa4f7adb25019d8b9265b01f555c89e9186069f34ea7826fcb0139ce7`
-- Regenerate: `python tools/build_skill_coverage.py`
-- Verify without writing: `python tools/build_skill_coverage.py --check`
+- Regenerate: `python tools/knowledge/build_skill_coverage.py`
+- Verify without writing: `python tools/knowledge/build_skill_coverage.py --check`
 
 The digest covers every source file this view reads. It changes when an
 input changes and stays fixed across commits that touch neither the view

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
 
 SECRET = "FAKE_SECRET_NOT_A_CREDENTIAL"
 
@@ -321,7 +321,7 @@ import sys
 sys.path.insert(0, 'src')
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
-from tools.skill_eval_pr import GitHub
+from tools.skill_eval.pr.core import GitHub
 error = HTTPError('https://example.invalid/?token=FAKE_SECRET', 403, 'FAKE_SECRET', None, None)
 api = GitHub('example/fixture', 'FAKE_SECRET')
 with patch('urllib.request.build_opener', return_value=Mock(open=Mock(side_effect=error))):

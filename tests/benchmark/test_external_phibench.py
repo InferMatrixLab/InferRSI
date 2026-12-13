@@ -431,7 +431,7 @@ def plugin(tmp_path_factory):
     """A real built InferRSI Codex plugin, as a user would install it."""
     out = tmp_path_factory.mktemp("plugin") / "inferrsi"
     repo = Path(__file__).resolve().parents[2]
-    subprocess.run([sys.executable, str(repo / "tools" / "build_codex_plugin.py"),
+    subprocess.run([sys.executable, str(repo / "tools" / "plugins/build_codex_plugin.py"),
                     "--output", str(out)], check=True, capture_output=True, text=True)
     return out
 

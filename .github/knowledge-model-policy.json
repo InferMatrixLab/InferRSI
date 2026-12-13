@@ -15,8 +15,9 @@
   "policy_paths": [
     ".github/knowledge-model-policy.json",
     ".github/workflows/knowledge-model-policy.yml",
-    "tools/check_knowledge_model_policy.py",
-    "tools/run_knowledge_model_policy.sh",
+    "tools/governance/check_knowledge_model_policy.py",
+    "tools/governance/github_errors.py",
+    "tools/governance/run_knowledge_model_policy.sh",
     "docs/knowledge-model-policy.md"
   ],
   "models": {

@@ -7,7 +7,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 
-from tools.git_read import GIT_READ, check_git_version
+from tools.knowledge.git_read import GIT_READ, check_git_version
 
 
 class Unchecked(ValueError):

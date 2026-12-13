@@ -152,7 +152,7 @@ class CatalogTests(unittest.TestCase):
 
 
 def test_default_find_skips_incidental_system_files(tmp_path, monkeypatch, capsys):
-    from tools.plugin_bundle import _io_path
+    from tools.plugins.plugin_bundle import _io_path
 
     library = Path("knowledge/data/skill_library")
     package = _io_path(tmp_path)

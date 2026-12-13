@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import skill_eval_artifact_guidance as advice
-from tools import skill_eval_cloud_replay as replay
+from tools.skill_eval.cloud import replay
+from tools.skill_eval.compare import artifact_guidance as advice
 
 
 def pair(before=None, after=None):
@@ -156,7 +156,7 @@ def test_existing_replay_cli_writes_json_and_readable_guidance(tmp_path):
 
 def test_existing_compare_cli_surface_still_available():
     completed = subprocess.run(
-        [sys.executable, "-m", "tools.skill_eval_compare", "--help"],
+        [sys.executable, "-m", "tools.skill_eval.compare", "--help"],
         capture_output=True,
         text=True,
         check=True,
@@ -166,7 +166,7 @@ def test_existing_compare_cli_surface_still_available():
 
 
 def test_comparison_preserves_deferred_capture_and_uses_independent_checks():
-    from tools import skill_eval_compare as compare
+    from tools.skill_eval.compare import core as compare
 
     checks = {"passed": True, "assertions": {"stream_error": True}}
     result = {
@@ -197,7 +197,7 @@ def test_comparison_preserves_deferred_capture_and_uses_independent_checks():
 
 def test_existing_report_cli_integrates_missing_evidence_first_screen(tmp_path):
     from tests.skill_eval.test_skill_eval_generation import prepared
-    from tools import skill_eval_compare as compare
+    from tools.skill_eval.compare import core as compare
 
     _, output, _ = prepared(tmp_path)
     result = compare.report(output)

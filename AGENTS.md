@@ -117,6 +117,11 @@ ruff check src tests
 
 ## Agent discipline
 
+Before adding a repository tool, check the [task index](tools/README.md) and
+extend an existing owner where possible. Keep the tools root index-only.
+Update consumers, the index and offline tests together. Preserve historical
+paths inside frozen records and verify them at their recorded revision.
+
 1. Read the contribution guide and validation levels before large code or CI changes.
 2. Prefer minimal diffs; match existing layout and naming.
 3. Do not reopen closed campaign work or add pins to shared automation without explicit human direction.

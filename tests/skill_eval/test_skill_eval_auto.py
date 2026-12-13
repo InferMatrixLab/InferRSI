@@ -7,9 +7,9 @@ import pytest
 import yaml
 
 from inferrsi.apps.integrations.anthropic import anthropic_agent as agent
-from tools import skill_eval_auto as auto
-from tools import skill_eval_pr as pr
-from tools.skill_eval_budget import BudgetError
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import core as pr
+from tools.skill_eval.pr.budget import BudgetError
 
 
 def test_checkout_config_and_planning_only_refusal_outside_checkout(tmp_path, monkeypatch):
@@ -57,7 +57,8 @@ def config():
 
 @pytest.fixture
 def plan(config):
-    result = {"pr": 7, "repository": "example/repo", "base": "a" * 40, "head": "b" * 40,
+    result = {**pr.controller_manifest(),
+              "pr": 7, "repository": "example/repo", "base": "a" * 40, "head": "b" * 40,
               "version": "e" * 40,
               "estimated_calls": 2, "comparisons": [{"plan_sha256": "c" * 64, "calls": 2}],
               "coverage": [{"coverage": "covered"}], "provider_config": config["provider"]}
@@ -202,7 +203,7 @@ def test_claim_once_launch_scrubs_tokens_and_rechecks_every_request(
     import sys
     import types
 
-    from tools.skill_eval_budget import Genesis, Ledger, PRKey, Snapshot, WriteResult
+    from tools.skill_eval.pr.budget import Genesis, Ledger, PRKey, Snapshot, WriteResult
 
     class Store:
         def __init__(self):
@@ -217,7 +218,7 @@ def test_claim_once_launch_scrubs_tokens_and_rechecks_every_request(
             self.ledger = after
             return WriteResult.COMMITTED
 
-    from tools.skill_eval_budget import DailyKey, DailyLedger, DailySnapshot
+    from tools.skill_eval.pr.budget import DailyKey, DailyLedger, DailySnapshot
 
     class GlobalStore(Store):
         def __init__(self):

@@ -192,7 +192,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/check_pr_references.py
+        run: python3 tools/governance/check_pr_references.py
       - name: Check documentation navigation
         id: navigation
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}

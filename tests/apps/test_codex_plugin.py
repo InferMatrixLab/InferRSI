@@ -24,10 +24,10 @@ from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
-from tools.build_codex_plugin import build_plugin
-from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
-from tools.plugin_bundle import PROJECT, _io_path, _version
+from tools.plugins.build_codex_plugin import build_plugin
+from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
+from tools.plugins.plugin_bundle import PROJECT, _io_path, _version
+from tools.release.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 
 try:
     import tomllib
