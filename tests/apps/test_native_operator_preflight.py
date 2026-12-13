@@ -99,7 +99,7 @@ def test_failed_native_entry_returns_only_read_only_handoff(checkout, monkeypatc
     monkeypatch.setattr(skill_catalog, "primary_task_instructions", instructions)
 
     exit_code = main([
-        "skills", "enter", "task-performance", "--native", "vllm-ascend",
+        "read", "--task", "task-performance", "--native", "vllm-ascend",
         "--target-revision", "v99.99.0", "--target-checkout", str(repo),
     ])
 
@@ -133,7 +133,7 @@ def test_native_entry_rejects_another_checkout_with_same_tag(
     monkeypatch.setattr(AtomicKnowledgeCLI, "for_request", lambda _seal: knowledge)
 
     exit_code = main([
-        "skills", "enter", "task-performance", "--native", target,
+        "read", "--task", "task-performance", "--native", target,
         "--target-revision", revision, "--target-checkout", str(repo),
     ])
 
@@ -154,7 +154,7 @@ def test_native_entry_requires_a_confirmed_checkout(checkout, monkeypatch, capsy
     monkeypatch.setattr(AtomicKnowledgeCLI, "for_request", lambda _seal: None)
 
     exit_code = main([
-        "skills", "enter", "task-performance", "--native", "vllm-ascend",
+        "read", "--task", "task-performance", "--native", "vllm-ascend",
         "--target-revision", "v0.13.0",
     ])
 

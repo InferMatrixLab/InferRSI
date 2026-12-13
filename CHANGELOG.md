@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Breaking change targeted for v0.5.0** (Refs #1244). Replace
+  `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
+  [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
+  The retired command exits 2 with migration guidance. Update the CLI and
+  navigation together and use `task_read_args` in place of `enter_args`.
+
 - **Breaking for source checkouts** (Refs #1402). Repository commands moved
   into task directories. Update scripts and checkouts together using the
   [command map](tools/README.md). Run `python -m tools.skill_eval.compare`

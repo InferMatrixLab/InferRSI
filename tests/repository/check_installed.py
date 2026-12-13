@@ -471,7 +471,7 @@ def check_legacy_knowledge(checkout):
                  "derived-engine", "independent-engine"):
         name = f"task-{task}"
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            assert main(["skills", "enter", name]) == 0
+            assert main(["read", "--task", name]) == 0
         entered = json.loads(stdout.getvalue())
         assert entered["name"] == name
         owner = library.joinpath(*registry[name]["path"].split("/"), "SKILL.md")

@@ -21,7 +21,7 @@ Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
 retained diagnostic evidence and can produce a draft for `session diagnose`.
 See the [profiler contract](profiler.md).
 
-Open a Task procedure with `inferrsi skills enter <task>`. Use
+Open a Task procedure with `inferrsi read --task <task>`. Use
 `inferrsi knowledge navigation` for the installed Task and reference directory.
 For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
 
@@ -75,7 +75,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
-| Enter an inference task or discover/read skills | CLI `skills enter` / `list` / `show` / `resource` / `reference` | Read-only | `enter` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
+| Enter an inference task or discover/read skills | CLI `read --task` / `list` / `show` / `resource` / `reference` | Read-only | `read --task` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
 | Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../examples/session_assist.md). |
 | Retrieve and cite external session knowledge | CLI `find --session`, then execute the hit's `read_args` with `inferrsi` | Local evidence-writing | Select an external source at session start from an approved Git project. Cite a delivered receipt with `round --knowledge-ref`. [External knowledge in a session](../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
@@ -179,13 +179,10 @@ in a selected checkout or store.
 
 Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
 generation. The JSON includes the generation ID, each Task's `task_read_args`
-and `enter_args`, and each supporting entry's pinned `read_args`. Use
-`inferrsi read --task task-performance` for the full Task procedure as JSON
-with `name` and `instructions`. In a checkout, pass `--root <skill-library>`
-to read from that library. For an older CLI without `read --task`, use
-`enter_args`, which runs `inferrsi skills enter <task>` with the same output.
-Use `find` to rank supporting material for a question, or opt into
-`catalog-select` for Agent selection over a frozen catalog.
+and each supporting entry's pinned `read_args`. Use
+`inferrsi read --task task-performance` for the full Task procedure as JSON.
+Add `--root <generation>/skills` to select a library. Upgrade the CLI and
+navigation together before switching scripts.
 
 ### List and inspect catalog records
 
@@ -235,9 +232,9 @@ commands. This keeps the questions, their hits and the selected reads separately
 addressable. When the same revision answers two questions, cite that revision
 once and identify both questions in the research notes.
 
-### Discover/read packaged or custom skills — `skills list` / `enter` / `show` / `resource` / `reference`
+### Discover/read packaged or custom skills — `read --task` / `skills list` / `show` / `resource` / `reference`
 
-- **Inputs:** The agent selects a primary skill by deliverable and runs `inferrsi skills enter task-accuracy`, for example. It returns the primary's complete procedure and host header before supporting evidence search. The base installation can omit the embedded search metadata from this delivery. A pinned `read --resource` exposes the complete source file, including its metadata. An unknown, unavailable or non-primary owner is an error. `list` reads skill frontmatter (and legacy sidecars in historical/custom checkouts); `show <skill>` selects one instruction body; `resource <skill> <relative-path>` and `reference <skill> <relative-path>` resolve one path. The default is the installed library's registered skills; an explicit `--root` selects a custom flat tree or a categorized library with `skill-index.json`. PyYAML, a core dependency, supplies the YAML parser for frontmatter operations; the `skills` extra remains a compatibility alias.
+- **Inputs:** The agent selects a primary skill by deliverable and runs `inferrsi read --task task-accuracy`, for example. It returns the primary's complete procedure and host header before supporting evidence search. The base installation can omit the embedded search metadata from this delivery. A pinned `read --resource` exposes the complete source file, including its metadata. An unknown, unavailable or non-primary owner is an error. `list` reads skill frontmatter (and legacy sidecars in historical/custom checkouts); `show <skill>` selects one instruction body; `resource <skill> <relative-path>` and `reference <skill> <relative-path>` resolve one path. The default is the installed library's registered skills; an explicit `--root` selects a custom flat tree or a categorized library with `skill-index.json`. PyYAML, a core dependency, supplies the YAML parser for frontmatter operations; the `skills` extra remains a compatibility alias.
 - **Scope:** complete packaged skills under `data/skill_library/`, or the explicitly selected custom root. The 21 English engine and research-router skills remain accessible through catalog records and library navigation, separately from the registry.
 - **Output:** metadata listing, one instruction body, or a resolved path.
 - **Side effects:** none. `resource`/`reference` do not load or execute the target.
@@ -245,7 +242,7 @@ once and identify both questions in the research notes.
 - **Example:** `inferrsi skills show weight-loading-optimization`
 
 For an ordinary local Ascend operator task with retrieval enabled, use
-`inferrsi skills enter task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit>`.
+`inferrsi read --task task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit>`.
 Run it from the intended Git checkout. Confirm the checkout independently of
 the revision, for example from the task's recorded checkout or local package
 metadata. A local fork or offline checkout can use the same command.

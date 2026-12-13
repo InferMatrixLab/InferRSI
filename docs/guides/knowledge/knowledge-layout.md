@@ -106,7 +106,7 @@ compare the candidate with decision cards captured from the released wheel.
   builds all seven entries and a supporting skill.
 - For the task-domain migration, read the [v0.3.4 owner and byte
   map](../../../tests/fixtures/atomic-reader/task-domain-v0.3.4.json). Run
-  `inferrsi skills --root <generation>/skills enter task-debug` against a
+  `inferrsi read --task task-debug --root <generation>/skills` against a
   built candidate to open the complete primary procedure. Use the same root
   with `resource inference-task-router references/routes/debug.json` for its
   original routing card. The card's candidate skill IDs identify owners to
@@ -181,7 +181,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    Q["Main agent receives inference task"] --> P["Choose primary by outcome; skills enter loads its full procedure"]
+    Q["Main agent receives inference task"] --> P["Choose primary by outcome; read --task loads its full procedure"]
     P --> R["Capture actual run, acceptance gates and search budget"]
     R --> D["Observation triggers a supporting question"]
     D -->|Known owner| I["Explicit read / resource / capture by ID and revision"]
@@ -261,13 +261,13 @@ LLM, Omni, TTS, Diffusion and RLT describe workload conditions. CUDA, ROCm, Asce
 ## Search and read examples
 
 ```bash
-inferrsi skills enter task-accuracy
+inferrsi read --task task-accuracy
 inferrsi find "TTS quality regression after engine upgrade"
 inferrsi knowledge list --tier peer --repo-type qwen3_tts_engine --backend ascend --json
 inferrsi knowledge show flashinfer.cuda.llm.paged_decode_dispatch
 ```
 
-For an inference task, run `inferrsi skills enter <task-id>` and read its returned `instructions` before choosing the first supporting query. Its decision points specify the observation that warrants opening a supporting skill, the evidence to retrieve and the next action. A direct evidence lookup outside the main agent workflow can still use an exact ID or free text. The compatibility router retains its historical resource paths.
+For an inference task, run `inferrsi read --task <task-id>` and read its returned `instructions` before choosing the first supporting query. Its decision points specify the observation that warrants opening a supporting skill, the evidence to retrieve and the next action. A direct evidence lookup outside the main agent workflow can still use an exact ID or free text. The compatibility router retains its historical resource paths.
 
 For an exact read of an authored finding, the reader validates the selected record and the inputs of its bundle. A stale metadata edit in an unrelated skill cannot block a standalone finding such as FlashInfer paged decode. A record that declares linked skill documents retains its library dependencies and bundle revision checks. Changes to those dependencies can invalidate a pinned read.
 

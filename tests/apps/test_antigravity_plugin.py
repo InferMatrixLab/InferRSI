@@ -110,7 +110,7 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
     enter_run = subprocess.run(
         [
             sys.executable, "-I", "-S", "-X", "utf8", str(launcher),
-            "skills", "enter", "task-performance",
+            "read", "--task", "task-performance",
         ],
         cwd=tmp_path,
         capture_output=True,

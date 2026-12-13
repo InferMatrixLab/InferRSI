@@ -4,7 +4,7 @@ InferRSI releases one verified knowledge snapshot for the CLI and Apps.
 
 ## Read
 
-- Open one of the seven runnable Tasks with `inferrsi skills enter <task>`.
+- Open one of the seven runnable Tasks with `inferrsi read --task <task>`.
   The Task's `SKILL.md` starts with the entry instructions. Open its linked
   references as needed by resolving their paths with
   `inferrsi skills resource <task> <path>`.

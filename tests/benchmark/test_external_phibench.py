@@ -488,7 +488,7 @@ def test_rootless_agent_with_and_without_inferrsi(suite, tmp_path, plugin):
     arm = ext.run_mode(task, "agent", tmp_path / "arm", **options, inferrsi_plugin=plugin,
                        agent_command="test ! -e /tests && test ! -e /solution && "
                                      f"grep -q {launcher} /app/instruction.md && "
-                                     f"python3 -X utf8 {launcher} skills enter task-performance "
+                                     f"python3 -X utf8 {launcher} read --task task-performance "
                                      "> /tmp/enter.json && " + edit)
     for result in (control, arm):
         assert result["status"] == "graded", result

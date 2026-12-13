@@ -636,7 +636,7 @@ def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
             entry_protocol=entry_protocol,
             description=description,
             epilog=(
-                "Open a Task with 'skills enter'. Browse installed Knowledge with "
+                "Open a Task with 'read --task'. Browse installed Knowledge with "
                 "'knowledge navigation'. Search with 'find' and open a hit with its "
                 "returned 'read' command."
             ),
@@ -1314,19 +1314,6 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     actions = skills.add_subparsers(dest="skills_action", required=True)
     listing = actions.add_parser("list", help="List skill metadata without the instruction body")
     listing.add_argument("--json", action="store_true")
-    enter = actions.add_parser(
-        "enter", help="Load the selected primary inference task before evidence search"
-    )
-    enter.add_argument("name", help="Registered primary task skill (for example, task-accuracy)")
-    enter.add_argument(
-        "--native", choices=("cann", "vllm-ascend"),
-        help="Preflight a native operator against local packaged Knowledge",
-    )
-    enter.add_argument("--target-revision", help="Exact Git tag or full commit ID for --native")
-    enter.add_argument(
-        "--target-checkout", type=Path, help="Previously confirmed Git checkout root for --native",
-    )
-    enter.add_argument("--target-context", help="Operator, SoC and toolchain versions for --native")
     show = actions.add_parser("show", help="Load one skill's instructions and resource names")
     show.add_argument("name")
     resource = actions.add_parser("resource", help="Resolve one resource without executing it")
@@ -1558,6 +1545,15 @@ def _read_arguments(commands) -> None:
     read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
     read.add_argument("--task", help="Read the full procedure for a primary Task")
     read.add_argument("--root", type=Path, help="Skill library root for --task in a checkout")
+    read.add_argument(
+        "--native", choices=("cann", "vllm-ascend"),
+        help="Preflight a native operator against local packaged Knowledge",
+    )
+    read.add_argument("--target-revision", help="Exact Git tag or full commit ID for --native")
+    read.add_argument(
+        "--target-checkout", type=Path, help="Previously confirmed Git checkout root for --native",
+    )
+    read.add_argument("--target-context", help="Operator, SoC and toolchain versions for --native")
     read.add_argument("--session", type=Path, help="Read and retain a hit for this session")
     read.add_argument("--search-ref", help="Search receipt returned by find --session")
     read.add_argument("--locator", help="External hit locator returned by find")

@@ -1,7 +1,7 @@
 # Select evidence from a complete catalog
 
 `catalog-select` is an explicit alternative to Find. Load the appropriate primary
-task with `skills enter <primary-id>` first. The seven task routes and the default
+task with `read --task <primary-id>` first. The seven task routes and the default
 Find command are unchanged. Knowledge builds and validates views; the current
 Agent or an application callback makes the selection. No model service, model
 credentials or autonomous Harness search is introduced.
