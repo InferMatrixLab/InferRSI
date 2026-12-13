@@ -141,6 +141,72 @@ def test_collect_and_catalog_use_sealed_contexts_only(installed, capsys, tmp_pat
         assert "context_limit" in text and "Check cache" not in text
 
 
+@pytest.mark.parametrize("projection", ["full", "short"])
+def test_catalog_assessments_cite_only_delivered_decision_bytes(
+    installed, capsys, tmp_path, projection, monkeypatch,
+):
+    from inferrsi.apps.workflows.catalog_selection import confirm_catalog_evidence
+
+    request, options = installed
+    monkeypatch.setattr(records, "_now", lambda: NOW)
+    command = ["catalog-select", "cache", "--projection", projection, *options]
+    assert main(command) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    assert prepared["prompt_version"] == "catalog-select-decision-v1"
+    assert "Omit purpose" in prepared["prompt"]["instructions"]
+    selection = tmp_path / "selection.json"
+    command.extend(["--selection", str(selection)])
+    answer = {
+        "snapshot_id": prepared["snapshot_id"],
+        "selections": [{"ref": request.ref, "questions": [], "reason": "layout"}],
+    }
+    selection.write_bytes(stable_json(answer))
+    assert main(command) == 0
+    delivered, = json.loads(capsys.readouterr().out)["contexts"]
+    assessment = {
+        "ref": delivered["ref"], "revision": delivered["revision"], "path": "decision_view",
+        "quote": "检视分片", "claim": "review layout", "verdict": "analogue",
+        "reason": "method only", "missing": ["measurement"], "validation_step": "compare",
+    }
+    assert assessment["quote"] in delivered["content"] and "Stale 15.80%" in delivered["content"]
+    monkeypatch.setattr(records, "_now", lambda: END)
+    selection.write_bytes(stable_json({**answer, "assessments": [assessment]}))
+    assert main(command) == 0
+    result = json.loads(capsys.readouterr().out)
+    context, = result["contexts"]
+    assert "15.80%" not in context["content"]
+    confirmed, = result["assessments"]
+    assert confirmed["resource_sha256"] == sha256(context["content"].encode()).hexdigest()
+    assert confirmed["resource_sha256"] == context["decision_receipt"]["sha256"]
+    assert confirmed["source_verification_upgraded"] is False
+    assert result["retrieval"]["assessments"] == [confirmed]
+    for changes, extra in (
+        ({"quote": "Stale 15.80%"}, []), ({"quote": "Unselected raw source text"}, []),
+        ({"path": "record.json"}, []), ({"revision": "another revision"}, []),
+        ({"ref": "package:other"}, []), ({}, ["--context-bytes", "1"]),
+    ):
+        selection.write_bytes(stable_json({**answer, "assessments": [{**assessment, **changes}]}))
+        with pytest.raises(SystemExit) as error:
+            main([*command, *extra])
+        assert error.value.code == 2
+        streams = capsys.readouterr()
+        assert not streams.out and "Assessment quote" in streams.err
+
+    receipt = context["decision_receipt"]
+    for changes in (
+        {"content": context["content"].replace("Check cache.", "Check other.")},
+        {"decision_receipt": {**receipt, "sha256": "0" * 64}},
+        {"decision_receipt": {**receipt, "binding": {"ref": "package:other"}}},
+        {"resources": [{"path": "record.json", "content": "检视分片", "sha256": "0" * 64}]},
+    ):
+        tampered = {**result, "contexts": [{**context, **changes}]}
+        with pytest.raises(ValueError, match="Assessment quote"):
+            confirm_catalog_evidence(tampered, [assessment])
+        if "resources" in changes:
+            with pytest.raises(ValueError, match="Assessment quote"):
+                confirm_catalog_evidence(tampered, [{**assessment, "path": "record.json"}])
+
+
 def test_explicit_decision_never_falls_through_to_legacy_or_external_sources(installed, capsys):
     request, options = installed
     for command in (

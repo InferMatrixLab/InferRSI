@@ -351,6 +351,14 @@ source-grounded Agent judgment without upgrading source validation or claiming
 that citation checking proves the interpretation. The application callback can
 use this function after its source-reading turn.
 
+With `--purpose`, omit `purpose` from each selection. The request already
+binds it. For an assessment, copy `ref` and `revision` from the returned
+context, set `path` to `"decision_view"` and quote a literal substring of its
+`content`. On resubmission the CLI checks the newly delivered view. A quote
+that has expired or no longer fits the budget fails even at the same Record
+revision. The returned `resource_sha256` identifies the delivered UTF-8
+view. The verifier never opens `record.json` or follows a link for a quote.
+
 The CLI emits the preparation as compact sorted JSON and counts that exact
 transport, including its accounting envelope. Reformatting the prompt, adding
 chat framing or other history requires a corresponding host-side allowance.
