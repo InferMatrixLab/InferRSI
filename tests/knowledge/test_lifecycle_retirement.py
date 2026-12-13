@@ -144,10 +144,12 @@ def test_detaching_one_document_does_not_retire_another_consumer(repo):
     }
 
 
-def test_method_keeps_standalone_composition_and_part_grants_without_record_citations(repo):
+@pytest.mark.parametrize("document", [METHOD, "data/skill_library/methods/shared/guide.md"])
+def test_standalone_composition_and_part_grants_without_record_citations(repo, document):
     row = record()
     ref = key(row)[0]
-    path = KNOWLEDGE + METHOD
+    path = KNOWLEDGE + document
+    put(path, b"method")
 
     def snapshot():
         result = view(row)
@@ -167,6 +169,20 @@ def test_method_keeps_standalone_composition_and_part_grants_without_record_cita
     detached = changes(before, after)["detached_methods"][path]
     assert detached == {"tracked": True, "authored": [], "pinned": [], "catalog": retained}
     assert changes(after, after)["detached_methods"] == {}
+
+
+def test_catalog_loss_alone_lists_the_method_with_both_record_citations(repo):
+    row = record()
+    row["skill_documents"] = {"original": METHOD}
+    path = KNOWLEDGE + METHOD
+    before, after = view(row), view(row)
+    for snapshot in (before, after):
+        snapshot.release.catalog["checkout:guide"] = {"source": {"path": path}, "revision": "a"}
+    before.release.catalog["checkout:route"] = {"requires": ["checkout:guide"], "revision": "b"}
+    assert changes(before, after)["detached_methods"] == {
+        path: {"authored": [key(row)[0]], "pinned": [key(row)[0]],
+               "catalog": ["checkout:guide"], "tracked": True},
+    }
 
 
 def test_removed_action_still_pinned_until_the_grant_changes(repo):

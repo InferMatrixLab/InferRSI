@@ -61,7 +61,8 @@ def _consumers(snapshot: Snapshot) -> dict[str, dict[str, set[str]]]:
     roots = {}
     for ref, row in catalog.items():
         path = row.get("source", {}).get("path", "")
-        if path.endswith("/SKILL.md") or path in authored or path in pinned:
+        # A part can publish a guide or supporting file under any name.
+        if path and not path.startswith(RECORDS):
             roots[ref] = path
     atoms = {ref: roots[row["parent"]] for ref, row in catalog.items()
              if row.get("parent") in roots and row.get("revision")}

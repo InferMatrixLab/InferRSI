@@ -245,6 +245,8 @@ Review the JSON in this order.
    six totals, deltas and overages separately. `budget_over` includes
    inherited excess. `budget_regressions` lists only over-limit buckets
    that grew in this comparison. A standalone run has no delta.
+   Use `budget_regressions` to review this PR and `budget_over` to check
+   the cumulative release limits. A zero delta does not waive an excess.
    The three baseline fixture directories always count. Check
    `extra_fixture_bytes` against the diff. To catch relocated examples,
    the tool also charges the full size of new or edited fixture paths,
@@ -266,8 +268,11 @@ Review the JSON in this order.
    `member_bytes` counts original spans before reformatting or repinning.
    Inspect `methods` in the preview and `detached_methods` in the actual
    comparison. Check citations in authored and pinned Records separately
-   from `catalog` grants for the Skill original, parts and compositions
-   that use either. Check for other callers before considering removal. Check
+   from `catalog` grants. Treat each granted source outside the Record
+   directory as a possible method or supporting file. Count its parts
+   and compositions that use the source or its parts. Losing one consumer
+   lists the path even when both Record views still cite it.
+   Check for other callers before considering removal. Check
    `removals` and measured installed bytes after editing
    the source and distribution together. A preview cannot prove recovery
    or authorize deletion. Verify recovery before releasing archive data.
