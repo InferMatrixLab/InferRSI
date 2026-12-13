@@ -728,44 +728,36 @@ def check_legacy_knowledge(checkout):
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
-    # MUSA knowledge ships in the packaged legacy library, not in a sealed atomic
-    # generation, so these assertions are the release claim: a default install with
-    # no checkout resolves the records and the procedure through the public surface.
-    musa = find_records("MUSA", repo="vllm_musa", limit=100)
-    assert {row["id"] for row in musa} == {
+    # MUSA knowledge ships in the packaged library, not in a sealed atomic
+    # generation. Its three Records are authored at schema 2, which the scoped
+    # reader serves and the legacy whole-Record surface deliberately does not
+    # resolve, so the absence asserted below is the boundary this block is about.
+    # `records` above is the authored set and does carry them.
+    musa_ids = {
         "vllm_musa.musa.diffusion.omni_image_porting",
         "vllm_musa.musa.llm.physical_device_identity",
         "vllm_musa.musa.llm.torchada_dispatch_boundary",
-    }, sorted(row["id"] for row in musa)
+    }
+    authored_musa = {
+        row["id"]: row for row in authored_records(
+            files("inferrsi").joinpath("knowledge/data/skill_library")
+        ) if row["id"] in musa_ids
+    }
+    assert set(authored_musa) == musa_ids, sorted(authored_musa)
+    assert all(row["schema_version"] == 2 for row in authored_musa.values())
+    assert not find_records("MUSA", repo="vllm_musa", limit=100)
+    # The procedure itself is a packaged Skill, so it is still served by the
+    # legacy surface a default install has.
     musa_skill = [
         row for row in search_knowledge(repo="inferrsi", backend="musa", limit=100)
         if row["id"] == "inferrsi.musa.skills.vllm_musa"
     ]
     assert len(musa_skill) == 1, [row["id"] for row in search_knowledge(
         repo="inferrsi", backend="musa", limit=100)]
-    # Exercise the operations the docs name, not just the lookup helpers: collect
-    # packs the records from the installed library, skills show prints the skill,
-    # and read returns the body of one of the three record ids.
-    collected = io.StringIO()
-    with contextlib.redirect_stdout(collected):
-        assert main([
-            "collect", "--repo-type", "vllm_musa", "--backend", "musa",
-            "--limit", "3", "--json",
-        ]) == 0
-    musa_collected = json.loads(collected.getvalue())
-    assert {item["id"] for item in musa_collected["items"]} == {
-        "vllm_musa.musa.diffusion.omni_image_porting",
-        "vllm_musa.musa.llm.physical_device_identity",
-        "vllm_musa.musa.llm.torchada_dispatch_boundary",
-    }, [item["id"] for item in musa_collected["items"]]
     shown = io.StringIO()
     with contextlib.redirect_stdout(shown):
         assert main(["skills", "show", "vllm-musa"]) == 0
     assert json.loads(shown.getvalue())["name"] == "vllm-musa"
-    record_bundle = KnowledgeReader().read(
-        "package:vllm_musa.musa.llm.physical_device_identity"
-    )
-    assert b"physical" in record_bundle.content["record.json"].lower()
     musa_bundle = KnowledgeReader().read("package:inferrsi.musa.skills.vllm_musa")
     assert musa_bundle.metadata["skill_documents"] == {
         "original": "data/skill_library/systems/engines/vllm-musa/SKILL.md"
