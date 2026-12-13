@@ -27,7 +27,6 @@ from ..records.artifact_primitives import digest
 POLICY_KEY = "direction_policy"
 STATE_KEY = "direction_policy"
 VERSION = 1
-CONCLUSIVE = ("completed", "candidate_failure")
 KINDS = ("initialization", "score_based", "singleton")
 ARMED = "armed"
 ACTIVE = "active"
@@ -152,25 +151,37 @@ def improvement(metric: str, before, after) -> float | None:
     return float((before - after) / before if metric == "minimize" else (after - before) / after)
 
 
+def is_conclusive(assessment: dict) -> bool:
+    """An evaluation can finish successfully without a conclusive verdict."""
+    return (assessment.get("status") in ("completed", "candidate_failure")
+            and assessment.get("verdict") != "INCONCLUSIVE")
+
+
 def plateau(policy: dict, rounds, metric: str) -> dict | None:
     """Find the first qualifying window using only retained conclusive rounds."""
     window, epsilon = policy["plateau"]["window"], policy["plateau"]["epsilon"]
     members = deque()
     for number, record in enumerate(rounds, 1):
-        if record["assessment"]["status"] not in CONCLUSIVE:
+        if not is_conclusive(record["assessment"]):
             continue
         if members and record.get("reference_epoch") != members[-1].get("reference_epoch"):
             members.clear()
         members.append(record)
         if len(members) < window:
             continue
-        before = members.popleft()["selection"]["best_score_before"]
+        start = members.popleft()["selection"]
+        before = start["best_score_before"]
         best = record["best_after"]["score"]
         gain = improvement(metric, before, best)
         if gain is not None and gain <= epsilon:
-            return {"round": number, "window": window, "improvement": gain, "epsilon": epsilon,
-                    "incumbent_before_window": before, "best": best,
-                    "denominator": best if metric == "maximize" else before}
+            hit = {"round": number, "window": window, "improvement": gain, "epsilon": epsilon,
+                   "incumbent_before_window": before, "best": best,
+                   "denominator": best if metric == "maximize" else before}
+            # Earlier sessions retained scores only in the window comparison.
+            if "best_sha256_before" in start:
+                hit.update(incumbent_before_window_sha256=start["best_sha256_before"],
+                           best_sha256=record["best_after"]["sha256"])
+            return hit
     return None
 
 
@@ -318,7 +329,7 @@ def attribute(direction: dict, mechanism_id: str, value: float) -> None:
 
 def settle(direction: dict, record: dict, metric: str) -> None:
     """Attribute one settled round; an inconclusive round consumes budget only."""
-    conclusive = record["assessment"]["status"] in CONCLUSIVE
+    conclusive = is_conclusive(record["assessment"])
     value = None
     if conclusive:
         selection = record["selection"]
@@ -470,6 +481,10 @@ def verify(state: dict, plan: dict) -> None:
     pending = state.get("pending") or {}
     diagnoses = state.get("diagnoses")
     latest = diagnoses[-1]["id"] if diagnoses else None
+    ties = binding(state, number, latest)
+    if direction["phase"] == ACTIVE and (_can_issue(state, plan) or pending.get("kind") == "round"):
+        if any(direction.get(key) != ties[key] for key in ("bottleneck", "reference_epoch")):
+            raise ValueError("Direction epoch differs from the current diagnosis")
     if direction["phase"] == ACTIVE and pending.get("kind") == "round":
         # No new decision can be issued until the admitted attempt is settled.
         if (not decision or attempts.get(decision["id"]) is not pending
@@ -488,7 +503,7 @@ def verify(state: dict, plan: dict) -> None:
     if direction["phase"] == ACTIVE and _can_issue(state, plan):
         if not decision or decision["id"] in consumed:
             raise ValueError("Direction policy has no outstanding decision")
-        expected = {**decision, **binding(state, number, latest)}
+        expected = {**decision, **ties}
     if "receipt" not in direction or direction["receipt"] != expected:
         raise ValueError("Direction receipt differs from the replayed decision")
 
@@ -506,7 +521,7 @@ def view(direction: dict, policy: dict, state: dict, metric: str) -> dict:
     """Project the policy for status: the current decision and incremental statistics."""
     window, epsilon = policy["plateau"]["window"], policy["plateau"]["epsilon"]
     conclusive = [record for record in state["rounds"]
-                  if record.get("assessment", {}).get("status") in CONCLUSIVE
+                  if is_conclusive(record.get("assessment", {}))
                   and isinstance(record.get("selection"), dict)]
     before, gain = None, None
     if conclusive:
@@ -552,7 +567,7 @@ def report(direction: dict, policy: dict, state: dict) -> dict:
             "mechanism_id": tied["mechanism_id"], "kind": tied["kind"],
             "status": record["assessment"]["status"], "reward": tied.get("reward"),
         })
-        if record["assessment"]["status"] in CONCLUSIVE:
+        if is_conclusive(record["assessment"]):
             pulls[chosen] = pulls.get(chosen, 0) + 1
     return {
         "policy": policy["id"], "config_sha256": policy["config_sha256"],

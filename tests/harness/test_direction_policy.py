@@ -224,6 +224,9 @@ def test_plateau_compares_the_incumbent_before_the_window_with_the_current_best(
                _record(4, "reuse", status="interrupted", score=None), flat[2]]
     assert policy_module.plateau(policy, skipped, "maximize")["round"] == 5
     assert policy_module.plateau(policy, skipped[:-1], "maximize") is None
+    uncertain = _record(3, "reuse", before=1.5104, score=1.5104)
+    uncertain["assessment"]["verdict"] = "INCONCLUSIVE"
+    assert policy_module.plateau(policy, [*flat[:2], uncertain], "maximize") is None
     assert policy_module.plateau(policy, flat + flat, "maximize")["round"] == 3
     flat[-1]["reference_epoch"] = 1
     assert policy_module.plateau(policy, flat, "maximize") is None
@@ -601,6 +604,8 @@ def test_verify_replays_exclusions_and_refuses_a_decision_consumed_twice():
         lambda copy, tied: tied["receipt"].update(id=tied["decisions"][1]["id"]),
         lambda copy, tied: tied["receipt"].update(mechanism_id="reuse"),
         lambda copy, tied: tied["receipt"].update(incumbent="stale"),
+        lambda copy, tied: tied.update(bottleneck="stale"),
+        lambda copy, tied: tied.update(reference_epoch=123),
         # A decision cannot hide or invent an exclusion.
         lambda copy, tied: tied["decisions"][1]["excluded"].append("rope"),
         lambda copy, tied: tied["decisions"][0]["excluded"].append("rope"),

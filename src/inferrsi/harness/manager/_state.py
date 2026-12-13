@@ -1261,7 +1261,8 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
         "elapsed_seconds": (execution or {}).get("elapsed_seconds"),
     })
     if pending["kind"] == "round":
-        best_score = state["best"]["score"]
+        incumbent = state["best"]
+        best_score = incumbent["score"]
         if best_score is None and assessment["status"] == "completed":
             best_score = assessment["baseline_score"]
             state["best"]["score"] = best_score
@@ -1269,6 +1270,9 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
             score < best_score if plan["selection"]["direction"] == "minimize"
             else score > best_score))
         eligible = assessment["status"] == "completed" and assessment.get("eligible", True)
+        if direction_policy.POLICY_KEY in plan:
+            eligible = (eligible and direction_policy.is_conclusive(assessment)
+                        and assessment.get("quality_passed", True) is True)
         outcome = ("not_eligible" if not eligible
                    else "not_better_than_best" if not improved
                    else "baseline_identity" if pending["candidate_sha256"] == candidates.identity(
@@ -1282,6 +1286,8 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
         # Why this round was or was not selected, compared on the frozen selection metric.
         record["selection"] = {"outcome": outcome, "metric": plan["selection"]["metric"],
                                "score": assessment["score"], "best_score_before": best_score}
+        if direction_policy.POLICY_KEY in plan:
+            record["selection"]["best_sha256_before"] = incumbent["sha256"]
         record["best_after"] = dict(state["best"])
         state["rounds"].append(record)
     else:

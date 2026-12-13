@@ -219,17 +219,19 @@ def test_rounds_cite_the_outstanding_decision_once_the_policy_is_active(task, tm
     # While the policy is armed, a declaration names a decision that does not exist.
     assert "not active for this round" in _refused(
         _round(root, 1.5, receipt=foreign["id"], mechanism="reuse"), capsys)
-    view = _run(_round(root, 1.5), capsys)
+    start = _status(root, capsys)["best"]["sha256"]
+    view = _run(_round(root, 1.51), capsys)
     policy = view["direction_policy"]
     assert policy["phase"] == "active" and policy["attempts"] == 0
-    # Two conclusive rounds without a verified gain end the Agent-chosen phase. The hit
-    # records what it compared: the incumbent before the window and the divisor of the gain.
+    # A small improvement still triggers the plateau. Retain both candidate identities.
+    assert start != view["best"]["sha256"]
     assert policy["plateau"] == {
-        "round": 3, "window": 2, "improvement": 0.0, "epsilon": 0.01,
-        "incumbent_before_window": 1.5, "best": 1.5, "denominator": 1.5}
+        "round": 3, "window": 2, "improvement": pytest.approx(1 - 1.5 / 1.51), "epsilon": 0.01,
+        "incumbent_before_window": 1.5, "best": 1.51, "denominator": 1.51,
+        "incumbent_before_window_sha256": start, "best_sha256": view["best"]["sha256"]}
     assert policy["window"] == {
         "conclusive_rounds": 3, "window": 2, "incumbent_before_window": 1.5,
-        "improvement": 0.0, "epsilon": 0.01}
+        "improvement": pytest.approx(1 - 1.5 / 1.51), "epsilon": 0.01}
     first = policy["receipt"]
     assert first["kind"] == "initialization"
     assert first["mechanism_id"] == foreign["mechanism_id"] == "reuse"
@@ -348,6 +350,32 @@ def test_failed_candidates_earn_zero_and_infrastructure_failures_nothing(
         _round(root, 1.5, receipt=policy["receipt"]["id"],
                mechanism=policy["receipt"]["mechanism_id"]), capsys)
     assert (root / "calls.log").read_text().splitlines()[-2:] == ["0", "1.5"]
+
+
+def test_completed_assessments_respect_verdict_and_quality(task, tmp_path, capsys, monkeypatch):
+    root = _armed(task, tmp_path, capsys)
+    assessment = {"status": "completed", "score": 2.0, "verdict": "INCONCLUSIVE"}
+    monkeypatch.setattr(evaluator, "assess_ordinary", lambda *a, **kw: dict(assessment))
+    view = _directed(root, 2, capsys)
+    assert view["best"]["score"] == 1.5
+    assert view["latest_observation"]["direction_policy"]["reward"] is None
+    assert view["direction_policy"]["window"]["conclusive_rounds"] == 3
+    assert view["direction_policy"]["arms"][0] == _arm("reuse")
+
+    assessment.update(verdict="FAIL", quality_passed=False)
+    view = _directed(root, 2, capsys)
+    assert view["best"]["score"] == 1.5
+    assert view["direction_policy"]["arms"][0] == _arm("reuse", 1, 0.0)
+
+    # Missing a target can still leave a quality-eligible improvement.
+    assessment.update(quality_passed=True, eligible=True)
+    _directed(root, 2, capsys)
+    view = _status(root, capsys)
+    assert view["best"]["score"] == 2.0
+    assert view["direction_policy"]["arms"][1] == _arm("fusion", 1, 0.25)
+    summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+    replay = summary["direction_policy"]["round_robin_replay"]
+    assert [item["mechanism_id"] for item in replay] == ["reuse", "reuse", "fusion"]
 
 
 def test_interrupted_round_consumes_budget_without_a_reward(task, tmp_path, capsys, monkeypatch):
@@ -641,6 +669,11 @@ def test_recovery_settles_a_directed_round_exactly_once(task, tmp_path, capsys, 
     view = _run(["benchmarks", "session", "recover", "--session", str(root)], capsys)
     tied = view["latest_observation"]["direction_policy"]
     assert view["completed_rounds"] == 4 and view["best"]["score"] == 1.6
+    # The failed retry changed work/candidate.py. Recovery must use the admitted input.
+    recovered = _records(root)["rounds"][-1]
+    assert recovered["candidate_sha256"] == stale["pending"]["candidate_sha256"]
+    assert recovered["candidate_sha256"] == view["best"]["sha256"]
+    assert recovered["hypothesis"] == "Factor 1.6"
     assert tied["conclusive"] is True and tied["reward"] == pytest.approx(1 - 1.5 / 1.6)
     policy = view["direction_policy"]
     assert policy["attempts"] == 1 and policy["arms"][0] == _arm("reuse", 1, 1 - 1.5 / 1.6)

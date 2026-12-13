@@ -71,8 +71,8 @@ final. Without `--round-mode`, a packaged session keeps `exact` rounds.
 
 **armed.** Rounds proceed as usual and need no declaration. After each settled
 round the controller evaluates the plateau rule on the conclusive rounds
-(`completed` or `candidate_failure`; inconclusive and interrupted rounds are
-neither members nor extensions of the window). The gain compares the verified
+(`completed` or `candidate_failure` with no `INCONCLUSIVE` verdict). Interrupted
+and inconclusive rounds leave the window unchanged. The gain compares the verified
 best with the incumbent immediately before the last `window` conclusive rounds:
 
 - `minimize` uses `(incumbent_before_window - best) / incumbent_before_window`
@@ -82,7 +82,9 @@ A packaged task scores a speedup, so a gain is the relative speedup over that
 incumbent, not the difference of two ratios. The policy becomes **active** when
 the gain is at most `epsilon`. The hit records what it compared, so the gain can
 be recomputed: `incumbent_before_window`, `best` and the `denominator` it divided
-by. `session status` shows the same comparison for the current window.
+by. The fields `incumbent_before_window_sha256` and `best_sha256` identify the
+two retained candidates, even if their scores coincide. `session status` shows
+the gain for the current window alongside this checkpoint.
 
 **active.** The controller issues one decision for the next round. The Agent
 implements it and cites it when submitting:
@@ -119,8 +121,9 @@ frozen policy and the retained rounds when the session is reloaded.
 
 A conclusive round rewards its mechanism with the relative gain of its outcome:
 an adopted candidate earns the gain over the incumbent it replaced, clamped to
-`[0, 1]`; a candidate failure earns zero. An infrastructure failure, an
-interrupted round or a round stopped before runtime evaluation earns nothing and
+`[0, 1]`. Candidate failures and quality rejections earn zero. A result with an
+`INCONCLUSIVE` verdict cannot replace the incumbent, even when execution completed.
+An inconclusive, interrupted or unrun attempt earns nothing and
 is not a pull of the mechanism, but the admitted attempt still counts against
 the cap.
 
