@@ -23,6 +23,9 @@ ROW = re.compile(r"^\| \[([^]]+)]\(\1\) \| (file|module|shell|support|spec|input
                  r"\| [^|]+ \| (?:`([^`]+)`|—) \|$", re.M)
 CROSS_DOMAIN = {
     ("tools.doc_navigation.snapshot", "tools.knowledge.git_read"),
+    ("tools.knowledge.lifecycle_inputs", "tools.evidence.evidence_archives"),
+    ("tools.knowledge.lifecycle_release", "tools.release.stage_release_knowledge"),
+    ("tools.knowledge.lifecycle_submission", "tools.evidence.optimization_records"),
     ("tools.skill_eval.pr.core", "tools.governance.github_errors"),
 }
 WHITE_BOX = ("tools.run_store_reentry.check", "tests.harness.run_store_child")

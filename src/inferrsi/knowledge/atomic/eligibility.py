@@ -57,6 +57,51 @@ def _instant(value: str) -> datetime:
     return datetime.fromisoformat(value[:-1] + "+00:00")
 
 
+def reviewed_evidence(items: Iterable[RecordItem]) -> tuple[frozenset[str], frozenset[str]]:
+    """Classify declared evidence. The caller owns the authority of its inputs."""
+    verified, measured = set(), set()
+    for item in items:
+        evidence = item.body["review"].get("evidence")
+        if evidence in ("source", "measurement"):
+            verified.add(item.revision)
+        if evidence == "measurement":
+            measured.add(item.revision)
+    return frozenset(verified), frozenset(measured)
+
+
+def has_scoped_limits(record: dict, item: RecordItem) -> bool:
+    limits = item.body.get("limitations", [])
+    if not isinstance(limits, list) or not all(
+        isinstance(limit, str) and limit.strip() for limit in limits
+    ):
+        raise ValueError("Invalid item limitations")
+    # Never copy record-wide prose or drop its qualifiers to make an item fit.
+    return bool(limits) or not record.get("limitations")
+
+
+def review_reasons(
+    records: Mapping[str, dict], items: Mapping[Key, RecordItem], as_of: datetime,
+) -> dict[Key, list[str]]:
+    """Audit a complete author index. No grant, runtime target or delivery verdict.
+
+    A missing runtime condition is expected offline. A missing measurement
+    scope in the Record itself is still a finding.
+    """
+    verified, measured = reviewed_evidence(items.values())
+    unscoped = frozenset(key for key, item in items.items()
+                         if not has_scoped_limits(records[key[0]], item))
+    results = {}
+    for key, item in items.items():
+        purpose = item.body["use"] if item.is_claim else "action"
+        decision = _assess(items, key, {}, purpose, as_of, verified=verified,
+                           measured=measured, unscoped_limits=unscoped)
+        if decision is None:
+            raise ValueError(f"Incomplete review index for {key}")
+        results[key] = [reason for reason in decision.reasons
+                        if not reason.startswith("unknown.") and reason != "historical_only"]
+    return results
+
+
 def evaluate(
     snapshot: AuthorizedSnapshot,
     key: Key,
@@ -79,12 +124,21 @@ def evaluate(
     if not isinstance(target, dict) or target.keys() - set(CONDITION_FIELDS):
         raise ValueError("Target must use documented condition fields")
 
-    item = snapshot.items.get(key)
+    return _assess(snapshot.items, key, target, purpose, as_of, verified=snapshot.verified,
+                   measured=snapshot.measured, unscoped_limits=snapshot.unscoped_limits)
+
+
+def _assess(
+    items: Mapping[Key, RecordItem], key: Key, target: dict, purpose: str,
+    as_of: datetime | None, *, verified: frozenset[str], measured: frozenset[str],
+    unscoped_limits: frozenset[Key],
+) -> Decision | None:
+    item = items.get(key)
     if item is None:
         return None
     inputs = [item]
     for dependency in item.requires:
-        claim = snapshot.items.get(dependency)
+        claim = items.get(dependency)
         if claim is None:
             return None
         inputs.append(claim)
@@ -105,9 +159,9 @@ def evaluate(
         if source.state != "active":
             reasons.append("disputed" if source.state == "disputed" else "retired_basis")
             continue
-        if source.key in snapshot.unscoped_limits:
+        if source.key in unscoped_limits:
             reasons.append("unscoped_limits")
-        if source.body.get("evidence_refs") and source.revision not in snapshot.verified:
+        if source.body.get("evidence_refs") and source.revision not in verified:
             reasons.append("unverified_source")
         checked.append(review["checked_through"])
         if historical:
@@ -121,7 +175,7 @@ def evaluate(
             if now is not None and now >= _instant(review["recheck_by"]):
                 reasons.append("expired")
         if source.body.get("use") in ("effect", "quality"):
-            if source.revision not in snapshot.measured:
+            if source.revision not in measured:
                 reasons.append("missing_measurement")
             # A target's extra constraints must be supported by the measurement
             # itself. An action (or a sibling claim) cannot supply missing scope.

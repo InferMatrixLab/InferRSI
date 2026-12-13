@@ -275,7 +275,12 @@ Find skips incidental system files such as `.DS_Store` beside the records and st
 
 ## Design choices and benefits
 
-Agent V describes Git-backed shared memory with human guidance, hard-to-rediscover facts, indexed workflows and session experience. InferRSI adopts the distinction between a procedure, a scoped finding and a run. Accepted findings enter through review. Frozen experiment materials stay in `evidence/`. [Agent V](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference)
+Agent V describes Git-backed shared memory with human guidance, hard-to-rediscover facts, indexed workflows and session experience. InferRSI distinguishes a procedure, a scoped finding and a run. [Agent V](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference)
+
+Ordinary findings enter through [Knowledge review](knowledge-contribution-workflow.md#choose-the-submission).
+Keep raw results in the source project and link the fixed comparison. Existing
+frozen materials stay in place. Only separately authorized feedback, attribution
+and formal archives follow their respective `evidence/` procedures.
 
 MindIE Agent separates agent capabilities, knowledge and execution plugins. KDA specializes in kernel development. Cannbot Skills packages Ascend procedures for reuse. InferRSI needs cross-engine, cross-model and cross-platform retrieval as well as evidence qualification. It combines a task front door, technical owners, stable IDs and scoped evidence. A claim that it retrieves better than any of these projects requires a common task benchmark. [MindIE Agent](https://github.com/mindie-agent/mindie-agent) · [KDA](https://github.com/NVlabs/kda) · [Cannbot Skills](https://github.com/hicann/cannbot-skills)
 

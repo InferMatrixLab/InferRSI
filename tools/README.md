@@ -30,8 +30,9 @@ output as a failed check, never as permission to publish, spend or retry a write
 2. Keep reusable retrieval in Knowledge, execution in Harness, measurement in Benchmark and
    product composition in Apps. Tools may drive the product. Product code must run without this
    tree. No catch-all domain, module cycles, new dynamic loaders or implicit test dependencies.
-   The only cross-domain imports are the read-only Git contract for navigation and the sanitized
-   GitHub error type for PR evaluation. Neither shares credentials, policy decisions or writers.
+   The layout test enumerates cross-domain imports. Navigation uses the read-only Git contract,
+   PR evaluation the sanitized GitHub error type, and Knowledge lifecycle checks the evidence
+   parsers, feedback validator and temporary release rebuild. Never call a publisher from a probe.
 3. Describe ownership, inputs, outputs, privileges, failure behavior, retention and an offline
    test. Require confirmation or the existing authorization check for external changes. Test
    denials without writes. Update workflow filters, trusted inputs, controller manifests and
@@ -46,10 +47,23 @@ write generated files only in generation mode. Use check mode for validation. In
 anchor checks and indexer evaluation inspect private source snapshots, search inputs and selection
 to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`.
 
+With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
+[offline lifecycle checks](../docs/guides/knowledge/knowledge-layout.md). Use full Git revisions
+and a UTC review time. The command reads committed inputs and rebuilds grants in scratch space
+without credentials or a device. Keep the JSON report outside the checkout. CI retains it for
+seven days. Incomplete comparisons fail and require investigation. Findings do not grant approval.
+
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [knowledge/build_skill_index.py](knowledge/build_skill_index.py) | file | Compile catalog and search inputs or check freshness | `build_skill_index.py` |
 | [knowledge/build_skill_coverage.py](knowledge/build_skill_coverage.py) | file | Generate coverage views from skill data | `build_skill_coverage.py` |
+| [knowledge/check_knowledge_lifecycle.py](knowledge/check_knowledge_lifecycle.py) | module | Audit deadlines, changes, capacity and retirement | — |
+| [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
+| [knowledge/lifecycle_records.py](knowledge/lifecycle_records.py) | support | Assess authored and pinned Record items | — |
+| [knowledge/lifecycle_release.py](knowledge/lifecycle_release.py) | support | Verify and reconcile the installed generation | — |
+| [knowledge/lifecycle_submission.py](knowledge/lifecycle_submission.py) | support | Check proposal scope and evidence exceptions | — |
+| [knowledge/lifecycle_capacity.py](knowledge/lifecycle_capacity.py) | support | Compare tracked and installed sizes with the baseline | — |
+| [knowledge/lifecycle_retirement.py](knowledge/lifecycle_retirement.py) | support | Trace consumers and preview grant withdrawal | — |
 | [knowledge/check_skill_layout_migration.py](knowledge/check_skill_layout_migration.py) | file | Compare two on-disk skill layouts | `check_skill_layout_migration.py` |
 | [knowledge/check_vllm_ascend_source_anchors.py](knowledge/check_vllm_ascend_source_anchors.py) | file | Match source claims against local Git objects | `check_vllm_ascend_source_anchors.py` |
 | [knowledge/compare_find_layouts.py](knowledge/compare_find_layouts.py) | file | Compare Find results and timing on pinned worktrees | `compare_find_layouts.py` |

@@ -70,6 +70,17 @@ def _validate_attribution(source, version: int, record_id: str) -> None:
         raise ValueError(f"Knowledge requires source attribution and revision: {record_id}")
 
 
+TRIAL_FIELDS = ("project", "session", "id", "arm")
+
+
+def _validate_trial(source: dict, record_id: str) -> None:
+    trial = source["trial"]
+    if ("content_sha256" not in source or not isinstance(trial, dict)
+            or trial.keys() != set(TRIAL_FIELDS)
+            or not all(isinstance(s, str) and s and s == s.strip() for s in trial.values())):
+        raise ValueError(f"{record_id}: expected exact trial identity and content_sha256")
+
+
 def _validate_record(
     record: dict, repo: str, parts: tuple[str, ...], tier: str = "contribution"
 ) -> None:
@@ -110,6 +121,8 @@ def _validate_record(
         raise ValueError(f"Knowledge has no source: {record['id']}")
     for source in sources:
         _validate_attribution(source, version, record["id"])
+        if version == 2 and "trial" in source:
+            _validate_trial(source, record["id"])
     verification = record.get("verification", {})
     if not isinstance(verification, dict) or not isinstance(
         verification.get("locally_verified"), bool
