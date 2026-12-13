@@ -784,6 +784,7 @@ class CandidateDelta:
 
 def _classify_candidate_delta(
     parent, candidate, spec, deadline, *, includes=None, sealed=False, before_launch=False,
+    private_candidate=None,
 ):
     """Bind every changed Git path before a worker can receive candidate code."""
     dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
@@ -820,8 +821,10 @@ def _classify_candidate_delta(
                  "--path-format=absolute", "--git-path", "objects"],
                 stderr=subprocess.DEVNULL, timeout=remaining(), text=True,
             ).rstrip("\n")
+            use_private_env = sealed if private_candidate is None else private_candidate
+            base_env = private_git_environment() if use_private_env else dict(os.environ)
             options["env"] = {
-                **private_git_environment(),
+                **base_env,
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
             }
         raw = read_git(
@@ -2668,13 +2671,15 @@ def execute_service_search(
         elif fallback_reason is None:
             admitted = []
             for job in candidates:
+                parent_sealed = is_private_service_snapshot(root, Path(parent["source_repo"]))
+                job_sealed = is_private_service_snapshot(root, Path(job["source_repo"]))
+                sealed = parent_sealed or job_sealed
                 includes = None
-                if selected_spec.is_compound and not is_private_service_snapshot(
-                    root, Path(job["source_repo"]),
-                ):
+                if sealed or (selected_spec.is_compound and not job_sealed):
                     includes = plan["candidate_includes"]
                 delta, fallback_reason = _classify_candidate_delta(
-                    parent, job, selected_spec, deadline, includes=includes,
+                    parent, job, selected_spec, deadline, includes=includes, sealed=sealed,
+                    private_candidate=job_sealed,
                 )
                 if fallback_reason is not None:
                     break

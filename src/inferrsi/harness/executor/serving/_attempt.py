@@ -59,6 +59,7 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
+    progress=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     searching = pending.get("kind") == "search"
@@ -427,6 +428,9 @@ def execute_service_attempt(
                 save()
         docs = []
         first_failure = None
+        measure_started = time.time()
+        if progress is not None:
+            progress.enter("measuring", window_started_at=measure_started)
         for i in range(sampling[role]["repetitions"]):
             name = f"measure-{i + 1:03d}"
             try:
@@ -447,12 +451,27 @@ def execute_service_attempt(
             record["failed_stage"], error = first_failure
             raise error
         measured = evaluator.aggregate_service_measurements(settings, docs, role)
+        measure_ended = time.time()
         gate = evaluator.service_trial_gate(plan, pending, measured, final_baseline=final_baseline)
         decision = evaluator.service_measurement_decision(
             role, pending.get("reference_kind"), gate, settings["quality"],
             require_quality="stage_id" in pending or (searching and managed_search is not None),
         )
+        if progress is not None:
+            progress.record_measured(
+                measured=measured,
+                measure_status="passed" if gate.get("passed") is True else "failed",
+                quality_state="not_performed" if decision.assessment is None else "skipped",
+                repeats=sampling[role]["repetitions"],
+                warmups=sampling[role]["warmups"],
+                conditions=conditions,
+                settings=settings,
+                window_started_at=measure_started,
+                window_ended_at=measure_ended,
+            )
         if decision.assessment is None:
+            if progress is not None:
+                progress.enter_quality()
             if decision.quality_reference:
                 reference_step = {
                     "id": "quality",
@@ -490,6 +509,8 @@ def execute_service_attempt(
                     ((initial or parent)["quality_score"] if initial or parent else score),
                 )
             decision = evaluator.service_quality_decision(role, gate, quality_ok)
+            if progress is not None:
+                progress.finish_quality()
         for stages, reason in decision.skipped:
             skipped(stages, reason)
         record["assessment"] = decision.assessment
@@ -694,7 +715,12 @@ def execute_service_attempt(
         ]
         options = {}
         try:
-            if parent_repo and is_private_service_snapshot(root, Path(source_repo)):
+            cand_sealed = is_private_service_snapshot(root, Path(source_repo))
+            either_sealed = bool(parent_repo) and (
+                cand_sealed or is_private_service_snapshot(root, Path(parent_repo))
+            )
+            if either_sealed:
+                cmd.extend(["--", *plan["candidate_includes"]])
                 objects = subprocess.check_output(
                     [
                         "git", "-C", str(parent_repo), "rev-parse",
@@ -702,8 +728,9 @@ def execute_service_attempt(
                     ],
                     stderr=subprocess.DEVNULL, timeout=remaining, text=True,
                 ).rstrip("\n")
+                base_env = private_git_environment() if cand_sealed else dict(os.environ)
                 options["env"] = {
-                    **private_git_environment(),
+                    **base_env,
                     "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects, ensure_ascii=False),
                 }
             raw = subprocess.check_output(
@@ -776,9 +803,13 @@ def execute_service_attempt(
         )
         if not standalone and not source.exists():
             retain(workspace, source, fingerprint=False)
+        if progress is not None:
+            progress.enter("precheck")
         precheck = stage("precheck", bound=False)
         probe = service_evidence.service_short_check(plan, pending) if not standalone else None
         if not evaluator.service_precheck_passed(precheck):
+            if progress is not None:
+                progress.fail_early(quality_state="skipped")
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
             record["assessment"] = evaluator.service_assessment("FAIL", "functional_check_rejected")
             if standalone:
@@ -788,6 +819,8 @@ def execute_service_attempt(
                 )))
             record["cleanup_verified"] = True
         elif probe and (probe_failure := short_check(probe)):
+            if progress is not None:
+                progress.fail_early(quality_state="skipped")
             record["cleanup_verified"] = record["steps"][-1]["cleanup_verified"]
             skipped(("service", "measurement", "quality", "profile"), probe_failure)
             record["assessment"] = evaluator.service_assessment("INCONCLUSIVE", probe_failure)
@@ -795,6 +828,8 @@ def execute_service_attempt(
             if standalone and time.monotonic() >= capture_started + profile_timeout:
                 record["failed_stage"] = "service"
                 raise TimeoutError("Profiling timeout before service startup")
+            if progress is not None:
+                progress.enter("installing")
             service_step = {"id": "service", "status": "running", "started_at": time.time()}
             record["steps"].append(service_step)
             save()
@@ -847,6 +882,8 @@ def execute_service_attempt(
                     ):
                         raise ValueError("Service readiness/ownership unverified")
                     role = pending["role"]
+                    if progress is not None and sampling[role]["warmups"] > 0:
+                        progress.enter("warming")
                     for index in range(sampling[role]["warmups"]):
                         stage(f"warmup-{index + 1:03d}")
                     if standalone:
@@ -916,6 +953,17 @@ def execute_service_attempt(
                 except (Exception, KeyboardInterrupt) as error:
                     profile_error("profile", error)
     except (Exception, KeyboardInterrupt) as error:
+        box_state = record.get("box") if isinstance(record.get("box"), dict) else {}
+        recoverable_box_fallback = bool(
+            managed_search
+            and (
+                box_state.get("restart_required")
+                or box_state.get("startup_unsupported")
+                or (resident_cold and not box_state.get("cold_loaded"))
+            )
+        )
+        if progress is not None and not recoverable_box_fallback:
+            progress.fail_early()
         failed = record.get(
             "failed_stage", record["steps"][-1]["id"] if record["steps"] else "startup"
         )
@@ -961,6 +1009,8 @@ def execute_service_attempt(
         )
     if searching:
         record["assessment"]["eligible"] = False
+    if progress is not None:
+        record["cpu_observation"] = progress.cpu_observation()
     record.update(
         status="completed",
         measurements=measured,

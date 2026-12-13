@@ -325,7 +325,9 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     if historical:
         actions += ("knowledge",)
     if project:
-        actions += ("baseline", "refresh-references", "resume", "profile", "screen-candidates")
+        actions += (
+            "baseline", "refresh-references", "resume", "profile", "screen-candidates", "wait",
+        )
     for name in actions:
         stage = stages.add_parser(name)
         stage.set_defaults(session_action=name)
@@ -376,6 +378,24 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Reopen a project campaign after this failed final")
                 stage.add_argument("--continuation-reason",
                                    help="Why search should continue after the failed final")
+                stage.add_argument(
+                    "--async", dest="async_round", action="store_true",
+                    help="Seal candidate, launch resident Box round in background, and return "
+                         "immediately (non-authoritative submission receipt)",
+                )
+        if name == "wait":
+            stage.add_argument(
+                "--until", choices=("measured", "settled"), default="settled",
+                help="Wait target: non-authoritative measured hint or authoritative settled result",
+            )
+            stage.add_argument(
+                "--attempt", metavar="ATTEMPT_ID",
+                help="Bind wait to this exact attempt_id (defaults to current pending/latest)",
+            )
+            stage.add_argument(
+                "--timeout", type=float, default=None,
+                help="Optional wait timeout in seconds (returns exit code 124 on timeout)",
+            )
         if name == "final":
             if project:
                 stage.add_argument("--end-search", action="store_true",

@@ -1,0 +1,732 @@
+"""Non-blocking resident Box round worker, non-authoritative progress, and read-only wait."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import statistics
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from ..records import service_io
+from ..records.artifact_primitives import file_lock
+from ..records.atomic_json import atomic_write_json, durable_write_json
+from . import _round_worker
+
+PROGRESS_FILE = "progress.json"
+PROGRESS_SCHEMA_VERSION = 1
+PROGRESS_CLOCK = "time.time"
+STAGES = (
+    "admitted",
+    "precheck",
+    "installing",
+    "warming",
+    "measuring",
+    "measured",
+    "quality",
+    "settling",
+    "settled",
+    "failed_early",
+)
+_STAGE_RANK = {
+    "admitted": 0,
+    "precheck": 1,
+    "installing": 2,
+    "warming": 3,
+    "measuring": 4,
+    "measured": 5,
+    "quality": 6,
+    "failed_early": 6,
+    "settling": 7,
+    "settled": 8,
+}
+QUALITY_STATES = ("not_performed", "running", "skipped", "completed")
+WAIT_TARGETS = ("measured", "settled")
+_MEASURED_REACHED_STAGES = frozenset({"measured", "quality", "settling", "settled", "failed_early"})
+
+
+def progress_file_path(root: Path, relative_path: str) -> Path:
+    return service_io.safe_path(root, relative_path) / PROGRESS_FILE
+
+
+def _backend_flags_digest(conditions: dict | None, settings: dict | None) -> str:
+    payload = {
+        "effective_config": (conditions or {}).get("effective_config"),
+        "commands": (settings or {}).get("commands"),
+        "sampling": (settings or {}).get("sampling"),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _host_load_1m() -> float | None:
+    if hasattr(os, "getloadavg"):
+        try:
+            return round(float(os.getloadavg()[0]), 4)
+        except OSError:
+            return None
+    return None
+
+
+def _measure_values_summary(measured: dict | None) -> dict[str, dict[str, float | None]]:
+    """Summarize per-repeat samples with median/min/max/spread (no p95 in v1)."""
+    if not isinstance(measured, dict):
+        return {}
+    samples_map = measured.get("samples")
+    if not isinstance(samples_map, dict):
+        return {}
+    summary: dict[str, dict[str, float | None]] = {}
+    for metric, raw_samples in samples_map.items():
+        if not isinstance(raw_samples, list) or not raw_samples:
+            continue
+        vals = [float(item) for item in raw_samples]
+        med = float(statistics.median(vals))
+        mn = float(min(vals))
+        mx = float(max(vals))
+        spread = round((mx - mn) / med, 6) if med != 0 else None
+        summary[str(metric)] = {
+            "median": med,
+            "min": mn,
+            "max": mx,
+            "spread": spread,
+        }
+    return summary
+
+
+def initial_progress_document(pending: dict) -> dict:
+    conditions = pending.get("conditions")
+    return {
+        "schema_version": PROGRESS_SCHEMA_VERSION,
+        "attempt_id": pending["attempt_id"],
+        "round_number": pending.get("round_number"),
+        "stage": "admitted",
+        "authoritative": False,
+        "verdict": None,
+        "quality": "not_performed",
+        "clock": PROGRESS_CLOCK,
+        "updated_at": time.time(),
+        "measure": {
+            "status": "pending",
+            "values": {},
+            "repeats": None,
+            "warmups": None,
+            "conditions_id": conditions.get("id") if isinstance(conditions, dict) else None,
+            "backend_flags_digest": None,
+            "window_started_at": None,
+            "window_ended_at": None,
+        },
+        "cpu_observation": {
+            "authoritative": False,
+            "host_load_1m": _host_load_1m(),
+            "worker_cpu_pct": None,
+        },
+    }
+
+
+def reset_progress(root: Path, pending: dict) -> Path:
+    """Atomically initialize or reset attempt/progress.json at admission."""
+    path = progress_file_path(root, pending["path"])
+    atomic_write_json(path, initial_progress_document(pending))
+    return path
+
+
+def read_progress(root: Path, relative_path: str, expected_attempt_id: str) -> dict | None:
+    """Read and validate non-authoritative progress.json for one exact attempt_id."""
+    try:
+        path = progress_file_path(root, relative_path)
+    except ValueError:
+        return None
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != PROGRESS_SCHEMA_VERSION
+        or data.get("attempt_id") != expected_attempt_id
+        or data.get("authoritative") is not False
+        or data.get("verdict") is not None
+        or data.get("stage") not in STAGES
+        or data.get("quality") not in QUALITY_STATES
+    ):
+        return None
+    return data
+
+
+class ProgressEmitter:
+    """Monotonic, atomic, non-authoritative progress writer for one async attempt."""
+
+    def __init__(self, root: Path, pending: dict) -> None:
+        self.root = root
+        self.pending = pending
+        self.path = progress_file_path(root, pending["path"])
+        existing = read_progress(root, pending["path"], pending["attempt_id"])
+        self._doc = existing if existing is not None else initial_progress_document(pending)
+        self._wall_start = time.monotonic()
+        self._cpu_start = time.process_time()
+
+    def _sample_cpu(self) -> dict:
+        wall = time.monotonic() - self._wall_start
+        cpu = time.process_time() - self._cpu_start
+        pct = round(max(0.0, (cpu / wall) * 100.0), 2) if wall > 0 else 0.0
+        obs = {
+            "authoritative": False,
+            "host_load_1m": _host_load_1m(),
+            "worker_cpu_pct": pct,
+        }
+        self._doc["cpu_observation"] = obs
+        return dict(obs)
+
+    def cpu_observation(self) -> dict:
+        return self._sample_cpu()
+
+    def _flush(self) -> None:
+        self._doc["authoritative"] = False
+        self._doc["verdict"] = None
+        self._doc["clock"] = PROGRESS_CLOCK
+        self._doc["updated_at"] = time.time()
+        self._sample_cpu()
+        atomic_write_json(self.path, self._doc)
+
+    def enter(self, stage: str, *, window_started_at: float | None = None) -> None:
+        if stage not in _STAGE_RANK:
+            raise ValueError(f"Unknown progress stage: {stage!r}")
+        current = self._doc["stage"]
+        if _STAGE_RANK[stage] < _STAGE_RANK[current]:
+            return
+        self._doc["stage"] = stage
+        if window_started_at is not None:
+            self._doc["measure"]["window_started_at"] = window_started_at
+        self._flush()
+
+    def record_measured(
+        self,
+        *,
+        measured: dict,
+        measure_status: str,
+        quality_state: str,
+        repeats: int,
+        warmups: int,
+        conditions: dict,
+        settings: dict,
+        window_started_at: float,
+        window_ended_at: float,
+    ) -> None:
+        if measure_status not in ("passed", "failed"):
+            raise ValueError(f"Invalid measure status: {measure_status!r}")
+        if quality_state not in ("not_performed", "skipped"):
+            raise ValueError(f"Invalid post-measure quality state: {quality_state!r}")
+        if _STAGE_RANK["measured"] >= _STAGE_RANK[self._doc["stage"]]:
+            self._doc["stage"] = "measured"
+        self._doc["quality"] = quality_state
+        self._doc["measure"] = {
+            "status": measure_status,
+            "values": _measure_values_summary(measured),
+            "repeats": repeats,
+            "warmups": warmups,
+            "conditions_id": conditions.get("id") if isinstance(conditions, dict) else None,
+            "backend_flags_digest": _backend_flags_digest(conditions, settings),
+            "window_started_at": window_started_at,
+            "window_ended_at": window_ended_at,
+        }
+        self._flush()
+
+    def enter_quality(self) -> None:
+        if _STAGE_RANK["quality"] >= _STAGE_RANK[self._doc["stage"]]:
+            self._doc["stage"] = "quality"
+        self._doc["quality"] = "running"
+        self._flush()
+
+    def finish_quality(self) -> None:
+        self._doc["quality"] = "completed"
+        self._flush()
+
+    def fail_early(self, *, quality_state: str | None = None) -> None:
+        if self._doc["stage"] not in ("settling", "settled"):
+            self._doc["stage"] = "failed_early"
+        if quality_state in QUALITY_STATES:
+            self._doc["quality"] = quality_state
+        self._flush()
+
+    def mark_settled(self) -> None:
+        self._doc["stage"] = "settled"
+        self._flush()
+
+
+def _probe_lock_held_readonly(path: Path) -> bool:
+    """Check whether an exclusive OS file lock is held without creating or writing the file."""
+    if not path.exists():
+        return False
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            class _Overlapped(ctypes.Structure):
+                _fields_ = [
+                    ("Internal", ctypes.c_void_p),
+                    ("InternalHigh", ctypes.c_void_p),
+                    ("Offset", ctypes.c_uint32),
+                    ("OffsetHigh", ctypes.c_uint32),
+                    ("hEvent", ctypes.c_void_p),
+                ]
+
+            handle = msvcrt.get_osfhandle(fd)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            overlapped = _Overlapped()
+            # LOCKFILE_FAIL_IMMEDIATELY (0x1) probes a shared lock without creating or writing.
+            if not kernel32.LockFileEx(handle, 0x1, 0, 1, 0, ctypes.byref(overlapped)):
+                err = ctypes.get_last_error()
+                if err == 33:  # ERROR_LOCK_VIOLATION
+                    return True
+                raise OSError(err, "Read-only lock probe failed", str(path))
+            kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped))
+            return False
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def worker_state(root: Path, pending: dict | None) -> str | None:
+    """Read-only probe of .runtime-worker.lock state for a pending attempt."""
+    if not isinstance(pending, dict):
+        return None
+    relative = pending.get("path")
+    attempt_id = pending.get("attempt_id")
+    if not isinstance(relative, str) or not relative or not isinstance(attempt_id, str):
+        return None
+    try:
+        directory = service_io.safe_path(root, relative)
+    except ValueError:
+        return None
+    deadline = float(pending.get("evaluation_deadline") or (time.time() + 3600.0))
+    lock_path = service_io.safe_path(directory, _round_worker.LOCK)
+    if _probe_lock_held_readonly(lock_path):
+        return "running"
+    if result := _round_worker._record(directory, _round_worker.FINISHED, attempt_id):
+        return result["status"]
+    if _round_worker.accepted(directory, attempt_id):
+        if _probe_lock_held_readonly(lock_path):
+            return "running"
+        return "recover"
+    if _probe_lock_held_readonly(lock_path):
+        return "running"
+    return _round_worker.EXPIRED if time.time() >= deadline else None
+
+
+def live_async_pending(root: Path, state: dict | None = None) -> dict | None:
+    """Return pending record iff an async worker currently holds .runtime-worker.lock."""
+    if state is None:
+        state_path = root / "state.json"
+        if not state_path.is_file():
+            return None
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+    pending = state.get("pending") if isinstance(state, dict) else None
+    if not isinstance(pending, dict):
+        return None
+    if not pending.get("async_round"):
+        return None
+    return pending if worker_state(root, pending) == "running" else None
+
+
+def spawn_async_worker(
+    root: Path, pending: dict, *, startup_timeout: float = 15.0,
+) -> subprocess.Popen:
+    """Spawn the detached round worker and wait for exclusive acceptance under .session.lock."""
+    directory = service_io.safe_path(root, pending["path"])
+    attempt_id = pending["attempt_id"]
+    options = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    stderr_log = (directory / "worker-stderr.log").open("wb")
+    try:
+        proc = subprocess.Popen(
+            _round_worker.child_command(
+                "inferrsi.harness.manager._async_round", root, pending["path"],
+            ),
+            cwd=_round_worker.child_directory(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_log,
+            **options,
+        )
+    finally:
+        stderr_log.close()
+
+    deadline = time.monotonic() + startup_timeout
+    while time.monotonic() < deadline:
+        if _round_worker.accepted(directory, attempt_id):
+            return proc
+        if proc.poll() is not None:
+            if _round_worker.accepted(directory, attempt_id):
+                return proc
+            raise ValueError(
+                f"Async round worker exited before acknowledging attempt {attempt_id}"
+            )
+        time.sleep(0.02)
+    raise ValueError(f"Async round worker did not acknowledge attempt {attempt_id} before timeout")
+
+
+def _matched_worker_running(root: Path, matched: dict) -> bool:
+    """Return True iff the detached worker for a settled attempt still holds its lock."""
+    relative = matched.get("path")
+    if not isinstance(relative, str) or not relative:
+        return False
+    try:
+        lock_path = service_io.safe_path(
+            service_io.safe_path(root, relative), _round_worker.LOCK,
+        )
+    except ValueError:
+        return False
+    return _probe_lock_held_readonly(lock_path)
+
+
+def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, until: str) -> dict:
+    from ._state import _service_round_view, _service_status
+
+    attempt_id = matched["attempt_id"]
+    status = _service_status(root, plan, state)
+    observation = _service_round_view(root, matched)
+    exit_code = 2 if (state.get("state") == "blocked" and state.get("pending") is None) else 0
+    return {
+        **status,
+        "attempt_id": attempt_id,
+        "round_number": matched.get("round_number"),
+        "wait_target": until,
+        "reached": "settled",
+        "authoritative": True,
+        "verdict": (matched.get("assessment") or {}).get("verdict"),
+        "observation": observation,
+        "latest_observation": observation,
+        "exit_code": exit_code,
+    }
+
+
+def wait_service_round(
+    root: Path,
+    *,
+    until: str = "settled",
+    attempt_id: str | None = None,
+    timeout: float | None = None,
+    poll_interval: float = 0.05,
+) -> dict:
+    """Read-only wait bound strictly to one attempt_id (never mutates state or holds lock)."""
+    from ._state import _control, _service_load
+
+    if until not in WAIT_TARGETS:
+        raise ValueError(f"wait --until must be one of {', '.join(WAIT_TARGETS)}")
+    if timeout is not None and (
+        isinstance(timeout, bool) or not math.isfinite(timeout) or timeout < 0
+    ):
+        raise ValueError("wait --timeout must be a finite nonnegative number")
+
+    plan, control = _control(root)
+    if control.get("integrity_error"):
+        raise ValueError(control["integrity_error"])
+    plan, state = _service_load(root, plan, control, read_only=True)
+
+    if attempt_id is None:
+        if state["pending"] is not None:
+            target_id = state["pending"]["attempt_id"]
+        elif state["attempts"]:
+            target_id = state["attempts"][-1]["attempt_id"]
+        else:
+            raise ValueError("No pending or settled attempt to wait for")
+    else:
+        target_id = attempt_id
+
+    deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+
+    while True:
+        plan, control = _control(root)
+        if control.get("integrity_error"):
+            raise ValueError(control["integrity_error"])
+        plan, state = _service_load(root, plan, control, read_only=True)
+
+        matched = next(
+            (item for item in state["attempts"] if item.get("attempt_id") == target_id),
+            None,
+        )
+        if matched is not None:
+            if not _matched_worker_running(root, matched):
+                return _settled_wait_payload(root, plan, state, matched, until)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    matched_path = matched.get("path")
+                    matched_progress = (
+                        read_progress(root, matched_path, target_id)
+                        if isinstance(matched_path, str) and matched_path
+                        else None
+                    )
+                    return {
+                        "session": str(root),
+                        "attempt_id": target_id,
+                        "round_number": matched.get("round_number"),
+                        "wait_target": until,
+                        "timed_out": True,
+                        "worker_running": True,
+                        "authoritative": False,
+                        "verdict": None,
+                        "next_action": "wait_for_pending_round",
+                        "progress": matched_progress,
+                        "exit_code": 124,
+                    }
+                time.sleep(min(poll_interval, remaining))
+            else:
+                time.sleep(poll_interval)
+            continue
+
+        pending = state.get("pending")
+        if pending is None or pending.get("attempt_id") != target_id:
+            raise ValueError(f"Unknown attempt_id for session wait: {target_id}")
+
+        progress = read_progress(root, pending["path"], target_id)
+        running = worker_state(root, pending) == "running"
+        if (
+            running
+            and until == "measured"
+            and progress is not None
+            and progress.get("stage") in _MEASURED_REACHED_STAGES
+        ):
+            return {
+                "session": str(root),
+                "attempt_id": target_id,
+                "round_number": pending.get("round_number"),
+                "wait_target": until,
+                "reached": progress["stage"],
+                "authoritative": False,
+                "verdict": None,
+                "quality": progress["quality"],
+                "measure": progress["measure"],
+                "cpu_observation": progress["cpu_observation"],
+                "clock": progress.get("clock", PROGRESS_CLOCK),
+                "progress": progress,
+                "exit_code": 0,
+            }
+
+        if not running:
+            # Re-read once to close the settle-to-worker-exit boundary cleanly.
+            plan, control = _control(root)
+            plan, state = _service_load(root, plan, control, read_only=True)
+            matched = next(
+                (item for item in state["attempts"] if item.get("attempt_id") == target_id),
+                None,
+            )
+            if matched is not None:
+                return _settled_wait_payload(root, plan, state, matched, until)
+            if state.get("state") == "blocked":
+                from ._service_search import cleanup_status
+                from ._state import _service_status
+
+                status = _service_status(root, plan, state)
+                status = cleanup_status(root, status, read_only=True) or status
+                return {
+                    **status,
+                    "attempt_id": target_id,
+                    "round_number": pending.get("round_number"),
+                    "wait_target": until,
+                    "reached": "settled",
+                    "worker_running": False,
+                    "authoritative": True,
+                    "verdict": None,
+                    "progress": read_progress(root, pending["path"], target_id),
+                    "exit_code": 2,
+                }
+            return {
+                "session": str(root),
+                "attempt_id": target_id,
+                "round_number": pending.get("round_number"),
+                "wait_target": until,
+                "state": "worker_exited_unsettled",
+                "worker_running": False,
+                "authoritative": False,
+                "verdict": None,
+                "next_action": "recover_pending_round",
+                "progress": progress,
+                "exit_code": 2,
+            }
+
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {
+                    "session": str(root),
+                    "attempt_id": target_id,
+                    "round_number": pending.get("round_number"),
+                    "wait_target": until,
+                    "timed_out": True,
+                    "worker_running": True,
+                    "authoritative": False,
+                    "verdict": None,
+                    "next_action": "wait_for_pending_round",
+                    "progress": progress,
+                    "exit_code": 124,
+                }
+            time.sleep(min(poll_interval, remaining))
+        else:
+            time.sleep(poll_interval)
+
+
+def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
+    from .. import evaluator
+    from ._state import (
+        _control,
+        _reacquire_session,
+        _require_writable_service,
+        _service_deadline,
+        _service_execute,
+        _service_load,
+        _service_settle,
+    )
+
+    plan, control = _control(root)
+    if control.get("integrity_error"):
+        return
+    plan, state = _service_load(root, plan, control, read_only=True)
+    pending = state.get("pending")
+    if pending is None or pending.get("path") != relative or not pending.get("async_round"):
+        return
+    attempt_id = pending["attempt_id"]
+    if _round_worker.accepted(directory, attempt_id) or _round_worker._record(
+        directory, _round_worker.FINISHED, attempt_id,
+    ):
+        return
+    _require_writable_service(plan)
+
+    durable_write_json(
+        directory / _round_worker.ACCEPTED,
+        {"attempt_id": attempt_id, "accepted_at": time.time(), "pid": os.getpid()},
+        exclusive=True,
+    )
+
+    emitter = ProgressEmitter(root, pending)
+    deadline = float(
+        pending.get(
+            "evaluation_deadline",
+            _service_deadline(state) - plan["final_reserve_seconds"],
+        )
+    )
+    caller_lock_path = pending.get("caller_lock_path") or f"{relative}/{_round_worker.LOCK}"
+
+    def _short_session_lock():
+        return _reacquire_session(root, time.monotonic() + max(30.0, deadline - time.time()))
+
+    try:
+        admission = pending.get("admission_failure")
+        if admission:
+            emitter.fail_early(quality_state="skipped")
+            result = {
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", admission),
+                "cleanup_verified": True,
+                "elapsed_seconds": 0,
+            }
+        else:
+            result = _service_execute(
+                root,
+                directory,
+                plan,
+                state,
+                deadline,
+                caller_lock_path=caller_lock_path,
+                session_lock_factory=_short_session_lock,
+                progress=emitter,
+            )
+    except (Exception, KeyboardInterrupt) as error:
+        emitter.fail_early()
+        receipt = directory / "execution/execution.json"
+        try:
+            result = service_io.read(receipt)
+        except (OSError, ValueError):
+            result = {"cleanup_verified": None}
+        result["assessment"] = evaluator.service_assessment(
+            "INCONCLUSIVE",
+            f"coordinator: {error}",
+            performance=(result.get("assessment") or {}).get("performance"),
+            quality_passed=(result.get("assessment") or {}).get("quality_passed"),
+        )
+
+    execution_dir = directory / "execution"
+    execution_dir.mkdir(exist_ok=True)
+    atomic_write_json(execution_dir / "execution.json", result)
+
+    emitter.enter("settling")
+    settled = False
+    with _reacquire_session(root, time.monotonic() + 30.0):
+        live_plan, live_control = _control(root)
+        if not live_control.get("integrity_error"):
+            live_plan, live_state = _service_load(root, live_plan, live_control)
+            live_pending = live_state.get("pending")
+            if live_pending is not None and live_pending.get("attempt_id") == attempt_id:
+                _service_settle(root, live_plan, live_state, live_pending, result)
+                settled = True
+    if settled:
+        emitter.mark_settled()
+    durable_write_json(
+        directory / _round_worker.FINISHED,
+        {"attempt_id": attempt_id, "status": _round_worker.SUCCEEDED if settled else "superseded"},
+        exclusive=True,
+    )
+
+
+_STARTUP_LOCK_RETRY_SECONDS = 2.0
+_STARTUP_LOCK_RETRY_INTERVAL = 0.005
+
+
+def _acquire_worker_lock(
+    directory: Path,
+    *,
+    timeout: float = _STARTUP_LOCK_RETRY_SECONDS,
+    interval: float = _STARTUP_LOCK_RETRY_INTERVAL,
+) -> ExitStack:
+    """Acquire exclusive .runtime-worker.lock, retrying transient shared-probe contention."""
+    lock_path = service_io.safe_path(directory, _round_worker.LOCK)
+    accepted_path = service_io.safe_path(directory, _round_worker.ACCEPTED)
+    deadline = time.monotonic() + timeout
+    while True:
+        stack = ExitStack()
+        try:
+            stack.enter_context(file_lock(lock_path))
+            return stack
+        except BlockingIOError:
+            stack.close()
+            if accepted_path.exists() or time.monotonic() >= deadline:
+                raise
+            time.sleep(interval)
+
+
+def main() -> None:
+    root, relative = Path(sys.argv[1]), sys.argv[2]
+    directory = service_io.safe_path(root, relative)
+    try:
+        with _acquire_worker_lock(directory):
+            _run_detached_attempt(root, directory, relative)
+    except BlockingIOError:
+        return
+
+
+if __name__ == "__main__":
+    main()
