@@ -250,8 +250,8 @@ def _session_find(args):
         if args.skill_root or args.store:
             raise ValueError("Delegated Find uses the installed generation")
         return issue_ticket(args.session, options)
-    return find_in_session(args, _knowledge_reader(args), options,
-                           sealed_source_for=AtomicKnowledgeCLI.installed)
+    reader = _knowledge_reader(args, include_package=_include_legacy_catalog(None))
+    return find_in_session(args, reader, options, sealed_source_for=AtomicKnowledgeCLI.installed)
 
 
 def _session_read(args):

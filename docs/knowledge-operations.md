@@ -262,7 +262,11 @@ submitting round one. Reads return their content even when the allowance is
 zero. The report counts the real bytes returned for that request, including
 repeated reads and attachments. An over-budget delivery, a late read or a
 retry with a larger allowance excludes the pair from card-effect conclusions.
-A service-reuse Find retains the hit's actual body and available supporting
+
+For [service reuse](guides/service-reuse-campaigns.md) on a sealed installation,
+specify a Record `--purpose` with the session search. Include `--conditions` for
+known facts. The service verifies the retained sources by value on Read.
+The unsealed checkout's legacy Find retains the hit's actual body and supporting
 files before returning the search receipt. Reads and continuations use this
 retained source, including after the installed package changes. The source
 commit remains provenance. Each read retains its own content, resource path

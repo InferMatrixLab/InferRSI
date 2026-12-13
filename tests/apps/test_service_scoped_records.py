@@ -114,6 +114,17 @@ def registered(sealed_release, campaign, monkeypatch, tmp_path):
     return root, path, folder, hit["read_args"], clock, refs[1]
 
 
+def test_sealed_service_find_never_opens_legacy_catalog(registered, campaign):
+    root = registered[0]
+    before = (root / "state.json").read_bytes()
+    files = set(root.rglob("*"))
+    assert rejected(["find", "cache", "--session", str(root)]) == 2
+    streams = campaign["capsys"].readouterr()
+    assert "--purpose" in streams.err and not streams.out
+    assert (root / "state.json").read_bytes() == before
+    assert set(root.rglob("*")) == files
+
+
 def test_service_legacy_validation_cannot_be_used_for_decision_content():
     context = {"ref": "r", "resources": [], "content_bytes": 0}
     doc = {

@@ -1337,16 +1337,42 @@ def check_installed_comparison(expected):
                 if row["decision_receipt"]["binding"]["ref"] == binding["ref"])
         read = invoke("on", *hit["read_args"])
         assert read.returncode == 0, read.stderr[-500:]
-        for row in (hit, json.loads(read.stdout)):
+
+        def check_decision(row):
             actual = row["decision_receipt"]
             assert actual["binding"] == binding and actual["delivered"] == receipt["delivered"]
             data = json.dumps(row["decision_view"], ensure_ascii=False, sort_keys=True,
                               separators=(",", ":")).encode()
             assert actual["bytes"] == len(data)
             assert actual["sha256"] == hashlib.sha256(data).hexdigest()
+            return data
+
+        check_decision(hit)
+        check_decision(json.loads(read.stdout))
         for request in (query, hit["read_args"]):
             denied = invoke("off", *request)
             assert denied.returncode == 2 and not denied.stdout
+
+        # Use a separate manual capture to exercise session routing on a real wheel.
+        # Leave both trial workspaces without an optimization session.
+        from inferrsi.harness.records import knowledge_capture
+
+        manual = Path(directory) / "manual"
+        manual.mkdir()
+        (manual / "campaign.json").write_bytes(b'{"campaign_id":"manual"}')
+        search = invoke("on", *argv[4:7], str(manual), *argv[8:])
+        assert search.returncode == 0, search.stderr[-500:]
+        registered = json.loads(search.stdout)
+        assert registered["knowledge_generation"] == expected
+        scoped, = (row for row in registered["items"] if row["ref"] == binding["ref"])
+        assert scoped["decision_receipt"]["binding"] == binding
+        assert not knowledge_capture.read_retained(manual, registered["reference"])["contexts"]
+        opened = invoke("on", *scoped["read_args"])
+        assert opened.returncode == 0, opened.stderr[-500:]
+        body = json.loads(opened.stdout)
+        saved = knowledge_capture.read_retained(manual, body["reference"])
+        assert saved["contexts"][0]["decision_receipt"] == body["decision_receipt"]
+        assert saved["assembled_text"].encode() == check_decision(body)
 
 
 def check_installed_record(package, expected):

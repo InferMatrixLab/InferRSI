@@ -53,6 +53,21 @@ def reject(args, capsys, session):
     assert (session / "state.json").read_bytes() == before
 
 
+def test_manual_capture_checks_the_same_sealed_decision(scoped, tmp_path, capsys):
+    library, request, _, _, find = scoped
+    root = tmp_path / "manual"
+    root.mkdir()
+    (root / "campaign.json").write_bytes(stable_json({"campaign_id": "manual"}))
+    found = run([*find[:-1], str(root)], capsys)
+    hit, = found["items"]
+    assert hit["ref"] == request.ref
+    opened = run(hit["read_args"], capsys)
+    assert opened["knowledge_generation"] == library.generation
+    saved = knowledge_capture.read_retained(root, opened["reference"])
+    assert saved["assembled_text"].encode() == stable_json(opened["decision_view"])
+    assert saved["contexts"][0]["decision_receipt"] == opened["decision_receipt"]
+
+
 def test_legacy_capture_cannot_claim_unchecked_decision_content():
     context = {"ref": "r", "revision": "v", "resources": [], "omissions": []}
     doc = {

@@ -130,13 +130,13 @@ compare the candidate with decision cards captured from the released wheel.
 
 Project-service reuse has a separate receipt format that excludes content
 fingerprints. The pinned-finding capture above covers ordinary managed
-optimization. For `evaluation_mode=service_reuse`, use the service's own
-receipt path. In the [#709 CLI](https://github.com/InferMatrixLab/InferRSI/pull/709),
-`find --session` retains the source at search time and its returned `read_args`
-open and page that retained version, including relative resources. The new
-pinned capture rejects this mode before reading or writing session state.
-Atomic finding selection for this mode needs a service-compatible receipt
-and belongs to the subsequent Reader adaptation.
+optimization. For `evaluation_mode=service_reuse` on a sealed release, use
+[service Find](../service-reuse-campaigns.md) with `--session`, an explicit
+Record `--purpose` and any known `--conditions`. Follow the returned `read_args`.
+The service retains the authorized sources by value and rechecks eligibility
+on Read. Without a purpose, Find refuses the request before opening any
+legacy catalog. The [#709 CLI](https://github.com/InferMatrixLab/InferRSI/pull/709)
+source paging path remains available for unsealed checkouts.
 
 ## 1. Task layers and evidence
 

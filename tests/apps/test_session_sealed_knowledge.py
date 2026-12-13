@@ -99,3 +99,28 @@ def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
         reject(hit["read_args"], "original Find generation")
     run(diagnosis_args(session, "benchmarks", "session"))
     reject(hit["read_args"], "current diagnosis and condition")
+
+    manual = tmp_path / "manual"
+    manual.mkdir()
+    write_json(manual / "campaign.json", {"campaign_id": "manual"})
+    found = run(["find", "analysis-example", "--kinds", "skill", "--limit", "1",
+                 "--session", str(manual), "--no-external"])
+    assert found["knowledge_generation"] == generation
+    hit, = found["items"]
+    opened = run(hit["read_args"])
+    assert opened["knowledge_generation"] == generation
+    atomic_capture.verify_stored(knowledge_capture.read_retained(manual, opened["reference"]))
+
+    custom = tmp_path / "custom"
+    owner = custom / "manual-example"
+    owner.mkdir(parents=True)
+    (owner / "SKILL.md").write_text(
+        "---\nname: manual-example\ndescription: local example\n---\nManual example.\n",
+        encoding="utf-8",
+    )
+    local = run(["find", "manual-example", "--skill-root", str(custom),
+                 "--session", str(manual), "--no-external"])
+    assert local["sources"] == ["checkout"]
+    assert "knowledge_generation" not in local
+    content = run(local["items"][0]["read_args"])["content"]
+    assert content.encode() == (owner / "SKILL.md").read_bytes()

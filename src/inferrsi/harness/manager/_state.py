@@ -735,18 +735,20 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             if not service and plan["runtime_identity"] != session_runtime_identity():
                 raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
             policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
-            if action == "find" and (
-                reader.skill_root is not None or reader.store is not None
-                or options.get("revisions")
-            ):
+        if action == "find":
+            alternate = (reader.skill_root is not None or reader.store is not None
+                         or options.get("revisions"))
+            if alternate and (managed or service_campaign):
                 raise ValueError("Managed Find uses the session's installed corpus")
-            if service and action == "find":
+            if not alternate and sealed_source_for is not None:
+                sealed = sealed_source_for()
+            if service:
+                # Only Record decisions have a by-value receipt for a sealed service search.
+                if sealed is not None and "decision" not in options:
+                    raise ValueError("Service Find on a sealed release requires --purpose")
                 retained_source = Path(scratch.enter_context(
                     TemporaryDirectory(prefix=".find-", dir=root)
                 )) / context_id
-            if (action == "find" and sealed_source_for is not None
-                    and (not service or "decision" in options)):
-                sealed = sealed_source_for()
         if ticket is None:
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
         external = None
