@@ -282,6 +282,7 @@ class InstalledGeneration:
             raise ValueError("Installed Knowledge and skills differ from the sealed generation")
         _verify_install_caches(caches, cache_sources, files)
         self.generation = generation
+        self._format = version
         self.skill_root = owned_path(root, "skills")
         self._catalog = seal["entries"]
         self._skills = seal["skills"]
@@ -417,17 +418,39 @@ class InstalledGeneration:
         return data[:-1].decode("ascii")
 
     @classmethod
+    def verify_bundled_pin(cls, files: dict[str, str]) -> None:
+        """A hosted release must include the same pin in its package and manifest."""
+        name = f"inferrsi/{RELEASE_INTAKE_PIN}"
+        try:
+            pin = cls._release_pin(Path(__file__).resolve().parents[2])
+        except OSError as exc:
+            raise ValueError("Cannot read bundled Knowledge generation pin") from exc
+        if pin is None and name not in files:
+            return  # A legacy development bundle can be staged without a release pin.
+        if pin is None or files.get(name) != digest((pin + "\n").encode("ascii")):
+            raise ValueError("Knowledge generation pin differs from the plugin manifest")
+
+    @classmethod
     def from_package(cls, *, release_default: bool = False) -> InstalledGeneration | None:
         """Open the staged release default or an explicitly selected generation."""
         expected = os.environ.get(GENERATION_SELECTOR)
         package = Path(__file__).resolve().parents[2]
+        root = filesystem_root(package / "_atomic")
         if expected is None and release_default:
             expected = cls._release_pin(package)
+            if expected is None and root.exists():
+                # Only a pre-Record development stage can fall back to source.
+                seal = json.loads(owned_path(root, SEAL).read_bytes())
+                if not isinstance(seal, dict) or seal.get("format") != LEGACY_FORMAT:
+                    raise ValueError("Missing release Knowledge generation pin")
         if expected is None:
             return None
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
             raise ValueError(f"{GENERATION_SELECTOR} requires a full SHA-256 generation")
-        return cls(package / "_atomic", expected=expected)
+        installed = cls(root, expected=expected)
+        if installed._format == FORMAT and cls._release_pin(package) != installed.generation:
+            raise ValueError("Release pin differs from the sealed Knowledge generation")
+        return installed
 
     @classmethod
     def from_bundled_package(cls, seal_sha256: str) -> InstalledGeneration:
@@ -435,11 +458,15 @@ class InstalledGeneration:
         package = Path(__file__).resolve().parents[2]
         root = filesystem_root(package / "_atomic")
         try:
-            seal = (root / SEAL).read_bytes()
+            seal = owned_path(root, SEAL).read_bytes()
             if digest(seal) != seal_sha256:
                 raise ValueError("Knowledge seal checksum differs from the plugin manifest")
-            expected = json.loads(seal)["generation"]
-            return cls(root, expected=expected, allow_legacy=cls._release_pin(package) == expected)
+            descriptor = json.loads(seal)
+            expected = descriptor["generation"]
+            pin = cls._release_pin(package)
+            if pin != expected and (pin is not None or descriptor["format"] != LEGACY_FORMAT):
+                raise ValueError("Release pin differs from the sealed Knowledge generation")
+            return cls(root, expected=expected, allow_legacy=pin is not None)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"Cannot open bundled Knowledge generation: {exc}") from exc
 

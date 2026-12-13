@@ -5,6 +5,7 @@ from copy import deepcopy
 
 import pytest
 
+from inferrsi.knowledge.atomic import generation as atomic_generation
 from inferrsi.knowledge.atomic.atom_parts import RECORD_LIBRARY, atom_part
 from inferrsi.knowledge.atomic.build import build_generation
 from inferrsi.knowledge.atomic.composition import AtomPin, AtomUse
@@ -55,7 +56,7 @@ def installed(tmp_path):
               for name, layer in [("title", "L0"), ("claim-kv", "L1"), ("original", "L3")]}
     header = composition(nodes, routes).metadata
     header.update(id=row["id"], entrypoint="record.json", kind="knowledge",
-                  sources=fields["sources"])
+                  sources=fields["sources"], required_resources=["record.json"])
     write_json(root / "compositions/record.json", {
         "metadata": header, "content": {"record.json": {"record_node": "original"}},
     })
@@ -65,6 +66,47 @@ def installed(tmp_path):
     (tmp_path / path).unlink()
     claim = nodes["claim-kv"]
     return target, generation, original, AtomPin(claim["ref"], claim["revision"]), raw
+
+
+@pytest.mark.parametrize("selection", ["host", "wheel", "explicit"])
+@pytest.mark.parametrize("defect", ["missing", "stale"])
+def test_reviewed_install_requires_its_own_release_pin(
+    installed, monkeypatch, capsys, selection, defect,
+):
+    from inferrsi.apps import cli
+
+    target, generation, original, *_ = installed
+    package = target.parent
+    root = target.rename(package / "_atomic")
+    module = package / "knowledge/atomic/generation.py"
+    monkeypatch.setattr(atomic_generation, "__file__", str(module))
+    marker = package / atomic_generation.RELEASE_INTAKE_PIN
+    stale = "sha256:" + "0" * 64
+    seal = None
+    selector = atomic_generation.GENERATION_SELECTOR
+    if selection == "host":
+        seal = digest((root / SEAL).read_bytes())
+        monkeypatch.setenv(selector, stale)
+    elif selection == "explicit":
+        monkeypatch.setenv(selector, generation)
+    else:
+        monkeypatch.delenv(selector, raising=False)
+
+    args = ["collect", "--id", original.ref.removesuffix(".original"), "--json"]
+    marker.write_bytes((generation + "\n").encode("ascii"))
+    assert cli.main(args, bundled_seal=seal) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["knowledge_generation"] == generation
+    assert result["items"][0]["requires_decision"] is True
+    if defect == "stale":
+        marker.write_bytes((stale + "\n").encode("ascii"))
+    else:
+        marker.unlink()
+    with pytest.raises(SystemExit) as rejected:
+        cli.main(args, bundled_seal=seal)
+    assert rejected.value.code == 2
+    failure = capsys.readouterr()
+    assert not failure.out and "generation" in failure.err
 
 
 def test_one_original_and_independent_part_authorization(installed):

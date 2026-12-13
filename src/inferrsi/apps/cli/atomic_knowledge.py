@@ -3,7 +3,7 @@
 import json
 from argparse import Namespace
 
-from ...knowledge.atomic.generation import SEAL
+from ...knowledge.atomic.generation import SEAL, InstalledGeneration
 from ...knowledge.atomic.json import stable_json
 from ...knowledge.atomic.knowledge_find import launcher
 from ...knowledge.atomic.knowledge_operations import KnowledgeReader
@@ -68,6 +68,7 @@ def bundled_knowledge_seal(files: dict[str, str]) -> str | None:
     seal = files.get(atomic + SEAL)
     if not isinstance(seal, str):
         raise ValueError("Plugin manifest is missing its bundled Knowledge generation seal")
+    InstalledGeneration.verify_bundled_pin(files)
     return seal
 
 
