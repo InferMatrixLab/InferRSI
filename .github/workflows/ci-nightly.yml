@@ -55,18 +55,18 @@ jobs:
             ${{ runner.temp }}/pytest-full.log
           if-no-files-found: warn
       - name: Read-only evidence inventory and manifest checks
-        run: python tools/validate_evidence.py
+        run: python tools/evidence/validate_evidence.py
       - name: Read-only label drift report
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/labels" \
             --jq '.[] | {name, description}' > "$RUNNER_TEMP/labels.jsonl"
-          python tools/check_labels.py "$RUNNER_TEMP/labels.jsonl"
+          python tools/governance/check_labels.py "$RUNNER_TEMP/labels.jsonl"
       - name: Inspect recently updated Issues and PRs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/audit_issue_labels.py --recent-hours 48 --cutover-pr 681 > "$RUNNER_TEMP/issue-label-audit.json"
+        run: python tools/governance/audit_issue_labels.py --recent-hours 48 --cutover-pr 681 > "$RUNNER_TEMP/issue-label-audit.json"
       - uses: actions/upload-artifact@v4
         with:
           name: issue-label-audit

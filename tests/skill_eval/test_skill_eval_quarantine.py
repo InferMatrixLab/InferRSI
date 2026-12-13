@@ -6,9 +6,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.skill_eval.test_skill_eval_daily_budget import API, DAY, KEY, PR, binding
-from tools import skill_eval_budget as b
-from tools import skill_eval_quarantine as q
-from tools.skill_eval_budget_git import GitHubDailyStore
+from tools.skill_eval.pr import budget as b
+from tools.skill_eval.pr import quarantine as q
+from tools.skill_eval.pr.budget_git import GitHubDailyStore
 
 EVIDENCE = "https://github.com/example/repo/issues/1#issuecomment-2"
 

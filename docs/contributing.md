@@ -7,6 +7,10 @@ InferRSI connects optimization conditions, measurements and verdicts. Start with
 
 ## Development
 
+Find source-checkout commands and their offline checks in the
+[repository tool index](../tools/README.md). Follow its admission rules
+when changing an entry point or adding a tool.
+
 Use a task branch and keep each change reviewable. Sign commits with DCO:
 
 ```bash
@@ -51,11 +55,11 @@ implementing module under `apps/host/platforms/`. That
 module owns the command name and the discovery boundary. Reuse the common AB/BA loop,
 cleanup and adjudication. See [extension contracts](architecture.md#where-to-extend).
 
-For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
+For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/knowledge/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
 
 Regenerate the checkout [SearchSpace coordinate index](searchspace-index.json)
 after changing the SearchSpace Matrix, Skill registry or Skill metadata source
-files with `python tools/build_skill_coverage.py --searchspace-index`. Add
+files with `python tools/knowledge/build_skill_coverage.py --searchspace-index`. Add
 `--check` to verify without writing. The index records resource and lifecycle
 stage pairs from the numbered matrix's Candidate Skills column. Supplementary,
 unknown, explicitly excluded and conflicting Skills have no matchable pairs.
@@ -93,7 +97,7 @@ procedures, metadata, references and cases. The seven primary inference skills l
 supports explicit reads. Categorize supporting knowledge by its primary purpose as
 system-specific implementation, engineering playbook, cross-stage workflow or casebook. Follow the library navigation for its subcategory. Maintain
 the registered stable IDs and their categorized paths in `skill-index.json`, then refresh
-the compiled build inputs with `tools/build_skill_index.py`. Keep all skill
+the compiled build inputs with `tools/knowledge/build_skill_index.py`. Keep all skill
 content in the canonical library. Preserve source state and
 `UNKNOWN` license declarations; moving content does not resolve licensing.
 
@@ -118,7 +122,7 @@ When a command, module or workflow changes owners, search the old name and path
 across the checkout. Include module READMEs, CLI help, plugin builders, workflow
 files, tests and generated indexes. Use each match in context. For example,
 `SkillEval` names GitHub workflows, while local skill evaluation runs through
-[`python -m tools.skill_eval_compare`](guides/skill-evaluation/local-skill-evaluation.md). Verify the
+[`python -m tools.skill_eval.compare`](guides/skill-evaluation/local-skill-evaluation.md). Verify the
 actual entry point before renaming it in a guide.
 
 Update the owning module README or task guide in the same PR as the code.
@@ -251,8 +255,8 @@ a retained warmup image cannot substitute for the measured workload.
 
 ## Validation levels
 
-Run `python tools/validate_evidence.py` for a read-only check of every committed
-evidence bundle. [The inventory](../tools/evidence_inventory.json) declares
+Run `python tools/evidence/validate_evidence.py` for a read-only check of every committed
+evidence bundle. [The inventory](../tools/evidence/evidence_inventory.json) declares
 campaign, template, source-import, review-summary and external-archive layouts;
 new directories and recognizable manifests require an explicit classification.
 The nightly lane runs this CPU-only check. It verifies available bytes using
@@ -269,6 +273,10 @@ not committed here remain explicitly unavailable. Successful inventory checks
 do not verify those external bytes, replay validators, qualify hardware, or
 change any campaign verdict. This inventory is editable validation policy;
 the evidence it describes remains frozen.
+
+Campaign acceptance evidence is classified `kind: campaign` in the inventory. A
+`review` bundle records review summaries only and never satisfies a campaign
+gate.
 
 | Level | Evidence | Scope |
 | --- | --- | --- |

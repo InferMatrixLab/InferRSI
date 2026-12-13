@@ -57,7 +57,7 @@ If the request leaves the choice unclear, ask which submission the user wants.
 3. From the InferRSI checkout, prepare into an existing scratch directory:
 
    ```bash
-   python tools/submit_optimization_record.py prepare <delivery-dir> <scratch-dir> \
+   python tools/evidence/submit_optimization_record.py prepare <delivery-dir> <scratch-dir> \
      --facts <public-facts.json> --prompt <shareable-prompt.md>
    ```
 
@@ -103,9 +103,9 @@ git worktree add -b codex/optimization-record/<record-id> <submission-worktree> 
 From that worktree, stage and inspect:
 
 ```bash
-python tools/submit_optimization_record.py stage <scratch-dir>/<record-id>
+python tools/evidence/submit_optimization_record.py stage <scratch-dir>/<record-id>
 git diff --cached -- evidence/records/<record-id>
-python tools/submit_optimization_record.py review <record-id> \
+python tools/evidence/submit_optimization_record.py review <record-id> \
   --agent-attribution "<actual agent attribution>"
 ```
 
@@ -125,7 +125,7 @@ authorize this reviewed content for the public PR, including any prompt text.
 Following user approval, pass the exact digest printed by `review`:
 
 ```bash
-python tools/submit_optimization_record.py publish <record-id> \
+python tools/evidence/submit_optimization_record.py publish <record-id> \
   --approved-review <review-digest> --agent-attribution "<actual agent attribution>"
 ```
 

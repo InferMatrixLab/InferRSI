@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import skill_eval_retained as bridge
+from tools.skill_eval.pr import retained as bridge
 
 
 def zipped(files):
@@ -155,7 +155,8 @@ def reports(output):
             with patch.dict(os.environ, {"GITHUB_TOKEN": "fake-secret",
                                          "ANTHROPIC_API_KEY": "fake-key",
                                          "PYTHONPATH": str(data), "HTTPS_PROXY": "fake-proxy"}):
-                self.assertEqual(bridge._regrade(code, data, home), [{"verified": True}])
+                reports = bridge._regrade(code, data, home, legacy=True)
+                self.assertEqual(reports, [{"verified": True}])
 
 
 class FrozenInputTests(unittest.TestCase):
@@ -166,11 +167,11 @@ class FrozenInputTests(unittest.TestCase):
         self.code, self.data = self.root / "code", self.root / "data"
         (self.code / "tools").mkdir(parents=True)
         self.data.mkdir()
-        (self.code / "tools/controller.py").write_bytes(b"trusted")
+        (self.code / "tools/skill_eval_compare.py").write_bytes(b"trusted")
         self.frozen = {"skill": "selected", "adapter": "audit", "exam": {"grader": "a" * 64},
             "arms": {"baseline": {"git_revision": "b" * 40},
                      "candidate": {"git_revision": "c" * 40}},
-            "controllers": {"tools/controller.py": bridge._hash(b"trusted")},
+            "controllers": {"tools/skill_eval_compare.py": bridge._hash(b"trusted")},
             "files": {"plan/tasks.json": bridge._hash(b"[]"),
                       "plan/schema.json": bridge._hash(b"{}"),
                       "validator/verify.py": bridge._hash(b"raise RuntimeError('do not execute')")}}
@@ -206,7 +207,7 @@ class FrozenInputTests(unittest.TestCase):
                 elif kind == "extra":
                     self.files["selected/plan/extra.py"] = b"malicious"
                 elif kind == "controller":
-                    self.frozen["controllers"]["tools/controller.py"] = "0" * 64
+                    self.frozen["controllers"]["tools/skill_eval_compare.py"] = "0" * 64
                     self.freeze()
                 else:
                     self.frozen["arms"]["baseline"]["git_revision"] = "d" * 40
@@ -234,7 +235,7 @@ class SourceAuthenticationTests(unittest.TestCase):
         self.api = SimulatedGitHub(self.plan, zipped({}))
         self.api.run.update(event="pull_request_target", run_attempt=1,
             display_title="skill-eval plan or publish PR 7", head_sha=self.plan["head"])
-        self.patches = [patch("tools.skill_eval_auto.retained_source", return_value=10),
+        self.patches = [patch("tools.skill_eval.pr.auto.retained_source", return_value=10),
                         patch.object(bridge, "_trusted_code"),
                         patch.object(bridge, "_materialize", return_value={}),
                         patch.object(bridge, "_regrade", return_value=[])]

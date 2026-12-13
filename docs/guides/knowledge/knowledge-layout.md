@@ -2,7 +2,7 @@
 
 The diagrams and counts record the layout migration in [#516](https://github.com/InferMatrixLab/InferRSI/pull/516). The library has one physical root, one source location per registered skill and one authored file per engineering finding. Search and the catalog are two views over those sources. The migration manifest maps historical checkout paths and revisions. The [skill coverage snapshot](../../skill-coverage.md#snapshot) reports the registry count for this checkout. [Migration manifest](../../skill-layout-migration.csv)
 
-To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
+To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/knowledge/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
 
 ## Atomic library for domain authors and Apps
 
@@ -51,7 +51,7 @@ Set the half-open byte range and slice SHA-256 in `metadata.atom.source_span`.
 For a full file use `[0, size]` in bytes and the same digest for the file and
 the slice. Update composition pins and the publication grant to use the new
 Bundle revision. In a clean worktree at a simulated squash onto the current `main`, run
-`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+`python tools/release/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
 Existing revisions resolve to their original bytes in sealed snapshots.
 
 For a Case backed by released files, `case_resources` maps each public resource

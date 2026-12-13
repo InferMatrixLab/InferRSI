@@ -70,6 +70,8 @@ def _review(review, use: str | None, owner: str) -> Key | None:
             or not all(map(_text, review["revisit_when"]))):
         raise ValueError(f"{owner}: expected review state, reason and revisit_when events")
     checked = _utc(review.get("checked_through"), "checked_through", owner)
+    if "evidence" in review and review["evidence"] not in ("source", "measurement"):
+        raise ValueError(f"{owner}: review.evidence must be source or measurement")
     sensitive = review.get("time_sensitive", False)
     if not isinstance(sensitive, bool):
         raise ValueError(f"{owner}: time_sensitive must be boolean")

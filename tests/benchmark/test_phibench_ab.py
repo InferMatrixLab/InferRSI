@@ -17,15 +17,15 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 
-def load(name, directory=REPO / "tools"):
+def load(name, directory=REPO / "tools/phibench"):
     spec = importlib.util.spec_from_file_location(name, directory / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-AB = load("phibench_ab")
-TASK = load("phibench_task")
+AB = load("ab")
+TASK = load("worker")
 
 
 def entry(task, gpus=0):

@@ -4,6 +4,14 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class DecisionQuery:
+    """Explicit facts and intended use. The reader supplies the delivery clock."""
+
+    target: dict
+    purpose: str
+
+
+@dataclass(frozen=True)
 class PinnedRead:
     ref: str
     revision: str | None
@@ -15,6 +23,9 @@ class PinnedRead:
     material: bool = False
     omit_resources: bool = False
     installed_library: bool = False
+    decision: DecisionQuery | None = None
+    registered: dict | None = None
+    history: bool = False
 
 
 class MissingSkillsExtra(ValueError):

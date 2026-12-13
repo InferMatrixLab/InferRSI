@@ -34,4 +34,4 @@ For a real performance comparison, preserve model/checkpoint and quantization id
 
 See the [pinned source readset](sources.md) for source identity and verification limits.
 
-From an InferRSI source checkout, run `python tools/check_vllm_ascend_source_anchors.py --repo /path/to/vllm-ascend` to check the configuration anchors against local Git objects. This targeted check requires Git with `--no-lazy-fetch` support and does not validate every historical citation.
+From an InferRSI source checkout, run `python tools/knowledge/check_vllm_ascend_source_anchors.py --repo /path/to/vllm-ascend` to check the configuration anchors against local Git objects. This targeted check requires Git with `--no-lazy-fetch` support and does not validate every historical citation.

@@ -58,7 +58,7 @@ The seven case identities retained their previous checkout revisions even
 though their resource locations moved. The legacy `husky` skill failed the
 same source-identity validation on both snapshots, marked
 `unavailable_at_cutover`. Its registry path can still be resolved.
-Run `python tools/check_skill_layout_migration.py --before <old-checkout> --after <cutover-checkout>`
+Run `python tools/knowledge/check_skill_layout_migration.py --before <old-checkout> --after <cutover-checkout>`
 against these snapshots to verify every path and pin and reject old skill
 digests at the new checkout. Validate privately retained campaign captures
 and store revisions against their own saved material before rollout.
@@ -179,6 +179,34 @@ keys and claim revisions. Removing the final dependency requires retiring the
 old action and reviewing any independent action under its own ID. Rebuilding
 a fixed snapshot does not need a live upstream or a previous release.
 
+### Scoped decisions for Record v2
+
+The [decision reader](../src/inferrsi/knowledge/atomic/decision_view.py) takes
+an immutable generation, reviewed item revisions and a grant-checked source
+opener. A question supplies a purpose and target fields. The host supplies
+the current time again at each delivery. Unknown conditions cannot establish
+a match. Spell a version consistently in the Record, claim, action and query.
+For example, `v0.30` and `0.30` are different literals. A range such as
+`>=0.28` cannot authorize a recommendation for `0.30`.
+
+Record the reviewed strength in `review.evidence` for an item citing sources.
+`source` confirms a source check and `measurement` confirms a scoped
+measurement. An absent assessment remains unverified. A pin authenticates
+bytes. Neither a successful build nor a Record-wide `locally_verified` flag
+confirms performance or quality. A historical observation can describe its
+original conditions without answering whether the result transfers.
+
+For a current recommendation, every prerequisite must pass under the same
+target. The review interval includes `checked_through` and excludes
+`recheck_by`. A warning consumes no recommendation slot. Search continues
+through the existing ranking until it fills the limit or exhausts the input.
+The default view carries only selected text, conditions, limitations and
+citations. The byte budget applies to complete items. A receipt binds the
+delivered bytes to their source pins, selected revisions, target, purpose,
+policy version and time. Reading a registered hit checks access and time
+again. Only an explicit, authorized historical read of the exact revision
+can request the original.
+
 ### Applicability keys and recommendations
 
 Sidecar `applicability` keys follow the contract settled in
@@ -194,7 +222,7 @@ Sidecar `applicability` keys follow the contract settled in
 | `refusal_point` | Where the body says it withholds a conclusion | Invent a refusal the body does not state |
 | `hardware` | A device dependency the body establishes | Be inferred from a source's hardware |
 
-`recommendations` holds owner-supplied procedure advice. `tools/build_skill_index.py`
+`recommendations` holds owner-supplied procedure advice. `tools/knowledge/build_skill_index.py`
 copies a declared list unchanged. A declared empty list states that the procedure
 has no specific advice and does not fall back; only an absent field produces the
 generic navigation defaults.
@@ -389,7 +417,7 @@ and architecture-specific synchronization/resource/FP8 procedures. Its coverage
 inventory distinguishes inspected bodies from source headers and excluded SM100
 recipes; native execution and efficacy remain not_run.
 
-Maintain stable skill IDs, paths and backends in `skill-index.json`. After committing changed skill sources, run `tools/build_skill_index.py` to refresh the two compiled inputs. The catalog assembles public records from the registry, canonical metadata, YAML headers and source fingerprints. Indexed material selection verifies the recorded hashes against the resources it reads. [Contribution workflow](guides/knowledge/knowledge-contribution-workflow.md)
+Maintain stable skill IDs, paths and backends in `skill-index.json`. After committing changed skill sources, run `tools/knowledge/build_skill_index.py` to refresh the two compiled inputs. The catalog assembles public records from the registry, canonical metadata, YAML headers and source fingerprints. Indexed material selection verifies the recorded hashes against the resources it reads. [Contribution workflow](guides/knowledge/knowledge-contribution-workflow.md)
 
 Preserve existing states, provenance, notices,
 `UNKNOWN` licenses and the two matrices' authority. Migration and installed-package

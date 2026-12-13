@@ -11,7 +11,7 @@ import pytest
 
 from tools.doc_navigation.markdown import links, parse, tables
 from tools.doc_navigation.snapshot import Snapshot, Unchecked
-from tools.git_read import GitVersionError, require_git_version
+from tools.knowledge.git_read import GitVersionError, require_git_version
 
 ROOT = Path(__file__).resolve().parents[2]
 OPERATIONS = "docs/guides/operations.md"
@@ -59,7 +59,8 @@ def repo(tmp_path):
     git(root, "init", "-q", "-b", "main")
     shutil.copytree(ROOT / "tools/doc_navigation", root / "tools/doc_navigation",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copy(ROOT / "tools/git_read.py", root / "tools")
+    (root / "tools/knowledge").mkdir()
+    shutil.copy(ROOT / "tools/knowledge/git_read.py", root / "tools/knowledge")
     assert not (root / "tools/__init__.py").exists()
     shadow = tmp_path / "shadow/tools"
     shadow.mkdir(parents=True)

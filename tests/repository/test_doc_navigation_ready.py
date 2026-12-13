@@ -25,7 +25,7 @@ def test_navigation_runs_after_either_reference_result():
     assert JOB["if"] == "github.event_name == 'pull_request'"
     assert checkout["id"] == "checkout"
     assert checkout["with"] == {"fetch-depth": 2, "persist-credentials": False}
-    assert refs["run"] == "python3 tools/check_pr_references.py"
+    assert refs["run"] == "python3 tools/governance/check_pr_references.py"
     assert not refs.get("continue-on-error") and not JOB.get("continue-on-error")
     assert refs["env"]["PR_BODY"] == "${{ github.event.pull_request.body }}"
     assert docs["env"] == {k: refs["env"][k] for k in ("PR_BASE_SHA", "PR_HEAD_SHA")}
@@ -66,7 +66,9 @@ def summarize(folder, outcome, marker):
 @pytest.mark.parametrize("closing", [True, False])
 def test_reference_result_and_new_doc_finding(repo, tmp_path, closing):
     _, refs, docs, _ = JOB["steps"]
-    shutil.copy(ROOT / "tools/check_pr_references.py", repo / "tools")
+    checker = Path("tools/governance/check_pr_references.py")
+    (repo / checker.parent).mkdir()
+    shutil.copy(ROOT / checker, repo / checker)
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-qb", "topic")
     (repo / "docs/contracts").mkdir(parents=True)

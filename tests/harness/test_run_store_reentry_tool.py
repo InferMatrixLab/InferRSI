@@ -3,7 +3,7 @@ import json
 import pytest
 
 from inferrsi.harness.records.artifact_primitives import file_lock
-from tools import check_run_store_reentry as checker
+from tools.run_store_reentry import check as checker
 
 
 @pytest.fixture
