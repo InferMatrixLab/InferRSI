@@ -7,9 +7,9 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from ...harness.executor.launch_records import inspect_launch_record
-from ...harness.records.atomic_json import durable_write_json
-from ..storage.artifacts import digest, file_lock, sha256
+from ..records.artifact_primitives import digest, file_lock, sha256
+from ..records.atomic_json import durable_write_json
+from .launch_records import inspect_launch_record
 
 INVENTORY_ENV = "INFERRSI_QUALITY_LAUNCH_INVENTORY"
 EMPTY = {"recorded_empty", "observed_empty", "not_spawned"}
@@ -28,6 +28,8 @@ def state_directory():
 
 
 def _paths(plan, *, create=True):
+    # Keep the existing registry key. Cache ownership uses the protocol digest
+    # supplied by the caller, which can use a different JSON encoding.
     key = digest(plan)
     base = Path(plan.get("execution_state_dir", state_directory()))
     selected = os.environ.get("INFERRSI_QUALITY_STATE_DIR")
@@ -115,7 +117,7 @@ def launch(execute, job=None, *, cleanup_seconds=None):
     return tracked
 
 
-def _observations(plan, record):
+def _observations(target, record):
     if reference := record.get("recovery_cleanup"):
         path = Path(reference["path"])
         if sha256(path) != reference["sha256"]:
@@ -125,10 +127,7 @@ def _observations(plan, record):
         inventory = _inventory(Path(record["launch_inventory"]))
     except (OSError, ValueError, KeyError):
         return [{"observation": "launch_inventory_unavailable"}]
-    from ...benchmark.validators.vbench import digest as target_digest
-
     paths = {Path(p) for p in inventory["paths"]}
-    target = target_digest(plan)
     cache = Path(record["cache"]) if record.get("cache") else None
     for entry in dict.fromkeys(record["work_roots"]):
         root = Path(entry)
@@ -149,7 +148,7 @@ def _observations(plan, record):
             for path in sorted(paths)]
 
 
-def status(plan):
+def status(plan, *, target_sha256):
     root = _paths(plan, create=False)
     if not root.exists():
         return {"state": "idle", "can_start": True}
@@ -158,7 +157,7 @@ def status(plan):
             record = _read(root)
             if record is None:
                 return {"state": "idle", "can_start": True}
-            evidence = _observations(plan, record)
+            evidence = _observations(target_sha256, record)
             terminal = record["state"] in {"completed", "recovered"}
             return {**record, "state": record["state"] if terminal else "interrupted",
                     "can_start": terminal, "can_recover": not terminal and all(
@@ -208,9 +207,7 @@ def _owned_cache(entry, record, target):
     return isinstance(binding, dict) and binding.get("protocol_sha256") == target
 
 
-def _archive_cache(plan, record, evidence):
-    from ...benchmark.validators.vbench import digest as target_digest
-
+def _archive_cache(plan, record, evidence, target):
     if record.get("cache") is None:
         return []
     cache = Path(record["cache"])
@@ -218,7 +215,6 @@ def _archive_cache(plan, record, evidence):
     if cache.is_symlink() or archive.parent.is_symlink() or archive.is_symlink():
         raise ValueError("Quality cache recovery cannot traverse symbolic links")
     archived = []
-    target = target_digest(plan)
     for entry in cache.iterdir():
         if len(entry.name) != 64 or any(c not in "0123456789abcdef" for c in entry.name):
             continue
@@ -237,7 +233,7 @@ def _archive_cache(plan, record, evidence):
     return archived
 
 
-def recover(plan):
+def recover(plan, *, target_sha256):
     root = _paths(plan)
     try:
         with file_lock(root / ".lock"):
@@ -247,7 +243,7 @@ def recover(plan):
             cache_lock = (file_lock(Path(record["cache"]) / ".quality.lock")
                           if record.get("cache") else nullcontext())
             with cache_lock:
-                evidence = _observations(plan, record)
+                evidence = _observations(target_sha256, record)
                 if any(row["observation"] not in EMPTY for row in evidence):
                     raise QualityJobBusy({**record, "launch_observations": evidence})
                 cleanup = root / "jobs" / (record["job_id"] + "-cleanup.json")
@@ -255,13 +251,24 @@ def recover(plan):
                 record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
                 _write(root, record)
                 # Preserve failed receipts and video artifacts before making the lease reusable.
-                archived = _archive_cache(plan, record, evidence)
+                archived = _archive_cache(plan, record, evidence, target_sha256)
                 record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
                               cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
                 _write(root, record)
                 return {**record, "can_start": True}
     except BlockingIOError:
         raise QualityJobBusy(_read(root)) from None
+
+
+@contextmanager
+def cached_execution(plan, result, cache, baseline_cache):
+    """Acquire the protocol lease before the shared cache lock, as in recovery."""
+    lease = nullcontext()
+    if "validation_budget" in plan:
+        lease = claim(plan, result, [result.parent, cache], cache=cache,
+                      baseline_cache=baseline_cache)
+    with lease as job, file_lock(cache / ".quality.lock"):
+        yield job
 
 
 @contextmanager
