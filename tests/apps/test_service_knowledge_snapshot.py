@@ -1,6 +1,8 @@
 """A fingerprint-free search retains the actual bytes its reads can deliver."""
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -164,7 +166,12 @@ def test_missing_retained_attachment_never_falls_back_to_current_package(campaig
     search = json.loads((root / found["reference"]["path"]).read_bytes())
     retained = root / search["source_snapshot"] / IDENTITY
     primary = Path(hit["body_resource"])
-    (retained / primary.parent / LINK).unlink()
+    attachment = retained / primary.parent / LINK
+    mode = attachment.stat().st_mode
+    assert not mode & stat.S_IWUSR
+    if os.name == "nt":  # Windows refuses to unlink even an owned read-only copy.
+        attachment.chmod(mode | stat.S_IWUSR)
+    attachment.unlink()
     assert rejected([*hit["read_args"], "--resource", LINK]) == 2
     assert "Unknown resource" in campaign["capsys"].readouterr().err
     assert read(campaign, hit["read_args"])["content"]
