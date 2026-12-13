@@ -154,6 +154,19 @@ def test_store_cannot_shadow_read_only_identities(tmp_path):
     assert store.identities() == []
 
 
+def test_store_reserves_authored_records_hidden_from_legacy_readers(tmp_path, monkeypatch):
+    from inferrsi.knowledge.atomic import knowledge_store
+    from tests.knowledge.test_record_contract import record
+
+    row = record("decision_only")
+    monkeypatch.setattr(knowledge_store.InstalledGeneration, "from_package", lambda **kw: None)
+    monkeypatch.setattr(knowledge_store, "authored_records", lambda root: [row])
+    store = store_at(tmp_path)
+    with pytest.raises(IdentityError, match="read-only package"):
+        store.create(adaptation(identity=row["id"]))
+    assert not store.identities()
+
+
 def test_identity_added_later_to_checkout_is_ambiguous(tmp_path):
     skills = tmp_path / "checkout" / "skills"
     (skills / "later").mkdir(parents=True)
