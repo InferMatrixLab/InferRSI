@@ -198,12 +198,14 @@ and `alpha_for_gain` the coefficient at which the bonus equals a gain of
 2%, 5% or 10%. `rows` compare each coefficient on synthetic success-and-gain
 scenarios: mean collected reward with its Monte Carlo error, the pull pattern to
 expect (`mean_pulls` per mechanism beside the pulls of the round-robin
-diagnostic), share of the attainable reward, how often the sequence departs from
-the round-robin diagnostic, and the number of score-based decisions. `published`
+diagnostic), expected reward relative to always using the best fixed mechanism,
+how often the sequence departs from round-robin, and the number of score-based
+decisions. `published`
 reproduces with the same rule the pull patterns that were computed by hand on the
 governing Issue before this tool existed, and says whether each one matches.
 
-The rewards are synthetic and the scenarios are illustrative. The tables show
+Synthetic gains are capped at one. Both sides of the reward comparison account
+for the success rate on the first attempt and on later attempts. The tables show
 the scale at which `alpha` has an effect; they do not choose `alpha` for a task
 and are not device evidence.
 

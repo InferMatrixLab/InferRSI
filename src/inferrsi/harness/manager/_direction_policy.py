@@ -18,6 +18,8 @@ import random
 import re
 import sys
 import uuid
+from collections import deque
+from decimal import Decimal
 from pathlib import Path
 
 from ..records.artifact_primitives import digest
@@ -144,32 +146,32 @@ def improvement(metric: str, before, after) -> float | None:
     if (type(before) not in (int, float) or type(after) not in (int, float)
             or not math.isfinite(before) or not math.isfinite(after) or before <= 0 or after <= 0):
         return None
-    return (before - after) / before if metric == "minimize" else (after - before) / after
+    # Compare the decimal scores as recorded. A float subtraction can turn 1.98 -> 2 into
+    # a gain just above 1%, while a tolerance would also accept genuinely larger gains.
+    before, after = Decimal(str(before)), Decimal(str(after))
+    return float((before - after) / before if metric == "minimize" else (after - before) / after)
 
 
-def plateau(policy: dict, rounds, best, metric: str) -> dict | None:
-    """Detect a plateau: the last window of conclusive rounds gained at most epsilon.
-
-    The gain compares the verified best after the window with the incumbent
-    immediately before it. Inconclusive and interrupted rounds are not window members.
-    """
+def plateau(policy: dict, rounds, metric: str) -> dict | None:
+    """Find the first qualifying window using only retained conclusive rounds."""
     window, epsilon = policy["plateau"]["window"], policy["plateau"]["epsilon"]
-    conclusive = [record for record in rounds
-                  if record.get("assessment", {}).get("status") in CONCLUSIVE
-                  and isinstance(record.get("selection"), dict)]
-    if len(conclusive) < window:
-        return None
-    members = conclusive[-window:]
-    if len({record.get("reference_epoch") for record in members}) != 1:
-        return None
-    before = members[0]["selection"].get("best_score_before")
-    gain = improvement(metric, before, best)
-    if gain is None or gain > epsilon:
-        return None
-    # The hit names its comparison base and the divisor, so the gain can be recomputed.
-    return {"round": len(rounds), "window": window, "improvement": gain, "epsilon": epsilon,
-            "incumbent_before_window": before, "best": best,
-            "denominator": best if metric == "maximize" else before}
+    members = deque()
+    for number, record in enumerate(rounds, 1):
+        if record["assessment"]["status"] not in CONCLUSIVE:
+            continue
+        if members and record.get("reference_epoch") != members[-1].get("reference_epoch"):
+            members.clear()
+        members.append(record)
+        if len(members) < window:
+            continue
+        before = members.popleft()["selection"]["best_score_before"]
+        best = record["best_after"]["score"]
+        gain = improvement(metric, before, best)
+        if gain is not None and gain <= epsilon:
+            return {"round": number, "window": window, "improvement": gain, "epsilon": epsilon,
+                    "incumbent_before_window": before, "best": best,
+                    "denominator": best if metric == "maximize" else before}
+    return None
 
 
 def binding(state: dict, number: int, diagnosis_id) -> dict:
@@ -334,10 +336,9 @@ def _can_issue(state, plan):
 
 def advance(direction: dict, policy: dict, state: dict, plan: dict, diagnosis_id) -> None:
     """Re-evaluate the policy after the round records or the diagnosis changed."""
-    best = state["best"]["score"]
     ties = binding(state, len(state["rounds"]) + 1, diagnosis_id)
-    if direction["phase"] == ARMED and best is not None:
-        hit = plateau(policy, state["rounds"], best, plan["selection"]["direction"])
+    if direction["phase"] == ARMED:
+        hit = plateau(policy, state["rounds"], plan["selection"]["direction"])
         if hit is not None:
             direction.update(phase=ACTIVE, plateau=hit,
                              bottleneck=ties["bottleneck"], reference_epoch=ties["reference_epoch"])
@@ -426,14 +427,10 @@ def verify(state: dict, plan: dict) -> None:
     declared, excluded = order_of(policy), set()
     replay = {"session_id": direction["session_id"], "epoch": 0, "decisions": [],
               "arms": {key: {"pulls": 0, "reward": 0.0} for key in declared}}
-    hit = direction.get("plateau")
-    if hit is not None:
-        if (not isinstance(hit, dict) or type(hit.get("round")) is not int
-                or not 0 < hit["round"] <= len(state["rounds"])
-                or hit != plateau(policy, state["rounds"][:hit["round"]],
-                                  state["rounds"][hit["round"] - 1]["best_after"]["score"],
-                                  plan["selection"]["direction"])):
-            raise ValueError("Direction plateau differs from the retained rounds")
+    hit = plateau(policy, state["rounds"], plan["selection"]["direction"])
+    if (digest(direction.get("plateau")) != digest(hit)
+            or (hit is None) != (direction["phase"] == ARMED)):
+        raise ValueError("Direction plateau differs from the retained rounds")
     number = hit["round"] + 1 if hit else 1
     decision = None
     for item in decisions:
@@ -470,9 +467,18 @@ def verify(state: dict, plan: dict) -> None:
         raise ValueError("Direction statistics differ from the retained rounds")
     if direction["phase"] != ARMED and number != len(state["rounds"]) + 1:
         raise ValueError("Direction rounds differ from the retained decisions")
+    pending = state.get("pending") or {}
+    diagnoses = state.get("diagnoses")
+    latest = diagnoses[-1]["id"] if diagnoses else None
+    if direction["phase"] == ACTIVE and pending.get("kind") == "round":
+        # No new decision can be issued until the admitted attempt is settled.
+        if (not decision or attempts.get(decision["id"]) is not pending
+                or pending.get("diagnosis_id") != latest):
+            raise ValueError("Direction pending round differs from the latest decision")
+    elif pending.get(STATE_KEY) is not None:
+        raise ValueError("Direction pending binding is not for an active round")
     stop = None
-    if (len(records) == policy["attempt_cap"]
-            and (state.get("pending") or {}).get("kind") != "round"):
+    if len(records) == policy["attempt_cap"] and pending.get("kind") != "round":
         stop = {"reason": "attempt_cap", "round": number}
     elif len(excluded) == len(declared):
         stop = {"reason": "no_available_mechanism", "round": number}
@@ -482,8 +488,6 @@ def verify(state: dict, plan: dict) -> None:
     if direction["phase"] == ACTIVE and _can_issue(state, plan):
         if not decision or decision["id"] in consumed:
             raise ValueError("Direction policy has no outstanding decision")
-        diagnoses = state.get("diagnoses")
-        latest = diagnoses[-1]["id"] if diagnoses else None
         expected = {**decision, **binding(state, number, latest)}
     if "receipt" not in direction or direction["receipt"] != expected:
         raise ValueError("Direction receipt differs from the replayed decision")

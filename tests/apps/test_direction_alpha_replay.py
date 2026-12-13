@@ -47,6 +47,21 @@ def test_a_large_bonus_reproduces_round_robin_and_a_small_one_follows_the_reward
     assert dead["mean_pulls"] == [2, 2, 2] and dead["departs_from_round_robin"] == 0.0
 
 
+def test_reward_share_accounts_for_first_pulls_and_the_session_reward_cap(monkeypatch):
+    # Three attempts initialize all arms. The best fixed arm pays its first-pull penalty
+    # once, then uses its higher success rate twice. Expectations include the cap at one.
+    name = "first-pull-penalty"
+    row = replay.simulate(name, replay.SCENARIOS[name], 0.05, 3, 4, 2026)
+    assert row["best_arm_share"] == 0.203127
+
+    monkeypatch.setattr(replay.random.Random, "lognormvariate", lambda *args: 1.5)
+    arms = ((1, 1, 1), (1, 1, 0.5), (0, 0, 0))
+    row = replay.simulate("capped", arms, 0.05, 3, 2, 2026)
+    assert row["mean_reward"] == 2.0
+    # Integrated capped means for medians 1 and 0.5 are 0.828341 and 0.549388.
+    assert row["best_arm_share"] == 0.554413
+
+
 def test_the_rule_reproduces_the_pull_patterns_published_before_the_tool(monkeypatch):
     # A reviewer and the acceptance owner each ran the section 4 rule by hand on the Issue;
     # the session rule has to give exactly their pull counts and, where given, their order.

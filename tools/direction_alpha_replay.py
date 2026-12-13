@@ -2,8 +2,8 @@
 
 The selection rule is the one a session runs (harness.manager._direction_policy),
 so the tables cannot drift from the implementation. The rewards are synthetic:
-a mechanism succeeds with a fixed probability, and a success is an adopted
-candidate whose gain over the incumbent is lognormal. The tables show the scale
+a mechanism has first and later success probabilities, and a success earns a
+lognormal gain capped at one, like a session reward. The tables show the scale
 of the UCB exploration bonus against the scale of measured gains, the pull
 pattern to expect from each coefficient, and how often it leaves the diagnostic
 round-robin sequence. `published` reproduces, with the session rule, the pull
@@ -119,7 +119,17 @@ def _draw(mechanism, first, rng):
     first_rate, later_rate, gain = mechanism
     if rng.random() >= (first_rate if first else later_rate):
         return 0.0
-    return rng.lognormvariate(math.log(gain), LOG_SIGMA)
+    return min(1.0, rng.lognormvariate(math.log(gain), LOG_SIGMA))
+
+
+def _mean_gain(gain):
+    """Mean of a successful draw with the same cap as _draw."""
+    if not gain:
+        return 0.0
+    # For X lognormal with median gain, E[min(X, 1)] = E[X * 1{X < 1}] + P(X >= 1).
+    cdf = statistics.NormalDist().cdf
+    z = -math.log(gain) / LOG_SIGMA
+    return gain * math.exp(LOG_SIGMA ** 2 / 2) * cdf(z - LOG_SIGMA) + cdf(-z)
 
 
 def trajectory(policy, arms, attempts, rng):
@@ -158,19 +168,21 @@ def simulate(name, arms, alpha, attempts, repeats, seed):
     """Collect one coefficient's outcome distribution over `repeats` independent budgets."""
     policy = _policy(alpha, attempts)
     rng = random.Random(f"{seed}:{name}:{alpha!r}")
-    expected = [later_rate * gain for _, later_rate, gain in arms]
-    top = max(expected)
+    expected = [(first, later, _mean_gain(gain)) for first, later, gain in arms]
+    top = max((first + (attempts - 1) * later) * mean for first, later, mean in expected)
     reference = _reference(attempts)
     totals, shares, departures, scores, patterns = [], [], [], [], []
     for _ in range(repeats):
         sequence, kinds, total = trajectory(policy, arms, attempts, rng)
         totals.append(total)
-        # Share of the attainable reward: undefined when no mechanism can succeed.
-        shares.append(None if not top else
-                      sum(expected[index] for index in sequence) / (attempts * top))
+        # Every arm is initialized once. Compare with spending the budget on the best fixed arm.
+        pulls = [sequence.count(index) for index in range(ARMS)]
+        attained = sum((first + (count - 1) * later) * mean
+                       for count, (first, later, mean) in zip(pulls, expected))
+        shares.append(attained / top if top else None)
         departures.append(sequence != reference)
         scores.append(kinds.count("score_based"))
-        patterns.append([sequence.count(index) for index in range(ARMS)])
+        patterns.append(pulls)
     return {
         "scenario": name, "attempts": attempts, "alpha": policy["alpha"],
         "mean_reward": _mean(totals),

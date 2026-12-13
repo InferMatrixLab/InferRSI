@@ -67,6 +67,11 @@ def _reacquire_session(root, deadline):
         yield
 
 
+def _baseline_candidate(plan):
+    return {"path": plan["baseline_path"], "sha256": plan["baseline_sha256"],
+            "score": plan["selection"]["initial_score"], "kind": "baseline"}
+
+
 def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
     if plan.get("schema_version") == 4:
@@ -100,9 +105,7 @@ def initialize(root: Path, plan: dict) -> dict:
         "schema_version": 1, "plan_digest": digest(plan), "started_at": started,
         "deadline": started + plan["max_seconds"], "state": "active", "rounds": [],
         "contexts": [], "pending": None, "final": None,
-        "best": {"path": plan["baseline_path"],
-                 "sha256": plan["baseline_sha256"],
-                 "score": plan["selection"]["initial_score"], "kind": "baseline"},
+        "best": _baseline_candidate(plan),
     }
     if policy is not None:
         state[direction_policy.STATE_KEY] = direction_policy.initial(
@@ -199,6 +202,11 @@ def _load(root, *, read_only=False):
     # its bytes once per load, while comparing every stored digest independently.
     identity = cache(candidates.identity)
     _validate_frozen(root, plan, identity)
+    if direction_policy.POLICY_KEY in plan:
+        rounds = state["rounds"]
+        incumbent = rounds[-1].get("best_after") if rounds else _baseline_candidate(plan)
+        if not incumbent or digest(state.get("best")) != digest(incumbent):
+            raise ValueError("Direction incumbent differs from the retained result")
     if identity(root / state["best"]["path"]) != state["best"]["sha256"]:
         raise ValueError("Selected candidate changed")
     diagnoses = _diagnosis_index(state)
@@ -677,6 +685,8 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     state.setdefault("diagnoses", []).append(diagnosis)
     _advance_direction(plan, state)
     diagnosis_trace.save_state(root, state, atomic_write_json)
+    if direction_policy.POLICY_KEY in plan and state["rounds"]:
+        atomic_write_json(root / "summary.json", _summary(root, plan, state))
     return {"diagnosis": diagnosis}
 
 

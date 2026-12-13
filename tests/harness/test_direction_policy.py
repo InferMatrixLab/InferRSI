@@ -39,6 +39,7 @@ def _record(number, mechanism, status="completed", outcome="not_better_than_best
     return {"kind": "round", "path": f"rounds/round-{number:02d}",
             "assessment": {"status": status, "score": score},
             "selection": {"outcome": outcome, "best_score_before": before},
+            "best_after": {"score": score if outcome == "adopted" else before},
             policy_module.STATE_KEY: {"receipt": receipt or f"direction-{number:03d}",
                                       "epoch": epoch, "mechanism_id": mechanism, "kind": kind,
                                       "available": list(available),
@@ -205,44 +206,53 @@ def test_the_round_robin_diagnostic_follows_the_observed_available_sets():
 def test_plateau_compares_the_incumbent_before_the_window_with_the_current_best():
     policy = _frozen()
     flat = [_record(1, "reuse", before=1.5, score=1.5),
-            _record(2, "fusion", before=1.5, score=1.5),
-            _record(3, "rope", status="candidate_failure", score=None)]
-    hit = policy_module.plateau(policy, flat, 1.5104, "maximize")
+            _record(2, "fusion", outcome="adopted", before=1.5, score=1.5104),
+            _record(3, "rope", status="candidate_failure", before=1.5104, score=None)]
+    hit = policy_module.plateau(policy, flat, "maximize")
     # The hit keeps its comparison base and divisor: (1.5104 - 1.5) / 1.5104.
     assert hit == {"round": 3, "window": 3, "improvement": pytest.approx(1 - 1.5 / 1.5104),
                    "epsilon": 0.01, "incumbent_before_window": 1.5, "best": 1.5104,
                    "denominator": 1.5104}
-    assert policy_module.plateau(policy, flat, 1.6, "maximize") is None
     # The incumbent before the window supplies the denominator, not the session start:
     # measured from 1.0 the same history would look like a 33% gain.
-    history = [_record(1, "reuse", outcome="adopted", before=1.0, score=1.5),
-               _record(2, "fusion", before=1.5, score=1.5),
-               _record(3, "rope", before=1.5, score=1.5),
-               _record(4, "fusion", status="candidate_failure", before=1.5, score=None)]
-    hit = policy_module.plateau(policy, history, 1.5104, "maximize")
+    history = [_record(1, "reuse", outcome="adopted", before=1.0, score=1.5), *flat]
+    hit = policy_module.plateau(policy, history, "maximize")
     assert hit["round"] == 4 and hit["improvement"] == pytest.approx(1 - 1.5 / 1.5104)
-    assert policy_module.plateau(policy, history, 2.0, "maximize") is None
+    assert policy_module.plateau(policy, history[:3], "maximize") is None
     # Inconclusive and interrupted rounds are neither window members nor window extensions.
-    skipped = [*flat, _record(4, "reuse", status="infrastructure_failure", score=None),
-               _record(5, "reuse", status="interrupted", score=None)]
-    assert policy_module.plateau(policy, skipped, 1.5104, "maximize")["round"] == 5
-    assert policy_module.plateau(policy, flat[:2], 1.5, "maximize") is None
-    assert policy_module.plateau(policy, flat, None, "maximize") is None
+    skipped = [*flat[:2], _record(3, "reuse", status="infrastructure_failure", score=None),
+               _record(4, "reuse", status="interrupted", score=None), flat[2]]
+    assert policy_module.plateau(policy, skipped, "maximize")["round"] == 5
+    assert policy_module.plateau(policy, skipped[:-1], "maximize") is None
+    assert policy_module.plateau(policy, flat + flat, "maximize")["round"] == 3
+    flat[-1]["reference_epoch"] = 1
+    assert policy_module.plateau(policy, flat, "maximize") is None
     slower = [_record(1, "reuse", outcome="adopted", before=100.0, score=80.0),
               _record(2, "fusion", before=80.0, score=80.0),
               _record(3, "rope", before=80.0, score=80.0),
               _record(4, "reuse", before=80.0, score=80.0)]
-    assert policy_module.plateau(policy, slower, 80.0, "minimize") == {
+    assert policy_module.plateau(policy, slower, "minimize") == {
         "round": 4, "window": 3, "improvement": 0.0, "epsilon": 0.01,
         "incumbent_before_window": 80.0, "best": 80.0, "denominator": 80.0}
     # A minimize gain divides by the incumbent before the window, a maximize one by the new best.
-    faster = policy_module.plateau(policy, slower, 79.5, "minimize")
+    slower[-1] = _record(4, "reuse", outcome="adopted", before=80.0, score=79.5)
+    faster = policy_module.plateau(policy, slower, "minimize")
     assert faster["improvement"] == pytest.approx(1 - 79.5 / 80) and faster["denominator"] == 80.0
     # Subtract before division so 100 -> 95 lands on the inclusive 5% boundary.
     rule = _frozen(plateau={"window": 1, "epsilon": 0.05})
     for metric, before, after in (("minimize", 100, 95), ("maximize", 95, 100)):
-        record = _record(1, "reuse", before=before, score=after)
-        assert policy_module.plateau(rule, [record], after, metric)["improvement"] == 0.05
+        record = _record(1, "reuse", outcome="adopted", before=before, score=after)
+        assert policy_module.plateau(rule, [record], metric)["improvement"] == 0.05
+
+
+def test_plateau_includes_the_decimal_boundary_without_widening_it():
+    rule = _frozen(plateau={"window": 1, "epsilon": 0.01})
+    for metric, before, after in (("maximize", 1.98, 2.0), ("minimize", 2.0, 1.98)):
+        record = _record(1, "reuse", outcome="adopted", before=before, score=after)
+        assert policy_module.plateau(rule, [record], metric)["improvement"] == 0.01
+        target = math.inf if metric == "maximize" else 0
+        record["best_after"]["score"] = math.nextafter(after, target)
+        assert policy_module.plateau(rule, [record], metric) is None
 
 
 @pytest.mark.parametrize("metric,before,score,expected", [
@@ -338,13 +348,18 @@ def test_advance_issues_no_decision_once_the_search_cannot_continue():
     assert direction["receipt"]["round"] == 1
 
 
-def _drive(policy, direction, state, plan, outcomes):
+def _drive(policy, state, plan, outcomes):
     """Settle rounds the way Manager does: decide, admit, settle, then re-evaluate."""
+    direction = policy_module.initial(policy, state, policy_module.ARMED)
     state[policy_module.STATE_KEY] = direction
-    for number, (status, outcome, score) in enumerate(outcomes, 1):
-        policy_module.advance(direction, policy, state, plan, "diagnosis-1")
+    for number in range(1, policy["plateau"]["window"] + 1):
+        record = _record(number, "reuse")
+        del record[policy_module.STATE_KEY]
+        state["rounds"].append(record)
+    policy_module.advance(direction, policy, state, plan, "diagnosis-1")
+    for status, outcome, score in outcomes:
         receipt = direction["receipt"]
-        record = _record(number, receipt["mechanism_id"], status, outcome,
+        record = _record(receipt["round"], receipt["mechanism_id"], status, outcome,
                          state["best"]["score"], score, kind=receipt["kind"], receipt=receipt["id"])
         direction["attempts"] += 1
         direction["receipt"] = None
@@ -361,14 +376,14 @@ def test_verify_recomputes_statistics_from_retained_records():
     plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
             "round_limit": 8}
     state = _state()
-    direction = _drive(policy, policy_module.initial(policy, state, policy_module.ACTIVE),
-                       state, plan, [("completed", "adopted", 1.05),
-                                     ("candidate_failure", "not_eligible", None),
-                                     ("infrastructure_failure", "not_better_than_best", None)])
+    direction = _drive(policy, state, plan, [
+        ("completed", "adopted", 1.05),
+        ("candidate_failure", "not_eligible", None),
+        ("infrastructure_failure", "not_better_than_best", None)])
     policy_module.verify(state, plan)
     assert direction["phase"] == policy_module.EXHAUSTED
-    assert [record[policy_module.STATE_KEY]["kind"] for record in state["rounds"]] == [
-        "initialization"] * 3
+    assert [record[policy_module.STATE_KEY]["kind"]
+            for record in policy_module.attributed(state)] == ["initialization"] * 3
     # A repeated settlement, a dropped attempt or a lost decision is visible on the next load.
     original = json.loads(json.dumps(state))
     for mutate in (
@@ -378,21 +393,21 @@ def test_verify_recomputes_statistics_from_retained_records():
         lambda copy, tied: tied["decisions"][0].update(round=29),
         lambda copy, tied: tied["stop"].update(reason="no_available_mechanism"),
         lambda copy, tied: copy["rounds"].reverse(),
-        lambda copy, tied: (copy["rounds"][0][policy_module.STATE_KEY].update(reward=0.7),
+        lambda copy, tied: (copy["rounds"][-3][policy_module.STATE_KEY].update(reward=0.7),
                             tied["arms"]["reuse"].update(reward=0.7)),
         lambda copy, tied: tied["arms"].update(unknown={"pulls": 0, "reward": 0.0}),
         lambda copy, tied: tied.update(config_sha256="0" * 64),
         lambda copy, tied: tied.update(arms=[]),
         lambda copy, tied: tied.update(decisions=[{"id": "direction-001", "kind": "mystery"}]),
-        lambda copy, tied: copy["rounds"][0][policy_module.STATE_KEY].update(receipt=5),
+        lambda copy, tied: copy["rounds"][-3][policy_module.STATE_KEY].update(receipt=5),
         lambda copy, tied: copy.pop(policy_module.STATE_KEY),
         # A round claims a mechanism its decision never selected, with statistics to match.
         lambda copy, tied: (
-            copy["rounds"][1][policy_module.STATE_KEY].update(mechanism_id="rope"),
+            copy["rounds"][-2][policy_module.STATE_KEY].update(mechanism_id="rope"),
             tied["arms"].update(fusion={"pulls": 0, "reward": 0.0},
                                 rope={"pulls": 1, "reward": 0.0})),
         # A round claims an available set its decision never logged.
-        lambda copy, tied: copy["rounds"][0][policy_module.STATE_KEY].update(excluded=["rope"]),
+        lambda copy, tied: copy["rounds"][-3][policy_module.STATE_KEY].update(excluded=["rope"]),
         # The epoch counter and the reset records disagree.
         lambda copy, tied: tied.update(resets=[{"epoch": 1}]),
         lambda copy, tied: tied.update(epoch=1),
@@ -408,18 +423,21 @@ def test_verify_counts_an_in_flight_and_an_unrun_attempt_without_a_reward():
     plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
             "round_limit": 8}
     state = _state()
-    direction = _drive(policy, policy_module.initial(policy, state, policy_module.ACTIVE),
-                       state, plan, [("completed", "adopted", 1.05)])
+    direction = _drive(policy, state, plan, [("completed", "adopted", 1.05)])
     outstanding = direction["receipt"]
     admitted = outstanding["mechanism_id"]
     pending = {key: value for key, value
-               in _record(2, admitted, kind=outstanding["kind"], receipt=outstanding["id"]).items()
-               if key not in ("assessment", "selection")}
+               in _record(outstanding["round"], admitted, kind=outstanding["kind"],
+                          receipt=outstanding["id"]).items()
+               if key not in ("assessment", "selection", "best_after")}
+    pending["diagnosis_id"] = "diagnosis-1"
     # Admission consumes the receipt before execution; the attempt is journalled as pending.
     direction["attempts"] += 1
     direction["receipt"] = None
     state["pending"] = pending
     policy_module.verify(state, plan)
+    with pytest.raises(ValueError, match="Direction pending"):
+        policy_module.verify({**state, "pending": {**pending, "diagnosis_id": "old"}}, plan)
     # The in-flight attempt is already an exposure, with the kind of the decision that admitted it.
     assert policy_module.exposures(state) == {**NO_EXPOSURE, "initialization": 2}
     # A round stopped before runtime evaluation is retained as an unrun attempt.
@@ -442,12 +460,11 @@ def test_round_robin_counts_its_own_choices_when_ucb_favors_one_mechanism():
     policy = _frozen(alpha=0.01, attempt_cap=6)
     state = _state()
     plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
-            "round_limit": 6}
-    direction = _drive(policy, policy_module.initial(policy, state, policy_module.ACTIVE),
-                       state, plan, [("completed", "adopted", 2.0)]
+            "round_limit": 9}
+    direction = _drive(policy, state, plan, [("completed", "adopted", 2.0)]
                        + [("completed", "not_better_than_best", 1.0)] * 5)
     policy_module.verify(state, plan)
-    assert direction["stop"] == {"reason": "attempt_cap", "round": 7}
+    assert direction["stop"] == {"reason": "attempt_cap", "round": 10}
     report = policy_module.report(direction, policy, state)
     assert [row["mechanism_id"] for row in report["sequence"]] == IDS + ["reuse"] * 3
     assert [row["mechanism_id"] for row in report["round_robin_replay"]] == IDS * 2
@@ -456,9 +473,9 @@ def test_round_robin_counts_its_own_choices_when_ucb_favors_one_mechanism():
 def test_report_replays_round_robin_under_the_observed_available_sets():
     policy = _frozen()
     state = _state()
-    direction = _drive(policy, policy_module.initial(policy, state, policy_module.ACTIVE),
-                       state, {policy_module.POLICY_KEY: policy,
-                               "selection": {"direction": "maximize"}, "round_limit": 8},
+    plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
+            "round_limit": 8}
+    direction = _drive(policy, state, plan,
                        [("completed", "adopted", 1.05), ("completed", "not_better_than_best", 1.03),
                         ("completed", "not_better_than_best", 1.03),
                         ("completed", "not_better_than_best", 1.03)])
@@ -476,13 +493,13 @@ def test_report_replays_round_robin_under_the_observed_available_sets():
     view = policy_module.view(direction, policy, state, "maximize")
     assert view["effective_exposures"] == 1
     # The status names the comparison base of the window beside its gain.
-    assert view["window"] == {"conclusive_rounds": 4, "window": 3, "improvement": 0.0,
+    assert view["window"] == {"conclusive_rounds": 7, "window": 3, "improvement": 0.0,
                               "epsilon": 0.01, "incumbent_before_window": 1.05}
-    assert view["plateau"] is None  # this direction started active, outside any plateau hit
+    assert view["plateau"]["round"] == 3
     assert view["phase"] == "active" and view["arms"][0] == {
         "id": "reuse", "skills": ["host-overhead-optimization"], "pulls": 2,
         "mean_reward": pytest.approx((1 - 1 / 1.05) / 2)}
-    assert view["arms"][2]["mean_reward"] == 0.0 and view["receipt"]["round"] == 5
+    assert view["arms"][2]["mean_reward"] == 0.0 and view["receipt"]["round"] == 8
 
 
 def test_decisions_log_the_availability_fallback_and_keep_absent_statistics():
@@ -560,12 +577,10 @@ def test_verify_replays_exclusions_and_refuses_a_decision_consumed_twice():
     plan = {policy_module.POLICY_KEY: policy, "selection": {"direction": "maximize"},
             "round_limit": 8}
     state = _state()
-    direction = policy_module.sync(
-        policy_module.initial(policy, state, policy_module.ACTIVE), policy, _ties(state, 1))
+    direction = _drive(policy, state, plan, [])
     policy_module.exclude(direction, "reuse", "operator absent from this graph", 1.0)
-    direction = policy_module.sync(direction, policy, _ties(state, 1))
-    state[policy_module.STATE_KEY] = direction
-    record = _record(1, "fusion", kind="initialization", available=["fusion", "rope"],
+    direction = policy_module.sync(direction, policy, _ties(state, 4))
+    record = _record(4, "fusion", kind="initialization", available=["fusion", "rope"],
                      receipt=direction["receipt"]["id"])
     direction["attempts"] += 1
     direction["receipt"] = None

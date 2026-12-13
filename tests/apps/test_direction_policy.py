@@ -391,6 +391,9 @@ def test_new_diagnosis_resets_the_statistics_and_the_receipt(task, tmp_path, cap
     policy = status["direction_policy"]
     assert (policy["epoch"], policy["epoch_resets"], policy["attempts"]) == (1, 1, 1)
     assert [arm["pulls"] for arm in policy["arms"]] == [0, 0, 0]
+    report = json.loads((root / "summary.json").read_text(encoding="utf-8"))["direction_policy"]
+    assert report["arms"] == policy["arms"]
+    assert report["epoch_resets"] == _records(root)["direction_policy"]["resets"]
     # The decision issued for the old diagnosis was invalidated with its statistics.
     assert policy["receipt"]["id"] != previous["id"] and policy["receipt"]["epoch"] == 1
     assert "Stale direction receipt" in _refused(
@@ -419,6 +422,42 @@ def test_declarations_need_a_policy_and_tampered_statistics_are_refused(task, tm
         _exclude(root, "reuse", "not applicable", "unknown"), capsys)
     assert _status(root, capsys)["completed_rounds"] == 0
     assert _run(_round(root, 2), capsys)["best"]["score"] == 2
+
+
+def test_pre_plateau_snapshot_cannot_bypass_admission(task, tmp_path, capsys):
+    root = tmp_path / "policy"
+    _run(_start(task, root, _policy(tmp_path, plateau={"window": 1, "epsilon": 0.01})), capsys)
+    _diagnose(root, capsys)
+    _run(_round(root, 2.0), capsys)
+    armed = _records(root)["direction_policy"]
+    _run(_round(root, 2.0), capsys)
+    state = _records(root)
+    assert state["direction_policy"]["phase"] == "active"
+    state["direction_policy"] = armed
+    (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert "Direction plateau differs" in _refused(_round(root, 3.0), capsys)
+    assert len((root / "calls.log").read_text().splitlines()) == 2
+
+
+def test_incumbent_must_match_the_baseline_or_last_retained_round(task, tmp_path, capsys):
+    root = tmp_path / "policy"
+    _run(_start(task, root, _policy(tmp_path, plateau={"window": 1, "epsilon": 0})), capsys)
+    _diagnose(root, capsys)
+    path = root / "state.json"
+    state = _records(root)
+    state["best"]["score"] = 100
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert "Direction incumbent" in _refused(_round(root, 2.0), capsys)
+    state["best"]["score"] = 1.0
+    path.write_text(json.dumps(state), encoding="utf-8")
+    _run(_round(root, 2.0), capsys)
+    receipt = _run(_round(root, 2.0), capsys)["direction_policy"]["receipt"]
+    state = _records(root)
+    state["best"]["score"] = 0.5
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert "Direction incumbent" in _refused(
+        _round(root, 1.0, receipt=receipt["id"], mechanism=receipt["mechanism_id"]), capsys)
+    assert len((root / "calls.log").read_text().splitlines()) == 2
 
 
 def test_tampered_statistics_are_refused_on_load(task, tmp_path, capsys):
@@ -569,7 +608,10 @@ def test_a_single_declared_mechanism_runs_to_a_valid_final_without_effective_exp
 
 def test_recovery_settles_a_directed_round_exactly_once(task, tmp_path, capsys, monkeypatch):
     root = _armed(task, tmp_path, capsys, attempt_cap=4)
+    old = _status(root, capsys)["direction_policy"]["receipt"]
+    _diagnose(root, capsys)
     receipt = _status(root, capsys)["direction_policy"]["receipt"]
+    assert receipt["id"] != old["id"] and receipt["mechanism_id"] == old["mechanism_id"]
     original = executor.execute_ordinary
 
     def crash_after_execution(*args):
@@ -586,6 +628,16 @@ def test_recovery_settles_a_directed_round_exactly_once(task, tmp_path, capsys, 
     with pytest.raises(SystemExit):
         main(_round(root, 1.5))
     capsys.readouterr()
+    # A superseded decision for this same round must fail before recovery writes anything.
+    path = root / "state.json"
+    original_state = path.read_bytes()
+    stale = json.loads(original_state)
+    stale["pending"]["direction_policy"]["receipt"] = old["id"]
+    path.write_text(json.dumps(stale), encoding="utf-8")
+    assert "Direction pending" in _refused(["session", "recover", "--session", str(root)], capsys)
+    assert _records(root) == stale
+    assert not (root / stale["pending"]["path"] / "observation.json").exists()
+    path.write_bytes(original_state)
     view = _run(["benchmarks", "session", "recover", "--session", str(root)], capsys)
     tied = view["latest_observation"]["direction_policy"]
     assert view["completed_rounds"] == 4 and view["best"]["score"] == 1.6
