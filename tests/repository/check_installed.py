@@ -1297,6 +1297,28 @@ def check_installed_comparison(expected):
         assert json.loads(target.read_bytes()) == requirement["decision"]["target"]
         assert "knowledge_conditions_file" not in arms["off"]
 
+        # Dispatch only constructs a local handoff. Do not launch an agent or a trial.
+        def prompt(arm):
+            result = subprocess.run(
+                [*python, "-m", "inferrsi", "benchmarks", "compare", "--output", str(root),
+                 "--action", "dispatch", "--trial", arms[arm]["id"], "--parallel"],
+                cwd=directory, env=env, capture_output=True, timeout=180,
+            )
+            assert result.returncode == 0, result.stderr[-500:]
+            return json.loads(result.stdout)["handoff"]["prompt"]
+
+        assert "Knowledge argv" not in prompt("off")
+        on = prompt("on")
+        line, = (line for line in on.splitlines() if "Knowledge argv" in line)
+        argv = json.loads(line.split(": ", 1)[1])
+        assert argv[1:4] == ["-B", "-m", "inferrsi"]
+        assert argv[4:7] == ["find", requirement["query"], "--session"]
+        assert Path(argv[7]).parent.samefile(target.parent)
+        assert argv[8:13] == ["--scenario", requirement["scenario"], "--purpose",
+                             "mechanism", "--conditions"]
+        assert Path(argv[13]).samefile(target)
+        assert argv[14:] == ["--kinds", "record", "--no-external"]
+
         def invoke(arm, *args):
             home = root / arms[arm]["workspace"]
             # Import the frozen copy, even though a fully populated wheel is installed.
@@ -1307,9 +1329,8 @@ def check_installed_comparison(expected):
                 cwd=home, env=env, capture_output=True, timeout=180,
             )
 
-        query = ["find", requirement["query"], "--scenario", requirement["scenario"],
-                 "--conditions", str(target), "--purpose", "mechanism", "--kinds", "record",
-                 "--no-external", "--json"]
+        # Replay the handoff query without the as-yet unstarted optimization session.
+        query = [*argv[4:6], *argv[8:], "--json"]
         found = invoke("on", *query)
         assert found.returncode == 0, found.stderr[-500:]
         hit, = (row for row in json.loads(found.stdout)["items"]

@@ -1,6 +1,7 @@
 """Exercise the sealed format with real Reader authorization and no checkout fallback."""
 
 import json
+import re
 from copy import deepcopy
 
 import pytest
@@ -102,6 +103,9 @@ def test_reviewed_install_requires_its_own_release_pin(
         marker.write_bytes((stale + "\n").encode("ascii"))
     else:
         marker.unlink()
+    if selection == "wheel" and defect == "missing":
+        with pytest.raises(ValueError, match="Missing release Knowledge generation pin"):
+            InstalledGeneration.from_package(release_default=True)
     with pytest.raises(SystemExit) as rejected:
         cli.main(args, bundled_seal=seal)
     assert rejected.value.code == 2
@@ -145,31 +149,73 @@ def test_one_original_and_independent_part_authorization(installed):
     assert held.part_parent(child) == original
 
 
+def assert_refused(target, seal, message):
+    seal.pop("generation", None)
+    seal["generation"] = "sha256:" + digest(stable_json(seal))
+    write_json(target / SEAL, seal)
+    with pytest.raises(ValueError, match="^" + re.escape(message) + "$"):
+        InstalledGeneration(target, expected=seal["generation"])
+
+
 def test_resealed_invalid_parent_locator_or_downgrade_is_refused(installed):
     target, _, original, child, _ = installed
     seal = json.loads((target / SEAL).read_bytes())
-    seal.pop("generation")
-    for change in (
-        lambda s, e, r, p: s.update(format=2),
-        lambda s, e, r, p: s["entries"].pop(child.ref),
-        lambda s, e, r, p: s["entries"][original.ref].update(kind="case"),
-        lambda s, e, r, p: s["entries"][original.ref.removesuffix(".original")].update(kind="case"),
-        lambda s, e, r, p: s["entries"][original.ref].update(source_range_verified=False),
-        lambda s, e, r, p: r.update(revision=child.revision),
-        lambda s, e, r, p: r.update(ref=child.ref, revision=child.revision),
-        lambda s, e, r, p: p.update(pointers=["/title"]),
-        lambda s, e, r, p: p.update(sha256="0" * 64),
-        lambda s, e, r, p: p.update(layer="L0"),
-        lambda s, e, r, p: p.update(byte_range=[0, 3]),
-        lambda s, e, r, p: e.update(manifest="other.json"),
-        lambda s, e, r, p: e.update(source_range_verified=False),
-        lambda s, e, r, p: e.update(title="Substitute"),
+    owner = original.ref.removesuffix(".original")
+    parent = f"Invalid Record part parent: {child.ref}"
+    differs = f"Record part differs from its catalog entry: {child.ref}"
+    mismatch = "JSON pointers do not match the source range for part claim-kv"
+    catalog = "Installed Bundle differs from its catalog entry: "
+    for message, change in (
+        (f"Invalid installed Record part: {child.ref}", lambda s, e, r, p: s.update(format=2)),
+        (f"Missing pinned atom {child.ref} for {owner}",
+         lambda s, e, r, p: s["entries"].pop(child.ref)),
+        (catalog + original.ref, lambda s, e, r, p: s["entries"][original.ref].update(kind="case")),
+        (catalog + owner, lambda s, e, r, p: s["entries"][owner].update(kind="case")),
+        (f"Invalid installed Record original: {original.ref}",
+         lambda s, e, r, p: s["entries"][original.ref].update(source_range_verified=False)),
+        (parent, lambda s, e, r, p: r.update(revision=child.revision)),
+        (parent, lambda s, e, r, p: r.update(ref=child.ref, revision=child.revision)),
+        (mismatch, lambda s, e, r, p: p.update(pointers=["/title"])),
+        ("Atom does not match the declared source digest",
+         lambda s, e, r, p: p.update(sha256="0" * 64)),
+        (differs, lambda s, e, r, p: p.update(layer="L0")),
+        (mismatch, lambda s, e, r, p: p.update(byte_range=[0, 3])),
+        (f"Invalid installed Record part: {child.ref}",
+         lambda s, e, r, p: e.update(manifest="other.json")),
+        (differs, lambda s, e, r, p: e.update(source_range_verified=False)),
+        (differs, lambda s, e, r, p: e.update(title="Substitute")),
     ):
         changed = deepcopy(seal)
         entry = changed["entries"][child.ref]
         recipe = entry["record_part"]
         change(changed, entry, recipe, recipe["part"])
-        changed["generation"] = "sha256:" + digest(stable_json(changed))
-        write_json(target / SEAL, changed)
-        with pytest.raises(ValueError):
-            InstalledGeneration(target, expected=changed["generation"])
+        assert_refused(target, changed, message)
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_resealed_second_copy_cannot_downgrade_a_reviewed_record(installed, version):
+    target, _, original, _, raw = installed
+    seal = json.loads((target / SEAL).read_bytes())
+    owner = original.ref.removesuffix(".original")
+    path = seal["entries"][owner]["manifest"].removesuffix(".json") + "/record.json"
+    copy = stable_json(json.loads(raw))
+    (target / path).parent.mkdir(exist_ok=True)
+    (target / path).write_bytes(copy)
+    seal["files"][path] = digest(copy)
+    message = f"Expected one pinned Record original: {owner}"
+    if version == 2:
+        # A legacy layout stores the composition body and has no derived part entries.
+        seal["format"] = 2
+        seal["entries"] = {k: v for k, v in seal["entries"].items() if "record_part" not in v}
+        message = "Record schema differs from Knowledge generation format"
+    assert_refused(target, seal, message)
+
+
+def test_resealed_legacy_install_cannot_claim_reviewed_format(tmp_path):
+    target = tmp_path / "legacy"
+    build_generation(make_author_root(tmp_path), target, permits=allow,
+                     source_roots={RELEASE: RELEASE_ROOT})
+    seal = json.loads((target / SEAL).read_bytes())
+    assert seal["format"] == 2
+    seal["format"] = 3
+    assert_refused(target, seal, "Record schema differs from Knowledge generation format")

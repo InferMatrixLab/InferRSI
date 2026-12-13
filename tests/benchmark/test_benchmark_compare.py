@@ -644,7 +644,7 @@ def test_unspecified_target_cannot_freeze_authored_actions(tmp_path, capsys, mon
     assert not root.exists()
 
 
-def test_real_default_preparation_and_off_runtime_boots(
+def test_legacy_unsealed_preparation_and_off_runtime_boots(
     tmp_path, capsys, legacy_package, monkeypatch,
 ):
     monkeypatch.setattr(compare, "files", lambda _: legacy_package)
