@@ -63,7 +63,7 @@ def test_direct_and_ranked_contexts_resolve_the_same_current_view_and_budget(clo
             continue
         ctx, = packed["contexts"]
         actual = ctx["content"].encode()
-        assert actual in assemble_context_text(packed["contexts"]).encode()
+        assert actual == assemble_context_text(packed["contexts"]).encode()
         assert len(actual) == ctx["content_bytes"] == packed["context_bytes"]
         receipt = ctx["decision_receipt"]
         assert sha256(actual).hexdigest() == receipt["sha256"]
@@ -467,6 +467,63 @@ def test_service_publication_retries_only_transient_windows_locks(
             reader.find("cache", retained_source=root, **OPTIONS)
         assert not list(tmp_path.iterdir())
     assert len(calls) == attempts and len(set(calls)) == 1
+
+
+@pytest.mark.parametrize("mode", ["local", "retained", "by_value"])
+@pytest.mark.parametrize("advance_on", [1, 2])
+def test_managed_read_samples_time_after_both_grants(clock, tmp_path, mode, advance_on):
+    row, basis = shared()
+    base, _ = authority(row, basis)
+    base = replace(base, by_value=mode == "by_value")
+    root = tmp_path / "snapshot" if mode != "local" else None
+    hit, = KnowledgeReader(decisions=base).find("cache", retained_source=root, **OPTIONS)["items"]
+    if base.by_value:
+        del hit["decision_view"]
+    reads = []
+
+    def reopen(generation, pin):
+        raw = base.open_record(generation, pin)
+        if pin.ref == key(basis)[0]:
+            reads.append(pin.ref)
+            if len(reads) == advance_on:
+                clock[0] = END
+        return raw
+
+    reader = KnowledgeReader(decisions=replace(base, open_record=reopen))
+    view, context = reader.verified_decision_hit(
+        hit, decision=QUERY, registered=hit["decision_receipt"], max_bytes=100_000,
+        retained_source=root / hit["id"] if root else None,
+    )
+    assert len(reads) == 2 and clock[0] == END
+    receipt = view["decision_receipt"]
+    assert receipt["as_of"] == DEADLINE
+    assert [i["id"] for i in view["decision_view"]["items"]] == ["a", "c"]
+    assert [w["id"] for w in view["decision_view"]["warnings"]] == ["b"]
+    assert context["decision_receipt"] == receipt
+    assert context["content"].encode() == stable_json(view["decision_view"])
+    assert context["content_bytes"] == receipt["bytes"] == len(context["content"].encode())
+    assert ("sha256" in receipt) is not base.by_value
+
+
+def test_managed_read_rejects_grant_lost_during_independent_check(clock):
+    row, basis = shared()
+    base, _ = authority(row, basis)
+    hit, = KnowledgeReader(decisions=base).find("cache", **OPTIONS)["items"]
+    reads = []
+
+    def revoke(generation, pin):
+        if pin.ref == key(basis)[0]:
+            reads.append(pin.ref)
+            if len(reads) == 2:
+                return None
+        return base.open_record(generation, pin)
+
+    reader = KnowledgeReader(decisions=replace(base, open_record=revoke))
+    with pytest.raises(ValueError, match="differs|unavailable"):
+        reader.verified_decision_hit(
+            hit, decision=QUERY, registered=hit["decision_receipt"], max_bytes=100_000,
+        )
+    assert len(reads) == 2
 
 
 def test_legacy_paths_never_reintroduce_reviewed_material(clock, tmp_path, monkeypatch):

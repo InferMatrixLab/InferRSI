@@ -159,7 +159,7 @@ def confirm_catalog_evidence(result, assessments):
             raise ValueError("assessment missing must be a string list")
         resources = [r for c in result["contexts"] if c["ref"] == assessment["ref"]
                      and c["revision"] == assessment["revision"]
-                     for r in c["resources"] if r["path"] == assessment["path"]]
+                     for r in c.get("resources", ()) if r["path"] == assessment["path"]]
         resource = next((r for r in resources if assessment["quote"] in r["content"]), None)
         if resource is None:
             raise ValueError("Assessment quote must occur in a delivered resource at that revision")

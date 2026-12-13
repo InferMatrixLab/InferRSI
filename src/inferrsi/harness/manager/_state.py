@@ -24,7 +24,7 @@ from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
-from ..records import knowledge_capture, service_io
+from ..records import decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.evidence import bounded_record_bytes
@@ -634,7 +634,7 @@ def _prepare_scoped_knowledge(
                    "items": [{k: row[k] for k in ("ref", "revision") if k in row} for row in items]}
     facts = {
         "request": request, "selection": selection, "items": items, "omissions": [],
-        "context_omissions": [], "context_budget": None,
+        "context_omissions": [], "context_budget": request.get("max_bytes"),
         "context_bytes_used": sum(c["content_bytes"] for c in contexts),
         "contexts": list(contexts), "retrieval": observation,
     }
@@ -643,7 +643,8 @@ def _prepare_scoped_knowledge(
     )
     if kind == "empty_context":
         observation["receipt_kind"] = kind
-        facts["context_omissions"] = [{"ref": items[0]["ref"], "reason": "empty_resource"}]
+        reason = "context_limit" if request.get("mode") == "decision_view" else "empty_resource"
+        facts["context_omissions"] = [{"ref": items[0]["ref"], "reason": reason}]
     path = f"knowledge/{context_id}.json"
     reference = {"path": path, "kind": kind}
     if service:
@@ -654,10 +655,11 @@ def _prepare_scoped_knowledge(
         if binding:
             document["diagnosis_binding"] = binding
     else:
+        text = assemble_context(list(contexts))
         document = knowledge_capture.prepare_capture(
             campaign_id=campaign["campaign_id"], context_id=context_id,
             captured_by=captured_by, diagnosis_binding=binding,
-            assembled_text=assemble_context(list(contexts)),
+            assembled_text=text,
             **facts,
         )
         reference["sha256"] = hashlib.sha256(knowledge_capture.capture_bytes(document)).hexdigest()
@@ -682,6 +684,8 @@ def _open_knowledge_search(root, campaign, state, ticket, location, *, service):
             raise ValueError("Supply a Find reference from the current diagnosis and condition")
         search = (service_io.read(service_io.safe_path(root, location)) if service else
                   knowledge_capture.read_retained(root, ref))
+        if service:
+            decision_capture.check_service(ref, search)
     else:
         raw, _ = bounded_record_bytes(root, location, knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES)
         search = knowledge_capture.verify_capture(raw)[0] if raw else None
@@ -739,7 +743,8 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 retained_source = Path(scratch.enter_context(
                     TemporaryDirectory(prefix=".find-", dir=root)
                 )) / context_id
-            if not service and action == "find" and sealed_source_for is not None:
+            if (action == "find" and sealed_source_for is not None
+                    and (not service or "decision" in options)):
                 sealed = sealed_source_for()
         if ticket is None:
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
@@ -850,6 +855,10 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
         retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)
+        if "decision" in request:
+            retained["decision_registration"] = decision_capture.service_registration(
+                context, publishing=True,
+            )
         path = service_io.safe_path(root, reference["path"])
     previous = next((item for item in state["contexts"] if item["path"] == reference["path"]), None)
     if previous is not None:
@@ -1018,6 +1027,9 @@ def _knowledge_summary(contexts, read_capture):
     """Summarize search and read receipts without altering historical records."""
     summary = []
     for ref in contexts:
+        if "decision_registration" in ref:
+            ref = {key: value for key, value in ref.items() if key != "decision_registration"}
+            ref.update(prepared_not_consumed=True, source_recheck="unavailable_in_observation")
         if ref["kind"] == "knowledge_search":
             capture = read_capture(ref)
             summary.append({**ref, "hits": len(capture["items"]), "context_bytes_used": 0})
@@ -2353,6 +2365,7 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         path = context["path"]
         try:
             retained = service_io.read(service_io.safe_path(root, path))
+            decision_capture.check_service(context, retained)
             indexer_ranking.check_context_ranking(plan, retained)
             _check_context_diagnosis(plan, diagnoses, context, retained)
         except (OSError, ValueError):

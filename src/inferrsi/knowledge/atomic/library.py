@@ -236,11 +236,13 @@ class InstalledKnowledge:
         scoped = self.records.documents(
             decision, repo=repo, tier=tier, scenario=scenario, backend=backend,
         ) if "record" in kinds else {}
+        if decision is not None:
+            if "record" not in kinds:
+                raise ValueError("A Record decision requires record in --kinds")
+            return Corpus(list(scoped.values()), sources=("installed",))
         catalog_scope = any(value is not None for value in (repo, tier, scenario))
         for reference, entry in self.catalog.items():
             if self.records.scoped(reference):
-                if reference in scoped:
-                    documents.append(scoped[reference])
                 continue
             registration = entry.get("skill_registration")
             kind = {"case": "case", "skill": "skill", "knowledge": "record"}.get(entry["kind"])
@@ -336,6 +338,16 @@ class InstalledKnowledge:
         # Manager calls this only after checking the exact Find hit and current session.
         # The Reader still requires the authored grants for each selected atom and route.
         return AtomicReader(self.source, permits=lambda _pin, action: action in {"read", "retain"})
+
+    def session_decisions(self, facts: dict, *, backend: str | None, service: bool = False):
+        """Reauthorize every source and dependency for session retention."""
+        if not isinstance(facts, dict) or facts.keys() != {"purpose", "target"}:
+            raise ValueError("Invalid session decision request")
+        query = DecisionQuery.from_request(facts["target"], facts["purpose"])
+        if backend and query.target.get("backend") not in (None, backend):
+            raise ValueError("Session backend conflicts with decision target")
+        records = InstalledRecords(self.source, self.retaining_reader(), retain=True)
+        return KnowledgeReader.for_decisions(records.decision_reader(by_value=service)), query
 
     def _skill_ranking_fields(
         self, ref: str, revision: str, entrypoint: str,

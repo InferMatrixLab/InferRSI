@@ -30,7 +30,8 @@ class MemoryGeneration(InstalledGeneration):
 
     tasks = {}
 
-    def __init__(self, *rows):
+    def __init__(self, *rows, retain=False):
+        self._retain = retain
         self._release_pinned = True
         self.generation = "fixture-generation"
         self._catalog, self._bundles, self.legacy_packages = {}, {}, {}
@@ -62,6 +63,8 @@ class MemoryGeneration(InstalledGeneration):
             "required_resources": ["record.json"],
         }
         grants = {"when": {}, "license": "Apache-2.0", "permissions": {"read": True}}
+        if self._retain:
+            grants["permissions"]["retain"] = True
         plan = {**grants, "nodes": {}, "routes": {}}
         for layer in ("L0", "L1", "L2", "L3"):
             atom = {
@@ -76,11 +79,11 @@ class MemoryGeneration(InstalledGeneration):
         self._hold(Bundle(dict(metadata, composition=plan), {"record.json": stable_json(row)}, {}))
 
 
-def prepare(monkeypatch):
+def prepare(monkeypatch, *, retain=False):
     row, basis = shared()
     row.pop("skill_documents")
     basis["claims"][0]["review"]["evidence"] = "source"
-    source = MemoryGeneration(row, basis)
+    source = MemoryGeneration(row, basis, retain=retain)
     library = InstalledKnowledge(source)
     monkeypatch.setattr(records, "_now", lambda: END)
     ref = key(row)[0]

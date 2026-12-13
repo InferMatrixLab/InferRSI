@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+from ..records import decision_capture
 from ..records.evidence import sanitized_text
 from .ranking import check_context_ranking
 
@@ -50,8 +51,18 @@ def prepare_find(
         revisions=scope["revisions"],
         limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
     )
-    source = (reader.find_source(query, **find_options, retained_source=retained_source)
-              if sealed is None else sealed.find_source(query, **find_options))
+    if "decision" in scope:
+        if sealed is None or not scope["no_external"]:
+            raise ValueError("Session decisions require a sealed local source")
+        local, decision = sealed.session_decisions(
+            scope["decision"], backend=backend, service=retained_source is not None,
+        )
+        source = local.find_source(
+            query, **find_options, decision=decision, retained_source=retained_source,
+        )
+    else:
+        source = (reader.find_source(query, **find_options, retained_source=retained_source)
+                  if sealed is None else sealed.find_source(query, **find_options))
     tokens, expanded, ranked = source.rank()
     result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
     check_find_return(plan, result, query=query, limit=scope["limit"])
@@ -68,7 +79,12 @@ def prepare_find(
     if sealed is not None:
         request["knowledge_generation"] = sealed.generation
         result["knowledge_generation"] = sealed.generation
-    items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
+    if "decision" in scope:
+        request["decision"] = scope["decision"]
+        items = [decision_capture.register(hit, request, service=retained_source is not None)
+                 for hit in result["items"]]
+    else:
+        items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
     for item in items:
         item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
         argv = list(item.get("material_read_args", ()))
@@ -87,9 +103,12 @@ def prepare_find(
             False if result["matched"] or external["items"]
             else (True if external["state"] == "ok" else None)
         )
-    display = {key: value for key, value in result.items()
-               if key not in ("items", "external", "searchspace_source")}
-    display["context_bytes_used"] = 0
+    if "decision" in request:
+        display = decision_capture.find_display(request, result["matched"], len(items))
+    else:
+        display = {key: value for key, value in result.items()
+                   if key not in ("items", "external", "searchspace_source")}
+        display["context_bytes_used"] = 0
     delivery = prepare_delivery(request=request, items=items, display=display)
     external_search = {**external, **settings} if external is not None else None
     return PreparedFind(delivery, external_search)
