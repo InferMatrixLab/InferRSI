@@ -108,13 +108,20 @@ def quality_budget(profile, *, required):
     value = profile.get("validation_budget")
     if value is None and not required:
         return None
-    names = {"measurement_seconds", "preflight_seconds", "generation_seconds",
-             "screening_seconds", "vbench_seconds", "context_seconds", "cleanup_seconds"}
+    phases = ("generation_seconds", "screening_seconds", "vbench_seconds",
+              "context_seconds", "cleanup_seconds")
+    names = {"measurement_seconds", "preflight_seconds", *phases}
     if (not isinstance(value, dict) or set(value) != names
             or not all(positive(v) for v in value.values())):
         raise ValueError("Declare validation_budget bounds for measurement, preflight, "
                          "generation, screening, VBench, context and cleanup before freezing")
-    quality = sum(value[name] for name in names - {"measurement_seconds", "preflight_seconds"})
+    # Both admission and the frozen target digest depend on this sum. Preserve
+    # exact integer totals and their JSON type for existing whole-second profiles.
+    bounds = [value[name] for name in phases]
+    try:
+        quality = sum(bounds) if all(type(v) is int for v in bounds) else math.fsum(bounds)
+    except OverflowError as exc:
+        raise ValueError("The complete quality chain exceeds the finite time range") from exc
     if profile["worker_timeout_seconds"] < quality:
         raise ValueError("worker_timeout_seconds does not cover the complete quality chain")
     return {**value, "quality_seconds": profile["worker_timeout_seconds"],

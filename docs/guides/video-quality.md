@@ -137,7 +137,10 @@ The generation, screening, VBench, context and cleanup bounds cover the **entire
 quality invocation**, including both sides when an uncached baseline is possible,
 all selected videos/frames and the fallback path. Include scoring model loads and
 before/after context checks; do not supply a per-video/per-dimension timeout as
-the whole-task bound. Their sum must fit `worker_timeout_seconds`.
+the whole-task bound. Harness sums these five bounds in the listed order, using
+exact integer addition for whole-second integer inputs and `math.fsum` otherwise.
+The frozen estimate may equal `worker_timeout_seconds`. Any smaller timeout is
+rejected without a tolerance.
 
 `prepare` emits `project-runtime.json` and the matching `quality_command`. Use
 that returned command unchanged when starting the project session. Harness loads
