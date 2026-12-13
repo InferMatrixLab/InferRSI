@@ -1,14 +1,14 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 reference KV reuse must balance ownership after Ulysses",
-    "summary": "A reference-KV reuse candidate fixes a slower pre-Ulysses prototype by caching full reference sequences per local head shard after All-to-All; reuse remains quality-sensitive and evidence is one-shot.",
+    "title": "MiniMax-H3 reference KV placement across Ulysses ranks",
+    "summary": "The upstream experiment compared reference cache layouts. Its hardware revision and the rebased implementation have separate evidence.",
     "applicability": {
       "hardware": [
         "4× Ascend 910B3, 64 GiB HBM/device"
       ],
       "software": [
-        "Hardware environment vLLM 0.28.0, vllm-omni abbreviated validation commit 85d63868",
+        "Hardware report on vLLM 0.28.0, vllm-omni 85d63868 (resolved in tested source)",
         "Rebased source revision at import 6de9a18572ba3211fc33f47c8e5beaea8d895e98 targets vLLM 0.30 APIs; local rebase environment was incompatible"
       ],
       "models": [
@@ -21,7 +21,7 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; hardware validation source differs from rebased Source revision.",
+      "Reported open at the 2026-10-09 import. Hardware validation and port refer to different revisions.",
       "One-shot measurements after warmup cannot establish variance or production tail latency.",
       "Objective quality, host quantization E2E, remote reliability and cross-backend portability remain unverified."
     ],
@@ -37,27 +37,79 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.json",
-        "sha256": "80b853fc594d387ab48bed04dca245e0a22b8cdaf7c9b853551ab3bafa302e84"
+        "sha256": "278204ae03569a4a448b62f4db57065faaad86159f76c8d561e4a20c26796ff9"
       },
       {
+        "id": "experiment",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "46bbdfb8b5d43588848819c10d249d383d9c5b619c1569cf4b3c41384a26360e",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABSuZEXc8AAAABAroOKQ at 2026-09-23T09:41:19Z, UTF-8 diff, Purpose, test environment, disabled/pre/post rows and quality notes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/85d6386828c03bd25c0c40439f9212406901a173",
+        "type": "source_code",
+        "commit": "85d6386828c03bd25c0c40439f9212406901a173",
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:678-745, post-Ulysses staging. Upstream names 85d63868 as the hardware revision.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "port",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "source_code",
         "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:622-687, rank ownership, ring size and events",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "quant-tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "test_code",
+        "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "locator": "tests/diffusion/models/minimax_h3/test_reference_kv_tier1.py:418-491, INT8 and FP8 cases",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
+        "id": "experiment",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "46bbdfb8b5d43588848819c10d249d383d9c5b619c1569cf4b3c41384a26360e",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABSuZEXc8AAAABAroOKQ at 2026-09-23T09:41:19Z, UTF-8 diff, Purpose, test environment, disabled/pre/post rows and quality notes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/85d6386828c03bd25c0c40439f9212406901a173",
+        "type": "source_code",
+        "commit": "85d6386828c03bd25c0c40439f9212406901a173",
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:678-745, post-Ulysses staging. Upstream names 85d63868 as the hardware revision.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "port",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "source_code",
         "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:622-687, rank ownership, ring size and events",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "quant-tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "test_code",
+        "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "locator": "tests/diffusion/models/minimax_h3/test_reference_kv_tier1.py:418-491, INT8 and FP8 cases",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original",
@@ -79,9 +131,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.json",
         "byte_range": [
           0,
-          4047
+          12006
         ],
-        "sha256": "80b853fc594d387ab48bed04dca245e0a22b8cdaf7c9b853551ab3bafa302e84"
+        "sha256": "278204ae03569a4a448b62f4db57065faaad86159f76c8d561e4a20c26796ff9"
       }
     }
   },
@@ -94,16 +146,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        216
+        389
       ],
-      "sha256": "75b68324aa20ee4eea2996722cfd8b4353b4e8d7e6cf729c57724754798de443"
+      "sha256": "8115e23d29a5c23e5bff19256af8cda28858a1fa80c431dae34c417d8f7d262b"
     },
     "summary": {
       "layer": "L1",
@@ -111,91 +167,87 @@
         "/summary"
       ],
       "byte_range": [
-        220,
-        433
+        393,
+        540
       ],
-      "sha256": "e868bbdaf42b5a57d8967b470c6d7fb3d670abc1e670c72f819212ec51fddcbd"
+      "sha256": "31b74e18e6198105fb0ad8b8ee04a1fe8d9926d48c6b68ad775e54829aa57fb0"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        437,
-        576
-      ],
-      "sha256": "91fb243a3db852c51a84e409c9445806e16c7d773191214d1bb1642b7163845e"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        580,
-        846
-      ],
-      "sha256": "4a2bce39651c82c2cd4e0a1a6a435cbe144bbe3d2d173786f3f14b59ee5d9c33"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        850,
-        1532
-      ],
-      "sha256": "8e612755e1701ca490ef117ee818e8d00203043b686fec489e0ecc42cc6c11ae"
-    },
-    "claim-0": {
-      "summary": "Pre-Ulysses prototype worsened E2E: 4 images 878321→913491 ms; 2s video 477610→675020 ms; 5s video 925693→1270051 ms. Sequence shards gave uneven reference ownership/H2D critical paths.",
+    "claim-pre-shard-imbalance": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1552,
-        1806
+        3439,
+        4383
       ],
-      "sha256": "859519198c5c09b8c5b7e4eba26ed64a84b99366996bc0f93dfd1ffd34d09fd3"
+      "sha256": "c41e34381cffbc869595bb1db85d093ec19e67f7cbd58034443bd1282bba8960"
     },
-    "claim-1": {
-      "summary": "Post-Ulysses E2E: 739566 ms (4 images), 441096 ms (2s video), 846829 ms (5s video), reported reductions 15.80%, 7.65%, 8.52% against disabled baselines. Peak HBM rises slightly.",
+    "claim-kv-028-4img": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1812,
-        2055
+        4389,
+        5308
       ],
-      "sha256": "0adb06cd91d076c8dad7c79e726cb3b7351c8d8055c1b36554a9174ec03a355f"
+      "sha256": "3e3c621af19d8ba1b931f1b51308cdb57e2c1e27f919d1b4b65c95c404775aa8"
     },
-    "claim-2": {
-      "summary": "Post-All-to-All cache keeps the full reference sequence for each rank's local head shard; pinned host storage is staged through a 2–3-slot device ring with ready/consumed events.",
+    "claim-kv-028-2s": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2061,
-        2306
+        5314,
+        6240
       ],
-      "sha256": "b8d9660608c652d21ba2e55ce035e8b2775b85e6167cda75d8fba8dc5afcb319"
+      "sha256": "d39e73ed07df6bfee7b5b92cdad675717a368556f955324a41a00014960b9169"
     },
-    "claim-3": {
-      "summary": "Outputs were manually inspected with no obvious difference on tested prompts/seeds; no objective quality metric or repeated variance. INT8/FP8 host-cache modes have unit coverage but no Ascend E2E benchmark.",
+    "claim-kv-028-5s": {
       "layer": "L1",
       "pointers": [
         "/claims/3"
       ],
       "byte_range": [
-        2312,
-        2581
+        6246,
+        7172
       ],
-      "sha256": "5f032286cff3006e1cd193dd77eff3a2f48c513f47a825cb8cb72866c7e98656"
+      "sha256": "def8d8bf68912042432ff35ba6e831ed0db7d5cd13c190cfb523602990798db8"
+    },
+    "claim-kv-layout": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        7178,
+        8019
+      ],
+      "sha256": "b8c67020e22baae869c26a582c1b419c955a4362a52fd0357e66876a7beb6998"
+    },
+    "claim-quality-inspection": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/5"
+      ],
+      "byte_range": [
+        8025,
+        8788
+      ],
+      "sha256": "7f04b17755bc6b932b2303c6804fd3a3f1dc49356d996b9e16fb55f521bff939"
+    },
+    "claim-quantization-coverage": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/6"
+      ],
+      "byte_range": [
+        8794,
+        9506
+      ],
+      "sha256": "21a9d3bb7045c7df7756c13988fb72986c92558b617d2cfb34684f8f7904b296"
     },
     "actions": {
       "layer": "L2",
@@ -203,10 +255,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2589,
-        2964
+        9514,
+        11457
       ],
-      "sha256": "002b411a6c08382d668bc0dd2647cb62357ec5a691eb7746e46d745fc85a14ce"
+      "sha256": "51c9afa1163d571f6be9005efa9f67089b5b008f7eee338b88481ffe399f09e3"
     },
     "validation": {
       "layer": "L2",
@@ -214,56 +266,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2968,
-        3510
+        11461,
+        12003
       ],
       "sha256": "3fc50665641af8ba9cd8e6c135352135004c3e5edfc2e0eba545abff574c10ac"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3514,
-        3848
-      ],
-      "sha256": "b2b5c661c73c8a5e329bcf23225bcd895625eabcae42d6f058109461d15354b1"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        3852,
-        3922
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        3926,
-        3946
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        3950,
-        4044
+        544,
+        650
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        654,
+        3419
+      ],
+      "sha256": "bd6fe890530bf0c1c5c0f78d29813553fa89cabff1955ab9211b1244e28ded47"
     }
   }
 }
