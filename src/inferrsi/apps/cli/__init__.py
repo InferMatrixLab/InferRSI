@@ -1091,7 +1091,7 @@ def main(
             if args.benchmark_action == "compare":
                 from ..workflows.benchmark_compare import compare_command
 
-                _print(compare_command(args))
+                _print(compare_command(args, bundled_seal=bundled_seal))
                 return 0
             if args.benchmark_action == "indexer-compare":
                 from ..workflows.indexer_comparison import indexer_compare_command

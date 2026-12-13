@@ -52,6 +52,7 @@ def _setup_synthetic_compare(
     if include_knowledge_delivery:
         qwen = actual / "benchmark/tasks/qwen21-denoise-npu/task.json"
         requirement = json.loads(qwen.read_text(encoding="utf-8"))["knowledge_delivery"]
+        requirement.pop("decision")  # The fixture replays the archived v1 catalog.
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True, exist_ok=True)
