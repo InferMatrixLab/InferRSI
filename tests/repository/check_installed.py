@@ -1269,6 +1269,65 @@ def check_installed_indexer_compare(
         assert not plain_remote_out.exists()
 
 
+def check_installed_comparison(expected):
+    """The default task must prepare using the installed seal, without running a trial."""
+    from inferrsi.apps.workflows.benchmark_compare import _io_path
+
+    env = os.environ.copy()
+    for name in ("INFERRSI_KNOWLEDGE_GENERATION", "PYTHONPATH"):
+        env.pop(name, None)
+    python = [sys.executable, "-I", "-B"]
+    with tempfile.TemporaryDirectory(dir=_io_path(tempfile.gettempdir())) as directory:
+        root = Path(directory) / "plan"
+        subprocess.run(
+            [*python, "-m", "inferrsi", "benchmarks", "compare", "--environment-id",
+             "software-control", "--output", str(root)],
+            cwd=directory, env=env, check=True, stdout=subprocess.DEVNULL, timeout=300,
+        )
+        plan = json.loads((root / "experiment.json").read_bytes())
+        task = "qwen21-denoise-npu"
+        requirement = plan["task_settings"][task]["knowledge_delivery"]
+        receipt = requirement["decision_receipt"]
+        binding = receipt["binding"]
+        assert binding["generation"] == expected and binding["purpose"] == "mechanism"
+        assert binding["ref"] == requirement["ref"] and not receipt["omitted"]
+        assert [row["id"] for row in receipt["delivered"]] == ["pairing"]
+        arms = {t["condition"]: t for t in plan["trials"] if t["task"] == task}
+        target = root / arms["on"]["workspace"] / arms["on"]["knowledge_conditions_file"]
+        assert json.loads(target.read_bytes()) == requirement["decision"]["target"]
+        assert "knowledge_conditions_file" not in arms["off"]
+
+        def invoke(arm, *args):
+            home = root / arms[arm]["workspace"]
+            # Import the frozen copy, even though a fully populated wheel is installed.
+            code = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+                    "runpy.run_module('inferrsi', run_name='__main__')")
+            return subprocess.run(
+                [*python, "-c", code, str(home / "runtime"), *args],
+                cwd=home, env=env, capture_output=True, timeout=180,
+            )
+
+        query = ["find", requirement["query"], "--scenario", requirement["scenario"],
+                 "--conditions", str(target), "--purpose", "mechanism", "--kinds", "record",
+                 "--no-external", "--json"]
+        found = invoke("on", *query)
+        assert found.returncode == 0, found.stderr[-500:]
+        hit, = (row for row in json.loads(found.stdout)["items"]
+                if row["decision_receipt"]["binding"]["ref"] == binding["ref"])
+        read = invoke("on", *hit["read_args"])
+        assert read.returncode == 0, read.stderr[-500:]
+        for row in (hit, json.loads(read.stdout)):
+            actual = row["decision_receipt"]
+            assert actual["binding"] == binding and actual["delivered"] == receipt["delivered"]
+            data = json.dumps(row["decision_view"], ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")).encode()
+            assert actual["bytes"] == len(data)
+            assert actual["sha256"] == hashlib.sha256(data).hexdigest()
+        for request in (query, hit["read_args"]):
+            denied = invoke("off", *request)
+            assert denied.returncode == 2 and not denied.stdout
+
+
 def check_installed_record(package, expected):
     """Exercise a real sealed Record using only the wheel, including its default pin."""
     name = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
@@ -1281,6 +1340,7 @@ def check_installed_record(package, expected):
         assert seal["format"] == 2
         return  # The previous grant predates scoped Records.
     assert schema == 2 and seal["format"] == 3
+    check_installed_comparison(expected)
     revision = seal["entries"][ref]["revision"]
     digest = hashlib.sha256(original).hexdigest()
     env = os.environ.copy()
