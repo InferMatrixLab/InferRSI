@@ -142,10 +142,11 @@ def _probe_ok(stdout: str) -> dict:
 
 def test_platform_registry_separation_and_reexports():
     assert PLATFORM_QUALIFIERS is not PLATFORM_PROBES
-    assert set(PLATFORM_QUALIFIERS) == {"cuda", "ascend"}
+    assert set(PLATFORM_QUALIFIERS) == {"cuda", "ascend", "musa"}
     assert PLATFORM_RESERVATION_ENV == {
         "cuda": "CUDA_VISIBLE_DEVICES",
         "ascend": "ASCEND_RT_VISIBLE_DEVICES",
+        "musa": "MUSA_VISIBLE_DEVICES",
     }
     qualifier, env_var = get_platform_qualifier("ascend")
     assert qualifier is qualify_devices

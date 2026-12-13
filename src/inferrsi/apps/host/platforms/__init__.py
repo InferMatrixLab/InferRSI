@@ -21,6 +21,7 @@ from .cuda import inspect_devices as inspect_cuda
 from .cuda import qualify_devices as qualify_cuda
 from .mlx import inspect_devices as inspect_mlx
 from .musa import inspect_devices as inspect_musa
+from .musa import qualify_devices as qualify_musa
 
 
 def logical_binding(declared, mask) -> bool:
@@ -147,12 +148,14 @@ PLATFORM_PROBES = {
 PLATFORM_QUALIFIERS = {
     "cuda": qualify_cuda,
     "ascend": qualify_ascend,
+    "musa": qualify_musa,
 }
 
 # Official per-backend reservation environment variables (no legacy aliases).
 PLATFORM_RESERVATION_ENV = {
     "cuda": "CUDA_VISIBLE_DEVICES",
     "ascend": "ASCEND_RT_VISIBLE_DEVICES",
+    "musa": "MUSA_VISIBLE_DEVICES",
 }
 
 

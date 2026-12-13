@@ -12,7 +12,13 @@ from unittest.mock import patch
 import pytest
 
 from inferrsi.apps.host.inspection import inspect_environment
-from inferrsi.apps.host.platforms import PLATFORM_PROBES, inspect_device
+from inferrsi.apps.host.platforms import (
+    PLATFORM_PROBES,
+    PLATFORM_QUALIFIERS,
+    PLATFORM_RESERVATION_ENV,
+    get_platform_qualifier,
+    inspect_device,
+)
 from inferrsi.apps.host.platforms.musa import PROBE_CODE, qualify_devices
 from inferrsi.knowledge.catalog import BACKENDS
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
@@ -527,3 +533,70 @@ def test_musa_probe_drops_only_the_unreadable_device(monkeypatch):
     )
     assert missing["status"] == "unavailable"
     assert "absent" in missing["reason"]
+
+
+def test_musa_is_registered_for_qualification_and_reservation():
+    """A parallel round resolves through these two registries, not through probes.
+
+    `apps/workflows/parallel_round.py::_resolve_qualification` rejects a backend that
+    is absent from `PLATFORM_QUALIFIERS` before any device is leased, so a discovery
+    entry alone would have made a MUSA round fail with "not supported" while
+    `docs/musa.md` promised a managed preflight.
+    """
+    qualifier, env_var = get_platform_qualifier("musa")
+    assert qualifier is qualify_devices
+    assert env_var == "MUSA_VISIBLE_DEVICES"
+    assert PLATFORM_QUALIFIERS["musa"] is qualify_devices
+    assert PLATFORM_RESERVATION_ENV["musa"] == "MUSA_VISIBLE_DEVICES"
+
+
+def _round_plan(directory, **plan):
+    (directory / "round-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    return directory
+
+
+def test_musa_round_plan_resolves_the_qualifier_and_rejects_other_backends_env(tmp_path):
+    from inferrsi.apps.workflows.parallel_round import _resolve_qualification
+
+    accepted = tmp_path / "accepted"
+    accepted.mkdir()
+    _round_plan(accepted, backend="musa", device_model="MTT S5000",
+                env={"MUSA_VISIBLE_DEVICES": "{device}"})
+    qualifier, env_var, rejection = _resolve_qualification(accepted)
+    assert rejection is None
+    assert env_var == "MUSA_VISIBLE_DEVICES"
+    assert qualifier is qualify_devices
+
+    wrong_env = tmp_path / "wrong-env"
+    wrong_env.mkdir()
+    _round_plan(wrong_env, backend="musa", device_model="MTT S5000",
+                env={"CUDA_VISIBLE_DEVICES": "{device}"})
+    _, _, rejection = _resolve_qualification(wrong_env)
+    assert "MUSA_VISIBLE_DEVICES" in rejection
+
+    no_model = tmp_path / "no-model"
+    no_model.mkdir()
+    _round_plan(no_model, backend="musa", env={"MUSA_VISIBLE_DEVICES": "{device}"})
+    _, _, rejection = _resolve_qualification(no_model)
+    assert "requires device_model" in rejection
+
+
+def test_musa_round_plan_reaches_the_registered_qualifier(tmp_path, monkeypatch):
+    """The plan's device model is what the resolved qualifier is called with."""
+    from inferrsi.apps.workflows.parallel_round import _resolve_qualification
+
+    round_dir = tmp_path / "round"
+    round_dir.mkdir()
+    _round_plan(round_dir, backend="musa", device_model="MTT S5000",
+                env={"MUSA_VISIBLE_DEVICES": "{device}"})
+    calls = []
+
+    def stub_qualify(*, count: int, device_model: str):
+        calls.append((count, device_model))
+        return [{"index": "0", "logical_index": 0}]
+
+    monkeypatch.setitem(PLATFORM_QUALIFIERS, "musa", stub_qualify)
+    qualifier, env_var, rejection = _resolve_qualification(round_dir)
+    assert rejection is None and env_var == "MUSA_VISIBLE_DEVICES"
+    assert qualifier(count=1, device_model="MTT S5000") == [{"index": "0", "logical_index": 0}]
+    assert calls == [(1, "MTT S5000")]
