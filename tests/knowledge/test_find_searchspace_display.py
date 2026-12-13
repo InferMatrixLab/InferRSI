@@ -72,7 +72,8 @@ def test_display_requires_a_verified_ranking_source():
         find(QUERY, Corpus([]), show_searchspace_coordinates=True)
 
 
-def test_display_distinguishes_unknown_coverage_and_other_sources(verified_corpus, index, tmp_path):
+def test_display_distinguishes_unknown_coverage_and_other_sources(legacy_records, index, tmp_path):
+    verified_corpus = load_corpus(searchspace_index=index)
     display = {"show_searchspace_coordinates": True}
     unknown = find("husky", verified_corpus, limit=1, **display)["items"][0]
     assert unknown["id"] == "husky"

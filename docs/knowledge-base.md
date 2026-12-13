@@ -151,8 +151,26 @@ catalog withholds these rows and the generation builder rejects their publicatio
 The stored Skill projection also uses the integer 2 and has a separate decoder.
 Existing v1 Records keep their source commit and explicit verification state.
 
-Give each source a local `id`, HTTPS URL, `locator` and a full `commit` or
-`content_sha256`. Keep observation and porting revisions separate. Each claim
+Give each source a local `id`, HTTPS `url`, `locator` and a full `commit` or
+`content_sha256` (or both). The only optional provenance fields are `type`
+(a nonempty string), `authors` (a nonempty list of names), `accessed_at` and
+`rechecked_at` (YYYY-MM-DD). Neither date renews an item review. For a
+pinned original result, `trial` can additionally identify the project,
+session, trial ID and arm for [sample reconciliation](guides/knowledge/knowledge-contribution-workflow.md).
+This requires `content_sha256` and does not certify a measurement. The v2 reader
+rejects other source fields, including `status` and `merge_commit`. Keep a
+captured upstream state as a dated item limitation or a separate observation
+with its own evidence. A current action that depends on this state needs a
+time-sensitive prerequisite. Preserve the pinned v1 source for historical reads.
+
+Use literal target identifiers in `when`. For example, use `fishaudio/drama-3`
+for the model. A display name with spaces remains unknown during comparison.
+Its audio Record keeps the upstream vLLM-Omni revision and cites an existing
+B300 diagnostic report by commit, digest and line range. These are separate
+sources. The historical report supplies diagnostic guidance only. It remains
+inconclusive and adds no independent measurement to the target engine.
+
+Keep observation and porting revisions separate. Each claim
 keeps its original `kind` and `description` and names the local sources in
 `evidence_refs`. Choose `use` from `observation`, `mechanism`, `effect`, `quality`
 or `procedure`. Each action in `recommendations` has `text` and an explicit

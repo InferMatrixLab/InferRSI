@@ -1,102 +1,20 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "deepinfer.common.llm.bounded_windowed_replay",
+  "title": "DeepInfer bounded replay: compact query rows with a derived dependency closure and separately preserved historical state",
   "tier": "peer",
   "repo": "deepinfer",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "DeepInfer bounded replay: compact query rows with a derived dependency closure and separately preserved historical state",
-  "status": "imported",
+  "tags": ["deepinfer", "sliding_window_attention", "prefix_replay", "kv_cache", "metadata", "correctness", "transfer_hypothesis"],
   "summary": "A decoder stack split at an explicit producer/consumer boundary can replay only a retained suffix if the boundary captures the full-length state the consumer needs. The retain arithmetic is small and transferable; which layers are safe to shorten is a per-model dependency question and must be derived, not assumed from per-layer windowing.",
-  "tags": [
-    "deepinfer",
-    "sliding_window_attention",
-    "prefix_replay",
-    "kv_cache",
-    "metadata",
-    "correctness",
-    "transfer_hypothesis"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297"
-    }
-  ],
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "source_observed"},
+  "when": {},
   "applicability": {
-    "hardware": [
-      "Backend-independent retain rule; the reference asserts support only for NVIDIA SM100 and Ascend 950"
-    ],
-    "software": [
-      "deepseek-ai/DeepInfer at 8b16149741a4935e1dec8cea27853f273b374c5b; the model's window sizes and layer boundary come from its config and do not transfer"
-    ],
+    "hardware": ["Backend-independent retain rule; the reference asserts support only for NVIDIA SM100 and Ascend 950"],
+    "software": ["deepseek-ai/DeepInfer at 8b16149741a4935e1dec8cea27853f273b374c5b; the model's window sizes and layer boundary come from its config and do not transfer"],
     "conditions": [
       "The decoder has an explicit boundary: earlier layers run over the full prefix, later consumer layers run compact query rows while reading all required preserved state",
       "A dependency closure shows each retained query's inputs are available from retained producer outputs or explicitly preserved historical state",
@@ -104,34 +22,176 @@
       "The rollback depth is known and floored at the speculation width plus one"
     ]
   },
+  "limitations": [
+    "No equivalence run was performed; the metadata argument is from the shared formula, not from a measurement.",
+    "Applies to architectures with a demonstrated boundary dependency, not to arbitrary sliding-window stacks.",
+    "Window sizes, boundary-layer index and ring lengths are specific to one model and must not be carried across.",
+    "Query-row compaction does not imply dropping historical keys.",
+    "Prompt logprobs are not reconstructable from a clipped region.",
+    "The truncation path is off by default in the source."
+  ],
+  "sources": [
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L131-L359",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "93a6b1dd533db116d2f7540c78d6bb5419bdb8c1d2063b031ab8b1a8cc138fe2",
+      "id": "rectangle",
+      "locator": "Lines 131–167, 203–229, 254–287, 350–359. SWA bounds, retained rows and input checks."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/input_metadata/yoco.py#L67-L114",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "882a33de3da0fba81644adde9e9e1a90ec3d3ff34a8f3ad4dda18faafebd6460",
+      "id": "views",
+      "locator": "Lines 67–114. Selection of consumer and mask metadata."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py#L62-L194",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218",
+      "id": "settings",
+      "locator": "Lines 62–63, 129–132, 187–194. Truncation, retention and rollback defaults."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/yoco.py#L93-L123",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "7dc8ad7b6ca4902bcef67b1cbc4804592995c5b6af9ebaa00b59cc338c1aa6ec",
+      "id": "boundary",
+      "locator": "Lines 93–123. Compacted and original boundary outputs."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/v4_modules/attn.py#L537-L772",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "cb228c8fd4c76200e2ec266c51872107cfe7b384fdc88458b3d1c0ff101f3116",
+      "id": "kv-pass",
+      "locator": "Lines 537–584, 672–705, 769–772. Full-layout KV pass and duplicate store guard."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/cache_engine.py#L88-L110",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "ca3d80120fe6bc50971b180278dd575d585e1a6c7a3c2174a8a6fd6213454161",
+      "id": "ring",
+      "locator": "Lines 88–110. Separate inference and store sizing."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/engine/llm_engine.py#L529-L537",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "a636d60ca5711f6b7c21e68370c3bd9c2de6fc3f4439a7429ca4f572f0edeebe",
+      "id": "logprobs",
+      "locator": "Lines 529–537. Prompt logprob override."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/model_metadata_utils.py#L89-L92",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "1ef7803d2b0083d025de676c841db9a317235b881fb9ebf6781ec76d49d7b22c",
+      "id": "model",
+      "locator": "Lines 89–92. Preconditions on the model and keep count."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/model_runner.py#L106-L248",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "9e2e18d136c9e0c9f23905ff994e9d23afaa94aa7a133d425e7fc1fc069033ef",
+      "id": "runner",
+      "locator": "Lines 106–112, 241–248. Worker window and prompt checks."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/decoder_layer.py#L134-L150",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "2189fa14c0665a3a211b47c5440748273fd92b39a68268a0080530d3c95b7297",
+      "id": "handoff",
+      "locator": "Lines 134–150. Consumer inputs and full normalized hidden state."
+    }
+  ],
   "claims": [
     {
+      "id": "retention",
       "kind": "source_observed",
-      "description": "The retain length is window plus backtracking depth, and the backtracking depth cannot be configured below the speculative width plus one, so a full-width rollback still leaves a full window."
+      "use": "mechanism",
+      "description": "Truncation requires keep_tokens >= window_size + max_backtracking_tokens. The rollback allowance is at least DEEPINFER_USE_NEXTN_DECODE + 1.",
+      "when": {},
+      "evidence_refs": ["rectangle", "settings", "runner"],
+      "limitations": ["This lower bound applies to the configured YoCo window. A model may need additional history."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The worker checks an inequality and the environment floors rollback at draft width plus one.", "revisit_when": ["Window selection or rollback accounting changes."]}
     },
     {
+      "id": "guards",
       "kind": "source_observed",
-      "description": "The retain check is guarded by the truncation mode: the metadata entrypoint returns early when the mode is off, so the keep-length assertions apply only when truncation is enabled. The keep length has no default value and is not derived from the window, so enabling truncation without setting it fails rather than silently clipping. The same condition is checked at model-metadata construction and at worker setup."
+      "use": "mechanism",
+      "description": "Truncation defaults to off. Enabling it requires YoCo, a positive prefill layer count and an explicit positive keep count. The worker also checks window size and rollback coverage.",
+      "when": {},
+      "evidence_refs": ["rectangle", "settings", "model", "runner"],
+      "limitations": ["The worker and native checks are stronger than the model check."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The disabled path returns early. An unset integer keep count resolves to zero.", "revisit_when": ["A new entry point or default changes validation."]}
     },
     {
+      "id": "visibility",
       "kind": "source_observed",
-      "description": "The SWA path's visible keys intersect the sliding window start, retained rectangle and valid-state start; recompute clears SWA state below the last bound. This does not constrain all main/index historical KV to the compact query suffix. An empty SWA visible region is represented explicitly."
+      "use": "mechanism",
+      "description": "SWA visibility starts at max(pos - window_size + 1, data_len - keep_tokens, valid_start), clamped to [0, pos + 1]. Zero-state recompute excludes cleared state.",
+      "when": {},
+      "evidence_refs": ["rectangle"],
+      "limitations": ["This bound describes sliding-window attention (SWA) in the consumer. Main and index KV have separate paths."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The clamp permits the lower bound to reach the end of the row. A zero count encodes an empty interval.", "revisit_when": ["Recompute advances the valid-state start or the retention anchor moves."]}
     },
     {
+      "id": "modes",
       "kind": "source_observed",
-      "description": "Two modes exist: a mask mode that keeps every query and only narrows visibility, and a compact mode that removes clipped rows. Only the second saves compute, and the first is therefore the natural equivalence reference."
+      "use": "mechanism",
+      "description": "Mask keeps every query and limits SWA visibility. Compact clips up to q_len - 1 leading rows and builds a consumer view for the remaining queries.",
+      "when": {},
+      "evidence_refs": ["rectangle", "views", "settings"],
+      "limitations": ["Mask is a comparison path. Compute cost and numerical equivalence require measurement."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "Only compact can produce a positive clipped prefix. The clamp retains at least one query for a nonempty chunk.", "revisit_when": ["The clip cap or metadata layout changes."]}
     },
     {
+      "id": "full-kv",
       "kind": "source_observed",
-      "description": "The boundary returns both a compact copy and the original full hidden and residual; the caller stores the full one and continues with the compact one. The full-length consumer KV is written from the full hidden in a separate pass, so the persistent cache stays complete while the query is compact."
+      "use": "mechanism",
+      "description": "The boundary returns compact and full hidden/residual pairs. The consumer runs compact queries while a separate pass writes main and index KV from full hidden state.",
+      "when": {},
+      "evidence_refs": ["boundary", "kv-pass", "handoff"],
+      "limitations": ["This depends on the explicit boundary and the full per-rank layout."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The decoder keeps a normalized full input for the KV pass. The compact path suppresses duplicate stores.", "revisit_when": ["KV ownership, normalization or rank placement changes."]}
     },
     {
+      "id": "ring-size",
       "kind": "source_observed",
-      "description": "For a positive window the inference ring is window plus rollback; otherwise it is zero. Both kvstore-ring additions are gated by the store-extra-state flag. Within that branch the store-granularity margin is added, plus the keep margin only when truncation mode is not off. The keep margin therefore requires both gates."
+      "use": "mechanism",
+      "description": "The inference ring size is window plus rollback for a positive window and zero otherwise. Extra-state storage adds a store margin and, with truncation enabled, the keep count.",
+      "when": {},
+      "evidence_refs": ["settings", "ring"],
+      "limitations": ["Apply the store margins only to the KV store calculation."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The extra-state branch encloses both additions. The helper returns zero when truncation is off.", "revisit_when": ["The store granularity, rollback depth or extra-state flag changes."]}
     },
     {
+      "id": "prompt-output",
       "kind": "source_observed",
-      "description": "Prompt logprobs are not reconstructable from a clipped region; the engine forces them off with a warning rather than rejecting the request, so the request still runs with per-token prompt logprobs disabled."
+      "use": "mechanism",
+      "description": "When truncation is enabled and prompt logprobs are requested, the engine warns and sets prompt_logprobs to False.",
+      "when": {},
+      "evidence_refs": ["logprobs"],
+      "limitations": ["This override also covers mask mode."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The engine warns and changes the sampling parameter.", "revisit_when": ["Request validation or clipped-row output handling changes."]}
     }
   ],
   "downstream_impact": [
@@ -141,11 +201,46 @@
     "The mask/compact split is a reusable testing pattern: a compute-neutral diagnostic mode isolates the visibility math from the gather."
   ],
   "recommendations": [
-    "Derive the producer/consumer dependency closure before applying window arithmetic; one layer's finite window does not determine the whole stack's dependency horizon. Preserved historical state remains a valid input.",
-    "Enforce the retain length at every entry, not once, because the value can arrive through an environment variable.",
-    "Do not report the diagnostic mode as an optimization; it is compute-neutral by construction.",
-    "State whether historical keys are preserved, compacted or compressed, separately from the query-compaction decision.",
-    "State the anchor explicitly. Preemption-and-recompute moves the retained rectangle, so bit-identical results across preemption are not available."
+    {
+      "id": "trace-state",
+      "text": "Trace each consumer input to retained producer output or preserved history before shortening replay.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "retention"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "visibility"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "full-kv"}],
+      "limitations": ["Derive dependencies for the specific model and layer boundary."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "Compacting queries can leave historical reads intact.", "revisit_when": ["The layer split, shared state or window changes."]}
+    },
+    {
+      "id": "check-keep",
+      "text": "Check window, rollback and keep count at every entry point, including worker setup.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "retention"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "guards"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "ring-size"}],
+      "limitations": ["Check store capacity separately from runtime retention."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The configured keep count can be valid for the model yet too small for rollback.", "revisit_when": ["An environment override or alternate entry point changes the count."]}
+    },
+    {
+      "id": "compare-modes",
+      "text": "Use mask as a diagnostic comparison. Measure compact execution separately and record which outputs are available.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "visibility"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "modes"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "prompt-output"}],
+      "limitations": ["Hold the token trajectory fixed and check output availability."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "Mask preserves row count and disables prompt logprobs. Its visibility can still differ from full prefill.", "revisit_when": ["The engine changes mask or output semantics."]}
+    },
+    {
+      "id": "report-kv",
+      "text": "Report query compaction and historical key retention or compression separately.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "modes"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "full-kv"}],
+      "limitations": ["Specify the cache type and rank layout."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "Query count alone cannot establish how many historical keys remain.", "revisit_when": ["The attention backend or KV sharing changes."]}
+    },
+    {
+      "id": "track-anchor",
+      "text": "Record the retention anchor and valid-state start. Separate preempted runs when checking numerical equivalence.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "retention"}, {"ref": "package:deepinfer.common.llm.bounded_windowed_replay", "id": "visibility"}],
+      "limitations": ["Recompute can change data_len and valid_start."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "An anchor shift changes the eligible history even at fixed keep count.", "revisit_when": ["Preemption or recomputation occurs."]}
+    }
   ],
   "validation_plan": [
     "Dependency closure: for every consumer layer, list what it reads and where it was produced.",
@@ -155,17 +250,5 @@
     "A dependency-probe run that keeps all historical keys and shortens only the query, to separate the two decisions.",
     "Chunk sizes that do and do not align with store granularity, including a fully clipped chunk.",
     "Preemption count during the comparison run, which must be zero for the result to be interpretable."
-  ],
-  "limitations": [
-    "No equivalence run was performed; the metadata argument is from the shared formula, not from a measurement.",
-    "Applies to architectures with a demonstrated boundary dependency, not to arbitrary sliding-window stacks.",
-    "Window sizes, boundary-layer index and ring lengths are specific to one model and must not be carried across.",
-    "Query-row compaction does not imply dropping historical keys.",
-    "Prompt logprobs are not reconstructable from a clipped region.",
-    "The truncation path is off by default in the source."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "source_observed"
-  }
+  ]
 }

@@ -24,12 +24,13 @@ from inferrsi.knowledge._source_snapshot import BUNDLE_LIBRARY, LIBRARY
 from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
 from inferrsi.knowledge.catalog import (
     _split_skill_metadata,
+    authored_records,
     get_knowledge,
     knowledge_records,
     search_knowledge,
 )
 from inferrsi.knowledge.knowledge_find import find, load_corpus
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.knowledge_operations import IdentityError, KnowledgeReader
 from inferrsi.resources import repository_packs
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
 
@@ -206,31 +207,42 @@ def _inventory(root, prefix):
 
 
 def check_legacy_knowledge(checkout):
-    records = knowledge_records()
-    assert len(records) == 141, "Knowledge is missing from the installation"
+    # A development wheel carries the author files. It has no release grant
+    # that would allow whole-Record reads or unscoped recommendations.
+    records = authored_records(resource("data/skill_library"))
+    assert len(records) == 48 and all(row["schema_version"] == 2 for row in records)
+    assert not knowledge_records(include_skill_views=False)
+    reader = KnowledgeReader()
+    for row in records:
+        try:
+            reader.read("package:" + row["id"])
+        except IdentityError as error:
+            assert error.code == "unknown_identity"
+        else:
+            raise AssertionError(f"Unscoped Record read succeeded for {row['id']}")
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
-    assert search_knowledge(repo="vllm_omni", backend="ascend")
+    assert not search_knowledge(repo="vllm_omni", backend="ascend")
     assert all(not item["verification"]["locally_verified"] for item in records)
     mlx_ids = {
         "mlx.mlx.execution.evaluation_completion",
         "mlx.mlx.execution.cross_stream_dependency",
         "mlx.mlx.execution.post_detachment_buffer_lifetime",
     }
-    mlx_records = search_knowledge(repo="mlx", tier="dependency", backend="mlx", limit=100)
+    mlx_records = [r for r in records if r["repo"] == "mlx" and r.get("tier") == "dependency"]
     assert {record["id"] for record in mlx_records} == mlx_ids
     assert all(record["backend"] == "mlx" for record in mlx_records)
     mlx_document = (
         "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md"
     )
-    mlx_reader = KnowledgeReader()
-    for record in mlx_records:
-        bundle = mlx_reader.read("package:" + record["id"])
-        assert mlx_reader.resource(
-            "package:" + record["id"], mlx_document, revision=bundle.revision
-        ) == resource(mlx_document).read_bytes()
+    mlx_ref = "package:inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
+    bundle = reader.read(mlx_ref)
+    assert reader.resource(
+        mlx_ref, mlx_document, revision=bundle.revision,
+    ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
     assert len(skill_index) == 93, "Missing installed skill abstracts"
+    assert all(not item["verification"]["locally_verified"] for item in skill_index)
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -440,13 +452,12 @@ def check_legacy_knowledge(checkout):
     assert selection["context_bytes"] <= 65536
     assert resource("data/skill_library/_compiled/inputs.json").is_file()
     for tier, count in (("dependency", 6), ("peer", 5)):
-        imported = search_knowledge(tier=tier, limit=100)
+        imported = [r for r in records if r.get("tier") == tier]
         assert len(imported) >= count, f"Missing installed {tier} records"
-        assert all(item["tier"] == tier for item in imported)
-    qwen_tts = find_records(
-        "Qwen3-TTS", tier="peer", repo="qwen3_tts_engine",
-        backend="ascend", scenario="audio.tts", limit=10,
-    )
+        assert not search_knowledge(tier=tier, limit=100)
+    qwen_tts = [r for r in records if r["repo"] == "qwen3_tts_engine"
+                and r.get("tier") == "peer" and r["backend"] == "ascend"
+                and r["scenario"] == "audio.tts"]
     assert len(qwen_tts) == 3, "Missing installed Qwen3-TTS peer techniques"
     assert all(not record["verification"]["locally_verified"] for record in qwen_tts)
     library = resource("data/skill_library")
@@ -514,11 +525,11 @@ def check_legacy_knowledge(checkout):
         repo = slug.replace("-", "_")
         assert repository_pack(repo)["id"] == repo
         imported = [
-            item
-            for item in search_knowledge(repo=repo, backend="cpu", limit=100)
-            if "skill_documents" in item
+            item for item in records
+            if item["repo"] == repo and item["backend"] == "common" and "skill_documents" in item
         ]
-        assert len(imported) == 3, f"Missing indexed knowledge for {repo}"
+        assert len(imported) == 3, f"Missing authored knowledge for {repo}"
+        assert not search_knowledge(repo=repo, backend="cpu", limit=100)
         owner = library.joinpath("systems", "engines", slug)
         assert owner.joinpath("SKILL.md").is_file()
         assert owner.joinpath("LICENSE").is_file()
@@ -527,11 +538,20 @@ def check_legacy_knowledge(checkout):
             assert set(record["skill_documents"]) == {"en"}
             for reference in record["skill_documents"].values():
                 assert resource(reference).is_file(), reference
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert main(["context", "--id", imported[0]["id"]]) == 0
-        assert '"skill_documents"' in output.getvalue()
-        assert '"locally_verified": false' in output.getvalue()
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                main(["context", "--id", imported[0]["id"]])
+            except SystemExit as error:
+                assert error.code == 2
+            else:
+                raise AssertionError("Legacy context exported a raw Record")
+        assert not output.getvalue() and "Unknown knowledge ID" in errors.getvalue()
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert main(["context", "--id", "inferrsi.common.skills.performance_ceiling_analysis"]) == 0
+    assert '"skill_documents"' in output.getvalue()
+    assert '"locally_verified": false' in output.getvalue()
     assert router.joinpath("SKILL.md").is_file()
     assert router.joinpath("references", "overview.md").is_file()
     assert not router.joinpath("translations", "zh-CN").is_dir()
@@ -595,7 +615,9 @@ def check_legacy_knowledge(checkout):
     ascend_image = find_records(
         "Qwen-Image-2.1", repo="vllm_omni", backend="ascend", scenario="diffusion.image_generation"
     )
-    assert ascend_image[0]["id"] == "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
+    assert not ascend_image
+    assert any(r["id"] == "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
+               and r["scenario"] == "diffusion.image_generation" for r in records)
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
@@ -721,7 +743,7 @@ def check_legacy_knowledge(checkout):
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
-        f"{len(records)} source-grounded records available."
+        f"{len(records)} authored Records checked, {len(skill_index)} Skills available."
     )
 
     splash_notices = resource("data/skill_library/systems/engines/splash/THIRD_PARTY_NOTICES")

@@ -1,20 +1,29 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes",
+  "title": "Inductor CUDA graphs: distinguish compile guards, capture shapes and tensor lifetime",
   "tier": "dependency",
   "repo": "pytorch",
   "backend": "cuda",
   "component": "compiler",
   "scenario": "compiler.*",
-  "title": "Inductor CUDA graphs: distinguish compile guards, capture shapes and tensor lifetime",
-  "status": "imported",
+  "tags": ["torch_compile", "inductor", "cuda_graph", "recompilation", "tensor_lifetime"],
   "summary": "CUDA graph replay can reduce host launch overhead, but shape specialization, pointer stability and output lifetime remain independent constraints.",
-  "tags": [
-    "torch_compile",
-    "inductor",
-    "cuda_graph",
-    "recompilation",
-    "tensor_lifetime"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["CUDA devices supported by the pinned PyTorch/compiler stack"],
+    "software": ["pytorch/pytorch at f15b476814ebc5eade36fb40512e379ebf79dd60; later revisions need reinspection"],
+    "conditions": [
+      "A torch.compile/Inductor path with launch overhead worth measuring",
+      "Representative shape distribution and input/output mutation behavior are known"
+    ]
+  },
+  "limitations": [
+    "A single warm fixed-shape run cannot establish service improvement or dynamic-shape stability.",
+    "Changing graph/compiler knobs may change memory use; no global mode is declared optimal.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -22,36 +31,40 @@
       "type": "technical_document",
       "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
       "accessed_at": "2026-10-15",
-      "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5"
+      "content_sha256": "0dbfcef13ad6baea52c6e989eaf6561440c02a26a6ef667da850439d3a88c6a5",
+      "id": "graph-trees",
+      "locator": "torch.compiler_cudagraph_trees.md lines 23–37, 65–76 and 100–123. Shared pool, replay invariants and handling of mutated inputs."
     },
     {
       "url": "https://github.com/pytorch/pytorch/blob/f15b476814ebc5eade36fb40512e379ebf79dd60/docs/source/user_guide/torch_compiler/compile/programming_model.recompilation.md",
       "type": "technical_document",
       "commit": "f15b476814ebc5eade36fb40512e379ebf79dd60",
       "accessed_at": "2026-10-15",
-      "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59"
+      "content_sha256": "0240bbc4fc9ead047c5039d4bcab93e201c65bd7768c8995e09ee3eb654eaf59",
+      "id": "recompiles",
+      "locator": "programming_model.recompilation.md lines 22–56 and 66–83. Recompile logs, dynamic shapes and changing Python scalars."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "CUDA devices supported by the pinned PyTorch/compiler stack"
-    ],
-    "software": [
-      "pytorch/pytorch at f15b476814ebc5eade36fb40512e379ebf79dd60; later revisions need reinspection"
-    ],
-    "conditions": [
-      "A torch.compile/Inductor path with launch overhead worth measuring",
-      "Representative shape distribution and input/output mutation behavior are known"
-    ]
-  },
   "claims": [
     {
+      "id": "replay-lifetime",
       "kind": "upstream_reported",
-      "description": "CUDA graphs replay fixed kernel arguments and addresses. CUDAGraph Trees manage shared pools subject to tensor-liveness and invocation constraints; eager-input mutation can cause capture to be skipped."
+      "use": "mechanism",
+      "description": "CUDA graphs replay fixed kernel arguments and addresses. CUDAGraph Trees manage shared pools subject to tensor-liveness and invocation constraints; eager-input mutation can cause capture to be skipped.",
+      "when": {},
+      "evidence_refs": ["graph-trees"],
+      "limitations": ["The documented mutation behavior depends on input provenance. Parameters, buffers and prior tree outputs have different handling from eager inputs."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:55:38Z", "reason": "The tree shares the memory pool subject to address and liveness constraints. The guide describes a skip for mutation on eager inputs.", "revisit_when": ["Inductor changes the tree allocator, replay dependency tracking or mutation support."]}
     },
     {
+      "id": "guard-diagnostics",
       "kind": "upstream_reported",
-      "description": "Shape or Python scalar guards can trigger recompilation. TORCH_LOGS=recompiles exposes causes; dynamic compilation and CUDA graph recording are not the same mechanism."
+      "use": "mechanism",
+      "description": "Shape and Python scalar guards can trigger torch.compile recompilation. TORCH_LOGS=recompiles exposes reasons and dynamic=True requests dynamic shapes up front.",
+      "when": {},
+      "evidence_refs": ["recompiles"],
+      "limitations": ["Dynamic shape compilation can reduce specialization. It cannot guarantee a single compilation or successful graph capture."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:55:38Z", "reason": "The guide exposes recompilation reasons and demonstrates shape changes and Python float values triggering new compilations.", "revisit_when": ["Dynamo guard semantics, dynamic shape policy or the logging interface changes."]}
     }
   ],
   "downstream_impact": [
@@ -59,19 +72,17 @@
     "vllm-ascend: compiler diagnosis may transfer conceptually; CUDA graph memory and capture guarantees do not establish torch_npu behavior."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "separate-events",
+      "text": "Replay representative shape and scalar changes. Record recompile reasons, capture skips, graph recordings and steady-state latency separately. Include runs retaining prior outputs and mutating eager inputs when the workload permits.",
+      "when": {},
+      "requires": [{"ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes", "id": "replay-lifetime"}, {"ref": "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes", "id": "guard-diagnostics"}],
+      "limitations": ["Run on a CUDA graph path using torch.compile. The graph lifetime assumptions do not establish behavior on an NPU runtime."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:55:38Z", "reason": "Compiler guards and graph replay depend on different state. A warm fixed-shape latency sample can hide both kinds of transition.", "revisit_when": ["The input population, compiler mode, input mutation or output retention pattern changes."]}
+    }
   ],
   "validation_plan": [
     "Freeze a workload shape histogram and compare eager with compile-only and graph replay under identical inputs.",
     "Retain outputs across subsequent calls, exercise input mutation, and measure cold cost, graph-pool memory and recompilation counts."
-  ],
-  "limitations": [
-    "A single warm fixed-shape run cannot establish service improvement or dynamic-shape stability.",
-    "Changing graph/compiler knobs may change memory use; no global mode is declared optimal.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

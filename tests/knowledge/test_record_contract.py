@@ -145,6 +145,53 @@ def test_invalid_contracts(mutation, reason):
         snapshot(row)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("status", "open"), ("merge_commit", None), ("merge_commit", "b" * 40),
+    ("upstream_state", "closed"), ("metadata", {"status": "merged"}), ("acessed_at", None),
+])
+def test_v2_source_fields_are_closed_but_legacy_provenance_survives(field, value):
+    row = record()
+    source = row["sources"][0]
+    source.update(type="source_code", authors=["Owner"], accessed_at="2025-01-01",
+                  rechecked_at="2025-01-02", content_sha256="a" * 64)
+    snapshot(row)
+    source[field] = value
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+    del source["content_sha256"]
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+    by_digest = dict(source, content_sha256="d" * 64)
+    del by_digest["commit"]
+    with pytest.raises(ValueError, match=field):
+        snapshot(dict(row, sources=[by_digest]))
+
+    legacy = dict(row, schema_version=1)
+    del legacy["when"], legacy["claims"]
+    assert decode(legacy)["sources"][0] == source
+
+
+@pytest.mark.parametrize("field,value", [
+    ("type", "  "), ("authors", "Ada"), ("authors", []), ("authors", ["Owner", None]),
+    ("rechecked_at", "2025-02-29"), ("accessed_at", 20250101), ("accessed_at", "20250101"),
+])
+def test_optional_provenance_has_explicit_types(field, value):
+    row = record()
+    row["sources"][0][field] = value
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+
+
+def test_v2_source_accepts_trial_identity_alongside_provenance():
+    row = record()
+    source = row["sources"][0]
+    source.update(type="upstream_report", authors=["Owner"], content_sha256="b" * 64,
+                  trial={"project": "a/b", "session": "s", "id": "1", "arm": "base"})
+    snapshot(row)
+    del source["commit"]
+    snapshot(row)
+
+
 def test_fixed_content_can_substitute_for_a_commit_only_on_v2():
     row = record()
     source = row["sources"][0]

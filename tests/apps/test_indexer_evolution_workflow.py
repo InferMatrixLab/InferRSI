@@ -167,7 +167,7 @@ def test_cli_refuses_existing_output_and_incomplete_provider_flags(tmp_path, cap
     assert not (tmp_path / "missing_provider").exists()
 
 
-def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys):
+def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys, legacy_records):
     """CLI ``--dev-session`` ingests a real-layout service_reuse session and emits H1 policy."""
     svc = tmp_path / "svc_session"
     (svc / "knowledge").mkdir(parents=True)
