@@ -1,48 +1,19 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "qwen3_tts_engine.ascend.audio.codec_constants_and_state",
+  "title": "Qwen3-TTS codec: cache fixed codebooks and retain request-owned causal state",
   "tier": "peer",
   "repo": "qwen3_tts_engine",
   "backend": "ascend",
   "component": "audio",
   "scenario": "audio.tts",
-  "title": "Qwen3-TTS codec: cache fixed codebooks and retain request-owned causal state",
-  "status": "imported",
+  "tags": ["codebook", "codec", "streaming", "snake", "state"],
   "summary": "Avoid repeated codec normalization and history reconstruction under fixed evaluation weights; preserve per-request convolution and attention state.",
-  "tags": [
-    "codebook",
-    "codec",
-    "streaming",
-    "snake",
-    "state"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a"
-    },
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4"
-    },
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838"
-    }
-  ],
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {"model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"},
   "applicability": {
-    "hardware": [
-      "Ascend 910B1 source campaign; other devices require independent qualification"
-    ],
+    "hardware": ["Ascend 910B1 in the source project. Qualify other devices independently."],
     "software": [
       "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
       "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
@@ -52,18 +23,70 @@
       "Streaming decoder semantics and history window must match the reference model."
     ]
   },
+  "limitations": [
+    "The source helper assumes immutable evaluation weights and does not implement general cache invalidation.",
+    "Codec fusion can lose to eager execution for some shapes; do not infer an operator gain from whole-engine throughput.",
+    "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+  ],
+  "sources": [
+    {
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a",
+      "id": "quantizer",
+      "locator": "CachedQuantizer lines 5–30, evaluation guard, normalization and ordered decode."
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4",
+      "id": "incremental",
+      "locator": "IncrementalCodec lines 13–49, 51–77 and 99–109, constant guards, activation branches, causal history and frame offsets."
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+      "id": "slots",
+      "locator": "CodecSlots lines 10–74 and 143–166, indexed history, KV and frame state, slot validation, reset and move."
+    }
+  ],
   "claims": [
     {
+      "id": "codebooks",
       "kind": "upstream_reported",
-      "description": "CachedQuantizer materializes normalized codebooks once and preserves the sequential residual-quantizer accumulation order."
+      "use": "mechanism",
+      "description": "CachedQuantizer materializes normalized codebooks once and preserves the sequential residual-quantizer accumulation order.",
+      "when": {},
+      "evidence_refs": ["quantizer"],
+      "limitations": ["The cache assumes fixed evaluation weights, device and dtype. A reload requires rebuilding it."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "Construction rejects training. Decode adds layers in order within each group and applies the semantic group first.", "revisit_when": ["Weight ownership or residual quantizer order changes."]}
     },
     {
+      "id": "stream-history",
       "kind": "upstream_reported",
-      "description": "IncrementalCodec retains causal convolution history and attention cache; CodecSlots supplies separate arena indices and frame positions for active streams."
+      "use": "mechanism",
+      "description": "IncrementalCodec retains causal convolution history and attention cache; CodecSlots supplies separate arena indices and frame positions for active streams.",
+      "when": {},
+      "evidence_refs": ["incremental", "slots"],
+      "limitations": ["Causal convolutions require stride one. A chunk batch needs distinct valid slot indices and a compatible attention window."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "The decoder retains convolution tails and KV positions. The arena reads and writes per index and tracks each stream’s frames.", "revisit_when": ["The decoder changes its history, frame offsets or slot lifecycle."]}
     },
     {
+      "id": "snake-dispatch",
       "kind": "upstream_reported",
-      "description": "Optional Snake constants and a BF16 contiguous Triton activation path are present. Their presence does not establish an isolated speedup."
+      "use": "mechanism",
+      "description": "Optional Snake constants and a BF16 contiguous Triton activation path are present. Their presence does not establish an isolated speedup.",
+      "when": {"dtype": "BF16"},
+      "evidence_refs": ["incremental"],
+      "limitations": ["Triton requires the option, an evaluation decoder with cached constants and contiguous BF16 input. No timing or audio equivalence is established."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "The activation guard branches on dtype and layout. Missing constants use the original module and unsupported layouts use tensor operations.", "revisit_when": ["Snake caching, kernel dispatch or fallback changes."]}
     }
   ],
   "downstream_impact": [
@@ -71,20 +94,18 @@
     "A downstream cache needs explicit invalidation on weight reload, device/dtype conversion and training; the standalone fixed-weight helper is not a general reload-safe module."
   ],
   "recommendations": [
-    "Treat each mechanism as a separate transfer experiment; do not multiply isolated or combined-stack gains."
+    {
+      "id": "isolate-codec",
+      "text": "Evaluate codebook caching and incremental state separately. Compare waveforms across chunk boundaries and interleave cancellation and slot reuse to detect leaking history.",
+      "when": {},
+      "requires": [{"ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state", "id": "codebooks"}, {"ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state", "id": "stream-history"}],
+      "limitations": ["Keep evaluation weights fixed and invalidate caches after reload or conversion. Do not multiply isolated gains or infer them from a combined run."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "Immutable codebook data and mutable stream state have separate lifetimes and can be compared independently.", "revisit_when": ["Codebook identity or the stream state contract changes."]}
+    }
   ],
   "validation_plan": [
     "Compare quantizer and waveform outputs over multiple chunk partitions, first/last chunks and residual-codebook counts.",
     "Interleave streams, cancel/reuse slots, poison old history and replay graph buffers to detect cross-request leakage.",
     "Measure eager and captured activation paths separately; keep unfused fallback if fusion regresses."
-  ],
-  "limitations": [
-    "The source helper assumes immutable evaluation weights and does not implement general cache invalidation.",
-    "Codec fusion can lose to eager execution for some shapes; do not infer an operator gain from whole-engine throughput.",
-    "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

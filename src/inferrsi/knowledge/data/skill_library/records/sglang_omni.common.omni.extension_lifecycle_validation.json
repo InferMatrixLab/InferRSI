@@ -1,76 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "sglang_omni.common.omni.extension_lifecycle_validation",
   "title": "SGLang-Omni extension ownership and lifecycle validation",
   "repo": "sglang_omni",
   "backend": "common",
   "component": "omni",
   "scenario": "omni.*",
-  "status": "imported",
+  "tags": ["extension", "model_integration", "prepared_request", "cancellation", "eos", "validation"],
   "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
-  "translations": {
-    "zh-CN": {
-      "title": "SGLang-Omni 扩展职责与生命周期验证",
-      "summary": "将模型、请求构建、调度、执行和通信改动放在实际职责边界，并验证完成、取消和流式失败。"
-    }
-  },
-  "tags": [
-    "extension",
-    "model_integration",
-    "prepared_request",
-    "cancellation",
-    "eos",
-    "validation"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-extension/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
-    ],
+    "software": ["sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"],
     "conditions": [
       "Fix architecture, checkpoint, endpoint and input/output behavior before selecting a similar pipeline.",
       "Choose the reference pipeline by scheduling and state requirements rather than modality alone."
     ]
   },
-  "recommendations": [
-    "Keep framework contracts model agnostic and use existing preprocessing/state/vocoder helpers only when their semantics match.",
-    "Preserve preparation/inflight/aborted ownership; splitting processes may require moving local shared state to a supported payload boundary."
-  ],
-  "validation_plan": [
-    "Test invalid input, abort during preparation, late chunks, EOS/flush, repeated requests and resource cleanup.",
-    "On required hardware compare streaming/non-streaming completion, usage, finish reasons, quality and latency at baseline and concurrency."
-  ],
   "limitations": [
     "Mocked or CPU lifecycle tests do not validate the real model, accelerator or media quality.",
     "A factory or registry import failure should be diagnosed at its consumer rather than hidden or silently ignored.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md#L7-L181",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "integration",
+      "locator": "Lines 7–29, 51–75, 146–181. Model registration, TTS stages and scheduler contracts."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py#L62-L119",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "lifetime",
+      "locator": "Lines 62–119. Clearing context, preparing, publishing and aborting requests."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py#L13-L98",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "races",
+      "locator": "Lines 13–98. Tests for completion, cancellation, failure and context reset."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "isolate-model",
+      "text": "Keep model-specific code in the model and request builder. Reuse preprocessing, scheduler and vocoder helpers only after checking payloads, batching, streaming and abort semantics.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["integration"],
+      "limitations": ["Check the model's sampling, tokenization, state and device semantics before reusing a stage."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The integration guide separates preprocessing, the autoregressive scheduler, vocoding and model registration.", "revisit_when": ["The stage protocol, request builder or model-specific state changes."]}
+    },
+    {
+      "id": "test-late-result",
+      "text": "Trace prepared, in-flight and aborted state through success, cancellation, reset and late completion. When moving a stage to another process, make shared state ownership and payload transfer explicit.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["integration", "lifetime", "races"],
+      "limitations": ["The queue tests cover local ownership. Exercise cross-process handoff and failure independently on the actual placement."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "Publish accepts in-flight work only if it survived cancellation. Reset clears the queue state and late publication is tested.", "revisit_when": ["Context reset, request identity or publication and abort ordering changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Test invalid input, abort during preparation, late chunks, EOS/flush, repeated requests and resource cleanup.",
+    "On required hardware compare streaming/non-streaming completion, usage, finish reasons, quality and latency at baseline and concurrency."
+  ],
+  "translations": {"zh-CN": {"title": "SGLang-Omni 扩展职责与生命周期验证", "summary": "将模型、请求构建、调度、执行和通信改动放在实际职责边界，并验证完成、取消和流式失败。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-extension/SKILL.md"}
 }

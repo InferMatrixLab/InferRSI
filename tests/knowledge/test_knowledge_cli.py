@@ -96,7 +96,7 @@ def test_collect_inventory_defaults_to_package_with_limit():
     assert not envelope["retrieval"]["selection"]["ranking_applied"]
 
 
-def test_catalog_list_explains_an_unranked_inventory():
+def test_catalog_list_explains_an_unranked_inventory(legacy_records):
     code, stdout, _ = run_cli("knowledge", "list", "--repo-type", "mlx",
                               "--limit", "1", "--explain")
     assert code == 0
@@ -341,7 +341,7 @@ def test_material_delivers_procedure_and_exact_resource_preserves_raw_source(aut
     "package:vllm_omni.common.diffusion.step_state_and_output_validation",
     "package:inferrsi.common.skills.calibrate_serving_simulation",
 ])
-def test_read_lists_inventory_separately_from_material(identity):
+def test_read_lists_inventory_separately_from_material(identity, legacy_records):
     pages = read_pages("read", identity, "--material")
     assert all("resources" not in page and "required_resources" not in page for page in pages)
     pinned = ("read", identity, "--revision", pages[0]["revision"])

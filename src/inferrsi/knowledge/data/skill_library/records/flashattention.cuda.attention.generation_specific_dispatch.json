@@ -1,20 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "flashattention.cuda.attention.generation_specific_dispatch",
+  "title": "FlashAttention generations have distinct hardware and API contracts",
   "tier": "dependency",
   "repo": "flashattention",
   "backend": "cuda",
   "component": "attention",
   "scenario": "attention.*",
-  "title": "FlashAttention generations have distinct hardware and API contracts",
-  "status": "imported",
+  "tags": ["attention", "flashattention", "hopper", "blackwell", "api_compatibility"],
   "summary": "Select an attention generation using its actual GPU, dtype and interface requirements; package names and installation paths are not interchangeable.",
-  "tags": [
-    "attention",
-    "flashattention",
-    "hopper",
-    "blackwell",
-    "api_compatibility"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["FA2 CUDA: Ampere/Ada/Hopper; FA3: H100/H800; FA4 CuTeDSL targets Hopper/Blackwell in the inspected README"],
+    "software": ["Dao-AILab/flash-attention at 1fc0221183e799363001394a12dd9e78e15f5dda; later revisions need reinspection"],
+    "conditions": ["Qualify exact head dimensions, masks, variable lengths and dtypes on the selected implementation"]
+  },
+  "limitations": [
+    "Different algorithms and FP8 can change numerical error; mathematical attention equivalence is not bitwise parity.",
+    "ROCm has separate implementation requirements in the source and is outside this CUDA card.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -22,28 +28,31 @@
       "type": "technical_document",
       "commit": "1fc0221183e799363001394a12dd9e78e15f5dda",
       "accessed_at": "2026-10-15",
-      "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619"
+      "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619",
+      "id": "generations",
+      "locator": "README lines 30–61 and 80–96. FlashAttention-3 beta requirements, Hopper build and FlashAttention-4 CuTeDSL imports."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "FA2 CUDA: Ampere/Ada/Hopper; FA3: H100/H800; FA4 CuTeDSL targets Hopper/Blackwell in the inspected README"
-    ],
-    "software": [
-      "Dao-AILab/flash-attention at 1fc0221183e799363001394a12dd9e78e15f5dda; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Qualify exact head dimensions, masks, variable lengths and dtypes on the selected implementation"
-    ]
-  },
   "claims": [
     {
+      "id": "fa3-capability",
       "kind": "upstream_reported",
-      "description": "FA3 documents FP16/BF16 forward/backward and FP8 forward, with CUDA >=12.3 and an H100/H800 requirement."
+      "use": "mechanism",
+      "description": "FA3 documents FP16/BF16 forward/backward and FP8 forward, with CUDA >=12.3 and an H100/H800 requirement.",
+      "when": {"hardware": ["H100", "H800"]},
+      "evidence_refs": ["generations"],
+      "limitations": ["The beta describes CUDA 12.3 or later on H100 or H800. FP8 backward is outside this statement."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The data types and directions are listed specifically under the FA3 beta.", "revisit_when": ["The beta requirements, supported devices or FP8 direction change."]}
     },
     {
+      "id": "entry-points",
       "kind": "upstream_reported",
-      "description": "FA3 is installed from hopper and imported through flash_attn_3; FA4 uses flash-attn-4 and flash_attn.cute. The source keeps generation-specific installation and capability sections."
+      "use": "mechanism",
+      "description": "FA3 is installed from hopper and imported through flash_attn_3; FA4 uses flash-attn-4 and flash_attn.cute. The source keeps generation-specific installation and capability sections.",
+      "when": {},
+      "evidence_refs": ["generations"],
+      "limitations": ["This describes the documented build and import paths. Dispatch, head sizes, masks and numerical behavior need independent checks."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The hopper build imports flash_attn_3. The CuTeDSL package imports flash_attn.cute.", "revisit_when": ["Packaging or kernel entry points change."]}
     }
   ],
   "downstream_impact": [
@@ -51,19 +60,17 @@
     "vllm-ascend: use a separately qualified NPU implementation; this CUDA card supplies no compatible kernel."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "audit-dispatch",
+      "text": "Record the selected kernel after upgrading. Check dtype, mask, variable lengths and head size against an independent reference on the target GPU.",
+      "when": {},
+      "requires": [{"ref": "package:flashattention.cuda.attention.generation_specific_dispatch", "id": "entry-points"}],
+      "limitations": ["A successful import does not establish kernel compatibility, FP8 accuracy or speed on another device."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Different entry points can resolve even when the intended generation is unavailable.", "revisit_when": ["The dependency version or runtime dispatch table changes."]}
+    }
   ],
   "validation_plan": [
     "Test supported and unsupported dtype/head-size/mask combinations against the same reference before benchmarking prefill or diffusion attention.",
     "Measure kernel and full pipeline latency independently; include compilation/import cost and record the exact selected generation."
-  ],
-  "limitations": [
-    "Different algorithms and FP8 can change numerical error; mathematical attention equivalence is not bitwise parity.",
-    "ROCm has separate implementation requirements in the source and is outside this CUDA card.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

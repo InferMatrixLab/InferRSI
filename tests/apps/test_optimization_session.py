@@ -1144,7 +1144,9 @@ def test_task_runner_does_not_expose_harness_as_top_level_modules(task, tmp_path
     assert json.loads(output.read_text())["isolated"]
 
 
-def test_scoped_read_records_bytes_independently_of_the_experiment_limit(task, request, capsys):
+def test_scoped_read_records_bytes_independently_of_the_experiment_limit(
+    task, request, capsys, legacy_records,
+):
     from inferrsi.apps.views.dashboard import dashboard_snapshot
 
     query = "Qwen-Image-2.1 denoise NPU eager"

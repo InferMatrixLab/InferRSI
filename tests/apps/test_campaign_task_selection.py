@@ -50,7 +50,7 @@ def test_campaign_backend_routes_to_repository_evidence_and_can_be_overridden(tm
     assert other["items"][0]["material_ref"].endswith(".skills.ascend_video_diffusion_optimization")
 
 
-def test_workload_scenario_discovers_skills_and_compatible_engine_records():
+def test_workload_scenario_discovers_skills_and_compatible_engine_records(legacy_records):
     scope = {"backend": "cuda", "scenario": "diffusion.t2i"}
     found = find(BASELINE_CUE, load_corpus(**scope), limit=8, pin_material=True)
     refs = {hit["material_ref"] for hit in found["items"]}

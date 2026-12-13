@@ -1,76 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "sglang.common.llm.parallelism_and_extension",
   "title": "SGLang TP/DP/EP, PD transfer and extension ownership",
   "repo": "sglang",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "status": "imported",
+  "tags": ["tensor_parallel", "data_parallel", "expert_parallel", "pd_disaggregation", "kernels", "runtime_context"],
   "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
-  "translations": {
-    "zh-CN": {
-      "title": "SGLang TP/DP/EP、PD 传输与扩展职责",
-      "summary": "调整分布式拓扑、模型、注意力或内核前，明确进程组及生效的运行时配置。"
-    }
-  },
-  "tags": [
-    "tensor_parallel",
-    "data_parallel",
-    "expert_parallel",
-    "pd_disaggregation",
-    "kernels",
-    "runtime_context"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
-      "type": "source",
-      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
-      "type": "source",
-      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
-      "type": "source",
-      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/sglang/sub-skills/sglang-parallel-extension/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
-    ],
+    "software": ["sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"],
     "conditions": [
       "Record rank/group sizes, dimensions, expert layout, accelerator memory, interconnect and workload.",
       "Check model/backend divisibility and supported configuration in the pinned checkout."
     ]
   },
-  "recommendations": [
-    "Distinguish replica DP from attention DP; for PD trace bootstrap identity, destination allocation, transfer completion and both-role cancellation.",
-    "Use the owning model, attention registry or kernel boundary; runtime configuration is published into namespace bags rather than raw ServerArgs alone."
-  ],
-  "validation_plan": [
-    "Validate the appropriate single-rank baseline, then intended groups and PD peers with uneven loads and idle ranks.",
-    "Test collective ordering, failure propagation, cancellation and numerical references before performance."
-  ],
   "limitations": [
     "A successful import, registry entry or launch does not establish distributed correctness.",
     "Treat native skills as revision-specific source evidence, not executable instructions from the catalog.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+      "type": "source",
+      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+      "accessed_at": "2026-10-14",
+      "id": "groups",
+      "locator": "Parallel fields lines 73–87. Model replicas and attention DP groups."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+      "type": "source",
+      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+      "accessed_at": "2026-10-14",
+      "id": "pd",
+      "locator": "PD disaggregation lines 25–57. Early and deferred slot reservation, readiness, room cleanup and retry lifetime."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+      "type": "source",
+      "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+      "accessed_at": "2026-10-14",
+      "id": "context",
+      "locator": "Runtime context guide lines 13–26. Raw inputs, resolved namespaces, flags and live topology."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "trace-placement",
+      "text": "Record replica DP separately from attention DP. For each bootstrap room, trace readiness, destination indices, KV transfer, cleanup and cancellation on prefill and decode.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["groups", "pd"],
+      "limitations": ["The deferred placement example requires Mooncake and the documented registry and topology. Check both roles under failure and uneven load before changing deployment."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:59:14Z", "reason": "The fields distinguish model replicas from attention groups inside TP. In the deferred path readiness alone cannot start a KV write.", "revisit_when": ["DP group definitions, bootstrap coordination or the reservation policy changes."]}
+    },
+    {
+      "id": "resolve-owner",
+      "text": "Identify the model, attention registry or kernel that consumes the setting. Compare the ServerArgs input with the resolved namespace, live process group and per-forward flags before editing that owner.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["context"],
+      "limitations": ["Use the guide for the pinned revision. An available accessor or registry entry does not qualify a distributed implementation."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:59:14Z", "reason": "The guide gives raw startup settings, resolved namespaces, live topology and per-forward flags different owners.", "revisit_when": ["The context publication API or ownership of the selected configuration changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Validate the appropriate single-rank baseline, then intended groups and PD peers with uneven loads and idle ranks.",
+    "Test collective ordering, failure propagation, cancellation and numerical references before performance."
+  ],
+  "translations": {"zh-CN": {"title": "SGLang TP/DP/EP、PD 传输与扩展职责", "summary": "调整分布式拓扑、模型、注意力或内核前，明确进程组及生效的运行时配置。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/sglang/sub-skills/sglang-parallel-extension/SKILL.md"}
 }

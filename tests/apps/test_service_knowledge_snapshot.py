@@ -121,7 +121,7 @@ def test_service_search_does_not_publish_a_changed_ranked_body(campaign, install
     assert not (campaign["root"] / "knowledge/sources").exists()
 
 
-def test_service_retains_a_records_declared_edition(tmp_path):
+def test_service_retains_a_records_declared_edition(tmp_path, legacy_records):
     record = lookup_record("vllm.common.llm.bounded_serving_measurement", file_fingerprints=False)
     edition = record["skill_documents"]["en"]
     expected = knowledge_operations.service_body(record, edition)

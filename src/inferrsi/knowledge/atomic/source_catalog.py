@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
+from datetime import date
 from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -55,10 +56,38 @@ def _walk(root, prefix=()):
             yield parts, child
 
 
+def _validate_source_fields(source: dict, record_id: str) -> None:
+    extra = source.keys() - {
+        "id", "url", "locator", "commit", "content_sha256",
+        "type", "authors", "accessed_at", "rechecked_at", "trial",
+    }
+    if extra:
+        raise ValueError(f"{record_id}: unsupported v2 source fields: {sorted(extra)}")
+    if "type" in source and (not isinstance(source["type"], str) or not source["type"].strip()):
+        raise ValueError(f"{record_id}: invalid source type")
+    if "authors" in source:
+        authors = source["authors"]
+        if not isinstance(authors, list) or not authors or not all(
+            isinstance(author, str) and author.strip() for author in authors
+        ):
+            raise ValueError(f"{record_id}: invalid source authors")
+    for field in ("accessed_at", "rechecked_at"):
+        if field not in source:
+            continue
+        value = source[field]
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{record_id}: expected YYYY-MM-DD for source {field}") from exc
+
+
 def _validate_attribution(source, version: int, record_id: str) -> None:
     if (not isinstance(source, dict) or not isinstance(source.get("url"), str)
             or not re.fullmatch(r"https://[^/\s]+(?:/\S*)?", source["url"])):
         raise ValueError(f"Knowledge requires source attribution and revision: {record_id}")
+    if version == 2:
+        _validate_source_fields(source, record_id)
     if version == 2 and "content_sha256" in source:
         digest = source["content_sha256"]
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
