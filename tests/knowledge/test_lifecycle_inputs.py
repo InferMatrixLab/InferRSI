@@ -28,9 +28,9 @@ def put(path, content):
     file.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
 
 
-def commit(*parents):
+def commit(*parents, message="fixture"):
     git("add", "-A")
-    return git("commit-tree", git("write-tree"), "-m", "fixture",
+    return git("commit-tree", git("write-tree"), "-m", message,
                *(flag for parent in parents for flag in ("-p", parent)))
 
 
@@ -103,8 +103,8 @@ def inventory(path, entries):
     put(path, {"version": 1, "bundles": {"legacy": {"manifests": entries}}})
 
 
-def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo):
-    path = INVENTORIES[0]
+def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo, monkeypatch):
+    current, historical = INVENTORIES
     put(DATA + "skill_library/records/a.json", b"hello")
     put(DATA + "other", b"hello")
     put(DATA + "skill_library/_compiled/x", b"index")
@@ -112,14 +112,19 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
     put(".github/release-knowledge/grant.json", b"grant")
     put("tests/fixtures/atomic-reader/sample", b"data")
     put("tests/fixtures/other/unrelated", b"xx")
-    inventory(path, [_manifest("results/artifacts.json", field="archive"),
-                     _manifest("old.json"), _manifest("copy.json", field="archive")])
+    inventory(historical, [_manifest("results/artifacts.json", field="archive"),
+                           _manifest("old.json"), _manifest("copy.json", field="archive")])
     asset = {"bytes": 100, "sha256": "a" * 64}
     put("evidence/legacy/results/artifacts.json", {"archive": asset})
     put("evidence/legacy/old.json", {"bytes": 20, "sha256": "b" * 64})
     put("evidence/legacy/copy.json", {"archive": asset})
-    tree = Tree.load(commit())
-    totals = accounting(tree)
+    baseline = commit()
+    Path(current).parent.mkdir()
+    Path(historical).rename(current)
+    cutover = commit(baseline)
+    monkeypatch.setattr(lifecycle_inputs, "TOOLS_CUTOVER", cutover)
+    totals = accounting(Tree.load(cutover))
+    assert accounting(Tree.load(baseline)) == totals
     assert totals["source"] == {"files": 2, "bytes": 10}
     assert totals["derived"] == {"files": 3, "bytes": 15}
     assert totals["fixtures"] == {"files": 1, "bytes": 4}
@@ -130,10 +135,15 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
     assert declared["assets"]["b" * 64]["paths"] == ["evidence/legacy/old.json"]
     put("evidence/legacy/copy.json", {"archive": {**asset, "bytes": 101}})
     with pytest.raises(ValueError, match="conflicting"):
-        accounting(Tree.load(commit()))
+        accounting(Tree.load(commit(cutover)))
+    Path(current).rename(historical)
+    with pytest.raises(ValueError, match="conflicting"):
+        accounting(Tree.load(commit(baseline)))
 
 
 def test_flat_inventory_only_for_verified_pre_cutover_snapshots(repo, monkeypatch):
+    for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(key, "2000-01-01T00:00:00Z")
     current, historical = INVENTORIES
     put(historical, {"version": 1, "bundles": {}})
     baseline = commit()
@@ -148,8 +158,15 @@ def test_flat_inventory_only_for_verified_pre_cutover_snapshots(repo, monkeypatc
         assert accounting(Tree.load(revision))["external"]["bytes"] == 0
     with pytest.raises(ValueError, match="retired"):
         accounting(Tree.load(regression))
+    # Same tree and timestamp as the baseline, but an independent root.
+    unrelated = commit(message="unrelated")
+    assert unrelated != baseline
     with pytest.raises(Incomplete):
-        accounting(Tree.load(commit()))  # No common history.
+        accounting(Tree.load(unrelated))
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle_inputs, "TOOLS_CUTOVER", "0" * len(cutover))
+        with pytest.raises(Incomplete):
+            accounting(Tree.load(baseline))
     put(".git/shallow", (branch + "\n").encode())
     with pytest.raises(Incomplete, match="shallow"):
         accounting(Tree.load(branch))

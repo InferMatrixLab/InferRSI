@@ -220,6 +220,12 @@ reads committed bytes and rebuilds the released view in temporary storage.
 It works offline. It does not run device trials, grant publication rights,
 write back to Knowledge or remove evidence.
 
+Historical inventory checks also need the tools move at
+`1a5cf62c0f05cf580e6e4bc4c789b14755248f74`. If that commit cannot be
+resolved, restore the full upstream history and retry. If the upstream
+history itself changed, stop and request review of the missing reference.
+Do not substitute a newer baseline or recreate a retired path.
+
 ```sh
 export PYTHONPATH=src
 python -B -m tools.knowledge.check_knowledge_lifecycle \
