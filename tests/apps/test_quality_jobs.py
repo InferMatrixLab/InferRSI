@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from inferrsi.apps.workflows import quality_jobs as jobs
+from inferrsi.benchmark.validators.vbench import digest
+from inferrsi.harness.executor import quality_jobs as jobs
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def test_different_outputs_and_caches_do_not_create_a_second_owner(registry):
     worker = root / "owner.py"
     worker.write_text('''import json,sys,time
 from pathlib import Path
-from inferrsi.apps.workflows.quality_jobs import claim
+from inferrsi.harness.executor.quality_jobs import claim
 root=Path(sys.argv[1]);plan=json.loads(sys.argv[2])
 with claim(plan,root/'first/result.json',[root/'first',root/'first-cache']) as job:
     (root/'entered.json').write_text(json.dumps(job))
@@ -40,14 +41,14 @@ with claim(plan,root/'first/result.json',[root/'first',root/'first-cache']) as j
             with jobs.claim(plan, root / "supplement/result.json", [root / "other-cache"]):
                 pytest.fail("duplicate quality computation started")
         assert caught.value.record["job_id"] == original["job_id"]
-        state = jobs.status(plan)
+        state = jobs.status(plan, target_sha256=digest(plan))
         assert state["state"] == "running" and not state["can_recover"]
         with pytest.raises(jobs.QualityJobBusy):
-            jobs.recover(plan)
+            jobs.recover(plan, target_sha256=digest(plan))
     finally:
         (root / "release").touch()
         assert process.wait(timeout=10) == 0
-    assert jobs.status(plan)["can_start"]
+    assert jobs.status(plan, target_sha256=digest(plan))["can_start"]
     # A serial independent final is fresh work, never a reused old candidate score.
     with jobs.claim(plan, root / "final/result.json", [root / "final"]) as final:
         assert final["job_id"] != original["job_id"]
@@ -58,12 +59,12 @@ def test_interrupted_owner_requires_explicit_recovery(registry):
     with pytest.raises(RuntimeError):
         with jobs.claim(plan, root / "result.json", [root]):
             raise RuntimeError("pre-dispatch interruption")
-    state = jobs.status(plan)
+    state = jobs.status(plan, target_sha256=digest(plan))
     assert state["state"] == "interrupted" and state["can_recover"]
     with pytest.raises(jobs.QualityJobBusy):
         with jobs.claim(plan, root / "retry.json", [root]):
             pytest.fail("unresolved owner silently restarted")
-    assert jobs.recover(plan)["can_start"]
+    assert jobs.recover(plan, target_sha256=digest(plan))["can_start"]
     with jobs.claim(plan, root / "retry.json", [root]):
         pass
 
@@ -75,15 +76,15 @@ def test_unknown_launch_intent_cannot_be_recovered_as_empty(registry):
             (root / "launch-score.json").write_text(json.dumps({
                 "schema_version": 1, "stage": "launch-score", "state": "intent"}))
             raise RuntimeError("launch interrupted before receipt")
-    assert not jobs.status(plan)["can_recover"]
+    assert not jobs.status(plan, target_sha256=digest(plan))["can_recover"]
     with pytest.raises(jobs.QualityJobBusy):
-        jobs.recover(plan)
+        jobs.recover(plan, target_sha256=digest(plan))
 
 
 def test_status_is_read_only_before_first_execution(registry):
     plan, root = registry
     assert not (root / "registry").exists()
-    assert jobs.status(plan) == {"state": "idle", "can_start": True}
+    assert jobs.status(plan, target_sha256=digest(plan)) == {"state": "idle", "can_start": True}
     assert not (root / "registry").exists()
 
 
@@ -116,12 +117,12 @@ def test_lost_launch_evidence_cannot_release_an_interrupted_job(registry, missin
                 None, include_cleanup=True, launch_path=receipt)
             assert record["cleanup_verified"]
             raise RuntimeError("owner interrupted after supervised work")
-    assert jobs.status(plan)["can_recover"]
+    assert jobs.status(plan, target_sha256=digest(plan))["can_recover"]
     lost = receipt if missing == "receipt" else Path(job["launch_inventory"])
     lost.rename(root / "lost-evidence.json")
-    assert not jobs.status(plan)["can_recover"]
+    assert not jobs.status(plan, target_sha256=digest(plan))["can_recover"]
     with pytest.raises(jobs.QualityJobBusy):
-        jobs.recover(plan)
+        jobs.recover(plan, target_sha256=digest(plan))
 
 
 @pytest.mark.parametrize("interrupt_recovery", [False, True])
@@ -157,8 +158,8 @@ def test_recovery_archives_failed_baseline_and_allows_fresh_work(
         with monkeypatch.context() as patch:
             patch.setattr(jobs, "_write", crash)
             with pytest.raises(RuntimeError, match="after archive"):
-                jobs.recover(plan)
-    recovered = jobs.recover(plan)
+                jobs.recover(plan, target_sha256=digest(plan))
+    recovered = jobs.recover(plan, target_sha256=digest(plan))
     assert recovered["can_start"] and not baseline.exists()
     from pathlib import Path
 
@@ -193,7 +194,7 @@ def test_completed_launch_without_execution_receipt_is_archived(registry):
             # The supervisor can finish before the execution receipt is persisted.
             (baseline / "steps/score/execution.json").unlink()
             raise RuntimeError("execution persistence interrupted")
-    result = jobs.recover(plan)
+    result = jobs.recover(plan, target_sha256=digest(plan))
     assert result["can_start"] and not baseline.exists()
     archive = Path(result["archived_caches"][0])
     assert json.loads((archive / "launch-score.json").read_text())["status"] == "completed"
@@ -212,9 +213,9 @@ def test_recovery_is_blocked_while_another_protocol_uses_the_shared_cache(regist
             raise RuntimeError("before dispatch")
     with file_lock(cache / ".quality.lock"):
         with pytest.raises(jobs.QualityJobBusy):
-            jobs.recover(plan)
+            jobs.recover(plan, target_sha256=digest(plan))
         assert baseline.exists()
-    assert jobs.recover(plan)["can_start"]
+    assert jobs.recover(plan, target_sha256=digest(plan))["can_start"]
     assert not baseline.exists()
 
 
@@ -241,7 +242,7 @@ def test_stage_created_before_launch_is_archived_on_recovery(registry, mode, sta
                 launch_path=baseline / ("launch-" + previous + ".json"))
             (baseline / "steps" / stage).mkdir()
             raise RuntimeError("stage exists before launch record creation")
-    result = jobs.recover(plan)
+    result = jobs.recover(plan, target_sha256=digest(plan))
     assert result["can_start"] and not baseline.exists()
     assert result["archived_caches"]
 
@@ -265,13 +266,12 @@ def test_shared_per_request_results_keep_a_complete_baseline_reusable(registry):
             synthetic.mkdir()
             (synthetic / "result.json").write_text("{}")
             raise RuntimeError("before candidate work")
-    assert jobs.recover(plan)["archived_caches"] == []
+    assert jobs.recover(plan, target_sha256=digest(plan))["archived_caches"] == []
     assert baseline.exists()
 
 
 
 def test_legacy_job_uses_frozen_protocol_mode_to_preserve_shared_baseline(registry):
-    from inferrsi.benchmark.validators.vbench import digest
     from inferrsi.harness.executor.trials.external import execute_trial
 
     plan, root = registry
@@ -295,13 +295,12 @@ def test_legacy_job_uses_frozen_protocol_mode_to_preserve_shared_baseline(regist
     record.pop("generation_mode")
     record.pop("baseline_cache")
     jobs._write(state_root, record)
-    assert jobs.recover(plan)["archived_caches"] == []
+    assert jobs.recover(plan, target_sha256=digest(plan))["archived_caches"] == []
     assert baseline.exists()
 
 
 @pytest.mark.parametrize("foreign_interrupted", [False, True])
 def test_recovery_preserves_complete_baseline_from_another_protocol(registry, foreign_interrupted):
-    from inferrsi.benchmark.validators.vbench import digest
     from inferrsi.harness.executor.trials.external import execute_trial
 
     plan, root = registry
@@ -332,6 +331,6 @@ def test_recovery_preserves_complete_baseline_from_another_protocol(registry, fo
         with jobs.claim(plan, root / "result.json", [root, cache], cache=cache,
                         baseline_cache=baseline):
             raise RuntimeError("before dispatch")
-    jobs.recover(plan)
+    jobs.recover(plan, target_sha256=digest(plan))
     assert not baseline.exists()
     assert foreign.exists() and all(p.read_bytes() == value for p, value in before.items())

@@ -5,15 +5,14 @@ import os
 import shutil
 import sys
 import time
-from contextlib import nullcontext
 from pathlib import Path
 
-DEFAULT_OUTPUT_THRESHOLDS = {
-    "min_psnr_db": 30.0,
-    "min_ssim": 0.95,
-    "min_sharpness_ratio": 0.80,
-    "max_style_distance": 0.10,
-}
+OUTPUT_THRESHOLDS = ("min_psnr_db", "min_ssim", "min_sharpness_ratio", "max_style_distance")
+MIGRATION = (
+    "For the previous full or sequential CLI, use --quality-mode full "
+    "--generation-mode per_request, declare generation.device and validation_budget "
+    "in the profile, and return inference_device from generate.py."
+)
 
 
 def prepare(args):
@@ -26,31 +25,33 @@ def prepare(args):
         video_rules,
     )
     from ...benchmark.video_quality import probe_context
+    from ...harness.evaluator import project_runtime
+    from ...harness.executor import quality_jobs
     from ...harness.executor.trials.external import execute_trial
 
     prepared_at = time.monotonic()
     output = args.output.resolve()
-    # Programmatic callers without the new field retain their legacy protocol.
+    # Programmatic callers without mode fields retain full, per-request scoring.
     mode = getattr(args, "quality_mode", "full")
     if mode not in ("gates", "full"):
         raise ValueError("Unknown video quality mode")
+    loss = getattr(args, "max_loss_pct", None)
+    if loss is None:
+        raise ValueError("An explicit --max-loss-pct is required")
     gates = None
     if mode == "gates":
         if getattr(args, "risk_pct", None) is not None:
-            raise ValueError("Rule gates do not use --risk-pct or confidence sequences")
+            raise ValueError("Rule gates do not use --risk-pct. " + MIGRATION)
         from dataclasses import asdict
 
+        bounds = {name: getattr(args, name, None) for name in OUTPUT_THRESHOLDS}
+        missing = ["--" + name.replace("_", "-") for name, v in bounds.items() if v is None]
+        if missing:
+            raise ValueError("Gates require explicit " + ", ".join(missing) + ". " + MIGRATION)
         gates = asdict(video_rules.OutputGates(
-            **{name: getattr(args, name, default)
-               for name, default in DEFAULT_OUTPUT_THRESHOLDS.items()},
+            **bounds,
             output_dtype=getattr(args, "output_dtype", None),
             black_level=getattr(args, "black_level", 0.0)))
-    loss = getattr(args, "max_loss_pct", None)
-    threshold_source = "explicit_user"
-    if loss is None:
-        if mode != "gates":
-            raise ValueError("Full mode requires an explicit --max-loss-pct")
-        loss, threshold_source = 3, "rule_gates_default"
     adapter, upstream = args.adapter.resolve(), args.vbench_root.resolve()
     if output.exists() or any(output.is_relative_to(p) for p in (adapter, upstream)):
         raise ValueError("Use a new output directory outside the input resources")
@@ -78,7 +79,8 @@ def prepare(args):
     if (not vbench.finite(profile["worker_timeout_seconds"])
             or profile["worker_timeout_seconds"] <= 0):
         raise ValueError("A positive worker timeout is required")
-    budget = _validation_budget(profile, required=getattr(args, "project_runtime_contract", False))
+    budget = project_runtime.quality_budget(
+        profile, required=getattr(args, "project_runtime_contract", False))
     constants = upstream / "scripts/constant.py"
     metadata = args.metadata or upstream / "vbench/VBench_full_info.json"
     plan = vbench.make_plan(
@@ -92,8 +94,7 @@ def prepare(args):
     if generation_mode == "per_side":
         plan["generation_mode"] = generation_mode
     if gates is not None:
-        plan.update(quality_mode=mode, output_gates=gates,
-                    assessment_basis=video_rules.VERSION, threshold_source=threshold_source)
+        plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION)
     if getattr(args, "risk_pct", None) is not None:
         from ...benchmark.validators.vbench_sequential import configure
 
@@ -101,10 +102,8 @@ def prepare(args):
     plan.update(device=device, scoring_device_policy=vbench_device.POLICY,
                 worker_timeout_seconds=profile["worker_timeout_seconds"])
     if budget is not None:
-        from .quality_jobs import state_directory
-
         plan["validation_budget"] = budget
-        plan["execution_state_dir"] = str(state_directory())
+        plan["execution_state_dir"] = str(quality_jobs.state_directory())
     scorer_python = shutil.which(str(args.scorer_python))
     if scorer_python is None:
         raise ValueError("Scoring Python executable does not exist")
@@ -170,14 +169,11 @@ def prepare(args):
     # The managed probe imports the actual scoring dependencies without generating
     # media or loading scoring models. It is also retained in the frozen resources.
     write_json(output / "quality.json", plan)
-    from . import quality_jobs
-
     plan["scoring_context"] = probe_context(
         plan, output, output / "qualification",
-        launch=quality_jobs.launch(execute_trial, cleanup_seconds=_cleanup_window(plan)),
-        deadline=_work_deadline(
-            plan, prepared_at + budget["preflight_seconds"] if budget is not None
-            else time.monotonic() + plan["worker_timeout_seconds"]))
+        launch=quality_jobs.launch(execute_trial,
+                                   cleanup_seconds=project_runtime.cleanup_window(plan)),
+        deadline=project_runtime.qualification_deadline(plan, prepared_at))
     plan["resource_identity"] = vbench.protocol_resources_identity(output)
     write_json(output / "quality.json", plan)
     write_json(output / "resources.json", vbench.executable_files_identity(output))
@@ -210,9 +206,9 @@ def run(args, protocol):
     from ...benchmark.artifacts import write_json
     from ...benchmark.validators import vbench
     from ...benchmark.video_quality import evaluate, identity
+    from ...harness.evaluator import project_runtime
+    from ...harness.executor import quality_jobs
     from ...harness.executor.trials.external import execute_trial
-    from ..storage.artifacts import file_lock
-    from . import quality_jobs
 
     started = time.monotonic()
     args.result.parent.mkdir(parents=True, exist_ok=True)
@@ -234,26 +230,23 @@ def run(args, protocol):
                     ledger.resolve(), binding, plan["sequential"]["risk_pct"],
                     execution_token=execution_token, read=vbench.read, digest=vbench.digest)
 
-        limit = getattr(args, "timeout_seconds", None)
-        if limit is not None and (not vbench.finite(limit) or limit <= 0):
-            raise ValueError("A positive remaining quality timeout is required")
-        seconds = min(plan["worker_timeout_seconds"], limit) if limit is not None else (
-            plan["worker_timeout_seconds"])
-        lease = nullcontext()
+        deadline = project_runtime.operation_deadline(
+            plan["worker_timeout_seconds"], started,
+            timeout=getattr(args, "timeout_seconds", None),
+            deadline_utc=getattr(args, "deadline_utc", None))
+        baseline_cache = None
         if "validation_budget" in plan:
             baseline = identity(plan, args.baseline.resolve(), phase="baseline_cache",
                                 attempt="immutable_baseline")
-            lease = quality_jobs.claim(plan, args.result, [args.result.parent, args.cache],
-                                       cache=args.cache,
-                                       baseline_cache=args.cache / vbench.digest(baseline))
-        with lease as job, file_lock(args.cache / ".quality.lock"):
+            baseline_cache = args.cache / vbench.digest(baseline)
+        with quality_jobs.cached_execution(plan, args.result, args.cache, baseline_cache) as job:
             result = evaluate(
                 protocol, args.candidate.resolve(), args.baseline.resolve(),
                 args.result.parent.resolve(), args.cache.resolve(),
                 phase="baseline" if args.side == "baseline" else args.phase,
                 attempt=args.attempt, launch=quality_jobs.launch(
-                    execute_trial, job, cleanup_seconds=_cleanup_window(plan)),
-                deadline=_work_deadline(plan, _operation_deadline(args, seconds, started)),
+                    execute_trial, job, cleanup_seconds=project_runtime.cleanup_window(plan)),
+                deadline=project_runtime.work_deadline(plan, deadline),
                 python=sys.executable,
                 allocate_risk=allocate,
                 force_full=getattr(args, "full_target", False),
@@ -274,7 +267,7 @@ def run(args, protocol):
                   "assessment_basis": plan["assessment_basis"],
                   "evaluation_scope": "custom_vbench_target",
                   "target_sha256": vbench.digest(plan),
-                  "planned": {"videos": len(plan["requests"]), "dimensions": 16},
+                  "planned": vbench.planned_coverage(plan),
                   "completed": vbench.coverage(plan, args.result.parent / "candidate-quality"),
                   "statistical_risk": plan["statistical_risk"]}
     write_json(args.result, result)
@@ -285,6 +278,8 @@ def generation_main(factory):
     """Adapter entry: run one model context under the enclosing Harness trial."""
     from ...benchmark.artifacts import write_json
     from ...benchmark.video_quality_generation import run as generate_side
+    from ...harness.evaluator.project_runtime import cleanup_window
+    from ...harness.executor import quality_jobs
     from ...harness.executor.trials.external import execute_trial
 
     parser = argparse.ArgumentParser(description=generation_main.__doc__)
@@ -292,13 +287,12 @@ def generation_main(factory):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     from ...benchmark.validators.vbench import read
-    from . import quality_jobs
 
     session = read(args.session)
     plan = read(Path(session["protocol"]) / "quality.json")
     result = generate_side(args.session.resolve(), args.candidate.resolve(), factory,
                            launch=quality_jobs.launch(execute_trial,
-                                                      cleanup_seconds=_cleanup_window(plan)))
+                                                      cleanup_seconds=cleanup_window(plan)))
     write_json(args.result, result)
     return 0
 
@@ -329,11 +323,11 @@ def register(commands):
     freeze.add_argument("--generation-mode", choices=("per_side", "per_request"),
                         default="per_side",
                         help="One generator context per source (default); per_request is legacy")
-    freeze.add_argument("--max-loss-pct", type=float,
-                        help="Relative VBench loss budget (gates default: 3 percent)")
-    for name, default in DEFAULT_OUTPUT_THRESHOLDS.items():
-        freeze.add_argument("--" + name.replace("_", "-"), type=float, default=default,
-                            help=f"Frozen output gate threshold (default: {default})")
+    freeze.add_argument("--max-loss-pct", type=float, required=True,
+                        help="Task-specific relative VBench loss budget in percent")
+    for name in OUTPUT_THRESHOLDS:
+        freeze.add_argument("--" + name.replace("_", "-"), type=float,
+                            help="Task-specific threshold required in gates mode")
     freeze.add_argument("--output-dtype", choices=("uint8", "float16", "float32", "float64"))
     freeze.add_argument("--black-level", type=float, default=0,
                         help="Maximum RGB value for whole-black output (default: exact black)")
@@ -370,11 +364,11 @@ def command(args):
     if args.video_quality_action == "preflight":
         return preflight(args)
     if args.video_quality_action in ("status", "recover"):
-        from ...benchmark.validators.vbench import read
-        from . import quality_jobs
+        from ...benchmark.validators.vbench import digest, read
+        from ...harness.executor import quality_jobs
 
         plan = read(args.protocol / "quality.json")
-        return getattr(quality_jobs, args.video_quality_action)(plan)
+        return getattr(quality_jobs, args.video_quality_action)(plan, target_sha256=digest(plan))
     if args.video_quality_action in ("assess", "replay"):
         from ...benchmark.validators import vbench
         from ...benchmark.video_quality import identity
@@ -395,45 +389,31 @@ def command(args):
     return run(args, args.protocol.resolve())
 
 
-def _validation_budget(profile, *, required):
-    from ...benchmark.validators.vbench import finite
-
-    value = profile.get("validation_budget")
-    if value is None and not required:
-        return None
-    names = {"measurement_seconds", "preflight_seconds", "generation_seconds",
-             "screening_seconds", "vbench_seconds", "context_seconds", "cleanup_seconds"}
-    if (not isinstance(value, dict) or set(value) != names
-            or any(not finite(v) or v <= 0 for v in value.values())):
-        raise ValueError("Declare validation_budget bounds for measurement, preflight, "
-                         "generation, screening, VBench, context and cleanup before freezing")
-    quality = sum(value[name] for name in names - {"measurement_seconds", "preflight_seconds"})
-    if profile["worker_timeout_seconds"] < quality:
-        raise ValueError("worker_timeout_seconds does not cover the complete quality chain")
-    return {**value, "quality_seconds": profile["worker_timeout_seconds"],
-            "estimated_quality_seconds": quality}
-
-
 def preflight(args):
     """Qualify the frozen scorer under the actual launch environment, without video generation."""
     from ...benchmark.artifacts import sha256, write_json
     from ...benchmark.validators import vbench
     from ...benchmark.video_quality import frozen_plan, probe_context
+    from ...harness.evaluator import project_runtime
+    from ...harness.executor import quality_jobs
     from ...harness.executor.trials.external import execute_trial
-    from . import quality_jobs
 
     started = time.monotonic()
     protocol = args.protocol.resolve()
     plan = frozen_plan(protocol)
     directory = args.result.resolve().parent
     directory.mkdir(parents=True, exist_ok=True)
-    deadline = _operation_deadline(args, plan["validation_budget"]["preflight_seconds"], started)
+    deadline = project_runtime.operation_deadline(
+        plan["validation_budget"]["preflight_seconds"], started,
+        timeout=getattr(args, "timeout_seconds", None),
+        deadline_utc=getattr(args, "deadline_utc", None))
     try:
         with quality_jobs.claim(plan, args.result, [directory]) as job:
-            actual = probe_context(plan, protocol, directory / "scorer-probe",
-                                   launch=quality_jobs.launch(
-                                       execute_trial, job, cleanup_seconds=_cleanup_window(plan)),
-                                   deadline=_work_deadline(plan, deadline))
+            actual = probe_context(
+                plan, protocol, directory / "scorer-probe",
+                launch=quality_jobs.launch(
+                    execute_trial, job, cleanup_seconds=project_runtime.cleanup_window(plan)),
+                deadline=project_runtime.work_deadline(plan, deadline))
             if frozen_plan(protocol) != plan:
                 raise ValueError("Frozen quality inputs changed during preflight")
             retained = {"scorer-probe/" + name: checksum for name, checksum
@@ -463,32 +443,3 @@ def preflight_main():
     parser.add_argument("--deadline-utc", type=float)
     result = preflight(parser.parse_args())
     return 2 if result.get("reason") == "quality_execution_in_progress" else 0
-
-
-def _cleanup_window(plan):
-    budget = plan.get("validation_budget")
-    return budget["cleanup_seconds"] / 3 if budget is not None else None
-
-
-def _work_deadline(plan, hard_deadline):
-    window = _cleanup_window(plan)
-    return hard_deadline if window is None else hard_deadline - 2 * window
-
-
-def _operation_deadline(args, bound, started):
-    from ...benchmark.validators.vbench import finite
-
-    end = started + bound
-    timeout = getattr(args, "timeout_seconds", None)
-    absolute = getattr(args, "deadline_utc", None)
-    if timeout is not None:
-        if not finite(timeout) or timeout <= 0:
-            raise ValueError("A positive remaining timeout is required")
-        end = min(end, started + timeout)
-    if absolute is not None:
-        if not finite(absolute):
-            raise ValueError("A finite parent deadline is required")
-        end = min(end, time.monotonic() + absolute - time.time())
-    if end <= time.monotonic():
-        raise ValueError("Parent validation deadline exhausted before dispatch")
-    return end

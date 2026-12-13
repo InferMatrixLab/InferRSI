@@ -145,7 +145,7 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
             "assessment_basis": MODE, "evaluation_scope": plan["evaluation_scope"],
             "target_sha256": vbench.digest(plan),
             "statistical_risk": {"status": "not_used", "spent": 0},
-            "planned": {"videos": len(plan["requests"]), "dimensions": 16}}
+            "planned": vbench.planned_coverage(plan)}
     try:
         if plan["evaluator_identity"] != vbench.evaluator_identity():
             raise ValueError("Quality evaluator differs from frozen implementation")

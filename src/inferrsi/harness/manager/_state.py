@@ -430,7 +430,8 @@ def _ordinary_status(root, plan, state):
         project_continuation = {"can_continue": block is None, "continuation_block_reason": block}
         if block is None:
             next_action = "continue_search_after_failed_final"
-    if state["state"] == "active" and state["pending"] is None and gate is None:
+    if (remaining > 0 and state["state"] == "active"
+            and state["pending"] is None and gate is None):
         if not fits(plan, remaining):
             next_action = "insufficient_final_validation_budget"
         elif not fits(plan, search_remaining):
@@ -458,8 +459,10 @@ def _ordinary_status(root, plan, state):
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
         **({"validation_budget": plan["validation_budget"],
-            "final_block_reason": None if fits(plan, remaining)
-            else "insufficient_final_validation_budget"} if "validation_budget" in plan else {}),
+            "final_block_reason": ("deadline_exhausted" if remaining <= 0
+                                   else None if fits(plan, remaining)
+                                   else "insufficient_final_validation_budget")}
+           if "validation_budget" in plan else {}),
         "round_mode": plan["round_mode"],
         "can_finalize": (state["state"] == "active" and state["pending"] is None
                          and remaining > 0 and final_eligible and fits(plan, remaining)),

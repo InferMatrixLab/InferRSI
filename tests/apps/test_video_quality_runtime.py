@@ -62,6 +62,58 @@ def start_runtime(fixture, capsys):
     return root
 
 
+@pytest.mark.parametrize("risk", [[], ["--risk-pct", "1"]], ids=["full", "sequential"])
+def test_legacy_prepare_cli_requires_explicit_migration(runtime_fixture, capsys, risk):
+    protocol = runtime_fixture[0][0]
+    root = protocol.parent
+    output = root / "migrated"
+    profile = root / "profile.json"
+    current = vbench.read(profile)
+    legacy = {**current, "generation": dict(current["generation"])}
+    del legacy["generation"]["device"], legacy["validation_budget"]
+    write_json(profile, legacy)
+    command = ["video-quality", "prepare", "--adapter", str(root / "adapter"),
+               "--vbench-root", str(root / "upstream"), "--profile", str(profile),
+               "--output", str(output), "--prompt-count", "2", "--selection-seed", "19",
+               "--max-loss-pct", "1", *risk]
+
+    def rejected(argv, *expected):
+        with pytest.raises(SystemExit) as caught:
+            main(argv)
+        message = capsys.readouterr().err
+        assert caught.value.code == 2 and not output.exists()
+        assert all(token in message for token in expected), message
+
+    rejected(command, "--quality-mode full", "--generation-mode per_request",
+             "generation.device", "validation_budget", "inference_device")
+    if risk:
+        rejected([*command, "--quality-mode", "gates"], "do not use --risk-pct")
+    migrated = [*command, "--quality-mode", "full", "--generation-mode", "per_request"]
+    rejected(migrated, "generation.device")
+    write_json(profile, {**legacy, "generation": current["generation"]})
+    rejected(migrated, "validation_budget")
+    write_json(profile, current)
+    assert main(migrated) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["quality_mode"], result["generation_mode"]) == ("full", "per_request")
+    assert result["output_gates"] is None
+    assert (result["sequential"] is not None) == bool(risk)
+
+
+def test_invalid_timeout_does_not_claim_a_job(runtime_fixture, capsys):
+    protocol, baseline, candidate, cache, output = runtime_fixture[0]
+    result = output / "result.json"
+    assert main(["video-quality", "run", "--protocol", str(protocol),
+                 "--candidate", str(candidate), "--baseline", str(baseline),
+                 "--cache", str(cache), "--result", str(result), "--phase", "search",
+                 "--attempt", "r1", "--side", "candidate", "--timeout-seconds", "0"]) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "INCONCLUSIVE"
+    assert "positive remaining timeout" in vbench.read(result)["detail"]
+    for action in ("status", "recover"):
+        assert main(["video-quality", action, "--protocol", str(protocol)]) == 0
+        assert json.loads(capsys.readouterr().out) == {"state": "idle", "can_start": True}
+
+
 def test_actual_scorer_context_drift_blocks_before_first_performance(runtime_fixture, capsys):
     root = start_runtime(runtime_fixture, capsys)
     protocol, baseline, candidate, *_ = runtime_fixture[0]
@@ -102,16 +154,16 @@ def test_runtime_contract_exports_matching_commands_and_complete_budget(runtime_
 
 
 def test_parent_deadline_includes_startup_and_cannot_be_extended(monkeypatch):
-    from inferrsi.apps.workflows import video_quality
+    from inferrsi.harness.evaluator import project_runtime
 
-    monkeypatch.setattr(video_quality.time, "monotonic", lambda: 100)
-    monkeypatch.setattr(video_quality.time, "time", lambda: 1000)
-    args = Namespace(timeout_seconds=90, deadline_utc=1007)
-    assert video_quality._operation_deadline(args, 40, 95) == 107
-    assert video_quality._operation_deadline(args, 10, 95) == 105
-    args.deadline_utc = 999
+    monkeypatch.setattr(project_runtime.time, "monotonic", lambda: 100)
+    monkeypatch.setattr(project_runtime.time, "time", lambda: 1000)
+    deadline = project_runtime.operation_deadline
+    assert deadline(40, 95, timeout=90, deadline_utc=1007) == 107
+    assert deadline(10, 95, timeout=90, deadline_utc=1007) == 105
+    assert deadline(40, 95, timeout=8, deadline_utc=1007) == 103
     with pytest.raises(ValueError, match="deadline exhausted before dispatch"):
-        video_quality._operation_deadline(args, 40, 95)
+        deadline(40, 95, timeout=90, deadline_utc=999)
 
 
 def test_preflight_quality_and_independent_final_keep_distinct_jobs(runtime_fixture, capsys):
@@ -150,12 +202,19 @@ def test_ordinary_status_reports_full_final_budget(runtime_fixture, capsys, monk
     capsys.readouterr()
     plan, state, _ = read_session_records(root)
     cost = required(plan)
-    for available, eligible in ((cost + 1, True), (cost - 1, False)):
+    for available, eligible, action, reason in (
+        (cost + 1, True, "independently_retest_selected_candidate_with_final", None),
+        (cost, True, "independently_retest_selected_candidate_with_final", None),
+        (cost - 1, False, "insufficient_final_validation_budget",
+         "insufficient_final_validation_budget"),
+        (0, False, "deadline_exhausted_incomplete_session", "deadline_exhausted"),
+        (-1, False, "deadline_exhausted_incomplete_session", "deadline_exhausted"),
+    ):
         monkeypatch.setattr(_state.time, "time", lambda: state["deadline"] - available)
         status = _state._ordinary_status(root, plan, state)
         assert status["can_finalize"] is eligible
-        assert status["next_action"] == ("independently_retest_selected_candidate_with_final"
-                                          if eligible else "insufficient_final_validation_budget")
+        assert status["next_action"] == action
+        assert status["final_block_reason"] == reason
         assert status["validation_budget"]["final_seconds"] == cost
 
 
@@ -187,15 +246,15 @@ def test_incomplete_prepare_budget_rejects_before_probe(quality_fixture, monkeyp
 def test_managed_deadlines_leave_time_for_nested_cleanup(runtime_fixture, monkeypatch):
     import time
 
-    from inferrsi.apps.workflows import quality_jobs
-    from inferrsi.apps.workflows.video_quality import _cleanup_window, _work_deadline
+    from inferrsi.harness.evaluator.project_runtime import cleanup_window, work_deadline
+    from inferrsi.harness.executor import quality_jobs
     from inferrsi.harness.executor.trials.external import execute_trial
 
     protocol = runtime_fixture[0][0]
     plan = vbench.read(protocol / "quality.json")
     end = time.monotonic() + 2
-    work = _work_deadline(plan, end)
-    window = _cleanup_window(plan)
+    work = work_deadline(plan, end)
+    window = cleanup_window(plan)
     assert work + window < end
     captured = {}
 
@@ -221,8 +280,8 @@ def test_nested_screen_timeout_drains_before_the_outer_quality_deadline(
     import time
     from pathlib import Path
 
-    from inferrsi.apps.workflows import quality_jobs
     from inferrsi.benchmark.validators import video_rules
+    from inferrsi.harness.executor import quality_jobs
     from inferrsi.harness.executor.trials.external import execute_trial
     from tests.benchmark.test_video_quality_generation import GENERATOR
 
@@ -261,7 +320,8 @@ def test_nested_screen_timeout_drains_before_the_outer_quality_deadline(
     assert marker.is_file(), "The nested screen process never started"
     assert record["status"] == "completed" and record["cleanup_verified"]
     assert vbench.read(output / "result.json")["verdict"] == "INCONCLUSIVE"
-    state = quality_jobs.status(vbench.read(protocol / "quality.json"))
+    plan = vbench.read(protocol / "quality.json")
+    state = quality_jobs.status(plan, target_sha256=vbench.digest(plan))
     assert state["can_recover"]
     assert len(state["launch_observations"]) >= 3  # probe, generator, screen.
     assert all(row["observation"] == "recorded_empty" for row in state["launch_observations"])

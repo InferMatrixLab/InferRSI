@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 
 MANIFEST = "project-runtime.json"
 
@@ -101,3 +102,53 @@ def step_limit(settings, phase):
     key = {"preflight": "preflight_seconds", "quality": "quality_seconds",
            "measurement": "measurement_seconds", "warmup": "measurement_seconds"}.get(phase)
     return contract["budget"][key] if key else None
+
+
+def quality_budget(profile, *, required):
+    value = profile.get("validation_budget")
+    if value is None and not required:
+        return None
+    names = {"measurement_seconds", "preflight_seconds", "generation_seconds",
+             "screening_seconds", "vbench_seconds", "context_seconds", "cleanup_seconds"}
+    if (not isinstance(value, dict) or set(value) != names
+            or not all(positive(v) for v in value.values())):
+        raise ValueError("Declare validation_budget bounds for measurement, preflight, "
+                         "generation, screening, VBench, context and cleanup before freezing")
+    quality = sum(value[name] for name in names - {"measurement_seconds", "preflight_seconds"})
+    if profile["worker_timeout_seconds"] < quality:
+        raise ValueError("worker_timeout_seconds does not cover the complete quality chain")
+    return {**value, "quality_seconds": profile["worker_timeout_seconds"],
+            "estimated_quality_seconds": quality}
+
+
+def cleanup_window(plan):
+    budget = plan.get("validation_budget")
+    return budget["cleanup_seconds"] / 3 if budget is not None else None
+
+
+def work_deadline(plan, hard_deadline):
+    window = cleanup_window(plan)
+    return hard_deadline if window is None else hard_deadline - 2 * window
+
+
+def qualification_deadline(plan, started):
+    budget = plan.get("validation_budget")
+    if budget is None:
+        return time.monotonic() + plan["worker_timeout_seconds"]
+    return work_deadline(plan, started + budget["preflight_seconds"])
+
+
+def operation_deadline(bound, started, *, timeout=None, deadline_utc=None):
+    """Include startup time and cap local execution at the parent deadline."""
+    end = started + bound
+    if timeout is not None:
+        if not positive(timeout):
+            raise ValueError("A positive remaining timeout is required")
+        end = min(end, started + timeout)
+    if deadline_utc is not None:
+        if type(deadline_utc) not in (int, float) or not math.isfinite(deadline_utc):
+            raise ValueError("A finite parent deadline is required")
+        end = min(end, time.monotonic() + deadline_utc - time.time())
+    if end <= time.monotonic():
+        raise ValueError("Parent validation deadline exhausted before dispatch")
+    return end

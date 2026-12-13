@@ -404,6 +404,12 @@ def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
         return {**base, "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error)}
 
 
+def planned_coverage(plan):
+    """Count each dimension in the selected metadata once, regardless of seed count."""
+    dimensions = {dim for entry in plan["metadata"] for dim in entry["dimension"]}
+    return {"videos": len(plan["requests"]), "dimensions": len(dimensions)}
+
+
 def coverage(plan, directory):
     """Report confirmed generation separately from dimension scoring progress."""
     completed = 0

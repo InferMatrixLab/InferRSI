@@ -28,14 +28,12 @@ The ordered rules are:
    the whole target. A defect can stop future candidate generation immediately.
 4. Otherwise reuse those videos and run VBench once over the complete selected
    metadata on each side. Accept quality when relative aggregate loss is at most
-   the frozen budget (`--max-loss-pct`, gates default **3%**).
+   the frozen budget (`--max-loss-pct`).
 
-New gates protocols default to PSNR **30 dB**, SSIM **0.95**, minimum sharpness
-ratio **0.80**, and maximum appearance distance **0.10**. The VBench relative-loss
-budget defaults to **3%**. Each value can be overridden with its corresponding
-CLI option before preparation. The effective numbers are frozen into the new
-protocol before search; these defaults do not establish a quality guarantee for
-every workload. Existing frozen protocols continue to use their recorded bounds.
+The task must supply the VBench loss budget and, for gates mode, the minimum
+PSNR, SSIM and sharpness ratio and the maximum appearance distance. Preparation
+freezes these five values before search. For a task with a 1% relative loss
+budget, pass `--max-loss-pct 1`. No task-independent tolerance is assumed.
 Blur uses each frame's Laplacian-variance ratio to its baseline frame; a flat
 baseline cannot establish relative blur. Appearance drift uses the maximum
 normalized RGB Wasserstein distance across channels in a fixed 2×2 spatial grid.
@@ -43,9 +41,24 @@ This is a palette/layout proxy, **not a complete semantic style detector**.
 VBench fallback assesses its applicable appearance/temporal-style dimensions.
 Pixel passing is a task-authorized similarity rule, not proof of perceptual equivalence.
 
-`--quality-mode full` retains the previous full-scoring entry for compatibility;
-historical explicit sequential protocols are described at the end. They are not
-used by the new gates mode. Combining gates with `--risk-pct` is rejected.
+## Migrating previous prepare commands
+
+Preparing a new protocol is a **breaking CLI change**. The earlier
+`prepare … --max-loss-pct <percent>` command, with or without `--risk-pct`,
+now stops before qualification and prints migration instructions. A top-level
+`device` alone cannot establish where generation ran, and the previous profile
+does not supply complete validation budgets.
+
+To keep full scoring with one generator invocation per request, append
+`--quality-mode full --generation-mode per_request` to the previous command.
+Keep `--risk-pct` only for an explicitly authorized sequential run. Gates mode
+rejects this flag. For both full and sequential preparation:
+
+1. Set `generation.device` to the actual inference device and supply the
+   [validation budget](#preflight-complete-budgets-and-execution-recovery).
+2. Return `inference_device` with the request identity in each generator result.
+3. Prepare a fresh output directory and baseline. A per-request adapter needs
+   no generation-session marker.
 
 Evaluator source files are part of the frozen protocol identity. Protocols
 prepared before this implementation must be prepared again, with a new baseline;
@@ -107,11 +120,10 @@ so reuse preserves the declared model/output contract. Model reuse does not
 relax quality gates. The enclosing Harness trial owns descendant cleanup even
 when a timeout prevents normal context teardown.
 
-Missing lifecycle declarations fail during preparation. Existing frozen
-protocols without `generation_mode` retain their old per-request behavior; use a
-new protocol to adopt reuse. Explicit `--generation-mode per_request` supports
-legacy CLI adapters and the existing sequential-scoring entry. Programmatic
-preparation callers without the new option retain legacy behavior as well.
+Missing lifecycle declarations fail during per-side preparation. Protocols
+without `generation_mode` use one invocation per request. Programmatic callers
+that omit the mode fields retain the full, per-request mode selection. New
+preparations still require the device contract described above.
 
 ## Preflight, complete budgets and execution recovery
 
@@ -350,7 +362,9 @@ inferrsi video-quality prepare \
   --profile <profile.json> --output <quality-protocol-directory> \
   --prompt-count <x> --selection-seed <selection-seed> \
   --seed-count <s> --first-seed <first-seed> \
-  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype>
+  --quality-mode gates --generation-mode per_side --output-dtype <output-dtype> \
+  --max-loss-pct <percent> --min-psnr-db <db> --min-ssim <ssim> \
+  --min-sharpness-ratio <ratio> --max-style-distance <distance>
 ```
 
 `seed_count` defaults to one; actual seeds are the consecutive integers starting
@@ -410,8 +424,8 @@ The quality admission field is Boolean (`unit: boolean`); its supporting
 `relative_loss_pct` is reported in percent. The frozen quality command decides
 that Boolean from the explicitly chosen loss tolerance. The existing intake's
 Boolean bound must not reinterpret the percentage as an absolute quality score.
-The gates loss default is 3%, recorded as `threshold_source: rule_gates_default`;
-an explicit override is recorded separately. No statistical risk is claimed.
+The frozen loss budget records `threshold_source: explicit_user`. Gates mode
+claims no statistical risk.
 
 After necessary existing prechecks, warmups and performance measurements run first.
 For sequential sessions, run `session baseline` once before `diagnose` and search;
@@ -583,7 +597,8 @@ This synthetic example has one request and a passing reference at the boundary.
 
 ## Legacy sequential protocols: validate using complete results
 
-Explicit `--quality-mode full` preparation can freeze `--risk-pct <whole-session-percent>` and
+Explicit `--quality-mode full --generation-mode per_request` preparation can
+freeze `--risk-pct <whole-session-percent>` and
 `--batch-size <requests-per-batch>` (batch size defaults to 16). Risk is the
 probability budget for an erroneous statistical quality decision across all
 search candidates and independent final attempts in one session. It is distinct
