@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.knowledge import lifecycle_inputs
 from tools.knowledge.lifecycle_inputs import (
     DATA,
     INVENTORIES,
@@ -102,8 +103,8 @@ def inventory(path, entries):
     put(path, {"version": 1, "bundles": {"legacy": {"manifests": entries}}})
 
 
-@pytest.mark.parametrize("path", INVENTORIES)
-def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo, path):
+def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo):
+    path = INVENTORIES[0]
     put(DATA + "skill_library/records/a.json", b"hello")
     put(DATA + "other", b"hello")
     put(DATA + "skill_library/_compiled/x", b"index")
@@ -130,6 +131,29 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
     put("evidence/legacy/copy.json", {"archive": {**asset, "bytes": 101}})
     with pytest.raises(ValueError, match="conflicting"):
         accounting(Tree.load(commit()))
+
+
+def test_flat_inventory_only_for_verified_pre_cutover_snapshots(repo, monkeypatch):
+    current, historical = INVENTORIES
+    put(historical, {"version": 1, "bundles": {}})
+    baseline = commit()
+    branch = commit(baseline)
+    Path(current).parent.mkdir()
+    Path(historical).rename(current)
+    cutover = commit(baseline)
+    Path(current).rename(historical)
+    regression = commit(cutover)
+    monkeypatch.setattr(lifecycle_inputs, "TOOLS_CUTOVER", cutover)
+    for revision in (baseline, branch, cutover):
+        assert accounting(Tree.load(revision))["external"]["bytes"] == 0
+    with pytest.raises(ValueError, match="retired"):
+        accounting(Tree.load(regression))
+    with pytest.raises(Incomplete):
+        accounting(Tree.load(commit()))  # No common history.
+    put(".git/shallow", (branch + "\n").encode())
+    with pytest.raises(Incomplete, match="shallow"):
+        accounting(Tree.load(branch))
+    assert accounting(Tree.load(cutover))["external"]["bytes"] == 0
 
 
 def test_missing_input_is_unknown_and_unsafe_or_ambiguous_pointers_fail_closed(repo):

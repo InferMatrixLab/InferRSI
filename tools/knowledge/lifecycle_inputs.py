@@ -15,7 +15,8 @@ KNOWLEDGE = "src/inferrsi/knowledge/"
 DATA = KNOWLEDGE + "data/"
 RECORDS = DATA + "skill_library/records/"
 GRANT = ".github/release-knowledge/grant.json"
-# Immutable comparison baselines can predate #1402. Reject ambiguous trees.
+# The fixed #1393 baseline and historical PR heads predate the #1402 layout.
+TOOLS_CUTOVER = "1a5cf62c0f05cf580e6e4bc4c789b14755248f74"
 INVENTORIES = ("tools/evidence/evidence_inventory.json", "tools/evidence_inventory.json")
 FIXTURES = tuple("tests/fixtures/" + name + "/" for name in ("atomic-reader", "find", "indexer"))
 
@@ -123,6 +124,14 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
     if len(matches) != 1:
         raise ValueError("ambiguous evidence inventory")
     name, = matches
+    if name == INVENTORIES[1]:
+        if _git("rev-parse", "--is-shallow-repository").strip() != b"false":
+            raise Incomplete("shallow history cannot verify the historical inventory")
+        roots = _git("merge-base", "--all", tree.revision, TOOLS_CUTOVER).decode().split()
+        if len(roots) != 1:
+            raise Incomplete("expected one merge base with the tools cutover")
+        if roots[0] == TOOLS_CUTOVER:
+            raise ValueError("retired inventory path after the tools cutover")
     inventory = parse_json(tree.read(matches)[name])
     if (not isinstance(inventory, dict) or type(inventory.get("version")) is not int
             or inventory["version"] != 1 or not isinstance(inventory.get("bundles"), dict)):
