@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from tools import skill_eval_budget as budget
+from tools.skill_eval.pr import budget
 
 KEY = budget.PRKey(123, 7)
 

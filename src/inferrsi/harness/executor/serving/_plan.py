@@ -14,6 +14,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
 
+DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
 DEFAULT_ZYGOTE_IDLE_TIMEOUT_SECONDS = 600.0
 _BOX_ZYGOTE_DEFAULTS = {
@@ -38,12 +39,45 @@ _BOX_ZYGOTE_KEYS = frozenset(_BOX_ZYGOTE_DEFAULTS) - {"explicit"}
 def _zygote_finite_float(value: object, label: str, *, allow_zero: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a finite number")
-    fval = float(value)
+    try:
+        fval = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be finite") from exc
     if not math.isfinite(fval):
         raise ValueError(f"{label} must be finite")
     if (fval < 0.0) if allow_zero else (fval <= 0.0):
         raise ValueError(f"{label} must be {'non-negative' if allow_zero else 'positive'}")
     return fval
+
+
+def resolve_resident_idle_timeout_seconds(settings: dict | None) -> float:
+    """Resolve the resident Box idle timeout from ``evaluation_settings``.
+
+    Precedence:
+    1. Explicit ``box_resident.idle_timeout_seconds`` (positive finite number).
+    2. Explicit ``box_zygote.idle_timeout_seconds`` when ``box_zygote`` is enabled.
+    3. ``DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS`` (300.0s).
+    """
+    if not isinstance(settings, dict):
+        return DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
+    raw_resident = settings.get("box_resident")
+    if raw_resident is not None:
+        if not isinstance(raw_resident, dict):
+            raise ValueError("box_resident must be a JSON object")
+        if "enabled" in raw_resident and type(raw_resident["enabled"]) is not bool:
+            raise ValueError("box_resident.enabled must be a bool")
+        raw_idle = raw_resident.get("idle_timeout_seconds")
+        if raw_idle is not None:
+            return _zygote_finite_float(raw_idle, "box_resident.idle_timeout_seconds")
+    zcfg = parse_box_zygote_settings(settings)
+    raw_zygote = settings.get("box_zygote")
+    if (
+        zcfg["enabled"]
+        and isinstance(raw_zygote, dict)
+        and raw_zygote.get("idle_timeout_seconds") is not None
+    ):
+        return zcfg["idle_timeout_seconds"]
+    return DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS
 
 
 def parse_box_zygote_settings(settings: dict | None) -> dict:
@@ -304,6 +338,8 @@ def validate_service_settings(
             raise ValueError("Screening must use retained protocol and result")
     if "box_zygote" in settings:
         parse_box_zygote_settings(settings)
+    if "box_resident" in settings:
+        resolve_resident_idle_timeout_seconds(settings)
 
 
 def is_private_service_snapshot(root, source):

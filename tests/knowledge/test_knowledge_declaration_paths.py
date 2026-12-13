@@ -1,7 +1,7 @@
 import json
 import subprocess
 
-from tools import knowledge_declaration_paths as helper
+from tools.governance import knowledge_declaration_paths as helper
 
 POLICY = {
     "protected_paths": [

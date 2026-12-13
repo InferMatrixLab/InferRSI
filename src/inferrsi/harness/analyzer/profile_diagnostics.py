@@ -17,6 +17,7 @@ from .analysis_policy import (
     AnalysisPolicy,
     managed_analysis_policy,
 )
+from .attribution import bounded_json
 from .profile import replay_profile
 
 
@@ -398,8 +399,11 @@ def compare_manifest(
         raise ValueError("mechanism cites a scope outside the projection")
     try:
         frozen = root / "plan.json"
-        if frozen.exists():
-            spec = service_io.read(frozen).get("profiler")
+        if frozen.is_symlink() or frozen.exists():
+            plan_doc, _ = bounded_json(frozen, service_io.JSON_SIZE_LIMIT)
+            if service_io.is_service_record(plan_doc):
+                service_io.no_fingerprints(plan_doc)
+            spec = plan_doc.get("profiler")
             if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
                          or any(c.get("workload") != spec["workload"]
                                 for c in [*doc["baseline"], *doc["candidate"]])):

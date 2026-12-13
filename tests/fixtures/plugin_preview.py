@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tools.plugin_bundle import PROJECT
+from tools.plugins.plugin_bundle import PROJECT
 
 
 def assert_preview_contract(launcher: Path, manifest_path: Path, workspace: Path) -> None:

@@ -11,7 +11,7 @@ runs and campaigns. The manual-install preview implements the DSH slice of
 From the InferRSI source checkout, build the native bundle with Python 3.10+.
 
 ```text
-python -m tools.build_dsh_plugin
+python -m tools.plugins.build_dsh_plugin
 ```
 
 The command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256. Use

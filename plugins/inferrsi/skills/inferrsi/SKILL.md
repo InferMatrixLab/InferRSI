@@ -1,6 +1,6 @@
 ---
 name: inferrsi
-description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, debugging, accuracy repair, version alignment and runtime development.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, CANN and vLLM-Ascend native operator development, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI
@@ -15,12 +15,22 @@ setup. The core bundle needs no pip install. If the launcher or interpreter
 is missing, repair the installed bundle or select a compatible interpreter
 before continuing.
 
+Wait for the installed launcher command to finish and read its output. If the
+command tool returns an active session, poll that same session until it exits.
+Use the launcher for Task entry and Knowledge retrieval. Reading the runtime
+archive or its extraction cache bypasses those operations.
+
 For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
 
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
 ## Resolve the task's knowledge condition first
+
+In an ordinary local task, bundled Knowledge is available by default. Use the
+installed launcher with `--no-external` for local-only lookup. A request to
+stay offline still permits bundled Knowledge unless local retrieval is also
+disabled.
 
 Use the assigned condition in a frozen task and check the campaign's
 `plan.json` before retrieval in a managed session. An assignment of
@@ -33,10 +43,51 @@ or sources in the handoff. Continue from the target checkout, diagnosis,
 measurements and current run history. When these leave a decision open, report
 the missing local evidence and the smallest check that could resolve it.
 
+## Preflight a new native Ascend operator
+
+A measured performance target on a working baseline starts with
+`task-performance` and the read-only
+[performance intake](#confirm-task-performance-intake), including when the
+request also proposes a new operator. Otherwise, a request for a new CANN/ACLNN
+operator or native vLLM-Ascend integration runs this preflight even if the
+current turn ends after local inspection or reading the implementation guide.
+
+1. Identify the intended checkout from the request, an existing Task binding,
+   or project identity in the local build or package metadata. A matching tag
+   alone is insufficient. If you cannot confirm the intended checkout, report
+   the missing evidence and stay in read-only preparation. For an ordinary
+   local turn with retrieval allowed, enter the Task from that checkout
+   through the installed launcher using
+   `skills enter task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
+   Keep an explicit target revision from the request across preflight and
+   retries. Use the inspected commit only when the request leaves the target
+   revision open. The command checks the checkout against the confirmed root
+   and revision before local Find and both pinned Reads.
+2. Wait for the command to exit. Read the returned `instructions` and
+   `native_preflight.guide`. Check the target versions, caller contract and
+   authorized checks using the Task preflight. Keep source files unchanged
+   until `native_preflight.status` is `guide_ready` for the requested revision
+   and the guide applies to the checkout. Stay in read-only preparation while
+   the command runs. On a checkout or revision failure, report the requested
+   target and the observed checkout. Ask for the matching checkout or an
+   explicit target change before proceeding. For other failures, report the
+   missing preflight input and keep source files unchanged.
+3. For a managed or frozen turn, enter with `skills enter task-performance`
+   and follow the assigned Knowledge condition. When allowed, use the
+   [session-scoped Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   and complete its pinned Reads before editing. With retrieval disabled,
+   complete preflight from the target checkout. Record the guide's source
+   and revision when used. Run only the edits and checks authorized for
+   this turn.
+
 ## Look up knowledge
 
-For a question about how something works, a fact check or a request for sources,
-run `find "<question>" --json`. Use technical terms from the stack and mechanism.
+For a question only about how something works, a fact check or a request for
+sources, run `find "<question>" --json` through the installed launcher. Use
+technical terms from the stack and mechanism. For local CANN/ACLNN or
+vLLM-Ascend operator questions, run
+`find "<question and target versions>" --backend ascend --no-external --json`
+through the launcher without entering a development Task.
 Choose a relevant hit and run its `read_args` exactly as returned through the
 same launcher. Answer from the material and cite its source. Follow the
 [search and read details](references/knowledge-search.md) for missing matches
@@ -44,24 +95,27 @@ and partial reads.
 
 ## Check a task without starting it
 
-For "only check this task" or a `task.preview` request, use the
-[read-only preview procedure](references/task-preview.md). Codex and DSH local
-sessions run `plugin capabilities --json`, then `task preview <authorized-file>
---json` through the installed launcher and the same interpreter. For an inline
-draft, use the documented stdin route. Return `errors`, `blockers` and `sources`
-without filling missing requirements or starting a session. DSH SSH does not
-support this operation; never handle a remote path by falling back to local CLI.
+To check a task definition supplied as a file or draft, or for a `task.preview`
+request, use the [read-only preview procedure](references/task-preview.md).
+Codex and DSH local sessions run `plugin capabilities --json`, then
+`task preview <authorized-file> --json` through the installed launcher and the
+same interpreter. For an inline draft, use the documented stdin route. Return
+`errors`, `blockers` and `sources` without filling missing requirements or
+starting a session. DSH SSH does not support this operation; never handle a
+remote path by falling back to local CLI.
 
 ## Load the primary inference task
 
 Use this workflow when the user asks you to carry out an inference Task with
-a deliverable below. Choose a row by the requested acceptance result and
-**read its `instructions` before the first Task evidence search**.
+a deliverable below. Choose a row by the requested acceptance result. Execute
+its Task entry command through the installed launcher and **read the returned
+`instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
 | --- | --- |
 | Support a new model on day zero | `skills enter task-day-0` |
+| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `skills enter task-performance` |
 | Meet a performance target on a working baseline | `skills enter task-performance` |
 | Diagnose a crash, hang or execution failure | `skills enter task-debug` |
 | Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
@@ -75,10 +129,33 @@ evaluations use their assigned Task and knowledge condition, including
 knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
 use their own commands.
 
+When the deliverable includes a measured performance target on a working
+baseline, keep the initial preflight read-only. Complete the intake below and
+get the brief approved before changing or building project code.
+
+### Hand off an existing performance task to native development
+
+Use this handoff when replayable evidence identifies an Ascend device operator
+on the critical path and the approved brief permits native edits.
+
+1. When retrieval is enabled, run
+   `find "kernel-writing-guide <backend, recorded target version, SoC, operator>" --backend ascend --no-external --json`
+   through the installed launcher. Use the target version from the approved
+   task. Complete its returned `read_args` and the backend guide's pinned L3
+   Read as described in the [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides).
+   Do these reads in a preparation-only turn too, including when the target
+   checkout or tag is unavailable locally. In a managed or frozen turn, follow
+   the assigned Knowledge condition and scope.
+2. Record the guide source and revision, any retrieval failure and any checkout
+   mismatch in the handoff. Keep source files unchanged while the task is in
+   preparation. Before authorized native source edits, apply the checkout and
+   readiness checks in [native operator preflight](#preflight-a-new-native-ascend-operator)
+   for the approved target revision.
+
 ## Confirm task-performance intake
 
-After entering `task-performance`, start a fresh record. Before building,
-profiling, measuring or deciding gates, run
+For a measured performance campaign, start a fresh record after entering
+`task-performance`. Before building, profiling, measuring or deciding gates, run
 `task intake evaluate --task task-performance --record <record.json> --json`.
 Use `--source prompt` only for supplied values, `--source repo_inspection`
 for observed facts and `--frozen <user-selected-file>` for a user-selected plan.
@@ -211,7 +288,7 @@ attempt with `session recover`.
 
 ## Gather evidence for a Task
 
-When the frozen knowledge condition allows retrieval, run `find` only when
+For additional Task research when retrieval is allowed, run `find` only when
 an open decision question has
 concrete anchors (stage, bottleneck symptom, error code or target stack) and
 target source plus measurements have not already settled it. Do not run broad

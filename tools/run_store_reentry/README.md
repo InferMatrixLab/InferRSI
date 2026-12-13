@@ -39,7 +39,7 @@ Run from the repository root on a local POSIX filesystem so both processes
 load RunStore from the fixture checkout.
 
 ```bash
-python -m tools.check_run_store_reentry \
+python -m tools.run_store_reentry.check \
   --tlc-jar /path/to/tla2tools.jar \
   --output /path/to/runstore-reentry.json
 python -m pytest tests/harness/test_harness_run_store.py tests/harness/test_run_store_reentry_tool.py

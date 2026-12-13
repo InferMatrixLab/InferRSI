@@ -96,20 +96,28 @@ From the InferRSI checkout, verify the public Release asset with the shared veri
 A successful download reports `content: verified`.
 
 ```bash
-python3 tools/verify_evidence_archive.py evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json --download
+python3 tools/evidence/verify_evidence_archive.py evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json --download
 ```
 
 For offline replay, save the linked archive locally. The replay command
 authenticates the archive using the
 [pinned hashes](../../evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json)
 before running its validator and writing the recomputed trial index and summary.
+The original validator imports a helper from the former checkout layout. Extract
+both from the same trusted pre-move revision into a fresh directory. Use the
+current checkout for the independent output check. A shallow clone needs that
+commit locally before replay.
 
 ```bash
 DSV41_ARCHIVE=/path/to/issue-602-offline-evidence-public-v2.tar.gz
 case_dir=evidence/deepseek-v41-flash-service-reuse-20261124
 replay_dir=$(mktemp -d)
-python3 "$case_dir/validator/replay.py" --archive "$DSV41_ARCHIVE" --output "$replay_dir/outputs" &&
-  python3 tools/verify_evidence_archive.py "$case_dir/results/artifacts.json" \
+git archive --output="$replay_dir/source.tar" 3ea4e5172781ec6c9081daf3540eb4d230e306fd \
+  tools "$case_dir" &&
+  tar -xf "$replay_dir/source.tar" -C "$replay_dir" &&
+  python3 "$replay_dir/$case_dir/validator/replay.py" \
+    --archive "$DSV41_ARCHIVE" --output "$replay_dir/outputs" &&
+  python3 tools/evidence/verify_evidence_archive.py "$case_dir/results/artifacts.json" \
     --archive "$DSV41_ARCHIVE" --recomputed "$replay_dir/outputs"
 ```
 

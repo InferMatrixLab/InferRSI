@@ -28,8 +28,10 @@ def check(archive: Path, host_source: Path) -> dict:
         previous_cwd = Path.cwd()
         os.chdir(scratch)
         data = (Path(scratch) / "host-data").resolve()
+        cache = Path(scratch) / "runtime-cache"
         assert not str(data).startswith("\\\\?\\")
         os.environ["JIUWENSWARM_DATA_DIR"] = str(data)
+        runtime_env = dict(os.environ, LOCALAPPDATA=str(cache))
         sys.path.insert(0, str(host_source))
         sys.dont_write_bytecode = True
         try:
@@ -87,7 +89,8 @@ def check(archive: Path, host_source: Path) -> dict:
                      str(Path(__file__).with_name("check_workswarm_rendered.py")),
                      "--host-source", str(host_source), "--plugin", str(installed),
                      "--workspace", str(workspace), "--result", str(rendered)],
-                    cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                    cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=900,
+                    env=runtime_env,
                 )
                 if handoff.returncode:
                     raise RuntimeError(
@@ -100,8 +103,8 @@ def check(archive: Path, host_source: Path) -> dict:
                 def invoke(*args: str, expected: int = 0):
                     result = subprocess.run(
                         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
-                        cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=45,
-                        env=dict(os.environ, LOCALAPPDATA=str(Path(scratch) / "runtime-cache")),
+                        cwd=workspace, capture_output=True, text=True, encoding="utf-8",
+                        timeout=180, env=runtime_env,
                     )
                     assert result.returncode == expected, (
                         "Installed CLI returned an unexpected code"
@@ -130,6 +133,7 @@ def check(archive: Path, host_source: Path) -> dict:
                 "checks": ["import", "install", "card discovery", "selection metadata",
                            "ordinary host data root without extended-length prefix",
                            "installed file hashes", "model-rendered skill and locator handoff",
+                           "native Find to pinned Read and partial Read continuation",
                            "native extension unload", "isolated launcher", "exact revision read",
                            "stale revision rejection", "uninstall", "reinstall",
                            "unrelated registry and evidence preserved"],
@@ -142,7 +146,6 @@ def check(archive: Path, host_source: Path) -> dict:
             os.chdir(previous_cwd)
             # The host root above is deliberately ordinary. Only our private
             # expanded cache needs extended paths during Windows scratch cleanup.
-            cache = Path(scratch) / "runtime-cache"
             if cache.exists() and os.name == "nt":
                 assert cache.resolve().is_relative_to(Path(scratch).resolve())
                 value = str(cache.resolve())

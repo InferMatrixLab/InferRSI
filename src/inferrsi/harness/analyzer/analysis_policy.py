@@ -6,10 +6,10 @@ rule governing how Analyzer ranks verified paired stage hotspots inside
 statistics, coverage-gap refusal, and the non-formal evidence boundary remain
 fixed in code and cannot be overridden by any rule configuration.
 
-This module delivers offline rule-slot policy/space primitives for paired
-stage-hotspot ranking only; ``resolve_frozen_analysis_policy`` has no live
-managed-session production caller yet. Live-session Manager freeze/resume
-wiring and agent adoption tracking remain deferred to a later slice.
+This module delivers versioned paired stage-hotspot ranking policy/space
+primitives and frozen-plan resolution wired into managed session start/resume
+(``harness.manager``). Manager automatic retest dispatch and agent adoption
+tracking remain deferred.
 """
 
 from __future__ import annotations
@@ -278,9 +278,8 @@ def resolve_frozen_analysis_policy(
 ) -> AnalysisPolicy:
     """Verify and rebuild the frozen Analyzer rule from a plan or campaign manifest.
 
-    This resolver is verified against the four mode-specific P0 rule-slot record
-    shapes, but has no live managed-session production caller yet (live freeze
-    and resume wiring is deferred to Slice 3 after Manager contract sign-off):
+    Called by managed session control/resume paths (``harness.manager``) and
+    offline ``profile compare`` against the four mode-specific P0 record shapes:
     - Legacy / omitted: no ``analysis_policy`` and no ``analysis_policy_source`` -> H0.
     - Ordinary named: ``analysis_policy`` equals registered ``policy.receipt()``.
     - Ordinary candidate: ``analysis_policy_source == "configuration"`` and

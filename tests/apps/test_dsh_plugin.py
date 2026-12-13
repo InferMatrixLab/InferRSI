@@ -20,9 +20,9 @@ from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tests.knowledge.test_atomic_generation import build_release, make_author_root
 from tests.knowledge.test_atomic_reader import allow
-from tools import build_dsh_plugin
-from tools.build_dsh_plugin import build_bundle
-from tools.plugin_bundle import PROJECT, _io_path
+from tools.plugins import build_dsh_plugin
+from tools.plugins.build_dsh_plugin import build_bundle
+from tools.plugins.plugin_bundle import PROJECT, _io_path
 
 
 @pytest.fixture(scope="module", autouse=True)

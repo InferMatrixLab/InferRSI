@@ -16,8 +16,9 @@ another hit.
 
 `read` returns the material, its source, applicability, limitations and
 revision. To reopen exact evidence, use that revision and the same source
-selection. To list bundle resource keys, use `read <ref> --revision <revision>`
-without `--material`, `--resource` or `--omit-resources`.
+selection. A pinned Composition Read defaults to L0. Use
+`read <ref> --revision <revision> --layer L3` to retrieve its installed
+resources. Preserve the hit's source flags.
 `read --resource <key>` returns one resource's text and names it in
 `content_resource`. For exact bytes, use `resource` with the same source flag
 and revision.
@@ -56,9 +57,42 @@ for each open question about the model, framework or mechanism. The MiniMax-H3
 residency audit links its component profile and weight inventory. Read them at
 the returned revision. In a campaign, scope each question with `--session DIR`.
 
+## Ascend native operator guides
+
+With retrieval allowed, complete these steps for a new operator task before
+editing native sources, or for an authorized handoff from a measured
+performance Task during read-only preparation. Bundled lookup uses
+`--no-external` and works offline. The task's frozen Knowledge condition
+applies throughout.
+
+For an ordinary local development turn, the native options of `skills enter
+task-performance` verify the confirmed checkout root and revision before the
+Find and Read steps. Pass the root with `--target-checkout` and read
+`native_preflight.guide` after it returns `guide_ready`.
+Use the standalone steps for a scoped session where retrieval is allowed and
+for a read-only performance handoff. For the latter, use the recorded target
+release even if the matching checkout is unavailable locally.
+
+1. Through the installed launcher, run
+   `find "kernel-writing-guide <CANN or vLLM-Ascend, version, SoC, operator>" --backend ascend --no-external --json`
+   after `skills enter task-performance` returns. Add `--session <dir>` for
+   an active managed session. Select the `kernel-writing-guide` hit for the
+   target and run its returned `read_args`.
+2. Open the target guide with the same ref, revision and source selection
+   using `read <ref> --revision <revision> --layer L3 --resource <key>`.
+   Use the bundled resource key for the target:
+   - CANN: `playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md`
+   - vLLM-Ascend: `playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md`
+3. Read the target implementation and verification material, and record its
+   source and revision. If the required guide or a pinned Read is unavailable,
+   report the command and any returned failure and stay in preflight. Before
+   editing sources, confirm the intended checkout and revision, then check
+   the toolchain, SoC and caller contract against that checkout.
+
 ## Information-gap trigger and non-search boundaries
 
-Invoke `find` only when all four conditions hold:
+For additional Task research outside the native preflight and handoff, invoke
+`find` only when all four conditions hold:
 
 1. The session or task allows retrieval (never run `find` under frozen
    `knowledge-off` isolation).
@@ -68,7 +102,7 @@ Invoke `find` only when all four conditions hold:
 4. Current measurements and the target repository source have not already
    settled the question.
 
-Do not run `find` when:
+For that additional research, skip `find` when:
 
 - Measurements or current target source already decide the action.
 - Baseline measurement and coarse profiling have not yet established a concrete

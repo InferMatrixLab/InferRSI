@@ -43,6 +43,61 @@ def _print(value: object, *, compact: bool = False) -> None:
     )
 
 
+def _skill_library(root: Path | None, bundled_seal: str | None):
+    if root is not None:
+        return root, None
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+    if atomic is not None:
+        return atomic.source.skill_root, atomic
+    return Path(files("inferrsi").joinpath("knowledge", "data", "skill_library")), None
+
+
+def _read_primary_task(
+    name: str,
+    root: Path | None,
+    bundled_seal: str | None,
+    *,
+    native: str | None = None,
+    target_revision: str | None = None,
+    target_checkout: Path | None = None,
+    target_context: str | None = None,
+) -> int:
+    from ...knowledge.atomic.skill_catalog import primary_task_instructions
+
+    skill_root, atomic = _skill_library(root, bundled_seal)
+    result: dict[str, object] = {"name": name}
+    if native is not None:
+        from .native_operator import native_operator_preflight
+
+        if name != "task-performance" or root is not None or not target_revision:
+            raise ValueError("--native requires installed task-performance and --target-revision")
+        preflight = native_operator_preflight(
+            atomic, target=native, revision=target_revision,
+            context=target_context or "", target_checkout=target_checkout,
+        )
+        result["native_preflight"] = preflight
+        if preflight["status"] != "guide_ready":
+            result["next_action"] = (
+                "Report the failed preflight and stay in read-only preparation. "
+                "Keep the requested target revision. Confirm the intended checkout "
+                "and use it at the requested revision, or obtain an explicit "
+                "target change."
+            )
+            _print(result)
+            return 2
+    elif any(value is not None for value in (
+        target_revision, target_checkout, target_context,
+    )):
+        raise ValueError(
+            "--target-revision, --target-checkout and --target-context require --native"
+        )
+    result["instructions"] = primary_task_instructions(skill_root, name)
+    _print(result)
+    return 0
+
+
 def run_find(args, *, bundled_seal: str | None = None):
     """Run standalone Find over the selected sources."""
     if (args.query is None) == (args.input is None):
@@ -224,26 +279,37 @@ def _session_request(args):
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
     if getattr(args, "ranking_policy_file", None) is not None:
-        values = {**values, "ranking_policy": _ranking_configuration(args.ranking_policy_file)}
+        values = {**values, "ranking_policy": _policy_configuration(
+            args.ranking_policy_file, flag="--ranking-policy-file",
+        )}
+    if getattr(args, "analysis_policy_file", None) is not None:
+        values = {**values, "analysis_policy": _policy_configuration(
+            args.analysis_policy_file, flag="--analysis-policy-file",
+        )}
     return operation(**{field.name: values[field.name] for field in fields(operation)
                         if field.name in values})
 
 
-def _ranking_configuration(path: Path) -> dict:
-    """Read a candidate ranking configuration; Knowledge validates its content."""
+def _policy_configuration(path: Path, *, flag: str) -> dict:
+    """Read a candidate policy configuration; rule module validates its content."""
     if path.is_symlink() or not path.is_file():
-        raise ValueError("--ranking-policy-file must name a regular JSON file")
+        raise ValueError(f"{flag} must name a regular JSON file")
     with path.open("rb") as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
-        raise ValueError("--ranking-policy-file exceeds 64 KiB")
+        raise ValueError(f"{flag} exceeds 64 KiB")
     try:
         configuration = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object") from error
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object") from error
     if not isinstance(configuration, dict):
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object")
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object")
     return configuration
+
+
+def _ranking_configuration(path: Path) -> dict:
+    """Read a candidate ranking configuration; Knowledge validates its content."""
+    return _policy_configuration(path, flag="--ranking-policy-file")
 
 
 def _box_search_profile(path: Path):
@@ -1019,28 +1085,25 @@ def main(
                 _print(describe_task(args.task))
             return 0
         if args.command == "skills":
-            # Optional dependencies load only for the skills command; the core
-            # CLI stays independent of them.
+            if args.skills_action == "enter":
+                return _read_primary_task(
+                    args.name, args.root, bundled_seal,
+                    native=args.native, target_revision=args.target_revision,
+                    target_checkout=args.target_checkout,
+                    target_context=args.target_context,
+                )
             from ...knowledge.atomic.skill_catalog import (
                 get_skill,
-                primary_task_instructions,
                 skill_instructions,
                 skill_records,
                 skill_reference,
                 skill_resource,
             )
-            from .atomic_knowledge import AtomicKnowledgeCLI
 
-            root = args.root
-            installed_skills = None
-            if root is None:
-                atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
-                if atomic is not None and atomic.skills.owners:
-                    installed_skills = atomic.skills
-                root = (
-                    atomic.source.skill_root if atomic is not None else
-                    Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
-                )
+            root, atomic = _skill_library(args.root, bundled_seal)
+            installed_skills = (
+                atomic.skills if atomic is not None and atomic.skills.owners else None
+            )
             if args.skills_action == "list":
                 records = (installed_skills.records() if installed_skills is not None
                            else skill_records(root))
@@ -1049,9 +1112,6 @@ def main(
                 else:
                     for record in records:
                         print(f"{record['name']}\t{record['description']}")
-            elif args.skills_action == "enter":
-                instructions = primary_task_instructions(root, args.name)
-                _print({"name": args.name, "instructions": instructions})
             elif args.skills_action == "show":
                 if installed_skills is None:
                     record = get_skill(root, args.name)
@@ -1282,6 +1342,18 @@ def main(
                     )
             return 0
         if args.command == "read":
+            if args.task is not None:
+                other_options = (
+                    args.id, args.session, args.search_ref, args.locator, args.input, args.sha256,
+                    args.page, args.layer, args.finding, args.max_bytes, args.revision,
+                    args.byte_range, args.resource, args.skill_root, args.store,
+                )
+                if (any(value is not None for value in other_options) or args.compact
+                        or args.material or args.omit_resources or args.installed_library):
+                    raise ValueError("--task only supports --root")
+                return _read_primary_task(args.task, args.root, bundled_seal)
+            if args.root is not None:
+                raise ValueError("--root requires --task")
             if args.session is not None:
                 _print(_session_read(args))
                 return 0

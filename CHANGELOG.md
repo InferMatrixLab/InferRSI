@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Breaking for source checkouts** (Refs #1402). Repository commands moved
+  into task directories. Update scripts and checkouts together using the
+  [command map](tools/README.md). Run `python -m tools.skill_eval.compare`
+  and `python -m tools.skill_eval.pr` for comparisons and PR automation.
+  Frozen reports use their original trusted revision. Installed `inferrsi`
+  commands and published evidence keep their existing contracts.
+
 - The Qwen Nightly relay rejects unchanged optimization submissions. General
   project sessions continue to accept intentional A/A controls.
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace

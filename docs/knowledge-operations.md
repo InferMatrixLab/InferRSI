@@ -21,7 +21,7 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 
 Use `knowledge list` and `knowledge show` to inspect catalog records by ID.
 In a sealed release, `knowledge navigation` opens the L0 Task and reference
-directory, and `skills enter <task>` opens the full Task procedure.
+directory, and `read --task <task>` opens the full Task procedure.
 
 For discovery, use `find` and follow the hit's pinned `open_argv` with `read`.
 Use `collect` to take a batch of known materials, `read --resource <path>` to
@@ -298,7 +298,7 @@ blocks plus resource/owner omission codes.
 Collect validates a generated Skill projection against the packaged registry,
 owner mapping and resource hashes when building an exact context view. Missing or stale bindings produce `index_unavailable` in
 the corresponding item or context omissions. Refresh projections with the
-existing `tools/build_skill_index.py` after committing their inputs.
+existing `tools/knowledge/build_skill_index.py` after committing their inputs.
 
 Offline fixtures establish compatibility and bounded deterministic selection.
 Task outcomes, tokens and latency require a separately authorized comparison

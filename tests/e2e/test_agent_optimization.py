@@ -432,9 +432,9 @@ def test_agent_optimization(tmp_path):
         ]
         plugin = tmp_path / "agent-plugin"
         subprocess.run(
-            [sys.executable, str(REPOSITORY / "tools/build_codex_plugin.py"),
+            [sys.executable, "-m", "tools.plugins.build_codex_plugin",
              "--output", str(plugin)],
-            env=environment, check=True, capture_output=True,
+            cwd=REPOSITORY, env=environment, check=True, capture_output=True,
         )
         launcher = (plugin / "skills/inferrsi/scripts/inferrsi.py").resolve(strict=True)
         prefix = shlex.join([sys.executable, str(launcher)])
