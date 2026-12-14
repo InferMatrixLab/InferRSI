@@ -140,7 +140,6 @@ class Participants:
                         command, phase, frame, "participant_in_doubt", "in_doubt",
                     ))
                 else:
-                    # The aggregation layer owns attribution to the validated RPC route.
                     reply["details"].pop("failure_diagnostics", None)
                     replies[label] = reply
         _require_settled("participant returned an incompatible command receipt", failures)

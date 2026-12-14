@@ -45,7 +45,6 @@ DIAGNOSTIC_PHASES = frozenset(
 DIAGNOSTIC_REASONS = frozenset(
     {"missing_receipt", "decode_error", "field_mismatch", "participant_in_doubt"}
 )
-# Names are fixed so diagnostics can be published without copying reply values or keys.
 DIAGNOSTIC_FIELDS = frozenset({
     "schema_version", "operation", "operation_id", "transaction_id", "deadline", "requested",
     "identity", "participants", "code", "phase", "details", "receipt_fields", "failure_diagnostics",

@@ -1005,7 +1005,6 @@ class _HttpWorkerGroup:
                 ))
                 continue
             received.append(rank)
-            # Use the validated canonical identity, including its exact wire types.
             route["identity"] = next(identity for identity in valid_identities
                                      if identity == frame["identity"])
             try:

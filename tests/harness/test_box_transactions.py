@@ -72,7 +72,6 @@ def test_late_diagnostics_stay_with_the_original_attempt(tmp_path, monkeypatch):
         def exchange(self, data, deadline, cancellation):
             command = Command.parse(data)
             if self.command is None:
-                # This runs inside the RPC and verifies that its binding is already durable.
                 refs, uncertain = AttemptTransactions(tmp_path, "first", "1").snapshot()
                 assert uncertain and [ref["event"] for ref in refs] == ["dispatch"]
                 self.command = command
