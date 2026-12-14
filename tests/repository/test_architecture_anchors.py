@@ -6,7 +6,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 import pytest
 
-from tools.check_pr_references import anchor_section
+from tools.governance.check_pr_references import anchor_section
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCHITECTURE = ROOT / "docs" / "architecture.md"

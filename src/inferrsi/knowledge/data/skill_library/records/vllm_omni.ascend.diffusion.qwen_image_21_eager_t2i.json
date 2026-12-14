@@ -1,42 +1,23 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i",
   "title": "Qwen-Image-2.1 eager text-to-image on one 910B1: reuse plus interleaved RoPE, 30% not met",
+  "repo": "vllm_omni",
   "backend": "ascend",
+  "component": "diffusion",
   "scenario": "diffusion.image_generation",
-  "summary": "The author reports: On one Ascend 910B1, conditioning reuse plus npu_rotary_mul interleaved RoPE cuts the eager BF16 1280×704 eight-step mean from 3111.5 ms to 2459.6 ms with identical RGBA. Opt-in VAE fastpath reaches 2425.5 ms and passes the quality gate without pixel identity. A 30% line at 2178 ms was not met.",
-  "tags": [
-    "qwen_image_21",
-    "text_to_image",
-    "rope",
-    "npu_rotary_mul",
-    "vae",
-    "counterexample",
-    "quality_gate"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
-      "merge_commit": null,
-      "status": "open",
-      "accessed_at": "2026-10-12",
-      "authors": [
-        "amy-why-3459"
-      ]
-    }
-  ],
+  "tags": ["qwen_image_21", "text_to_image", "rope", "npu_rotary_mul", "vae", "counterexample", "quality_gate"],
+  "summary": "The author reports warm 910B1 means of 3111.5 ms at baseline, 2459.6 ms with reuse and interleaved RoPE, and 2425.5 ms with the optional VAE change. Only the last variant lost pixel identity. No variant achieved 30%.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "Qwen-Image-2.1-Turbo"},
   "applicability": {
-    "hardware": [
-      "1× Ascend 910B1, 64 GiB HBM"
-    ],
+    "hardware": ["1× Ascend 910B1, 64 GiB HBM"],
     "software": [
       "vLLM 0.31.0",
-      "vllm-omni branch amy/qwen-image-21-conditioning-reuse at 399cc01d1bc4542964d91aaa17fb43862a8cf3b3"
+      "vllm-omni 726b21a5e plus conditioning patch for reuse only, branch head 399cc01d1 for later NPU rounds"
     ],
-    "models": [
-      "Qwen-Image-2.1-Turbo"
-    ],
+    "models": ["Qwen-Image-2.1-Turbo"],
     "conditions": [
       "BF16, eager, TORCH_SDPA, CFG=1, 1280×704, checkpoint native 8 sigmas",
       "Two warmup rounds, then three repeated prompts with seeds 42/43/44",
@@ -45,47 +26,6 @@
       "QWEN21_VAE_FASTPATH, QWEN21_ATTN and QWEN21_CACHE_STEP_INPUTS stay off unless set"
     ]
   },
-  "claims": [
-    {
-      "kind": "upstream_reported",
-      "description": "Conditioning reuse only: mean 2654.3 ms, −14.7% vs 3111.5 ms, decoded RGBA identical. An earlier same-patch cohort on this host was 2658.2 ms (−14.6%)."
-    },
-    {
-      "kind": "upstream_reported",
-      "description": "Reuse plus npu_rotary_mul interleaved RoPE: mean 2459.6 ms, −21.0%, RGBA identical. Atlas A2 npu_apply_rotary_pos_emb has no interleave mode. The fp32 cos/sin table follows the current freqs object; decode slices a longer table to the target-token tail."
-    },
-    {
-      "kind": "upstream_reported",
-      "description": "Reuse plus NPU RoPE plus QWEN21_VAE_FASTPATH=1: mean 2425.5 ms, −22.0%. Quality gate passed (SSIM≥0.99, PSNR≥35 dB) and pixels were not identical. A later rerun of the same stack was 2431.9 ms (−21.8%)."
-    },
-    {
-      "kind": "upstream_reported",
-      "description": "A timed first request on the RoPE plus VAE stack spent about 550 ms in prompt encode, 1.5 s in the eight-step denoise, and 190 ms in the VAE."
-    },
-    {
-      "kind": "counterexample",
-      "description": "Rejected without changing steps, resolution, or the sampler: eager RoPE cos/sin cache 2657.2 ms; expanded SDPA mask cache 2667.5 ms; npu_fusion_attention precise=2 at 2655.2 ms and precise=0 at 2623.7 ms; decode-only fusion 2631.7 ms; TASK_QUEUE_ENABLE=1 at 2654.4 ms and =2 at 2661.1 ms; enforce_eager=0 at 2718.8 ms; dropping the prompt-cache autograd guard at 2474.7 ms."
-    },
-    {
-      "kind": "counterexample",
-      "description": "Per-step mask/prompt tensor cache, and RoPE plus VAE fastpath plus fusion attention, failed with NPU out-of-memory during allocation or initialization."
-    },
-    {
-      "kind": "quality_limit",
-      "description": "The 2425.5 ms stack is not pixel-identical. Do not describe it as the B300 384.16→266.60 ms five-group HTTP PASS."
-    }
-  ],
-  "recommendations": [
-    "Keep npu_rotary_mul interleaved RoPE as the NPU default for this complex-pair layout, with QWEN21_NPU_ROPE=eager as the fallback.",
-    "Treat QWEN21_VAE_FASTPATH as opt-in until a pixel-identical VAE path exists.",
-    "Do not enable npu_fusion_attention or per-step input caching on a 64 GiB 910B1 that is already near a 30 GiB allocator watermark.",
-    "Budget the next hypothesis on the eight-step denoise, which remains the largest timed piece."
-  ],
-  "validation_plan": [
-    "Repeat the three-seed warm cohort on a quiet 910B1 before quoting a new mean.",
-    "Keep pixel identity and the SSIM/PSNR gate as separate columns.",
-    "Re-time prompt encode, denoise, and VAE on a warm cache hit before claiming another stage win."
-  ],
   "limitations": [
     "Single 910B1 eager cohort. Not a four-card B300 HTTP result and not a 30% PASS.",
     "Three measured requests after warmup. No production tail claim.",
@@ -93,12 +33,147 @@
     "Ascend 910B1 evidence does not transfer to CUDA, ROCm, or other Ascend SKUs.",
     "Imported from amy-why-3459's report; raw per-request timings, RGBA outputs and a frozen validator are not included. No NPU rerun was performed for this import; InferRSI acceptance remains INCONCLUSIVE."
   ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  "sources": [
+    {
+      "id": "cohort",
+      "url": "https://github.com/vllm-project/vllm-omni/",
+      "type": "upstream_report",
+      "authors": ["amy-why-3459"],
+      "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+      "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+      "accessed_at": "2026-10-12",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "npu",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+      "type": "source_code",
+      "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+      "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+      "accessed_at": "2026-10-12",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
+  "claims": [
+    {
+      "id": "reuse",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Conditioning reuse on 726b21a5e plus the patch gave 2654.3 ms vs 3111.5 ms (−14.7%) with identical RGBA. The earlier cohort gave 2658.2 ms.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["Three warm requests on one 910B1 with CFG=1. No local validation or HTTP timing."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The report locates reuse alone on 726b21a5e plus the patch.", "revisit_when": ["Revisit corrections to the original cohort or paired reruns."]}
+    },
+    {
+      "id": "interleaved",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Reuse with interleaved RoPE at 399cc01d1 gave 2459.6 ms vs 3111.5 ms (−21.0%) with identical RGBA.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["Three warm requests on one 910B1 with CFG=1. No local validation or HTTP timing."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The later NPU rounds are attributed to branch head 399cc01d1.", "revisit_when": ["Revisit corrections to the original cohort or paired reruns."]}
+    },
+    {
+      "id": "pairing",
+      "kind": "upstream_reported",
+      "use": "mechanism",
+      "description": "At 399cc01d1 the NPU path uses npu_rotary_mul in interleave mode with fp32 cos/sin. QWEN21_NPU_ROPE=eager selects unflatten/stack.",
+      "when": {"engine_version": "0.31.0"},
+      "evidence_refs": ["npu"],
+      "limitations": ["Only the inspected 399cc01d1 NPU path. Verify the target implementation."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "Confirmed the transformer branch, pair expansion and environment override.", "revisit_when": ["Inspect changes to frequency layout, decode slicing or dispatch."]}
+    },
+    {
+      "id": "vae",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Reuse plus NPU RoPE plus QWEN21_VAE_FASTPATH=1: mean 2425.5 ms, −22.0%. Quality gate passed (SSIM≥0.99, PSNR≥35 dB) and pixels were not identical. A later rerun of the same stack was 2431.9 ms (−21.8%).",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["Three warm requests on one 910B1 with CFG=1. No local validation or HTTP timing."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "Both VAE rows pass the stated thresholds with differing pixels.", "revisit_when": ["Revisit corrections to the original cohort or paired reruns."]}
+    },
+    {
+      "id": "stage-profile",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "A timed first request on the RoPE plus VAE stack spent about 550 ms in prompt encode, 1.5 s in the eight-step denoise, and 190 ms in the VAE.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["One first request. Timing shares may change on warm hits."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The logged components describe one request only.", "revisit_when": ["Check attribution against a warm stage trace."]}
+    },
+    {
+      "id": "rejected-trials",
+      "kind": "counterexample",
+      "use": "observation",
+      "description": "Rejected without changing steps, resolution, or the sampler: eager RoPE cos/sin cache 2657.2 ms; expanded SDPA mask cache 2667.5 ms; npu_fusion_attention precise=2 at 2655.2 ms and precise=0 at 2623.7 ms; decode-only fusion 2631.7 ms; TASK_QUEUE_ENABLE=1 at 2654.4 ms and =2 at 2661.1 ms; enforce_eager=0 at 2718.8 ms; dropping the prompt-cache autograd guard at 2474.7 ms.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["Different comparison arms. No general rejection of these optimizations."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "Checked all reported discarded timings against their corresponding rows.", "revisit_when": ["Revisit corrections to the original cohort or paired reruns."]}
+    },
+    {
+      "id": "resource-failures",
+      "kind": "counterexample",
+      "use": "observation",
+      "description": "Per-step mask/prompt tensor cache, and RoPE plus VAE fastpath plus fusion attention, failed with NPU out-of-memory during allocation or initialization.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["Host-specific failures without a portable memory threshold."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The report separates input reuse OOM from fusion initialization failure.", "revisit_when": ["Recheck on a new allocator, shape or residency policy."]}
+    },
+    {
+      "id": "quality-boundary",
+      "kind": "quality_limit",
+      "use": "observation",
+      "description": "The 2425.5 ms VAE run passed SSIM ≥ 0.99 and PSNR ≥ 35 dB without pixel identity. The 30% latency goal was missed. The B300 HTTP result belongs to another experiment.",
+      "when": {"hardware": "910B1", "engine_version": "0.31.0", "dtype": "BF16", "workload": "eager-t2i-1280x704-8"},
+      "evidence_refs": ["cohort"],
+      "limitations": ["RGBA files and the original validator are unavailable."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The quality gate and equality are separate in the table.", "revisit_when": ["Revisit corrections to the original cohort or paired reruns."]}
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "compare-pairs",
+      "text": "Compare the interleaved NPU rotation with QWEN21_NPU_ROPE=eager on paired inputs before selecting a default.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i", "id": "pairing"}],
+      "limitations": ["Only where both branches exist and the complex pair layout matches."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The inspected fallback supplies a reference path.", "revisit_when": ["Review changes to pair layout or operator dispatch."]}
+    },
+    {
+      "id": "qualify-vae",
+      "text": "Where available, test the VAE fast path separately. Check pixel identity independently of the quality gate.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i", "id": "quality-boundary"}],
+      "evidence_refs": ["npu"],
+      "limitations": ["Validate against the local quality policy before enabling any fast path."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "This cohort distinguishes a threshold pass from equality.", "revisit_when": ["Review changes to decoder, metrics or acceptance policy."]}
+    },
+    {
+      "id": "budget-residency",
+      "text": "Measure peak residency and allocator headroom before enabling per-step input reuse or combining fusion attention with the VAE fast path.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i", "id": "resource-failures"}],
+      "limitations": ["No fixed allocator watermark is supported."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "An allocation failure motivates a capacity check.", "revisit_when": ["Revisit with new residency or allocator data."]}
+    },
+    {
+      "id": "profile-warm",
+      "text": "Time encode, denoise and VAE on warm hits before prioritizing denoise.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i", "id": "stage-profile"}],
+      "limitations": ["Confirm the dominant component again for the target workload."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:43:29Z", "reason": "The first request can include setup costs.", "revisit_when": ["Revisit when profiling boundaries change."]}
+    }
+  ],
+  "validation_plan": [
+    "Repeat the three-seed warm cohort on a quiet 910B1 before quoting a new mean.",
+    "Keep pixel identity and the SSIM/PSNR gate as separate columns.",
+    "Re-time prompt encode, denoise, and VAE on a warm cache hit before claiming another stage win."
+  ]
 }

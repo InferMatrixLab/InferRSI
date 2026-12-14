@@ -84,6 +84,21 @@ entry fields above, including the member name when one is selected. A single
 trace uses the S1 binding format and may omit `member`. A rank-only archive
 selection requires exactly one matching member.
 
+For a Kineto trace with the same stage name on the host and device, set
+`"scope_domain": "host"` or `"scope_domain": "device"` once at the top of the
+comparison manifest. Include the same field in **every** selected attempt in
+a new frozen map. Keep the capture entries and their trace `clock` unchanged.
+Omit the field from both documents to require unique names across domains.
+An explicit `null`, a missing binding or a mismatch makes the comparison
+`unavailable`.
+
+After selecting one trace, Analyzer requires exactly one row in that domain
+for each requested scope, including reference regions, in every repetition
+of both arms. It checks the full path across captures. A missing row, duplicate
+leaf across lanes or paths, or incomplete scope coverage prevents comparison.
+The selection appears in `analysis_report.conditions.scope_domain` when verified.
+It does not filter counters or change `profile summarize`.
+
 Place the map at `DIR/profile-evidence/diagnostic-bindings.json`. Take its
 expected SHA-256 from the frozen workload plan, a signed receipt, or an issue
 record kept outside the campaign directory. Supply that value to the compare

@@ -2,14 +2,14 @@
   "metadata": {
     "kind": "knowledge",
     "title": "Qwen-Image-2.1 eager text-to-image on one 910B1: reuse plus interleaved RoPE, 30% not met",
-    "summary": "The author reports: On one Ascend 910B1, conditioning reuse plus npu_rotary_mul interleaved RoPE cuts the eager BF16 1280×704 eight-step mean from 3111.5 ms to 2459.6 ms with identical RGBA. Opt-in VAE fastpath reaches 2425.5 ms and passes the quality gate without pixel identity. A 30% line at 2178 ms was not met.",
+    "summary": "The author reports warm 910B1 means of 3111.5 ms at baseline, 2459.6 ms with reuse and interleaved RoPE, and 2425.5 ms with the optional VAE change. Only the last variant lost pixel identity. No variant achieved 30%.",
     "applicability": {
       "hardware": [
         "1× Ascend 910B1, 64 GiB HBM"
       ],
       "software": [
         "vLLM 0.31.0",
-        "vllm-omni branch amy/qwen-image-21-conditioning-reuse at 399cc01d1bc4542964d91aaa17fb43862a8cf3b3"
+        "vllm-omni 726b21a5e plus conditioning patch for reuse only, branch head 399cc01d1 for later NPU rounds"
       ],
       "models": [
         "Qwen-Image-2.1-Turbo"
@@ -41,33 +41,53 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json",
-        "sha256": "ef107d43cc448219eda4d64ab961b61cda6350e20d30d94de1ff7c4ffff7e775"
+        "sha256": "6aa68eae177e56a671cbd8f88a0fac3f483424c518a1b243baf640ffb965606e"
       },
       {
+        "id": "cohort",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
-        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-12",
         "authors": [
           "amy-why-3459"
-        ]
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
+        "id": "cohort",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
-        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-12",
         "authors": [
           "amy-why-3459"
-        ]
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i",
@@ -86,135 +106,99 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original",
-          "revision": "sha256:5457a36647b1e44aa9ea54e34d89bdb994825d9e6441174621c93490305feb5e"
+          "revision": "sha256:99f04752c6f75deaedc979db758a6db96a88053563978057fab315c385ec622d"
         },
         "identity": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.identity",
-          "revision": "sha256:67024eccd919762f8822aa2da4f55111fb8fa706fc73da3fe84fb12319e81da8"
+          "revision": "sha256:20905a3413ce336b9b0c563d596eb84c0ca0f5f5a0e3bb319b85ecaf86a3937b"
         },
         "summary": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.summary",
-          "revision": "sha256:0f5b076747eee0a46b414b99916a10d531899bfc5fd545f96df1b167ee5184e8"
+          "revision": "sha256:0232ad0dfaa4395f7faa096bab6c635fa52311cbab0a649a9af136d6d3d3cae1"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.identity-2",
-          "revision": "sha256:8b6fb08bffe8584fffb46d9145082f3035f72e574172cda1969792f4b8cb8293"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.sources",
-          "revision": "sha256:06ab579afe596295217b644e6b976085fc89b1a57b326d0fe3bf6a5f97163323"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.scope",
-          "revision": "sha256:4e49948841d32420766f6e95b94cedc153fabadd03eb72bf3141eb67d823f9da"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-0",
-          "revision": "sha256:6190f0e3597b014011a664d940b4ae2e3bf2805f7c4c9b5fb193a1624dce35c8",
+        "claim-reuse": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-reuse",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:b0a19f009fa664a85d728374f64285c9e870af8712cde8e33f04abc418089858"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-1",
-          "revision": "sha256:a7c214e1cd1346c6228eb0d4faaaca9784167c9e311dc4ea9f7fe86765b3d562",
+        "claim-interleaved": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-interleaved",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6bc315a93a720fec9ed79054eb3c69d66d515ac5bdc10800625661c7e2cf521f"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-2",
-          "revision": "sha256:cd052ea7c9897705a8925182c976e8840cda93c6615ebcb45b2a2aa209155910",
+        "claim-pairing": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-pairing",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:73c3f9f1ce84f94ee7a321c9be2e142e7e3f9ac774ecac0d8477d1a4da396209"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-3",
-          "revision": "sha256:c8147e9d31802195402923237276da51616a641b7bc385a3b472f562258fd6cf",
+        "claim-vae": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-vae",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:0af9e90cb980f159596486b7ba4cee0346ba964030b89bfeca544ed5c5bc0c1b"
         },
-        "claim-4": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-4",
-          "revision": "sha256:f928cfb313c990cf2d94fee77780d7c623e3ad1e33a3f0a0111a8c227ce5404b",
+        "claim-stage-profile": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-stage-profile",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:73b229e2455d5c0f722436464953df83ba35f63f98f124e5244c2611bae16807"
         },
-        "claim-5": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-5",
-          "revision": "sha256:a6230668bb35f2deb52e31053058e35dab7770d16d545373a40016bbe2691032",
+        "claim-rejected-trials": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-rejected-trials",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6624c520c4fb7c85fcae222b86995ba2812ea857d230f6385a3557890b00cf53"
         },
-        "claim-6": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-6",
-          "revision": "sha256:f02a9c5d6c5b1716f3ea19e1babb6013cbad7376c6afd18b093890f5d382cc03",
+        "claim-resource-failures": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-resource-failures",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:57054b5130281ba501e582c53a17fccf47d96cbfebe757c0b65fabaed3c46ca3"
+        },
+        "claim-quality-boundary": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.claim-quality-boundary",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7fca8b922bd138590c6b6109994bdb2b39733bf3c009fad4d7d561f29850f73a"
         },
         "actions": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.actions",
-          "revision": "sha256:3f3df24c486eb5ca2ff84882c1d361fcfeb6b84dfd21d066656174c084934a66",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:aefed60a985352a146fd979143207b4fa6ab0b121e53be4e6885ff9d7eb3d5af"
         },
         "validation": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.validation",
-          "revision": "sha256:a8b3a5fff25f750cc446472aa98df3848f0838d16c528d4f5e1a8931ae5f7e7e"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.limits",
-          "revision": "sha256:23835559714063d457ff53cf0aed284e7e6119b71a917d76630ad96552d69428"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.identity-3",
-          "revision": "sha256:25607edf1aff4d1bafd572075b034436dc1915538a8a098b41b5ae3d294543c9"
+          "revision": "sha256:2b7ec26861158da3526ddd3a0729b3ddaffd820aee7dd21083a4f6061b7acbf7"
         },
         "status": {
           "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.status",
-          "revision": "sha256:f291cb45dbb3b0b8178e9f43f2b239755460afa53d977af945b5955733803b31"
+          "revision": "sha256:564e854e383c870aa47b4753789c9392255b26cdf184d2aef4c8d7d840ef777f"
         },
-        "verification": {
-          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.verification",
-          "revision": "sha256:28fddfec881222f4dcdfb2eaa4c2bca47f56c279ebb75e4300c1df5bbe179479"
+        "when": {
+          "ref": "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original.when",
+          "revision": "sha256:f8b4b05f3427ec2dccde1fbf03a553397867f750e2c3120a5d0912da16ab98f4"
         }
       },
       "routes": {
@@ -223,23 +207,21 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
-            "claim-4",
-            "claim-5",
-            "claim-6",
+            "claim-reuse",
+            "claim-interleaved",
+            "claim-pairing",
+            "claim-vae",
+            "claim-stage-profile",
+            "claim-rejected-trials",
+            "claim-resource-failures",
+            "claim-quality-boundary",
             "actions",
             "validation"
           ]

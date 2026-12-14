@@ -10,8 +10,8 @@ import pytest
 
 from inferrsi.knowledge import _source_snapshot as snapshot
 from inferrsi.knowledge.catalog import INPUTS, recommendations, search_knowledge, skill_views
-from tools import build_skill_index as index_builder
-from tools.build_skill_index import DESTINATION
+from tools.knowledge import build_skill_index as index_builder
+from tools.knowledge.build_skill_index import DESTINATION
 
 PROJECT = Path(__file__).resolve().parents[2]
 GENERATED = PROJECT / DESTINATION
@@ -29,7 +29,9 @@ def test_public_projection_implementation_is_a_protected_knowledge_path():
         assert any(fnmatchcase(path, pattern) for pattern in policy["protected_paths"]), path
 
 
-def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(tmp_path, monkeypatch):
+def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(
+    tmp_path, monkeypatch, legacy_records,
+):
     from inferrsi.knowledge import skill_catalog
     from inferrsi.knowledge.catalog import get_knowledge, knowledge_records
     from inferrsi.knowledge.knowledge_find import Corpus, find, load_documents
@@ -50,7 +52,7 @@ def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(tmp_path,
 
     monkeypatch.setattr(Path, "open", open_with_edit)
     identity = "flashinfer.cuda.llm.paged_decode_dispatch"
-    expected = json.loads((library / "records" / f"{identity}.json").read_bytes())
+    expected = json.loads((legacy_records / f"{identity}.json").read_bytes())
     for ref in (identity, f"package:{identity}"):
         bundle = KnowledgeReader().read(ref)
         assert json.loads(bundle.content["record.json"]) == expected

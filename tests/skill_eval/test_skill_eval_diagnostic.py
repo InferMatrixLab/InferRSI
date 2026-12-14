@@ -11,8 +11,8 @@ from inferrsi.apps.storage.artifacts import sha256, write_json
 from inferrsi.benchmark import skill_eval_diagnostic as diagnostic
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient, configuration, git
 from tests.fixtures.skill_eval_pr_support import setup
-from tools import skill_eval_compare as compare
-from tools import skill_eval_pr as integration
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.pr import core as integration
 
 CASES = json.loads(
     (Path(__file__).parents[1] / 'fixtures/skill_eval_diagnostic_cases.json').read_text())
@@ -182,7 +182,7 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(plan['prompt'], compare.PROMPT)
             self.assertEqual(json.loads((out / 'plan/schema.json').read_text()), compare.SCHEMA)
             self.assertEqual(plan['exam']['grader'], sha256(compare.ROOT /
-                                                          'tools/skill_eval_verifier.py'))
+                                                          'tools/skill_eval/compare/verifier.py'))
 
     def test_standalone_frozen_verifier(self):
         with tempfile.TemporaryDirectory() as directory:

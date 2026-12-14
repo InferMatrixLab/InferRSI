@@ -15,7 +15,11 @@ from inferrsi.harness.records.evidence import (
     safe_argv,
     sanitized_text,
 )
-from inferrsi.harness.records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, delivered_contexts
+from inferrsi.harness.records.knowledge_capture import (
+    MAX_CONTEXT_CAPTURE_BYTES,
+    delivered_contexts,
+    delivered_resources,
+)
 from inferrsi.harness.records.optimization_log import _IDENTIFIER, _unique
 
 from ..integrations.cannbot import round_knowledge as cannbot_round
@@ -366,7 +370,8 @@ def read_searches(root: Path, campaign_id, rows, retrievals):
 
 def _join_scoped_read(query, record, path, targets):
     """Attach one verified read or budget omission to the hit at its recorded revision."""
-    resources = {(c["ref"], c["revision"]): c["resources"] for c in delivered_contexts(record)}
+    resources = {(c["ref"], c["revision"]): delivered_resources(c)
+                 for c in delivered_contexts(record)}
     omissions = {o["ref"]: o["reason"] for o in record["context_omissions"]}
     for hit in query["items"]:
         key = (hit["ref"], hit["revision"])

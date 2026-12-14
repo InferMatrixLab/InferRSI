@@ -45,13 +45,13 @@ If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload and gates. Load supporting material
 only when the Task calls for it. Frozen evaluations use their assigned Task and

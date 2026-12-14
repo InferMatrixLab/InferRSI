@@ -31,27 +31,41 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.tuning_and_validation.json",
-        "sha256": "31f8cfbdc66bb0002e1622f8ec5e2a3a43239b6a59712667fdfd322bd4087eee"
+        "sha256": "7627d1090914d68f5eb82264a99a2406acca7ab463abd76d933574aa3a9ecc9b"
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "warmup",
+        "locator": "Serving benchmark lines 1482–1517. Warmup failures and conditional cache flushing."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "reporting",
+        "locator": "Serving benchmark lines 2260–2508. Online benchmark options including cache reports."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "consistency",
+        "locator": "KL consistency guide lines 10–24 and 75–87. State agreement, batch invariance and operator coverage."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1683-L1778",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Serving benchmark lines 1683 and 1758–1778. Successful requests and latency percentiles."
       }
     ],
     "attribution": [
@@ -59,19 +73,33 @@
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "warmup",
+        "locator": "Serving benchmark lines 1482–1517. Warmup failures and conditional cache flushing."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "reporting",
+        "locator": "Serving benchmark lines 2260–2508. Online benchmark options including cache reports."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
         "type": "source",
         "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "consistency",
+        "locator": "KL consistency guide lines 10–24 and 75–87. State agreement, batch invariance and operator coverage."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1683-L1778",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Serving benchmark lines 1683 and 1758–1778. Successful requests and latency percentiles."
       }
     ],
     "id": "sglang.common.llm.tuning_and_validation",
@@ -91,66 +119,47 @@
       "nodes": {
         "original": {
           "ref": "package:sglang.common.llm.tuning_and_validation.original",
-          "revision": "sha256:aaaf9658140a3459cf8b508d74c5cb8d9325d71bd7252d03aa4e94cf3f72f4b1"
-        },
-        "identity": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.identity",
-          "revision": "sha256:c5982bb156927976f62195ee5cab49b7cb53c0618d24d91f53df0b1a3fbe46bc"
-        },
-        "status": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.status",
-          "revision": "sha256:06a5b0124d1e6b282cce8d72a0e6c37e53a8a9e2e938e7adf8463e2f01cdbdab"
-        },
-        "summary": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.summary",
-          "revision": "sha256:68bc9a4c9bbd1dd02d227c9b53951fb9d2532fede8653610217412cd934e1612"
-        },
-        "translation": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.translation",
-          "revision": "sha256:8495a542ea6446caabc0742c54d53d327ec51a666c9d8a350d4674a3b92c671a"
-        },
-        "identity-2": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.identity-2",
-          "revision": "sha256:7f7c483ce11814fcf97466feb70654821b393fe2518aeb0540fda64fc13f38de"
-        },
-        "sources": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.sources",
-          "revision": "sha256:e7f2727e1271bffaedc90ce05359a3c999d2759548aab861f1c8e0a1fecbc355"
-        },
-        "skill-documents": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.skill-documents",
-          "revision": "sha256:2eac74d4d8dee7727c1d4ff882b62c9923d0e316b65de19160bde9e7bd859721"
-        },
-        "scope": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.scope",
-          "revision": "sha256:7664dcde7ef11c823b3b69403a569e6996aad7f6fb86e21bcd02461592ef1c26"
-        },
-        "actions": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.actions",
-          "revision": "sha256:ebcc87b6212d383a6ba83216a24a16605a7358cd4202f7107c2f11e1a54e8f2d",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.validation",
-          "revision": "sha256:dd690e7975eb817b5d24d81b73e325478ad1b59fa28ba8fdb23e33ea5ccae4bf"
-        },
-        "limits": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.limits",
-          "revision": "sha256:49faec5f714166778391512e9da5565f8c5501b52d8f93f6fdf2dd1f635c10ed"
-        },
-        "verification": {
-          "ref": "package:sglang.common.llm.tuning_and_validation.original.verification",
-          "revision": "sha256:dbad49a5e5f548a94baca469ee8446cf81a5765cc7eb50d69ff512f3528c2857"
+          "revision": "sha256:31e4e9809faee420eae5786401dbfda671ada89504851dc97018a0ea076fd127"
         },
         "attachment-1": {
           "ref": "package:engine-directory.sglang.sglang-tuning-validation",
-          "revision": "sha256:d29a74ff12ba6bd2f91b84580658faaa1d3720a5d4b2dc910158051d86cbae1e"
+          "revision": "sha256:8a449011b3ed9d12039a14ab0b5e2cc7d542d4198564655c9457e35cfd4d1d35"
+        },
+        "identity": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.identity",
+          "revision": "sha256:be9046e723d1ce6881be0e3c3508c0bed88b29ebd818296b696007fe1e64ca07"
+        },
+        "status": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.status",
+          "revision": "sha256:deb2bb126190571876cf3d55f15973f97bb94252826acf553c6f69c50c308327"
+        },
+        "summary": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.summary",
+          "revision": "sha256:ff616fc91605159339db7103d32ab5023fb95b96a196c156c169616fbd4a2e52"
+        },
+        "translation": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.translation",
+          "revision": "sha256:6248c81fb93b57572123eb88076f5b42adfccf70ff46c3a03e1663ed960eaf4d"
+        },
+        "skill-documents": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.skill-documents",
+          "revision": "sha256:dfddd45d69d37f2bbbb043f1a39842bc0c2e376d0fbb04472fa8ea54f3715aad"
+        },
+        "actions": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:dadd2b52a36c2072e1dd08f1d4c8242056f88ddf1715fe9e04db8e7094f476c6"
+        },
+        "validation": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.validation",
+          "revision": "sha256:461c89f8a9ce54d5bf7074e1b8d6554d15eb352eb04670795b47a376e3c3f281"
+        },
+        "when": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.when",
+          "revision": "sha256:d8d08d8dc5f9b6a4926711c6ffbe78744997bf1b92fa5ad91951e72ecfab4560"
         }
       },
       "routes": {
@@ -159,9 +168,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

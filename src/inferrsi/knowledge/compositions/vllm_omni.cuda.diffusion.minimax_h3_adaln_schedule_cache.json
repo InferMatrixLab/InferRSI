@@ -1,8 +1,8 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 exact AdaLN schedule cache: capacity benefit can exceed latency benefit",
-    "summary": "A schedule-cache candidate precomputes finite-schedule AdaLN tables and can release projection weights; production-shape compiled measurements show capacity savings without a distinguishable speed gain.",
+    "title": "MiniMax-H3 AdaLN schedule cache capacity and latency",
+    "summary": "This proposal precomputes finite-schedule AdaLN tables and optionally releases projection weights. Compare first-build peak, steady residency and latency separately.",
     "applicability": {
       "hardware": [
         "2× NVIDIA H20 98 GB for TP2; one H20 for the separately reported layerwise run"
@@ -37,27 +37,91 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.json",
-        "sha256": "ddbba3bb72b5789938595a82d3280e861f75f6ed54f05a1d2b7dcb1089d30f63"
+        "sha256": "93640e025e0d979b65cb8d2d2a8f8b879ebafe266de64b5394f3995f34e2ed03"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5783",
         "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "2d3d5790bba108b2badf0eb10a41b6673e576ede774aa911e1e00e273162228f",
+        "locator": "UTF-8 body, Design and safety, Validation environment, Performance, Correctness and Schedule lifecycle. Reviewed head 635215a96d3eaf6b5bac66020feae51b34daa5c9.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "compiled",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5192067994",
+        "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "ddf34c5d254ea59ebb26fb28f4db25959270c70a8b2f47ae94bb1a0e7cb86452",
+        "locator": "UTF-8 body, Additional production-shape validation at 635215a9, TP2 regional compile, layerwise offload and correctness artifacts",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "key",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/adaln_schedule_cache.py",
         "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 47–68, float32 bits and host schedule metadata",
+        "content_sha256": "379b40f6ba0b9a37dbdac8be9c1098b05f3d1b6a4d30271b10e1f5df83e0cc9a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "cache",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+        "type": "source_code",
+        "locator": "Lines 1079–1158, reuse, restore, table installation, capacity guard and rollback",
+        "content_sha256": "1b7e77fb1b111a5c465535d31e0ec6256354874953f04738526f50b32f2cf306",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5783",
         "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "2d3d5790bba108b2badf0eb10a41b6673e576ede774aa911e1e00e273162228f",
+        "locator": "UTF-8 body, Design and safety, Validation environment, Performance, Correctness and Schedule lifecycle. Reviewed head 635215a96d3eaf6b5bac66020feae51b34daa5c9.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "compiled",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5192067994",
+        "type": "upstream_report",
+        "authors": [
+          "Sy0307"
+        ],
+        "content_sha256": "ddf34c5d254ea59ebb26fb28f4db25959270c70a8b2f47ae94bb1a0e7cb86452",
+        "locator": "UTF-8 body, Additional production-shape validation at 635215a9, TP2 regional compile, layerwise offload and correctness artifacts",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "key",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/adaln_schedule_cache.py",
         "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 47–68, float32 bits and host schedule metadata",
+        "content_sha256": "379b40f6ba0b9a37dbdac8be9c1098b05f3d1b6a4d30271b10e1f5df83e0cc9a",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "cache",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+        "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+        "type": "source_code",
+        "locator": "Lines 1079–1158, reuse, restore, table installation, capacity guard and rollback",
+        "content_sha256": "1b7e77fb1b111a5c465535d31e0ec6256354874953f04738526f50b32f2cf306",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
@@ -76,102 +140,107 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original",
-          "revision": "sha256:350b4b98faac52bc115180d20e54aace1a64d0bfff95f3cbf63a15d6a29ecae5"
+          "revision": "sha256:8fe3287befda2b7ed91939189113f53f04e7551daaa5f2143fd3bffd72eba287"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.identity",
-          "revision": "sha256:9c665dd97879a5ae1b73bff628cbea62e0a7bee682ece8bf71fcb903bcefdff3"
+          "revision": "sha256:6e42ff36ae26fc0c9b8901c9d7be9920d88552eb3cc3a979c1c0ef62f74594e8"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.summary",
-          "revision": "sha256:1f590b1cb81333d1c34d8a39507f7c537a200c835ceb08f069f328c8aae26efa"
+          "revision": "sha256:6aa9724d38d7b8aa2c5273aa79a620271443ea7503984fa7da240419cb457163"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.identity-2",
-          "revision": "sha256:ce05529b569c50235b39bdab187e00ef826f736cc506be58586d53079d2b276f"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.sources",
-          "revision": "sha256:c787e2211f0a6d82d2a2097d98994329fd6a9eaed1c1d83ad09a92b36831e23d"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.scope",
-          "revision": "sha256:baf4e3db50ebba4150f6d37706637e4b8679e51c3271da5e4db230dc508bd5a6"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-0",
-          "revision": "sha256:15aaf403a545c642846afa6f4ed96b58337903357fb35eb4344e40880c91513c",
+        "claim-eager-wall": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-eager-wall",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:a2f6df60529a79a1c7bd8235557e6ae40b252fbb0dbdfe80fdf1fb5829d31d66"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-1",
-          "revision": "sha256:4696589cc4637d7cacc858a8f5cc952a4c1a86007ac74b991da22522ab944c1c",
+        "claim-table-bytes": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-table-bytes",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:24c8ed05048fbe2a40f8a05bc1d736fc442153e5edc63a45baf3360958dcdc11"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-2",
-          "revision": "sha256:ffda1d4865f767cdd7b79a98650c2daa52c081b3c9d549fc71d44bca63b23b7b",
+        "claim-compiled-wall": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-compiled-wall",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:915792b3ddb1f1f1b05e24acc0bbf31d1345129741cb3b973d9909a1597fef41"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-3",
-          "revision": "sha256:ecec1897484d5c046fb337fa0ec08f6dd73e2c597ed817256407c4b6cc411c10",
+        "claim-eager-media": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-eager-media",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:06268ef5485ec8e06a5302a5708f04fa599632a7c19bd70cf0e884b7a263cd60"
+        },
+        "claim-compiled-media": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-compiled-media",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:cce93eee34a975702d278c5cb80db4a6681d4ab5171fab9d3d56d1176ffb1130"
+        },
+        "claim-cold-audio": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-cold-audio",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:5c2d1bed9f54a49ff01127b0e230f48784fb339c06db3a084c6c373139d4a2a8"
+        },
+        "claim-replacement-cost": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-replacement-cost",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:fefadd912e2693e06288002b36e86041bd990e8f2eee03ea7beadcaea6e18688"
+        },
+        "claim-schedule-key": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-schedule-key",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:cf5783426804f522e9e144161f6995ac1364b6431e083da10c65e03adfe4d733"
+        },
+        "claim-replace-tables": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.claim-replace-tables",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:dc465e8ce4a6eaceb54ff7381bb6aebdbc124e7795a211944dce6f87416e30b3"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.actions",
-          "revision": "sha256:f46b95314b2e5b0fa75f9572324e78bac380ef65288fc116060402150397da60",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:8c9d4f6b72143cbfc3075c82d3a80104a90b74eea00e6745692defe7207492b8"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.validation",
-          "revision": "sha256:b6a8417f5ac9469fe7dfc8441d8d12dd33c544111acccc78aad84a27d608ef2c"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.limits",
-          "revision": "sha256:664bf22dcdd93b30a05081cc70beeb95fa7ddbd25d153687e137f996a0758766"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.identity-3",
-          "revision": "sha256:8f60505928f1bbc5baa0f43d3a4ed701487d8ea69a5cd4fd1898930e67d7814c"
+          "revision": "sha256:86d595d26ef17323bbd473e3faac67ca8b8c895cbecce4b86496aae98e0a973b"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.status",
-          "revision": "sha256:0a56ee4045fba2c28afea3b0fc5833803151ee25226d96534e6c469e49f98150"
+          "revision": "sha256:50b5a4e4ae30067901b0526a0c2a24f51db0e2fee6440c9012a31a824ee81839"
         },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.verification",
-          "revision": "sha256:dacb8deb88639b0a6f43a45943f41a715126bb92dc4a40528890f8d91c8b1d6d"
+        "when": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache.original.when",
+          "revision": "sha256:d1c49071a4e8fc0b91cc9d13db6c29035dccc446591a84442a6fe3ce2012b7c4"
         }
       },
       "routes": {
@@ -180,20 +249,22 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
+            "claim-eager-wall",
+            "claim-table-bytes",
+            "claim-compiled-wall",
+            "claim-eager-media",
+            "claim-compiled-media",
+            "claim-cold-audio",
+            "claim-replacement-cost",
+            "claim-schedule-key",
+            "claim-replace-tables",
             "actions",
             "validation"
           ]

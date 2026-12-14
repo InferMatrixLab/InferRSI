@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import sys
 import uuid
@@ -9,7 +10,87 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
-async def rendered_launcher(plugin: Path, workspace: Path) -> str:
+async def check_knowledge(model_text, generation: str | None, schema: int) -> None:
+    """Exercise the same model-visible handoff on author and sealed packages."""
+    async def call(name, arguments):
+        return json.loads(await model_text(name, arguments))
+
+    async def lookup(query, **scope):
+        result = await call("inferrsi_find", {"query": query, **scope})
+        assert result.get("knowledge_generation") == generation
+        assert result["no_match"] is (not result["matches"])
+        return {row["id"]: row["read"] for row in result["matches"]}
+
+    def address(read):
+        target = urlsplit(read["target"])
+        revision, = parse_qs(target.query)["revision"]
+        assert revision.startswith("sha256:")
+        return read["target"].split("?", 1)[0], revision
+
+    unpinned = await call("inferrsi_read", {"target": "package:a?layer=L0"})
+    assert unpinned.get("error")
+    entry = "diffusers.cuda.diffusion.group_offload_transfer_overlap"
+    query = "用 InferRSI 查一下 Diffusers 分组卸载怎样让传输和计算重叠"
+    matches = await lookup(query)
+    if schema == 1:
+        # Retained pre-migration grants still support the original full read.
+        read = matches[entry]
+        ref, revision = address(read)
+        material = await call("inferrsi_read", read)
+        assert material["id"] == entry and material["revision"] == revision
+        content = material["content"].lower()
+        assert "stream" in content and "prefetch" in content
+        card = await call("inferrsi_read", {"target": f"{ref}?revision={revision}&layer=L1"})
+        assert card["revision"] == revision
+        continued = await call("inferrsi_read", card["next_read"])
+        assert continued["id"] == entry and continued["revision"] == revision
+        assert continued["content"] == material["content"]
+        return
+
+    assert schema == 2 and entry not in matches
+    scope = {"purpose": "action", "conditions": {"backend": "cuda"}}
+    if generation:
+        read = (await lookup(query, **scope))[entry]
+        ref, revision = address(read)
+        assert ref == f"package:{entry}"
+        result = await call("inferrsi_read", read)
+        assert result["revision"] == revision and result["knowledge_generation"] == generation
+        view, receipt = result["decision_view"], result["decision_receipt"]
+        data = json.dumps(view, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        assert receipt["bytes"] == len(data)
+        assert receipt["sha256"] == hashlib.sha256(data).hexdigest()
+        binding = receipt["binding"]
+        assert binding == view["binding"] and binding["purpose"] == "action"
+        assert (binding["ref"], binding["revision"], binding["generation"]) == (
+            ref, revision, generation,
+        )
+        assert [item["id"] for item in view["items"]] == ["measure-overlap"]
+        assert [row["id"] for row in receipt["delivered"]] == ["measure-overlap"]
+        assert b"stream prefetch" in data and "content" not in result
+    else:
+        refused = await call("inferrsi_find", {"query": query, **scope})
+        assert "require an installed generation" in refused["error"] and "matches" not in refused
+
+    # Continue a Skill, since a scoped Record has no unfiltered continuation.
+    skill = "performance-ceiling-analysis"
+    read = (await lookup(skill))[skill]
+    ref, revision = address(read)
+    first = await call("inferrsi_read", read)
+    assert first["revision"] == revision
+    if generation:
+        assert first["status"] == "delivered" and first["bodies"]
+        first = await call("inferrsi_read", {"target": f"{ref}?revision={revision}&layer=L1"})
+        assert first["revision"] == revision and first["status"] == "partial"
+    else:
+        assert first["id"] == skill and first["content"]
+    continued = await call("inferrsi_read", first["next_read"])
+    assert (continued["id"], continued["revision"]) == (skill, revision)
+    assert continued["content"] and continued["content"] != first.get("content")
+
+
+async def rendered_launcher(
+    plugin: Path, workspace: Path, generation: str | None, schema: int,
+) -> str:
     """Resolve only from native model-visible ToolMessages, without an LLM call."""
     from openjiuwen.core.foundation.llm import ToolCall
     from openjiuwen.core.runner import Runner
@@ -68,29 +149,7 @@ async def rendered_launcher(plugin: Path, workspace: Path) -> str:
         assert launcher.resolve().is_relative_to(plugin.resolve())
         rejected = json.loads(await model_text("inferrsi_runtime_info", {"command": "unused"}))
         assert rejected["success"] is False
-        unpinned = await model_text("inferrsi_read", {"target": "package:a?layer=L0"})
-        assert json.loads(unpinned).get("error")
-        entry = "diffusers.cuda.diffusion.group_offload_transfer_overlap"
-        found = json.loads(await model_text("inferrsi_find", {
-            "query": "用 InferRSI 查一下 Diffusers 分组卸载怎样让传输和计算重叠",
-        }))
-        assert found["no_match"] is False
-        hit = next(item for item in found["matches"] if item["id"] == entry)
-        address = urlsplit(hit["read"]["target"])
-        revision, = parse_qs(address.query)["revision"]
-        assert revision.startswith("sha256:")
-        material = json.loads(await model_text("inferrsi_read", hit["read"]))
-        assert material["id"] == entry and material["revision"] == revision
-        content = material["content"].lower()
-        assert "stream" in content and "prefetch" in content
-
-        card = json.loads(await model_text("inferrsi_read", {
-            "target": f"package:{entry}?revision={revision}&layer=L1",
-        }))
-        assert card["revision"] == revision
-        continued = json.loads(await model_text("inferrsi_read", card["next_read"]))
-        assert continued["id"] == entry and continued["revision"] == revision
-        assert continued["content"] == material["content"]
+        await check_knowledge(model_text, generation, schema)
         assert len(await agent.unload_extension(record)) == len(record.refs)
         record = None
         assert all(agent.ability_manager.get(name) is None for name in tools)
@@ -112,8 +171,12 @@ if __name__ == "__main__":
     parser.add_argument("--plugin", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--generation")
+    parser.add_argument("--record-schema", type=int, required=True, choices=(1, 2))
     args = parser.parse_args()
     sys.path.insert(0, str(args.host_source.resolve()))
     sys.dont_write_bytecode = True
-    visible_result = asyncio.run(rendered_launcher(args.plugin, args.workspace))
+    visible_result = asyncio.run(rendered_launcher(
+        args.plugin, args.workspace, args.generation, args.record_schema,
+    ))
     args.result.write_text(visible_result, encoding="utf-8")

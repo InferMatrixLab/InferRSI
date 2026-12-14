@@ -61,7 +61,7 @@ def read_pages(*argv, bundled_seal=None):
         assert span and span["end"] > span["start"]
 
 
-def test_enter_rejects_a_primary_with_no_instructions(tmp_path):
+def test_read_task_rejects_a_primary_with_no_instructions(tmp_path):
     owner = tmp_path / "task-accuracy"
     owner.mkdir()
     (owner / "metadata.json").write_text(
@@ -70,7 +70,7 @@ def test_enter_rejects_a_primary_with_no_instructions(tmp_path):
     (owner / "SKILL.md").write_text(
         "---\nname: task-accuracy\ndescription: Missing body\n---\n", encoding="utf-8"
     )
-    error = run_cli_error("skills", "--root", str(tmp_path), "enter", "task-accuracy")
+    error = run_cli_error("read", "--task", "task-accuracy", "--root", str(tmp_path))
     assert "requires frontmatter and instructions" in error
 
 
@@ -96,7 +96,7 @@ def test_collect_inventory_defaults_to_package_with_limit():
     assert not envelope["retrieval"]["selection"]["ranking_applied"]
 
 
-def test_catalog_list_explains_an_unranked_inventory():
+def test_catalog_list_explains_an_unranked_inventory(legacy_records):
     code, stdout, _ = run_cli("knowledge", "list", "--repo-type", "mlx",
                               "--limit", "1", "--explain")
     assert code == 0
@@ -341,7 +341,7 @@ def test_material_delivers_procedure_and_exact_resource_preserves_raw_source(aut
     "package:vllm_omni.common.diffusion.step_state_and_output_validation",
     "package:inferrsi.common.skills.calibrate_serving_simulation",
 ])
-def test_read_lists_inventory_separately_from_material(identity):
+def test_read_lists_inventory_separately_from_material(identity, legacy_records):
     pages = read_pages("read", identity, "--material")
     assert all("resources" not in page and "required_resources" not in page for page in pages)
     pinned = ("read", identity, "--revision", pages[0]["revision"])

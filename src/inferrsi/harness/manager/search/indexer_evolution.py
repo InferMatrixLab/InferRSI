@@ -20,11 +20,15 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from ...records import service_io
+from ...records import decision_capture, service_io
 from ...records.artifact_primitives import digest, file_lock, sha256
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.evidence import sanitized_text
-from ...records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, verify_capture
+from ...records.knowledge_capture import (
+    MAX_CONTEXT_CAPTURE_BYTES,
+    delivered_resources,
+    verify_capture,
+)
 from ...records.optimization_trace import read_optimization_trace
 from .._agent_sessions import (
     agent_session_status,
@@ -125,6 +129,12 @@ def _verify_service_capture(raw: bytes) -> tuple[dict | None, str]:
         return None, "invalid_format"
     if any(not isinstance(item, dict) for item in items):
         return None, "invalid_format"
+    if decision_capture.requires_verification(parsed):
+        try:
+            decision_capture.verify(parsed, service=True)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            return None, "invalid_format"
+        return parsed, "verified"
     total_bytes = 0
     for ctx in contexts:
         if not isinstance(ctx, dict):
@@ -214,7 +224,7 @@ def _service_capture_payload(
     for ctx in parsed["contexts"]:
         ref = ctx["ref"]
         delivered_refs.append(ref)
-        for resource in ctx["resources"]:
+        for resource in delivered_resources(ctx):
             parts.append(f"=== {ref} :: {resource['path']} ===\n{resource['content']}")
     assembled_text = "\n\n".join(parts)
     return {
@@ -222,6 +232,8 @@ def _service_capture_payload(
         "kind": kind,
         "capture_kind": _SERVICE_CAPTURE_KIND,
         "entrypoint": "read",
+        **({"source_recheck": "unavailable_in_detached_capture",
+            "prepared_not_consumed": True} if "decision" in parsed["request"] else {}),
         "sha256": actual_sha,
         "context_id": parsed["context_id"],
         "delivered_refs": delivered_refs,

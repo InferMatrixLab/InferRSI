@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.skill_eval_verifier import verify
+from tools.skill_eval.compare.verifier import verify
 
 FIXTURE = json.loads(
     (Path(__file__).parents[1] / "fixtures/skill_eval_grading.json").read_text(encoding="utf-8")

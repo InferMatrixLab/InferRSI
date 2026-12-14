@@ -37,6 +37,22 @@ _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
 _IMPORT_AUDIT_STATUS: str | None = None
 _AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
+_MAX_ROLLBACK_REASON_CHARS = 256
+
+
+def _rollback_reason(exc: BaseException) -> str:
+    try:
+        msg = " ".join(str(exc).split())
+    except Exception:
+        msg = ""
+    if isinstance(exc, BoxError):
+        detail = f"{exc.code}: {msg}" if msg and msg != exc.code else exc.code
+    else:
+        name = type(exc).__name__
+        detail = f"{name}: {msg}" if msg else name
+    if len(detail) <= _MAX_ROLLBACK_REASON_CHARS:
+        return detail
+    return f"{detail[: _MAX_ROLLBACK_REASON_CHARS - 3]}..."
 
 
 def _ensure_import_audit_hook() -> None:
@@ -928,9 +944,7 @@ class TransactionLog:
                 self._restore(checkpoint)
                 if isinstance(exc, BoxError) and exc.code == "in_doubt":
                     raise exc
-                proof = self._reverse_proof(
-                    checkpoint, exc.code if isinstance(exc, BoxError) else "mutation failed"
-                )
+                proof = self._reverse_proof(checkpoint, _rollback_reason(exc))
             except BaseException as restore_exc:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc
             if not isinstance(exc, Exception):

@@ -115,6 +115,21 @@ def test_projection_rejects_ambiguous_or_missing_scope_and_omits_partial_counter
     }
 
 
+def test_kineto_domain_keeps_projection_shape_and_requires_one_path():
+    events = json.loads(_RAW)["traceEvents"]
+    stage = events[1]
+    events.append(dict(stage, cat="gpu_user_annotation", dur=7))
+    summary = summarize(json.dumps(events).encode())
+    with pytest.raises(ValueError, match="missing or ambiguous"):
+        project(summary, ["stage"])
+    assert project(summary, ["stage"], scope_domain="device") == {
+        "breakdown": {"stage": 7}, "counters": summary["counters"]
+    }
+    events.append(dict(stage, ts=40, dur=3, name="stage.prepare"))
+    with pytest.raises(ValueError, match="missing or ambiguous"):
+        project(summarize(json.dumps(events).encode()), ["stage.prepare"], scope_domain="host")
+
+
 def test_summary_bounds_and_deterministic_order():
     events = [
         dict(ph="X", cat="cpu_op", name=f"op-{i}", pid=1, tid=1, ts=i, dur=1) for i in range(200)
@@ -136,7 +151,7 @@ def test_legacy_comparison_imports_use_analyzer():
 
 def _captures(
     root, revision, duration, *, category="user_annotation", nested=False, archive=False,
-    other_scopes=(),
+    other_scopes=(), extra_events=(),
 ):
     result = []
     for rep in range(MIN_PAIRS):
@@ -148,6 +163,7 @@ def _captures(
         for name, elapsed in other_scopes:
             events.append(dict(event, name=name, ts=start, dur=elapsed))
             start += elapsed
+        events.extend(extra_events)
         raw = json.dumps({"traceEvents": events, "distributedInfo": {"rank": 0}}).encode()
         version = "kineto-summary-v1"
         member = None
@@ -159,7 +175,9 @@ def _captures(
             member = "worker-a.json"
             (directory / member).write_bytes(raw)
             other = json.loads(raw)
-            other["traceEvents"][0]["dur"] += 5
+            for span in other["traceEvents"]:
+                if span["name"] == "stage":
+                    span["dur"] /= 2
             (directory / "worker-b.json").write_text(json.dumps(other))
             raw = collect_traces(directory, 1 << 20, archive=True)
             version = "kineto-dir-tar-v1"
@@ -182,11 +200,12 @@ def _captures(
     return result
 
 
-def _frozen_plan(root, *, member=None):
+def _frozen_plan(root, *, member=None, scope_domain=None):
     plan = {
         f"attempt-{rev}-{rep}": {
             "capture_id": f"capture-{rev}-{rep}",
             **({"member": member} if member is not None else {}),
+            **({"scope_domain": scope_domain} if scope_domain is not None else {}),
             "revision": rev,
             "repetition": rep,
             "comparison": "comparison",
@@ -202,6 +221,142 @@ def _frozen_plan(root, *, member=None):
     raw = json.dumps(plan).encode()
     path.write_bytes(raw)
     return {"manifest": path, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _paired_manifest(base, candidate, **options):
+    return {
+        "baseline": [asdict(c) for c in base],
+        "candidate": [asdict(c) for c in candidate],
+        "baseline_revision": "base",
+        "candidate_revision": "candidate",
+        "repetitions": list(range(MIN_PAIRS)),
+        "scopes": ["stage"],
+        "mechanism": _MECHANISM,
+        **options,
+    }
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_kineto_domain_binds_duration_path_and_reference_to_one_trace(tmp_path, archive):
+    def capture(revision, host, device, reference):
+        gpu = dict(ph="X", cat="gpu_user_annotation", pid=0, tid=7)
+        return _captures(
+            tmp_path, revision, host, nested=True, archive=archive, other_scopes=[("ref", 4)],
+            extra_events=[
+                dict(gpu, name="stream", ts=0, dur=30),
+                dict(gpu, name="stage", ts=1, dur=device),
+                dict(gpu, name="ref", ts=40, dur=reference),
+            ],
+        )
+
+    base = capture("base", 20, 10, 2)
+    candidate = capture("candidate", 10, 20, 3)
+    doc = _paired_manifest(base, candidate, scopes=["stage", "ref"], reference_regions=["ref"])
+    member = "worker-a.json" if archive else None
+    bindings = tmp_path / "profile-evidence/diagnostic-bindings.json"
+    for domain, parent, before, after, ratio, status in (
+        ("host", "parent", 20, 10, 0.5, "explained"),
+        ("device", "stream", 10, 20, 4 / 3, "contradicted"),
+    ):
+        plan = _frozen_plan(tmp_path, member=member, scope_domain=domain)
+        plan["manifest"].replace(bindings)
+        qualified = dict(doc, scope_domain=domain)
+
+        def compare(manifest):
+            return analyzer_profiles.compare_manifest(
+                tmp_path, manifest, bindings_sha256=plan["manifest_sha256"], include_analysis=True
+            )
+
+        result = compare(qualified)
+        reversed_doc = dict(
+            qualified, baseline=doc["baseline"][::-1], candidate=doc["candidate"][::-1]
+        )
+        assert compare(reversed_doc) == result
+        assert result["mechanism"]["status"] == status
+        stage = result["evidence"]["regions"]["stage"]
+        assert stage["normalized"]["ratio_median"] == pytest.approx(ratio)
+        report = result["analysis_report"]
+        assert report["conditions"]["scope_domain"] == domain
+        assert report["conditions"]["clock"] == "single_trace_us"
+        assert report["formal_evidence"] is False
+        assert report["hotspots"][0] == {
+            "scope": "stage", "path": [parent, "stage"], "clock_domain": domain,
+            "baseline_median_us": before, "candidate_median_us": after,
+        }
+        assert {r["member"] for r in report["evidence_references"]} == {member}
+
+
+def test_scope_domain_requires_an_independent_pin_on_every_attempt(tmp_path):
+    base = _captures(tmp_path, "base", 20)
+    candidate = _captures(tmp_path, "candidate", 10)
+    doc = _paired_manifest(base, candidate, scope_domain="host")
+    plan = _frozen_plan(tmp_path, scope_domain="host")
+    frozen = plan["manifest"].read_bytes()
+    path = tmp_path / "profile-evidence/diagnostic-bindings.json"
+    path.write_bytes(frozen)
+
+    def check_unavailable(manifest, digest):
+        result = analyzer_profiles.compare_manifest(
+            tmp_path, manifest, bindings_sha256=digest, include_analysis=True
+        )
+        assert result["evidence"]["status"] == "unavailable"
+        assert result["mechanism"]["status"] == "unverifiable"
+        assert result["analysis_report"]["hotspots"] == []
+        assert result["analysis_report"]["status"] == "unavailable"
+
+    check_unavailable(doc, "0" * 64)
+    check_unavailable(_paired_manifest(base, candidate), plan["manifest_sha256"])
+    for invalid in ("device", "cpu", "", None, False, ["host"]):
+        check_unavailable(dict(doc, scope_domain=invalid), plan["manifest_sha256"])
+    for replacement in ({}, {"scope_domain": "device"}, {"scope_domain": None}):
+        bindings = json.loads(frozen)
+        last = bindings[f"attempt-candidate-{MIN_PAIRS - 1}"]
+        del last["scope_domain"]
+        last.update(replacement)
+        raw = json.dumps(bindings).encode()
+        path.write_bytes(raw)
+        check_unavailable(doc, hashlib.sha256(raw).hexdigest())
+
+    legacy = _frozen_plan(tmp_path)
+    legacy["manifest"].replace(path)
+    check_unavailable(doc, legacy["manifest_sha256"])
+    check_unavailable(dict(doc, scope_domain=None), legacy["manifest_sha256"])
+    unqualified = analyzer_profiles.compare_manifest(
+        tmp_path, _paired_manifest(base, candidate),
+        bindings_sha256=legacy["manifest_sha256"], include_analysis=True,
+    )
+    assert unqualified["mechanism"]["status"] == "explained"
+    assert "scope_domain" not in unqualified["analysis_report"]["conditions"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("missing", "missing or ambiguous"),
+        ("duplicate", "missing or ambiguous"),
+        ("incomplete", "incomplete scope coverage"),
+        ("path", "scope path or clock domain mismatch"),
+    ],
+)
+def test_qualified_scope_never_falls_back_to_another_row(tmp_path, failure, reason):
+    event = dict(ph="X", cat="user_annotation", name="stage", ts=1, dur=15, pid=1, tid=1)
+    base = _captures(tmp_path, "base", 20)
+    candidate = _captures(
+        tmp_path, "candidate", 10, nested=failure == "path",
+        category="gpu_user_annotation" if failure == "missing" else "user_annotation",
+        extra_events={
+            "duplicate": [dict(event, tid=2)],
+            "incomplete": [dict(event, name="cross")],
+        }.get(failure, []),
+    )
+    plan = _frozen_plan(tmp_path, scope_domain="host")
+    result = compare_diagnostics(
+        tmp_path, base, candidate, baseline_revision="base", candidate_revision="candidate",
+        repetitions=range(MIN_PAIRS), scopes=["stage"], scope_domain="host", **plan,
+    )
+    assert result["status"] == "unavailable"
+    assert reason in result["reason"]
+    assert explain(_MECHANISM, result)["status"] == "unverifiable"
 
 
 def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
@@ -385,16 +540,7 @@ def test_compare_manifest_reports_unavailable_for_oversized_family_size(tmp_path
     candidate = _captures(tmp_path, "candidate", 10)
     plan = _frozen_plan(tmp_path)
     plan["manifest"].rename(tmp_path / "profile-evidence" / "diagnostic-bindings.json")
-    doc = {
-        "baseline": [asdict(c) for c in base],
-        "candidate": [asdict(c) for c in candidate],
-        "baseline_revision": "base",
-        "candidate_revision": "candidate",
-        "repetitions": list(range(MIN_PAIRS)),
-        "scopes": ["stage"],
-        "family_size": family_size,
-        "mechanism": _MECHANISM,
-    }
+    doc = _paired_manifest(base, candidate, family_size=family_size)
     result = analyzer_profiles.compare_manifest(
         tmp_path, doc, bindings_sha256=plan["manifest_sha256"], include_analysis=True
     )

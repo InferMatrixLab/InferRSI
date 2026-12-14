@@ -4,6 +4,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
+
 
 @pytest.fixture
 def dashboard_campaign(tmp_path):

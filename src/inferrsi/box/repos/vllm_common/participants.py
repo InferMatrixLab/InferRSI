@@ -10,12 +10,40 @@ from .owned import remaining
 
 _MAX_PARTICIPANT_REASON_CHARS = 256
 _MAX_FINISH_DIAGNOSTIC_CHARS = 2048
+_MAX_COMMIT_ERROR_ENTRIES = 16
 
 
 def _truncate_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 3]}..."
+
+
+def _collect_commit_errors(committed, replies) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    omitted = 0
+    for label, frame in committed.items():
+        if frame["error"] is not None:
+            detail = _truncate_text(
+                " ".join(str(frame["error"]).split()),
+                _MAX_PARTICIPANT_REASON_CHARS,
+            )
+        elif label in replies:
+            reply = replies[label]
+            if reply["code"] == "ok" and reply["phase"] == "committed":
+                continue
+            raw_reason = " ".join(str((reply.get("details") or {}).get("reason") or "").split())
+            text = f"{reply['code']}: {raw_reason}" if raw_reason else str(reply["code"])
+            detail = _truncate_text(text, _MAX_PARTICIPANT_REASON_CHARS)
+        else:
+            continue
+        if len(errors) < _MAX_COMMIT_ERROR_ENTRIES:
+            errors[label] = detail
+        else:
+            omitted += 1
+    if omitted:
+        errors["__truncated__"] = f"{omitted} additional participant commit error(s) omitted"
+    return errors
 
 
 def _require(proof, reason):
@@ -202,9 +230,7 @@ class Participants:
         doc = self._mutation_receipt(
             command, reversed_frames, reversed_replies, "rolled_back", settled
         )
-        doc["details"]["commit_errors"] = {
-            k: f["error"] for k, f in committed.items() if f["error"] is not None
-        }
+        doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
         return encode(doc), settled
 
     def _mutation_receipt(self, command, frames, replies, code, settled):

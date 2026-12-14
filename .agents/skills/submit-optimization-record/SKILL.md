@@ -9,6 +9,13 @@ Use from the InferRSI checkout. Follow the
 [privacy rules](../../../docs/privacy-security.md) and the
 [contribution guide](../../../docs/contributing.md).
 
+For a correction or reusable finding from another engine, follow the
+[Knowledge contribution workflow](../../../docs/guides/knowledge/knowledge-contribution-workflow.md).
+For example, narrow a Record to the measured engine version and link the
+original comparison. Leave the run in that engine's repository. Stop here
+unless the user independently requested feedback. A Knowledge change gives
+no consent to export a trace, open a feedback PR or archive a campaign.
+
 - For the redacted trace of one completed, failed, or interrupted run,
   [submit a run record](#prepare-a-local-record) under
   `evidence/records/<record-id>/` using the
@@ -57,7 +64,7 @@ If the request leaves the choice unclear, ask which submission the user wants.
 3. From the InferRSI checkout, prepare into an existing scratch directory:
 
    ```bash
-   python tools/submit_optimization_record.py prepare <delivery-dir> <scratch-dir> \
+   python tools/evidence/submit_optimization_record.py prepare <delivery-dir> <scratch-dir> \
      --facts <public-facts.json> --prompt <shareable-prompt.md>
    ```
 
@@ -103,9 +110,9 @@ git worktree add -b codex/optimization-record/<record-id> <submission-worktree> 
 From that worktree, stage and inspect:
 
 ```bash
-python tools/submit_optimization_record.py stage <scratch-dir>/<record-id>
+python tools/evidence/submit_optimization_record.py stage <scratch-dir>/<record-id>
 git diff --cached -- evidence/records/<record-id>
-python tools/submit_optimization_record.py review <record-id> \
+python tools/evidence/submit_optimization_record.py review <record-id> \
   --agent-attribution "<actual agent attribution>"
 ```
 
@@ -125,7 +132,7 @@ authorize this reviewed content for the public PR, including any prompt text.
 Following user approval, pass the exact digest printed by `review`:
 
 ```bash
-python tools/submit_optimization_record.py publish <record-id> \
+python tools/evidence/submit_optimization_record.py publish <record-id> \
   --approved-review <review-digest> --agent-attribution "<actual agent attribution>"
 ```
 

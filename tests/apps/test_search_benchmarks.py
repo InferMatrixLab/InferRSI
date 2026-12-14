@@ -429,7 +429,7 @@ def test_skill_final_requires_holdout_before_claim_or_access(
 def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed):
     from tests.fixtures.harness_improvement_demo import configuration
     from tests.fixtures.skill_eval_compare_support import git
-    from tools.speculative_skill import Comparator
+    from tools.skill_eval.speculative_skill import Comparator
 
     config, repo = configuration(tmp_path)
     prefix = "selected"
@@ -502,7 +502,7 @@ def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed)
 @pytest.fixture
 def skill_splits(tmp_path):
     from tests.fixtures.harness_improvement_demo import configuration
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     config, repo = configuration(tmp_path)
     comparison = {k: config[k] for k in ("skill", "skill_root", "model", "limits")}
@@ -618,7 +618,7 @@ def _skill_final(tmp_path, comparator, name):
 def test_skill_final_validates_actual_splits_only_after_claim(
     tmp_path, monkeypatch, skill_splits, fault
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     if fault == "id-overlap":
@@ -649,7 +649,7 @@ def test_skill_final_validates_actual_splits_only_after_claim(
 
 
 def test_skill_final_reformatted_scope_and_single_read(tmp_path, monkeypatch, skill_splits):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     first = bind("first", dev, holdout)
@@ -690,7 +690,7 @@ def test_skill_final_reformatted_scope_and_single_read(tmp_path, monkeypatch, sk
 def test_skill_legacy_holdout_migration_requires_consumed_authenticated_archive(
     tmp_path, skill_splits
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     old = bind("old", dev, holdout)
@@ -724,7 +724,7 @@ def test_skill_legacy_holdout_migration_requires_consumed_authenticated_archive(
 def test_skill_search_and_final_bind_the_actual_development_comparator(
     tmp_path, monkeypatch, skill_splits
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     first = bind("first", dev, holdout)

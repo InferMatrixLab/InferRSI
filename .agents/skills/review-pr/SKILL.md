@@ -41,7 +41,7 @@ plan and validator. Trace the claim to the trial index and measured outputs.
 Check that failed and interrupted attempts are retained and that quality
 evidence comes from the measured workload or its frozen quality protocol.
 
-Use `python tools/validate_evidence.py` to check committed bundle structure and
+Use `python tools/evidence/validate_evidence.py` to check committed bundle structure and
 available hashes. For a service claim, inspect the required end-to-end results
 and the frozen quality checks. Apply the campaign's `INCONCLUSIVE` rule for
 required evidence gaps and issue the PR review verdict against the PR's own

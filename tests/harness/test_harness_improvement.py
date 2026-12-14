@@ -11,8 +11,8 @@ from inferrsi.harness.executor.skill_evaluation import CodexClient
 from inferrsi.harness.records.usage import usage_totals
 from tests.fixtures.harness_improvement_demo import ScriptedClient, configuration
 from tests.fixtures.skill_eval_compare_support import git
-from tools import skill_eval_compare as compare
-from tools import skill_eval_improve as improve
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare import improve as improve
 
 
 def fixture(tmp_path):

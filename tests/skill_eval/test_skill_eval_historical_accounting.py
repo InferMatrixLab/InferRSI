@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import skill_eval_historical_accounting as historical
-from tools.skill_eval_budget import BudgetError, WriteResult
+from tools.skill_eval.historical import accounting as historical
+from tools.skill_eval.pr.budget import BudgetError, WriteResult
 
 
 @pytest.fixture
@@ -118,7 +118,7 @@ def test_no_launch_on_failed_admission(case, monkeypatch, failure):
 def test_real_ledger_claims_preserve_prior_day_and_pre_request_receipt(case, monkeypatch):
     from contextlib import contextmanager
 
-    from tools import skill_eval_budget as budget
+    from tools.skill_eval.pr import budget
 
     key, global_key = budget.PRKey(123, 7), budget.DailyKey(123)
     old = budget.DailyEntry(budget.PRKey(123, 8), budget.Binding("f" * 64, "old", 471_010_000),

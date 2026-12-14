@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.build_workswarm_plugin import PROJECT, build_plugin
-from tools.check_release import check_plugin
-from tools.plugin_bundle import _io_path
+from tools.plugins.build_workswarm_plugin import PROJECT, build_plugin
+from tools.plugins.plugin_bundle import _io_path
+from tools.release.check_release import check_plugin
 
 NATIVE_TOOLS = {
     ("tools/runtime_info_tool.py", "InferRSIRuntimeInfoTool"),

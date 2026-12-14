@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
-from tools.skill_eval_compare import snapshot
-from tools.skill_eval_snapshot import selected_snapshot
+from tools.skill_eval.compare.core import snapshot
+from tools.skill_eval.compare.snapshot import selected_snapshot
 
 
 def git(repo, *args):
@@ -16,6 +16,7 @@ def git(repo, *args):
 
 def fixture(repo, *, indexed=True):
     git(repo, "init", "-q")
+    git(repo, "config", "core.autocrlf", "false")
     root = repo / "library"
     directory = root / ("methods/selected" if indexed else "selected")
     directory.mkdir(parents=True)
