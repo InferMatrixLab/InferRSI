@@ -42,10 +42,17 @@ Check that failed and interrupted attempts are retained and that quality
 evidence comes from the measured workload or its frozen quality protocol.
 
 Use `python tools/evidence/validate_evidence.py` to check committed bundle structure and
-available hashes. For a service claim, inspect the required end-to-end results
-and the frozen quality checks. Apply the campaign's `INCONCLUSIVE` rule for
-required evidence gaps and issue the PR review verdict against the PR's own
-accepted scope.
+available hashes. For a campaign claim, the reviewed revision carries
+`evidence/<campaign-id>/` with `plan/`, `results/`, `patch/` and `validator/`,
+plus an entry in `tools/evidence/evidence_inventory.json`; frozen `validator/`
+code and inputs must resolve from the reviewed revision alone, without host
+paths, while raw media, logs and original outputs live in the versioned external
+archive named by `results/artifacts.json`. The validator owns file-level hashes:
+cite the head SHA, the required CI run and the rule line or decision comment
+enforced, not per-file digests. For a service claim, inspect the required
+end-to-end results and the frozen quality checks. Apply the campaign's
+`INCONCLUSIVE` rule for required evidence gaps and issue the PR review verdict
+against the PR's own accepted scope.
 
 ## Give one clear conclusion
 
@@ -55,7 +62,8 @@ accepted scope.
 
 ### Review format
 
-- **General review.** Give the verdict, base and head, key evidence and gaps.
+- **General review.** Give the verdict, base and head SHA, the rule line or
+  decision comment enforced, key evidence and gaps.
   Lead with blockers, including cross-cutting or unanchored findings. Link
   relevant threads and say when there are no actionable findings. Put longer
   evidence in `<details>`.
