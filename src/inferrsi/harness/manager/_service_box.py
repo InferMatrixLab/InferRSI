@@ -77,13 +77,17 @@ def execute(
             )
             box = result["box"]
             require_recovery = result.get("client_cleanup_verified") is False
-            keep_alive = proxy.reused and not any(
-                step["id"] == "service" for step in result["steps"]
+            profile_clean = result.get("profile_cleanup_verified") is not False
+            keep_alive = (
+                proxy.reused
+                and profile_clean
+                and not any(step["id"] == "service" for step in result["steps"])
             )
             if (
-                (box.get("activation") or box.get("cold_loaded")) and not require_recovery
+                (box.get("activation") or box.get("cold_loaded"))
+                and not require_recovery
                 and result["assessment"]["verdict"] in ("PASS", "FAIL")
-                and result.get("profile_cleanup_verified") is not False
+                and profile_clean
             ):
                 record = {**pending, "execution": result, "assessment": result["assessment"]}
                 selected = (
