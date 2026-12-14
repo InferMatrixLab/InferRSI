@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+# Run on the Docker host and leave the job's test result intact.
+(
+  repository=${INFERRSI_E2E_IMAGE_REPOSITORY:-}
+  build_id=${BUILDKITE_BUILD_ID:-}
+  if [[ -z $repository || ! $build_id =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    exit 0
+  fi
+
+  image="$repository:$build_id"
+  if ! image_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+    exit 0
+  fi
+  if ! containers=$(docker container ls -aq --filter "ancestor=$image_id"); then
+    printf 'Could not check containers referencing %s; keeping the local tag.\n' "$image" >&2
+  elif [[ -n $containers ]]; then
+    printf 'Keeping the local tag %s because a container references its image.\n' "$image"
+  elif ! docker image rm --no-prune "$image"; then
+    printf 'Could not remove the local tag %s.\n' "$image" >&2
+  fi
+  exit 0
+)
