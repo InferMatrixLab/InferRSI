@@ -6,7 +6,10 @@ are contract fixtures, not accelerator measurements.
 """
 
 import json
+import os
 import subprocess
+import sys
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +25,13 @@ from inferrsi.apps.host.platforms import (
 from inferrsi.apps.host.platforms.musa import PROBE_CODE, qualify_devices
 from inferrsi.knowledge.catalog import BACKENDS
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+
+WHEN = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+
+def _clock():
+    return WHEN
+
 
 DEVICES = {
     "devices": [
@@ -600,3 +610,139 @@ def test_musa_round_plan_reaches_the_registered_qualifier(tmp_path, monkeypatch)
     assert rejection is None and env_var == "MUSA_VISIBLE_DEVICES"
     assert qualifier(count=1, device_model="MTT S5000") == [{"index": "0", "logical_index": 0}]
     assert calls == [(1, "MTT S5000")]
+
+
+def _sum_tree(root, a: str, b: str) -> None:
+    knobs = root / "knobs"
+    knobs.mkdir(parents=True, exist_ok=True)
+    (knobs / "a.txt").write_text(a, encoding="utf-8")
+    (knobs / "b.txt").write_text(b, encoding="utf-8")
+    (root / "eval.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "assert os.environ.get('MUSA_VISIBLE_DEVICES') in {'0', '1'}\n"
+        "assert 'CUDA_VISIBLE_DEVICES' not in os.environ\n"
+        "a = float(pathlib.Path('knobs/a.txt').read_text())\n"
+        "b = float(pathlib.Path('knobs/b.txt').read_text())\n"
+        "body = {'metrics': {'latency_ms': a + b}, 'synthetic': True}\n"
+        "pathlib.Path(sys.argv[1]).write_text(json.dumps(body))\n",
+        encoding="utf-8",
+    )
+
+
+def _musa_round_spec(**overrides) -> dict:
+    spec = {
+        "round_id": "r-musa-01",
+        "incumbent_id": "inc-01",
+        "device_ids": ["0", "1"],
+        "device_model": "MTT S5000",
+        "env": {"MUSA_VISIBLE_DEVICES": "{device}"},
+        "metric": {"name": "latency_ms", "better": "lower"},
+        "build": [sys.executable, "-c", "open('build-stamp', 'w').write('ok')"],
+        "trial": [sys.executable, "eval.py", "{result}"],
+        "validation": [
+            sys.executable,
+            "-c",
+            "import os; assert os.environ.get('MUSA_VISIBLE_DEVICES') in {'0', '1'}",
+        ],
+        "protected": ["eval.py"],
+        "lanes": [
+            {
+                "id": "L1",
+                "entry": "e1",
+                "plane": "model",
+                "globs": ["knobs/a.txt"],
+                "cap": 2,
+                "per_attempt_worst_case": 1,
+                "deadline_utc": "2026-12-08T13:00:00+00:00",
+                "device_count": 1,
+            }
+        ],
+    }
+    spec.update(overrides)
+    return spec
+
+
+def _musa_ticket(tmp_path):
+    from inferrsi.harness.manager import prepare_parallel_round, submit_parallel_ticket
+
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare_parallel_round(_musa_round_spec(backend="musa"), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    return incumbent, round_dir, ticket
+
+
+def test_musa_serve_passes_the_qualified_reservation_to_the_worker(tmp_path, monkeypatch):
+    """The reservation the qualifier checks is the one the worker runs under.
+
+    A stub stands in for the pymtml probe, so this is CPU-only: what it pins is the
+    wiring between `_qualify` (which exports the held device into device_env_var)
+    and the confined worker's `env`, both read from the same reservation.
+    """
+    from inferrsi.apps.workflows.parallel_round import serve_ticket
+    from inferrsi.harness.executor.confinement import FixtureBackend
+    from inferrsi.harness.manager import _parallel_round as parallel_round_manager
+
+    incumbent, round_dir, ticket = _musa_ticket(tmp_path)
+    monkeypatch.delenv("MUSA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "cuda-untouched")
+
+    qualified: list[tuple[str, str | None]] = []
+    worker_envs: list[dict[str, str]] = []
+
+    def stub_qualify(*, count: int, device_model: str):
+        qualified.append((device_model, os.environ.get("MUSA_VISIBLE_DEVICES")))
+        return [{"index": "0", "logical_index": 0}]
+
+    real_confined = parallel_round_manager.confined_execute
+
+    def spy_confined(*args, **kwargs):
+        worker_envs.append(dict(kwargs.get("env") or {}))
+        return real_confined(*args, **kwargs)
+
+    monkeypatch.setitem(PLATFORM_QUALIFIERS, "musa", stub_qualify)
+    monkeypatch.setattr(parallel_round_manager, "confined_execute", spy_confined)
+
+    measured = serve_ticket(
+        round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+    )
+    assert measured["status"] == "measured", measured
+    assert qualified == [("MTT S5000", "0")]
+    assert worker_envs and all(
+        env == {"MUSA_VISIBLE_DEVICES": "0"} for env in worker_envs
+    ), worker_envs
+    # The reservation is scoped to the call, not leaked into the coordinator.
+    assert "MUSA_VISIBLE_DEVICES" not in os.environ
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == "cuda-untouched"
+
+
+def test_musa_qualification_refusal_starts_no_worker(tmp_path, monkeypatch):
+    from inferrsi.apps.workflows.parallel_round import serve_ticket
+    from inferrsi.harness.executor.confinement import FixtureBackend
+    from inferrsi.harness.manager import _parallel_round as parallel_round_manager
+
+    incumbent, round_dir, ticket = _musa_ticket(tmp_path)
+    monkeypatch.delenv("MUSA_VISIBLE_DEVICES", raising=False)
+    calls: list[dict] = []
+
+    def refusing_qualify(*, count: int, device_model: str):
+        raise ValueError("device 0 is running a compute process")
+
+    real_confined = parallel_round_manager.confined_execute
+
+    def spy_confined(*args, **kwargs):
+        calls.append(dict(kwargs.get("env") or {}))
+        return real_confined(*args, **kwargs)
+
+    monkeypatch.setitem(PLATFORM_QUALIFIERS, "musa", refusing_qualify)
+    monkeypatch.setattr(parallel_round_manager, "confined_execute", spy_confined)
+
+    result = serve_ticket(
+        round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+    )
+    assert result["status"] == "queued", result
+    assert "compute process" in result["reason"]
+    assert calls == []
