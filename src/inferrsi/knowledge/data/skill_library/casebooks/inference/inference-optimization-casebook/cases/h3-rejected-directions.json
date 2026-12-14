@@ -39,7 +39,8 @@
       "url": "https://github.com/vllm-project/vllm-omni/pull/11902",
       "commit": "8def10454efd241d273e259883d70f7f8083ffdf",
       "status": "open",
-      "upstream_head": "8def10454efd241d273e259883d70f7f8083ffdf"
+      "upstream_head": "8def10454efd241d273e259883d70f7f8083ffdf",
+      "accessed_at": "2026-12-14"
     }
   ],
   "applicability": [
