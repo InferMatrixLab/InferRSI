@@ -465,9 +465,10 @@ search, call `video-quality run` on the retained baseline snapshot with
 The generator/scorer layout must match the frozen profile. No baseline cache is
 reused from a different target, seed list, scoring definition or asset digest.
 
-The shared cache uses a nonblocking lock for evaluation. A concurrent invocation
-using that cache returns INCONCLUSIVE without launching quality workers, rather
-than waiting in a queue. Finish baseline pre-population before starting search.
+The shared cache uses a nonblocking lock for evaluation. If another protocol
+holds that lock, the new invocation returns INCONCLUSIVE before registering a
+job or launching workers. Retry after the lock is released. This contention
+alone requires no recovery. Finish baseline pre-population before starting search.
 
 Candidate quality always uses its enclosing session attempt's identity and
 directory. `session final` creates another attempt and executes that candidate
