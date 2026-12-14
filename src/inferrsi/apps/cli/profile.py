@@ -21,6 +21,11 @@ def add_parser(commands):
         action="store_true",
         help="Print a compact evidence draft for session diagnose --evidence",
     )
+    summarize.add_argument(
+        "--cross-rank",
+        action="store_true",
+        help="Include clock-safe cross-rank summary for multi-trace archive captures",
+    )
     compare = actions.add_parser("compare", help="Compare two planned sets of retained repeats")
     compare.add_argument("--directory", type=Path, required=True)
     compare.add_argument("--manifest", type=Path, required=True)
@@ -145,6 +150,10 @@ def report(args):
     from ...harness.analyzer.profile import replay_profile
     from ...harness.records import load_profile_receipt
 
+    cross_rank = bool(getattr(args, "cross_rank", False))
+    if cross_rank and args.diagnosis_draft:
+        raise ValueError("--cross-rank cannot be combined with --diagnosis-draft")
+
     if args.source:
         import hashlib
 
@@ -163,6 +172,11 @@ def report(args):
         summary = replay_profile(args.directory, receipt)
         digest = receipt.raw_sha256
         version = receipt.decoder_version
+    cross_rank_summary = None
+    if cross_rank:
+        from ...harness.profiler.summary import summarize_archive
+
+        cross_rank_summary = summarize_archive(summary)
     ledger = bounded_json(args.ledger, 16 << 20) if args.ledger else None
     candidates = suggestions(summary, args.capture_id, digest, ledger, args.session_id)
     report = {
@@ -189,4 +203,6 @@ def report(args):
                         facts = {"unavailable": str(error)}
                     projections.append({"member": trace["member"], **facts})
                 report["projection"] = projections
+        if cross_rank_summary is not None:
+            report["cross_rank_summary"] = cross_rank_summary
     return report
