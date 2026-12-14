@@ -18,7 +18,6 @@ from urllib.request import Request, urlopen
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule
 from inferrsi.box.protocol import MAX_MESSAGE_BYTES, BoxError, Command, Identity, decode, encode
-from inferrsi.box.protocol import receipt as box_receipt
 from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.records.atomic_json import atomic_write_json
 
@@ -153,28 +152,11 @@ def service(workspace, receipt_path, binding, mode):
                     invalid["result"]["identity"] = document["command"]["expected"]
                     result = encode(invalid)
                 if (
-                    mode in {"ambiguous_second_install", "diagnosed_second_install"}
-                    and command is not None
+                    mode == "ambiguous_second_install" and command is not None
                     and command.operation == "install" and ", 75" in command.payload["source"]
                 ):
                     invalid = decode(result)
                     invalid["result"]["identity"] = document["command"]["expected"]
-                    if mode == "diagnosed_second_install":
-                        invalid["result"] = box_receipt(
-                            command, command.expected, "in_doubt", phase="in_doubt", details={
-                                "failure_diagnostics": {
-                                    "entries": [{
-                                        "phase": "commit", "role": "worker", "rank": 1,
-                                        "operation_id": command.operation_id,
-                                        "transaction_id": command.transaction_id,
-                                        "code": "conflict", "reason": "field_mismatch",
-                                        "mismatched_fields": ["identity"],
-                                        "identity": document["command"]["expected"],
-                                    }],
-                                    "omitted_count": 0,
-                                },
-                            },
-                        )
                     result = encode(invalid)
                 try:
                     self.wfile.write(result + b"\n")

@@ -54,6 +54,40 @@ pytestmark = pytest.mark.skipif(
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+_DIAGNOSED_INSTALL = """
+from dataclasses import asdict
+
+from inferrsi.box.protocol import receipt as box_receipt
+
+_original_handle = ServingAdmission.handle
+
+
+def _diagnosed_install(admission, wire):
+    reply = _original_handle(admission, wire)
+    message = decode(wire)
+    if message["action"] != "transaction":
+        return reply
+    command = Command.parse(encode(message["command"]))
+    if command.operation != "install" or ", 75" not in command.payload["source"]:
+        return reply
+    diagnostic = {
+        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+        "reason": "field_mismatch", "mismatched_fields": ["identity"],
+        "operation_id": command.operation_id, "transaction_id": command.transaction_id,
+        "identity": asdict(command.expected),
+    }
+    response = decode(reply)
+    response["result"] = box_receipt(
+        command, command.expected, "in_doubt", phase="in_doubt",
+        details={"failure_diagnostics": {"omitted_count": 0, "entries": [diagnostic]}},
+    )
+    return encode(response)
+
+
+ServingAdmission.handle = _diagnosed_install
+"""
+
+
 def _git(repo, *argv):
     return subprocess.check_output(
         [
@@ -120,8 +154,8 @@ def _resident_campaign(
     configuration = settings()
     if formal:
         configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
-        if formal in {"ambiguous", "diagnosed"}:
-            fault = formal + "_second_install"
+        if formal == "ambiguous":
+            fault = "ambiguous_second_install"
         elif formal == "cleanup":
             fault = "unknown_cleanup"
     else:
@@ -141,7 +175,16 @@ def _resident_campaign(
         )
     if box_zygote is not None:
         configuration["box_zygote"] = box_zygote
-    shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
+    source = REPO_ROOT / "tests/fixtures/box_serving_protocol.py"
+    target = protocol / "protocol.py"
+    if formal == "diagnosed":
+        content = source.read_text(encoding="utf-8")
+        entry = 'if __name__ == "__main__":'
+        assert content.count(entry) == 1
+        program = content.replace(entry, _DIAGNOSED_INSTALL + "\n" + entry)
+        target.write_text(program, encoding="utf-8")
+    else:
+        shutil.copyfile(source, target)
     profile = BoxSearchProfile(
         id="cpu-resident-fixture", qualification="synthetic-cpu-conformance",
         device="cpu-resident-device",
