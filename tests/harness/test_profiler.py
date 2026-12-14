@@ -554,3 +554,450 @@ def test_compare_manifest_reports_unavailable_for_oversized_family_size(tmp_path
         "family_size exceeds supported confidence precision"
     ]
     json.dumps(result, allow_nan=False)
+
+
+def test_profiler_plan_allow_box_search_validation():
+    from inferrsi.harness.profiler.plan import ProfilerPlan
+
+    base_settings = {
+        "commands": {},
+        "scenarios": [{"id": "s1", "workload": "formal-load"}],
+    }
+    base_spec = {
+        "version": 1,
+        "driver": "http",
+        "backend": "torch-cuda",
+        "decoder_version": "kineto-dir-tar-v1",
+        "workload": "diag-load",
+        "window": {"kind": "requests", "warmup": 0, "active": 1},
+        "scopes": ["stage"],
+        "timeout_seconds": 30,
+        "max_raw_bytes": 1 << 20,
+    }
+    default_plan = ProfilerPlan.parse(base_spec, base_settings)
+    assert default_plan.allow_box_search is False
+
+    enabled_plan = ProfilerPlan.parse({**base_spec, "allow_box_search": True}, base_settings)
+    assert enabled_plan.allow_box_search is True
+
+    for invalid in (
+        {"allow_box_search": "yes"},
+        {"allow_box_search": 1},
+        {"allow_box_search": None},
+        {"driver": "script", "decoder_version": "kineto-summary-v1", "allow_box_search": True},
+        {"window": {"kind": "seconds", "active": 1}, "allow_box_search": True},
+        {"window": {"kind": "steps", "active": 1}, "allow_box_search": True},
+    ):
+        with pytest.raises(ValueError, match="allow_box_search"):
+            ProfilerPlan.parse({**base_spec, **invalid}, base_settings)
+
+
+def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
+    import os
+
+    from inferrsi.harness.profiler.capture import (
+        drain_trace_directory,
+        require_empty_trace_directory,
+        validate_trace_directory,
+    )
+
+    base = tmp_path / "resident"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    for bad in (".", "..", "../outside", "/tmp/abs", ""):
+        with pytest.raises(ValueError):
+            validate_trace_directory(base, bad, create=True)
+
+    sym_dir = base / "sym-traces"
+    os.symlink(str(outside), str(sym_dir))
+    with pytest.raises(ValueError, match="Symbolic|symbolic"):
+        validate_trace_directory(base, "sym-traces", create=True)
+
+    loose = base / "loose-traces"
+    loose.mkdir(mode=0o755)
+    os.chmod(loose, 0o755)
+    if os.name == "posix":
+        with pytest.raises(ValueError, match="0700"):
+            validate_trace_directory(base, "loose-traces", create=False)
+
+    trace_dir = validate_trace_directory(base, "profile-traces", create=True)
+    require_empty_trace_directory(trace_dir)
+
+    nested = trace_dir / "worker0" / "ASCEND_PROFILER_OUTPUT"
+    nested.mkdir(parents=True)
+    (nested / "trace_view.json").write_text("{}", encoding="utf-8")
+    (trace_dir / "leftover.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="not empty"):
+        require_empty_trace_directory(trace_dir)
+
+    assert drain_trace_directory(base, "profile-traces") == 0
+    require_empty_trace_directory(trace_dir)
+
+    os.symlink(str(sentinel), str(trace_dir / "escape.json"))
+    with pytest.raises(ValueError, match="symbolic"):
+        drain_trace_directory(base, "profile-traces")
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
+    import os
+    import tempfile
+    import time
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import ThreadingUnixStreamServer
+    from threading import Thread
+    from types import SimpleNamespace
+
+    from inferrsi.box.protocol import Identity
+    from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+    from inferrsi.box.repos.vllm_common.http_lab import NativeHttpVllmLab, _InferenceProxy
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+    from inferrsi.harness.profiler.capture import UdsProfileCapture, capture_session
+    from inferrsi.harness.profiler.plan import ProfilerPlan
+
+    if os.name != "posix":
+        pytest.skip("Unix domain sockets require POSIX")
+
+    with tempfile.TemporaryDirectory(prefix="bx-p2-", dir="/tmp") as td:
+        uds_dir = Path(td)
+        os.chmod(uds_dir, 0o700)
+        uds_path = uds_dir / "v.sock"
+        resident_dir = tmp_path / "resident"
+        resident_dir.mkdir()
+        trace_dir = resident_dir / "profile-traces"
+
+        server_state = {
+            "calls": [],
+            "stop_status": 200,
+            "inject_symlink": False,
+            "trace_index": 0,
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                return
+
+            def _send(self, status: int, body: dict) -> None:
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                server_state["calls"].append(("GET", self.path))
+                if self.path == "/is_paused":
+                    self._send(200, {"is_paused": False})
+                    return
+                if self.path == "/metrics":
+                    raw = b'vllm:request_success_total{finished_reason="stop"} 0\n'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self._send(200, {"status": "ok"})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                server_state["calls"].append(("POST", self.path))
+                if self.path == "/start_profile":
+                    self._send(200, {"status": "started"})
+                    return
+                if self.path == "/stop_profile":
+                    if server_state["stop_status"] != 200:
+                        self._send(server_state["stop_status"], {"error": "injected"})
+                        return
+                    server_state["trace_index"] += 1
+                    idx = server_state["trace_index"]
+                    payload = {
+                        "traceEvents": [
+                            {
+                                "ph": "X",
+                                "cat": "user_annotation",
+                                "name": "stage",
+                                "pid": 1,
+                                "tid": 1,
+                                "ts": 10,
+                                "dur": 10 + idx,
+                            }
+                        ],
+                        "distributedInfo": {"rank": 0},
+                    }
+                    nested = trace_dir / f"worker-{idx}"
+                    nested.mkdir(parents=True, exist_ok=True)
+                    (nested / "trace.json").write_text(json.dumps(payload), encoding="utf-8")
+                    if server_state["inject_symlink"]:
+                        outside_file = tmp_path / "outside.json"
+                        outside_file.write_text("{}", encoding="utf-8")
+                        os.symlink(str(outside_file), str(trace_dir / "bad-link.json"))
+                    self._send(200, {"status": "stopped"})
+                    return
+                self._send(200, {})
+
+        server = ThreadingUnixStreamServer(str(uds_path), Handler)
+        os.chmod(uds_path, 0o600)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        cfg = VllmAscendConfig(
+            model="fixture",
+            engine_args={"tensor_parallel_size": 1},
+            allowed_modules=("dummy_mod",),
+        )
+        lab = NativeHttpVllmLab(cfg, "cpu-p2", launch=lambda *a, **kw: None)
+        ident = Identity("inst-p2", "lease-p2", "worker-0", 0, "act-p2")
+        lab._uds_path = uds_path
+        lab._identity = ident
+        lab._participants = object()
+        proxy = _InferenceProxy(uds_path, 0, lambda: lab._isolated)
+        lab._proxy = proxy
+        lab._port = proxy.port
+        lab.base_url = f"http://127.0.0.1:{proxy.port}"
+
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search.directory = resident_dir
+        search.formal = True
+        search.cancellation = None
+        search._lab = lab
+        search.box = SimpleNamespace(identity=ident, isolated=False)
+        search._stage_identity = ident
+        search._active_profile_stage_id = None
+        search._profile_trace_rel = None
+        search._profile_trace_dir = None
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(warmup_requests=0, is_compound=False)
+        search.settings = {
+            "scenarios": [{"requests": 1}],
+            "quality": {"samples": 1},
+        }
+        search._timeout = 5.0
+        search.end = time.monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+        plan = ProfilerPlan.parse(
+            {
+                "version": 1,
+                "driver": "http",
+                "backend": "torch-cuda",
+                "decoder_version": "kineto-dir-tar-v1",
+                "workload": "diag",
+                "window": {"kind": "requests", "warmup": 0, "active": 1},
+                "scopes": ["stage"],
+                "timeout_seconds": 15,
+                "max_raw_bytes": 1 << 20,
+            },
+            {"commands": {}, "scenarios": [{"id": "a", "workload": "formal"}]},
+        )
+
+        try:
+            with pytest.raises(BoxSearchError, match="outside authenticated profile-active stage"):
+                search.profile_start("unscoped-stage", time.monotonic() + 5.0)
+            assert ("POST", "/start_profile") not in server_state["calls"]
+
+            measure_scope = search.begin_stage("measure-001", time.monotonic() + 5.0)
+            with pytest.raises(BoxSearchError, match="outside authenticated profile-active stage"):
+                search.profile_start(measure_scope[0], time.monotonic() + 5.0)
+            search.finish_stage(measure_scope, {"status": "failed"}, time.monotonic() + 5.0, {})
+            assert ("POST", "/start_profile") not in server_state["calls"]
+
+            for round_num in (1, 2):
+                attempt_dir = tmp_path / f"round-{round_num}"
+                (attempt_dir / "execution/profile").mkdir(parents=True)
+                binding = {"run_id": f"run-{round_num}", "attempt_id": f"att-{round_num}"}
+                scope = search.begin_stage("profile-active", time.monotonic() + 10.0, requests=0)
+                driver = UdsProfileCapture(
+                    plan,
+                    {"profiler": {"trace_directory": "profile-traces"}},
+                    search,
+                    time.monotonic() + 10.0,
+                    stop_budget=5.0,
+                )
+                driver.bind_stage(scope[0])
+
+                def run_ok(name, extra, *, cur_binding=binding):
+                    return {
+                        "binding": cur_binding,
+                        "status": "completed",
+                        "workload": extra["INFERRSI_PROFILE_WORKLOAD"],
+                        "window": json.loads(extra["INFERRSI_PROFILE_WINDOW"]),
+                    }
+
+                result = capture_session(plan, driver, attempt_dir, binding, run_ok)
+                search.finish_stage(scope, {"status": "completed"}, time.monotonic() + 5.0, {})
+                assert driver.cleanup_verified is True
+                assert result["status"] == "completed"
+                assert (attempt_dir / "execution/profile/capture.raw").is_file()
+                assert (attempt_dir / "execution/profile/artifact-ready.json").is_file()
+                assert list(trace_dir.iterdir()) == []
+
+            leftover_scope = search.begin_stage(
+                "profile-active", time.monotonic() + 10.0, requests=0
+            )
+            (trace_dir / "stale.json").write_text("{}", encoding="utf-8")
+            starts_before = server_state["calls"].count(("POST", "/start_profile"))
+            with pytest.raises(BoxSearchError, match="not empty"):
+                search.profile_start(leftover_scope[0], time.monotonic() + 5.0)
+            assert server_state["calls"].count(("POST", "/start_profile")) == starts_before
+            search.finish_stage(leftover_scope, {"status": "failed"}, time.monotonic() + 5.0, {})
+            (trace_dir / "stale.json").unlink()
+
+            timeout_dir = tmp_path / "timeout-round"
+            (timeout_dir / "execution/profile").mkdir(parents=True)
+            timeout_binding = {"run_id": "run-timeout", "attempt_id": "att-timeout"}
+            active_deadline = time.monotonic() + 0.15
+            timeout_scope = search.begin_stage("profile-active", active_deadline, requests=0)
+            timeout_driver = UdsProfileCapture(
+                plan,
+                {"profiler": {"trace_directory": "profile-traces"}},
+                search,
+                active_deadline,
+                stop_budget=5.0,
+            )
+            timeout_driver.bind_stage(timeout_scope[0])
+            stops_before_timeout = server_state["calls"].count(("POST", "/stop_profile"))
+
+            def run_timeout(name, extra):
+                time.sleep(0.25)
+                raise TimeoutError("Diagnostic workload timed out")
+
+            with pytest.raises(TimeoutError, match="Diagnostic workload timed out"):
+                capture_session(plan, timeout_driver, timeout_dir, timeout_binding, run_timeout)
+            search.finish_stage(timeout_scope, {"status": "failed"}, time.monotonic() + 5.0, {})
+            assert server_state["calls"].count(("POST", "/stop_profile")) == (
+                stops_before_timeout + 1
+            )
+            assert timeout_driver.cleanup_verified is True
+            assert list(trace_dir.iterdir()) == []
+            assert not (timeout_dir / "execution/profile/capture.raw").exists()
+            assert not (timeout_dir / "execution/profile/artifact-ready.json").exists()
+            assert not (timeout_dir / "execution/profile/result.json").exists()
+
+            symlink_dir = tmp_path / "symlink-round"
+            (symlink_dir / "execution/profile").mkdir(parents=True)
+            symlink_scope = search.begin_stage(
+                "profile-active", time.monotonic() + 10.0, requests=0
+            )
+            symlink_driver = UdsProfileCapture(
+                plan,
+                {"profiler": {"trace_directory": "profile-traces"}},
+                search,
+                time.monotonic() + 10.0,
+                stop_budget=5.0,
+            )
+            symlink_driver.bind_stage(symlink_scope[0])
+            server_state["inject_symlink"] = True
+            with pytest.raises(BoxSearchError, match="symbolic"):
+                capture_session(
+                    plan,
+                    symlink_driver,
+                    symlink_dir,
+                    {"run_id": "run-sym", "attempt_id": "att-sym"},
+                    lambda name, extra: {
+                        "binding": {"run_id": "run-sym", "attempt_id": "att-sym"},
+                        "status": "completed",
+                        "workload": extra["INFERRSI_PROFILE_WORKLOAD"],
+                        "window": json.loads(extra["INFERRSI_PROFILE_WINDOW"]),
+                    },
+                )
+            assert symlink_driver.cleanup_verified is False
+            assert (tmp_path / "outside.json").is_file()
+            search.finish_stage(symlink_scope, {"status": "failed"}, time.monotonic() + 5.0, {})
+            for entry in list(trace_dir.iterdir()):
+                if entry.is_symlink() or entry.is_file():
+                    entry.unlink()
+                else:
+                    for sub in entry.rglob("*"):
+                        if sub.is_file():
+                            sub.unlink()
+                    entry.rmdir()
+            server_state["inject_symlink"] = False
+
+            drain_fail_dir = tmp_path / "drain-fail-round"
+            (drain_fail_dir / "execution/profile").mkdir(parents=True)
+            drain_fail_scope = search.begin_stage(
+                "profile-active", time.monotonic() + 10.0, requests=0
+            )
+            drain_fail_driver = UdsProfileCapture(
+                plan,
+                {"profiler": {"trace_directory": "profile-traces"}},
+                search,
+                time.monotonic() + 10.0,
+                stop_budget=5.0,
+            )
+            drain_fail_driver.bind_stage(drain_fail_scope[0])
+            orig_drain = search.profile_drain
+
+            def fail_drain(stage_id, deadline):
+                raise BoxSearchError("injected post-harvest drain failure")
+
+            search.profile_drain = fail_drain
+            try:
+                with pytest.raises(BoxSearchError, match="injected post-harvest drain failure"):
+                    capture_session(
+                        plan,
+                        drain_fail_driver,
+                        drain_fail_dir,
+                        {"run_id": "run-drain-fail", "attempt_id": "att-drain-fail"},
+                        lambda name, extra: {
+                            "binding": {
+                                "run_id": "run-drain-fail",
+                                "attempt_id": "att-drain-fail",
+                            },
+                            "status": "completed",
+                            "workload": extra["INFERRSI_PROFILE_WORKLOAD"],
+                            "window": json.loads(extra["INFERRSI_PROFILE_WINDOW"]),
+                        },
+                    )
+            finally:
+                search.profile_drain = orig_drain
+            assert drain_fail_driver.cleanup_verified is False
+            assert not (drain_fail_dir / "execution/profile/capture.raw").exists()
+            assert not (drain_fail_dir / "execution/profile/artifact-ready.json").exists()
+            orig_drain(drain_fail_scope[0], time.monotonic() + 5.0)
+            search.finish_stage(drain_fail_scope, {"status": "failed"}, time.monotonic() + 5.0, {})
+
+            fail_stop_dir = tmp_path / "fail-stop-round"
+            (fail_stop_dir / "execution/profile").mkdir(parents=True)
+            fail_scope = search.begin_stage("profile-active", time.monotonic() + 10.0, requests=0)
+            fail_driver = UdsProfileCapture(
+                plan,
+                {"profiler": {"trace_directory": "profile-traces"}},
+                search,
+                time.monotonic() + 10.0,
+                stop_budget=5.0,
+            )
+            fail_driver.bind_stage(fail_scope[0])
+            server_state["stop_status"] = 500
+            with pytest.raises(BoxSearchError, match="/stop_profile failed"):
+                capture_session(
+                    plan,
+                    fail_driver,
+                    fail_stop_dir,
+                    {"run_id": "run-500", "attempt_id": "att-500"},
+                    lambda name, extra: {
+                        "binding": {"run_id": "run-500", "attempt_id": "att-500"},
+                        "status": "completed",
+                        "workload": extra["INFERRSI_PROFILE_WORKLOAD"],
+                        "window": json.loads(extra["INFERRSI_PROFILE_WINDOW"]),
+                    },
+                )
+            assert fail_driver.cleanup_verified is False
+            assert lab.isolated is True
+        finally:
+            proxy.close()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)

@@ -52,6 +52,7 @@ class StartProjectSession(_StartSession):
     evaluation_mode: Literal["abba", "service_reuse"] | None = None
     evaluation_config: Path | None = None
     target_review: Path | None = None
+    exploratory_target: bool = False
     device_scope: str | None = None
     reference_guard: Path | dict | None = None
     cumulative_regression_limit: float = 0.0
