@@ -217,10 +217,12 @@ __all__ = [
     "inspect_cuda",
     "inspect_device",
     "inspect_mlx",
+    "inspect_musa",
     "inspect_rocm",
     "parsed_tool_facts",
     "qualify_ascend",
     "qualify_cuda",
+    "qualify_musa",
     "tool_facts",
     "validate_ascend_confinement_plan",
 ]

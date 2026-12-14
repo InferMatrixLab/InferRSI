@@ -33,6 +33,15 @@ quality commands.
   the cards yourself before a CLI run: a correctly masked card that is already
   busy passes that gate.
 
+  **Qualification probes with the coordinator's interpreter.** The round plan
+  carries no interpreter, so `_qualify` calls `qualify_devices(count=...,
+  device_model=...)` and the probe imports `pymtml` under `sys.executable` —
+  the interpreter running InferRSI — not the one `--python /path/to/musa/python`
+  names for discovery. On a host where `pymtml` lives only in the toolkit
+  interpreter, a round fails closed with `pymtml unavailable`; start the
+  coordinator with that interpreter, or run the probe with `doctor` first to see
+  which interpreter answered.
+
 ## Device identity caveat
 
 `pymtml` answers with **physical** device ids and is documented by the plugin as
