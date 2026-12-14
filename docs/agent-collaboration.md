@@ -28,7 +28,11 @@ records the [reviewed case pointers and their limits](https://github.com/InferMa
   and permitted exceptions. Send changes of direction to the accountable owner
   for acceptance. Record material changes and exceptions with reasons on the
   governing Issue and routine decisions on the PR. A human may override an
-  agent's decision.
+  agent's decision. An exception recorded in a comment does not change a
+  criterion written in the Issue body until the accountable owner edits the
+  body. A reviewer treats as a blocker only a comment by the accountable
+  owner, or one the owner has not answered, on the same Issue or PR, and
+  links it with its URL in the verdict.
   The two-approval rule,
   [high-risk requirements](#high-risk-changes), [human stops](#human-stop),
   repository permissions and rulesets bind every exception.
