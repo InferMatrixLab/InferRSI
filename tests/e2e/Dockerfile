@@ -1,4 +1,4 @@
-ARG ASCEND_BASE_IMAGE=quay.io/ascend/vllm-omni:v0.34.0-a3
+ARG ASCEND_BASE_IMAGE=quay.io/atlas-ci/vllm-ascend:v0.35.0
 FROM ${ASCEND_BASE_IMAGE}
 
 USER root

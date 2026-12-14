@@ -22,7 +22,7 @@ fi
 printf 'vLLM-Omni baseline: %s\n' "$revision"
 
 args=(
-  --build-arg "ASCEND_BASE_IMAGE=${ASCEND_BASE_IMAGE:-quay.io/ascend/vllm-omni:v0.34.0}"
+  --build-arg "ASCEND_BASE_IMAGE=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}"
   --build-arg "VLLM_OMNI_COMMIT=$revision"
   --build-arg "VLLM_OMNI_TRACK_MAIN=$track_main"
   --build-arg "VLLM_OMNI_GIT_URL=$omni_git_url"
