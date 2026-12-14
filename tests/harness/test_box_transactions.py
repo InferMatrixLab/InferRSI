@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from inferrsi.box import control
 from inferrsi.box.control import Box
 from inferrsi.box.protocol import (
     BoxError,
@@ -53,7 +54,7 @@ def test_failure_diagnostic_bounds_and_association():
             validate_receipt_header(command, encode(doc))
 
 
-def test_late_diagnostics_stay_with_the_original_attempt(tmp_path):
+def test_late_diagnostics_stay_with_the_original_attempt(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
@@ -95,7 +96,13 @@ def test_late_diagnostics_stay_with_the_original_attempt(tmp_path):
         "failure_diagnostics": pack_failure_diagnostics([_diagnostic(command)]),
     })
     box.record_late_receipt(encode({**late, "transaction_id": "unrelated"}))
-    box.record_late_receipt(encode(late))
+    with monkeypatch.context() as patch:
+        def fail_sync(_path):
+            raise OSError("late receipt directory sync failed")
+
+        patch.setattr(atomic_json, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="late receipt directory sync failed"):
+            box.record_late_receipt(encode(late))
     box.record_late_receipt(encode(late))
     assert box.identity == current and not box.isolated
     assert box.reset(operation_id="original") == original
@@ -154,6 +161,67 @@ def test_retry_publishes_original_settlement_before_returning_success(tmp_path):
     assert not box.isolated
     refs, uncertain = transactions.snapshot()
     assert not uncertain and [ref["event"] for ref in refs] == ["dispatch", "settled"]
+
+
+@pytest.mark.parametrize("retry", ["same", "implicit", "cancelled", "different"])
+def test_dispatch_retry_reuses_dispatch_after_link(tmp_path, monkeypatch, retry):
+    (tmp_path / "attempt").mkdir()
+    transactions = AttemptTransactions(tmp_path, "attempt", "attempt-id")
+    identity = Identity("instance", "lease", "worker", 0, "parent")
+    exchanged = []
+    now = 100.0
+
+    class Lab:
+        reset_items = ()
+
+        def start(self, deadline):
+            return identity
+
+        def exchange(self, data, deadline, cancellation):
+            assert deadline > now
+            command = Command.parse(data)
+            exchanged.append(command.transaction_id)
+            return encode(receipt(command, identity, "cancelled"))
+
+    sync_directory = atomic_json.sync_directory
+    writable = False
+
+    def sync(path):
+        if path == transactions.directory and not writable:
+            raise OSError("dispatch directory sync failed")
+        sync_directory(path)
+
+    monkeypatch.setattr(control, "monotonic", lambda: now)
+    monkeypatch.setattr(atomic_json, "sync_directory", sync)
+    monkeypatch.setattr(box_transactions, "sync_directory", sync)
+    box = Box(Lab())
+    box.transaction_recorder = transactions
+    operation_id = None if retry == "implicit" else "original"
+    for _ in range(2):
+        with pytest.raises(OSError, match="dispatch directory sync failed"):
+            box.reset(operation_id=operation_id)
+    [dispatch], uncertain = transactions.snapshot()
+    assert dispatch["event"] == "dispatch" and uncertain and not exchanged
+    assert box.uninstall(operation_id=dispatch["operation_id"])["code"] == "conflict"
+
+    now += 10.0
+    writable = True
+    cancellation = Event()
+    if retry == "cancelled":
+        cancellation.set()
+    if retry == "different":
+        box.transaction_recorder = None
+        assert box.reset(operation_id="new")["code"] == "cancelled"
+    result = box.reset(operation_id=operation_id, cancellation=cancellation)
+    assert result["code"] == "cancelled"
+    assert result["transaction_id"] == dispatch["transaction_id"]
+    if retry == "different":
+        assert len(exchanged) == 1 and exchanged[0] != result["transaction_id"]
+    else:
+        assert exchanged == ([] if retry == "cancelled" else [result["transaction_id"]])
+    refs, uncertain = transactions.snapshot()
+    assert not uncertain and [row["event"] for row in refs] == ["dispatch", "settled"]
+    assert {row["transaction_id"] for row in refs} == {result["transaction_id"]}
 
 
 def test_retry_syncs_existing_settlement_after_directory_sync_failure(tmp_path, monkeypatch):
@@ -276,3 +344,28 @@ def test_replay_verifies_recovery_reference_before_publishing_state(tmp_path, mo
         _state._service_settle(tmp_path, {}, state, attempt, execution)
     assert json.loads(state_path.read_bytes()) == state == json.loads(original_state)
     assert json.loads(execution_path.read_bytes()) == {"assessment": assessment}
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_duplicate_attempt_recovery_preserves_files(tmp_path, monkeypatch, settled):
+    attempt = {"path": "rounds/attempt", "attempt_id": "attempt-id", "kind": "round"}
+    directory = tmp_path / attempt["path"]
+    (directory / "execution").mkdir(parents=True)
+    execution = {"assessment": {"verdict": "PASS", "reason": "original"}}
+    execution_path = directory / "execution/execution.json"
+    original_execution = json.dumps(execution)
+    execution_path.write_text(original_execution, encoding="utf-8")
+    transactions = AttemptTransactions(tmp_path, attempt["path"], attempt["attempt_id"])
+    identity = Identity("instance", "lease", "worker", 0, "parent")
+    command = Command("reset_state", "op", uuid4().hex, 100, identity, {})
+    transactions("dispatch", command, None)
+    if settled:
+        transactions("settled", command, receipt(command, identity, "cancelled"))
+    state = {"pending": attempt, "attempts": [{**attempt, "execution": execution.copy()}]}
+    monkeypatch.setattr(_state, "_service_status", lambda root, plan, state: state)
+
+    result = _state._service_settle(tmp_path, {}, state, attempt, execution)
+    assert result["pending"] is None
+    assert execution_path.read_text(encoding="utf-8") == original_execution
+    assert result["attempts"][0]["execution"] == json.loads(original_execution)
+    assert not list(directory.glob("box-recovery-*.json"))

@@ -1036,7 +1036,7 @@ class _HttpWorkerGroup:
                 failures.append(failure_entry(command, action, route, reason, error))
                 continue
             frames[f"workers/rank{rank}"] = {**frame, **route, "result": result}
-        omitted = len(replies) - len(indexed) - len(duplicates)
+        omitted = len(replies) - len(indexed)
         diagnostics = pack_failure_diagnostics(failures, omitted) if failures or omitted else None
         if received and (monotonic() >= command.deadline or (
             cancellation is not None and cancellation.is_set()

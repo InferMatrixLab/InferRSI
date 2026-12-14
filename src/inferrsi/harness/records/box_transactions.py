@@ -69,7 +69,6 @@ class AttemptTransactions:
             retained, _ = self._read(name)
             if retained != document:
                 raise ValueError("Box transaction already holds different evidence") from None
-            # The earlier write can fail after linking the record and before syncing the directory.
             sync_directory(path.parent)
 
     def _read(self, name):

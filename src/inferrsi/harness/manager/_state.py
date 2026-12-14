@@ -2897,6 +2897,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             attempt_recovery.retained_box(
                 root, record["box_recovery"], pending["path"], pending["attempt_id"],
             )
+    if any(item["attempt_id"] == pending["attempt_id"] for item in state["attempts"]):
+        state["pending"] = None
+        return _service_status(root, plan, state)
     transactions, box_in_doubt = AttemptTransactions(
         root, pending["path"], pending["attempt_id"],
     ).snapshot()
@@ -2981,9 +2984,6 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         record.update(execution=execution, assessment=execution["assessment"])
     if transactions and "box_recovery" not in record:
         record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
-    if any(item["attempt_id"] == record["attempt_id"] for item in state["attempts"]):
-        state["pending"] = None
-        return _service_status(root, plan, state)
     reason = evaluator.service_settlement_reason(root, plan, state, record)
     if reason:
         record["assessment_before_settlement"] = record["assessment"]

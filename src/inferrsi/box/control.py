@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, replace
 from threading import Event, Lock
@@ -61,9 +62,9 @@ class Box:
         self._lock = Lock()
         self._patches: dict[str, PatchHistory] = {}
         self._modules: dict[str, tuple[str, dict]] = {}
-        self._settled: dict[str, tuple[bytes, bytes]] = {}
+        self._settled: dict[str, tuple[bytes, bytes, Command | None, Callable | None]] = {}
+        self._pending_dispatch = None
         self._pending_settlement = None
-        self._transactions = {}
         self.transaction_recorder = None
         self._diagnostics: deque[dict] = deque(maxlen=100)
         self._isolated = False
@@ -175,26 +176,29 @@ class Box:
             return False
 
     def record_late_receipt(self, data: bytes) -> None:
-        """Retain late delivery for diagnosis without changing admission or settlement."""
+        """Retain late delivery for diagnosis. Recorder I/O errors propagate and allow retry."""
         with self._lock:
             try:
                 value = decode(data)
                 operation_id = identifier(value.get("operation_id"))
-                transaction = self._transactions.get(operation_id)
-                if transaction is None:
+                command = recorder = None
+                if (pending := self._pending_settlement) is not None and (
+                    pending[0].operation_id == operation_id and pending[-1]
+                ):
+                    original, _, _, recorder, _, _ = pending
+                    command = replace(original, payload={})
+                elif (settled := self._settled.get(operation_id)) is not None:
+                    _, _, command, recorder = settled
+                if command is None:
                     self._record("unassociated_late_receipt", {})
                     return
-                command, _ = transaction
                 result, _ = validate_receipt_header(command, data)
-                self._record_late(command, result)
             except BoxError:
                 self._record("malformed_late_receipt", {})
-
-    def _record_late(self, command, result):
-        self._record("late_receipt", result)
-        _, recorder = self._transactions[command.operation_id]
-        if recorder is not None:
-            recorder("late", command, result)
+                return
+            if recorder is not None:
+                recorder("late", command, result)
+            self._record("late_receipt", result)
 
     def _record(self, reason: str, value: dict) -> None:
         details = {"reason": reason}
@@ -261,6 +265,7 @@ class Box:
             deadline = monotonic() + self._timeout
             command = Command(operation, op_id, uuid4().hex, deadline, expected or current, payload)
             recorder = late = None
+            sent = False
             try:
                 if operation == "install":
                     for edit in payload.get("edits", (payload,)):
@@ -275,9 +280,12 @@ class Box:
             except BoxError as exc:
                 return receipt(command, current, exc.code, details={"reason": str(exc)})
             previous = self._settled.get(op_id)
-            if previous is not None:
-                if previous[0] == key:
-                    return decode(previous[1])
+            if previous is not None and previous[0] == key:
+                return decode(previous[1])
+            pending = self._pending_dispatch
+            if previous is not None or (
+                pending is not None and pending[0].operation_id == op_id and pending[1] != key
+            ):
                 return receipt(
                     command,
                     current,
@@ -286,6 +294,24 @@ class Box:
                         "reason": "operation ID was used with a different request",
                     },
                 )
+            if pending is not None:
+                unsent, unsent_key, original_recorder, implicit = pending
+                retry = op_id == unsent.operation_id or (
+                    operation_id is None and implicit and key == unsent_key
+                    and self.transaction_recorder is original_recorder
+                )
+                if retry and not self._closed and (
+                    cancellation is None or not cancellation.is_set()
+                ):
+                    command = replace(command, operation_id=unsent.operation_id,
+                                      transaction_id=unsent.transaction_id)
+                    recorder = original_recorder
+                else:
+                    self._write_dispatch(unsent, unsent_key, original_recorder, implicit)
+                    cancelled = receipt(unsent, current, "cancelled")
+                    self._settle(unsent, unsent_key, cancelled, original_recorder)
+                    if retry:
+                        return cancelled
             if self._closed or (self._isolated and operation != "reset_respawn"):
                 result = self._in_doubt(command, "worker admission is closed")
             elif expected is not None and expected != current:
@@ -300,13 +326,11 @@ class Box:
             elif cancellation is not None and cancellation.is_set():
                 result = receipt(command, current, "cancelled")
             else:
-                recorder = (
-                    self.transaction_recorder
-                    if operation in MUTATIONS or operation == "reset_respawn" else None
-                )
+                if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"):
+                    recorder = self.transaction_recorder
                 if recorder is not None:
-                    recorder("dispatch", command, None)
-                self._transactions[op_id] = (replace(command, payload={}), recorder)
+                    self._write_dispatch(command, key, recorder, operation_id is None)
+                sent = True
                 try:
                     if operation == "reset_respawn":
                         result = self._respawn(command, cancellation)
@@ -314,24 +338,30 @@ class Box:
                         result, late = self._exchange(command, cancellation)
                 except BaseException:
                     result = self._in_doubt(command, "interrupted while a command was in flight")
-                    self._settle(command, key, result, recorder)
+                    self._settle(command, key, result, recorder, sent=sent)
                     raise
-            self._settle(command, key, result, recorder, late=late)
+            self._settle(command, key, result, recorder, sent=sent, late=late)
             return result
 
-    def _settle(self, command, key, result, recorder, *, late=None):
-        self._pending_settlement = command, key, encode(result), recorder, late
+    def _write_dispatch(self, command, key, recorder, implicit):
+        self._pending_dispatch = command, key, recorder, implicit
+        recorder("dispatch", command, None)
+        self._pending_dispatch = None
+
+    def _settle(self, command, key, result, recorder, *, sent=False, late=None):
+        self._pending_settlement = command, key, encode(result), recorder, late, sent
         self._publish_settlement()
 
     def _publish_settlement(self):
         if self._pending_settlement is None:
             return
-        command, key, result, recorder, late = self._pending_settlement
+        command, key, result, recorder, late, sent = self._pending_settlement
         if recorder is not None:
             if late is not None:
                 recorder("late", command, deepcopy(late))
             recorder("settled", command, decode(result))
-        self._settled[command.operation_id] = (key, result)
+        binding = replace(command, payload={}) if sent else None
+        self._settled[command.operation_id] = key, result, binding, recorder if sent else None
         self._pending_settlement = None
 
     def _late_outcome(self, command, late, reason):

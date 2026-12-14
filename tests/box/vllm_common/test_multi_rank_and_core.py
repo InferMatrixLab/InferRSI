@@ -1,8 +1,10 @@
 """Atomic worker-group transactions, witnesses, and fail-closed core-role refusal on native HTTP."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from threading import Event
+from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 from test_native_http_lab import (
@@ -17,6 +19,7 @@ from test_native_http_lab import (
 )
 
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+from inferrsi.box.protocol import BoxError, Command, Identity
 from inferrsi.box.repos.vllm_common import http_lab
 from inferrsi.harness.records.box_transactions import AttemptTransactions
 
@@ -235,6 +238,31 @@ def test_completed_worker_reply_after_expiry_is_archived(tmp_path, monkeypatch, 
             assert "failure_diagnostics" not in late
     finally:
         assert box.close()
+
+
+def test_three_replies_from_one_worker_count_both_discarded_frames(monkeypatch):
+    identity = Identity("instance", "lease", "worker", 0, "parent")
+    command = Command("reset_state", "op", "txn", monotonic() + 5, identity, {})
+    expected = asdict(identity)
+    frame = {
+        "pid": 10, "rank": 0, "device": "0", "role": "worker", "phase": "prepare",
+        "operation_id": "op", "transaction_id": "txn", "requested": expected,
+        "identity": expected, "result": None, "error": None,
+    }
+    lab = SimpleNamespace(
+        _active_cancellation=None, _collective_rpc=lambda *_args, **_kwargs: [frame] * 3,
+    )
+    monkeypatch.setattr(http_lab.os, "getpgid", lambda _pid: 42)
+    group = http_lab._HttpWorkerGroup(lab, {0: {"pid": 10, "device": "0"}}, 42, 1)
+
+    with pytest.raises(BoxError, match="participant did not settle") as error:
+        group.call("prepare", command, valid_identities=(expected,))
+    diagnostics = error.value.failure_diagnostics
+    assert diagnostics["omitted_count"] == 2
+    [entry] = diagnostics["entries"]
+    assert (entry["rank"], entry["reason"], entry["mismatched_fields"]) == (
+        0, "field_mismatch", ["pid"],
+    )
 
 
 @pytest.mark.parametrize(
