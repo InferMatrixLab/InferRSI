@@ -19,7 +19,7 @@ from uuid import uuid4, uuid5
 
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
-from . import jit, syntax
+from . import context_managers, jit, syntax
 from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal, walk_containers
 from .swap import (
@@ -527,10 +527,10 @@ class TransactionLog:
                 )
 
     def _verify_transaction(self, changes):
-        if not self.auto_bind_modules:
-            self.verify(quiescent=True, extra=(change.module for change in changes))
-            return
         targets = {}
+        if not self.auto_bind_modules:
+            modules = chain(self.modules.values(), (change.module for change in changes))
+            targets = {module: set(module.registered_bindings) for module in modules}
         for change in changes:
             plan = change.plan
             changed_globals = plan.deleted | plan.classes.keys() | plan.imports.keys()
@@ -561,6 +561,10 @@ class TransactionLog:
             self._verify_transaction(changes)
             self._verify_branches(changes)
             undo = len(stack) < len(self.stack)
+            if undo:
+                context_managers.verify_generators(
+                    code for change in changes for code in change.plan.contextmanager_codes
+                )
             for change in changes:
                 for repair, _ in change.plan.repairs.values():
                     if undo:
@@ -592,6 +596,7 @@ class TransactionLog:
                 and len(stack) < len(self.stack)
                 and any(
                     change.structural or change.plan.guarded or change.plan.captures
+                    or any(change.plan.contextmanager_codes)
                     for change in changes
                 )
             ):
@@ -670,6 +675,11 @@ class TransactionLog:
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
         try:
+            if mutated:
+                context_managers.verify_generators(
+                    code for change in checkpoint.changes
+                    for code in change.plan.contextmanager_codes
+                )
             if checkpoint.installed_repairs:
                 for change in checkpoint.changes:
                     self._verify_constructor_ownership(change, checkpoint)

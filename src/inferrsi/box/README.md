@@ -1,10 +1,11 @@
 # InferRSI Box
 
 Box controls an exclusively owned Python worker through a versioned local JSON
-channel. The initial profile supports registered synchronous Python functions
-and direct methods in managed source modules. Registration names any retained
-aliases. Installing a candidate assigns new code to those same function
-objects, so a retained alias or bound method sees the new body.
+channel. The Python profile supports registered synchronous functions, direct
+methods, and trusted standard-library generator context managers in managed
+source modules. Registration names any retained aliases. Installing a candidate
+assigns new code to those same function objects, so a retained alias or bound
+method sees the new body.
 
 A `Lab` owns the fixed parent source, starts the process, binds its startup
 identity to the control channel, and verifies the whole old process domain is
@@ -48,6 +49,13 @@ An unverifiable reversal isolates the participant until verified respawn.
   A frozen heap requires a restart for these edits.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
+- An existing `contextlib.contextmanager` keeps its wrapper, closure and aliases.
+  The first body edit enrolls it for instrumentation. Box changes the captured
+  generator's body and preserves its signature, suspension sites and cleanup
+  boundaries. An unentered or suspended generator blocks switching and reversal.
+  Frozen heaps require an adapter-owned snapshot taken before the freeze and
+  coverage of generators created afterward. The safety rules for local captures
+  also apply. Execution is witnessed on entry into the generator.
 - The Ascend worker can update existing functions on the active side of
   `if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT` in a body-only transaction.
   It checks the loaded configuration and source binding again at commit. The

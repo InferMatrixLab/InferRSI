@@ -153,7 +153,7 @@ class WorkerService:
             ):
                 continue
             candidate = self._resolve_module(name, instrument=True, strict=False)
-            if candidate is not None:
+            if candidate is not None and candidate.registered_bindings:
                 modules[name] = candidate
                 if name != runner_module:
                     break
@@ -444,8 +444,7 @@ class WorkerService:
                     managed = self.endpoint.log.inspect_module(mod_name)
                     if mod_name not in self.endpoint.log.modules:
                         pending[mod_name] = managed
-                if target_name not in (managed.registered_bindings if self.config.auto_bind_modules
-                                       else managed.bindings):
+                if target_name not in managed.registered_bindings:
                     raise BoxError(
                         "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
