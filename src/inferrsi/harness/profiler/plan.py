@@ -43,6 +43,7 @@ class ProfilerPlan:
     metric: str
     unit: str
     trace_pattern: str | None = None
+    allow_box_search: bool = False
 
     def __post_init__(self) -> None:
         if self.decoder in _TORCH_NPU_DIR_DECODERS and self.driver != "http":
@@ -51,6 +52,12 @@ class ProfilerPlan:
             validate_trace_pattern(self.trace_pattern)
         elif self.decoder in _TORCH_NPU_DIR_DECODERS:
             raise ValueError(f"{self.decoder.value} requires an explicit trace_pattern")
+        if type(self.allow_box_search) is not bool:
+            raise ValueError("profiler allow_box_search must be boolean")
+        if self.allow_box_search and self.driver != "http":
+            raise ValueError("profiler allow_box_search requires the http capture driver")
+        if self.allow_box_search and self.window.get("kind") != "requests":
+            raise ValueError("profiler allow_box_search requires a requests window")
 
     @classmethod
     def parse(cls, spec, settings):
@@ -72,6 +79,7 @@ class ProfilerPlan:
             "metric",
             "unit",
             "trace_pattern",
+            "allow_box_search",
         }
         if (
             not isinstance(spec, dict)
@@ -155,6 +163,13 @@ class ProfilerPlan:
             or any(a not in ("cpu", "device") for a in options["activities"])
         ):
             raise ValueError("invalid profiler activities")
+        allow_box_search = spec.get("allow_box_search", False)
+        if type(allow_box_search) is not bool:
+            raise ValueError("profiler allow_box_search must be boolean")
+        if allow_box_search and driver != "http":
+            raise ValueError("profiler allow_box_search requires the http capture driver")
+        if allow_box_search and window["kind"] != "requests":
+            raise ValueError("profiler allow_box_search requires a requests window")
         return cls(
             driver,
             names[0],
@@ -168,4 +183,5 @@ class ProfilerPlan:
             names[2],
             names[3],
             trace_pattern,
+            allow_box_search,
         )
