@@ -117,6 +117,26 @@ def test_invalid_timeout_does_not_claim_a_job(runtime_fixture, capsys):
         assert json.loads(capsys.readouterr().out) == {"state": "idle", "can_start": True}
 
 
+def test_managed_script_distinguishes_shared_cache_contention(runtime_fixture):
+    from inferrsi.harness.executor import quality_jobs
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    protocol, baseline, candidate, cache, output = runtime_fixture[0]
+    plan = vbench.read(protocol / "quality.json")
+    cache.mkdir()
+    result = output / "result.json"
+    command = [sys.executable, str(protocol / "quality.py"), "--candidate", str(candidate),
+               "--baseline", str(baseline), "--cache", str(cache), "--result", str(result),
+               "--phase", "search", "--attempt", "r1", "--side", "candidate"]
+    with file_lock(cache / ".quality.lock"):
+        process = subprocess.run(command, env=child_env(), timeout=30)
+    receipt = vbench.read(result)
+    assert receipt["verdict"] == "INCONCLUSIVE" and receipt["quality_passed"] is None
+    assert receipt["reason"] == "quality_cache_busy"
+    assert process.returncode == 2
+    assert quality_jobs.status(plan, target_sha256=vbench.digest(plan))["state"] == "idle"
+
+
 def test_actual_scorer_context_drift_blocks_before_first_performance(runtime_fixture, capsys):
     root = start_runtime(runtime_fixture, capsys)
     protocol, baseline, candidate, *_ = runtime_fixture[0]
