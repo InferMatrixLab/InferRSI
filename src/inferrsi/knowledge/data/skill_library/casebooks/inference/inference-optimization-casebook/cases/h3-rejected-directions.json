@@ -110,8 +110,8 @@
     {
       "direction": "Compare vLLM-Omni and SGLang end to end on the same NPU attention operator",
       "outcome": "inconclusive",
-      "reason": "The comparison reports 257.40 s (vLLM-Omni, 50 iterations) against 250.12 s (SGLang, 49 iterations), +2.91 %. The iteration counts differ, so total time is not the comparable quantity; per iteration the figures are 4.99 s and 4.71 s.",
-      "revisit_when": "Match step counts and request parameters, then compare per-iteration time and the same operator's attribution.",
+      "reason": "The comparison reports 257.40 s end-to-end request latency (vLLM-Omni, 50 iterations; 249 s denoising separately) against 250.12 s (SGLang, 49 iterations), +2.91 %. The iteration counts differ, so total time is not the comparable quantity; the source-reported denoising time per iteration is 4.99 s and 4.71 s, not end-to-end time divided by step count.",
+      "revisit_when": "Match step counts and request parameters, then compare per-iteration denoising time and the same operator's attribution.",
       "keywords": [
         "SGLang",
         "vLLM-Omni",

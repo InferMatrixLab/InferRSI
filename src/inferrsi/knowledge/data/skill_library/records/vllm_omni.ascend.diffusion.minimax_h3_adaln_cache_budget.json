@@ -138,16 +138,16 @@
   "recommendations": [
     {
       "id": "size-to-schedule",
-      "text": "Size minimax_h3_adaln_cache_mb to cover the schedule length actually served. A budget below the step count turns every later step into a weight-restaging step.",
+      "text": "Size minimax_h3_adaln_cache_mb in MiB against the measured cache footprint for the target schedule, and verify actual per-step hits and misses. Treat the 14-of-50-step coverage at 256 MiB as a recipe-specific estimate for the cited MiniMax-H3 configuration rather than an unconditional rule.",
       "when": {},
       "requires": [],
       "evidence_refs": ["pr-11898"],
-      "limitations": ["Holds for recipes that stage the offloaded weights per step."],
+      "limitations": ["Holds for recipes that stage offloaded AdaLN weights per step; the cited report estimates 14-of-50-step coverage for one MiniMax-H3 recipe and does not record the observed hit sequence."],
       "review": {
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-14T01:08:26Z",
-        "reason": "The coverage claim is the mechanism behind the reported deltas.",
+        "reason": "The cited report estimates 14-of-50-step coverage at 256 MiB for one MiniMax-H3 recipe without recording per-step hits or misses.",
         "revisit_when": ["The cache sizing or the stager changes."]
       }
     },
