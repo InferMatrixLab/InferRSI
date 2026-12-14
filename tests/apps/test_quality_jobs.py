@@ -201,6 +201,29 @@ def test_completed_launch_without_execution_receipt_is_archived(registry):
 
 
 
+@pytest.mark.parametrize("prior_run", [False, True])
+def test_shared_cache_contention_allows_retry_without_recovery(registry, prior_run):
+    plan, root = registry
+    plan["validation_budget"] = {}
+    other = {**plan, "frozen_protocol": "other"}
+    cache = root / "cache"
+    cache.mkdir()
+    result = root / "second/result.json"
+    baseline = cache / ("b" * 64)
+    if prior_run:
+        with jobs.cached_execution(plan, root / "prior/result.json", cache, baseline):
+            pass
+    before = jobs.status(plan, target_sha256=digest(plan))
+    with jobs.cached_execution(other, root / "first/result.json", cache, cache / ("a" * 64)):
+        with pytest.raises(BlockingIOError):
+            with jobs.cached_execution(plan, result, cache, baseline):
+                pytest.fail("worker started while another protocol held the shared cache")
+    assert jobs.status(plan, target_sha256=digest(plan)) == before
+    with jobs.cached_execution(plan, result, cache, baseline) as retry:
+        assert retry["state"] == "running"
+    assert jobs.status(plan, target_sha256=digest(plan))["state"] == "completed"
+
+
 def test_recovery_is_blocked_while_another_protocol_uses_the_shared_cache(registry):
     from inferrsi.harness.records.artifact_primitives import file_lock
 

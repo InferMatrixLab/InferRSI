@@ -4,7 +4,7 @@ import json
 import os
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ..records.artifact_primitives import digest, file_lock, sha256
@@ -260,29 +260,28 @@ def recover(plan, *, target_sha256):
         raise QualityJobBusy(_read(root)) from None
 
 
-@contextmanager
 def cached_execution(plan, result, cache, baseline_cache):
     """Acquire the protocol lease before the shared cache lock, as in recovery."""
-    lease = nullcontext()
-    if "validation_budget" in plan:
-        lease = claim(plan, result, [result.parent, cache], cache=cache,
-                      baseline_cache=baseline_cache)
-    with lease as job, file_lock(cache / ".quality.lock"):
-        yield job
+    if "validation_budget" not in plan:
+        return file_lock(cache / ".quality.lock")
+    return claim(plan, result, [result.parent, cache], cache=cache,
+                 baseline_cache=baseline_cache)
 
 
 @contextmanager
 def claim(plan, result, work_roots, *, cache=None, baseline_cache=None):
     root = _paths(plan)
-    lock = file_lock(root / ".lock")
-    try:
-        lock.__enter__()
-    except BlockingIOError:
-        raise QualityJobBusy(_read(root)) from None
-    try:
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(file_lock(root / ".lock"))
+        except BlockingIOError:
+            raise QualityJobBusy(_read(root)) from None
         previous = _read(root)
         if previous is not None and previous["state"] in {"running", "interrupted"}:
             raise QualityJobBusy(previous)
+        # Cache contention must leave the previous job intact, with nothing to recover.
+        if cache is not None:
+            locks.enter_context(file_lock(cache / ".quality.lock"))
         ident = uuid.uuid4().hex
         inventory = root / "jobs" / (ident + "-launches.json")
         durable_write_json(inventory, {"schema_version": 1, "paths": []}, exclusive=True)
@@ -304,5 +303,3 @@ def claim(plan, result, work_roots, *, cache=None, baseline_cache=None):
         else:
             record.update(state="completed", ended_at=time.time())
             _write(root, record)
-    finally:
-        lock.__exit__(None, None, None)
