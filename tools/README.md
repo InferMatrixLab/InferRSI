@@ -48,8 +48,9 @@ anchor checks and indexer evaluation inspect private source snapshots, search in
 to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`.
 
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
-[offline lifecycle checks](../docs/guides/knowledge/knowledge-layout.md). Use full Git revisions
-and a UTC review time. The command reads committed inputs and rebuilds grants in scratch space
+[offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).
+Use full Git revisions and a UTC review time. The command reads committed inputs
+and rebuilds grants in scratch space
 without credentials or a device. Keep the JSON report outside the checkout. CI retains it for
 seven days. Incomplete comparisons fail and require investigation. Findings do not grant approval.
 
@@ -119,7 +120,7 @@ their original trusted ancestor. Do not translate a frozen manifest or infer mis
 
 Documentation maintainers · maintained. `python -B -E -S -m tools.doc_navigation` reads Git
 snapshots and reports navigation faults without writing documents. Its own RFC governs refresh.
-Run `python -m pytest tests/repository/test_doc_navigation.py tests/repository/test_doc_navigation_rules.py`.
+Run `python -m pytest tests/repository -k doc_navigation` to include the Ready job tests.
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|

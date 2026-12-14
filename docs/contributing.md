@@ -365,11 +365,25 @@ merge groups do not trigger it. With a successful checkout, the check runs
 even if the reference step fails. Its result is advisory. Closing syntax
 still fails the job and A9 contract scope still produces a warning.
 
-Ready compares the event base with the simulated merge. To reproduce it at
-that merge checkout, set `PR_BASE_SHA` and `PR_HEAD_SHA` from the event and run
+Ready checks the effect of the PR on the simulated merge. At the merge checkout
+the job sets `PR_BASE_SHA` and `PR_HEAD_SHA` from the event and runs
 `python3 -B -E -S -m tools.doc_navigation --ready --base HEAD^1 --head HEAD`.
-Both parents must match in that order. The job summary reports an incomplete
-check on error, a one-minute step timeout or a missing completion marker.
+In Actions the checkout must match `GITHUB_SHA`. The job summary names the
+comparison mode and the exact revisions checked.
+
+- `ready` compares the event base with the merge. Both parents match the event
+  base and PR head, in order. You can repeat this locally with the same inputs.
+- `ready-merge` compares the actual first parent with the merge when only the
+  event base differs. The event base remains unchecked. This requires a GitHub
+  Actions `pull_request` targeting `main`, the exact PR head as second parent
+  and a checkout matching both `GITHUB_SHA` and the fetched PR merge ref.
+  To inspect the same trees locally, use the reported first parent and merge
+  SHAs as `--base` and `--head` without `--ready`. This reproduces the diff
+  without verifying the original run's identity.
+
+Neither mode verifies the latest remote tip. Missing objects, an unexpected
+PR head or an unverifiable base change leave the check incomplete. The summary
+also reports an incomplete check on timeout (one minute) or a missing completion marker.
 Cancelling the job or reaching its five-minute limit can prevent the summary.
 
 The nightly `safety-net` job compares the repository labels with

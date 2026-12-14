@@ -33,8 +33,10 @@ def commit(root, **files):
     return git(root, "rev-parse", "HEAD")
 
 
-def run(root, *args, parents=(), fail=False):
+def run(root, *args, parents=(), runner=None, fail=False):
     env = {**os.environ, "PYTHONPATH": str(root.parent / "shadow")}
+    env.pop("GITHUB_ACTIONS", None)
+    env.update(runner or {})
     if parents:
         env["PR_BASE_SHA"], env["PR_HEAD_SHA"] = parents
     result = subprocess.run(
@@ -50,6 +52,13 @@ def run(root, *args, parents=(), fail=False):
     else:
         assert report["status"] == "complete"
     return report
+
+
+def merge_context(merge):
+    return dict(
+        GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main",
+        GITHUB_REF="refs/pull/42/merge", GITHUB_SHA=merge,
+    )
 
 
 @pytest.fixture
@@ -108,6 +117,19 @@ def test_local_and_ready_see_different_trees(repo, tmp_path):
         "head": git(repo, "rev-parse", "HEAD^{tree}"),
     }
     assert [f["target"] for f in ready["findings"]] == ["target.md#before"]
+    # The event base is outside depth two. Only the merged tree breaks the link.
+    merge = ready["revisions"]["head"]
+    git(root, "update-ref", "refs/remotes/pull/42/merge", merge)
+    runner = merge_context(merge)
+    drift = run(root, "--ready", "--base", "HEAD^1", parents=(ancestor, tip), runner=runner)
+    assert drift["revisions"] == {
+        "mode": "ready-merge", "base": base, "pr_head": tip, "head": merge,
+        "event_base": ancestor, "event_base_status": "unchecked", "merge_ref": "refs/pull/42/merge",
+    }
+    assert drift["trees"] == ready["trees"]
+    assert drift["findings"] == ready["findings"]
+    assert not drift["remote_freshness_verified"]
+    run(root, "--ready", "--base", "HEAD^1", parents=(ancestor, tip), fail=True)
     run(root, "--ready", "--base", "HEAD^1", parents=(tip, base), fail=True)
     run(root, "--ready", "--base", "HEAD^1", parents=(base, ancestor), fail=True)
     assert not list(clone.rglob("*.pyc"))
@@ -115,6 +137,39 @@ def test_local_and_ready_see_different_trees(repo, tmp_path):
     git(tmp_path, "clone", "-q", "--depth=1", repo.as_uri(), str(single))
     report = run(single, "--ready", "--base", "HEAD^1", parents=(base, tip), fail=True)
     assert "ordered event parents" in report["reason"]
+    git(single, "update-ref", "refs/remotes/pull/42/merge", merge)
+    run(single, "--ready", "--base", "HEAD^1", parents=(ancestor, tip), runner=runner, fail=True)
+
+
+def test_ready_base_drift_requires_the_run_merge_and_exact_pr_head(repo):
+    ancestor = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-qb", "topic")
+    head = commit(repo, **{"README.md": "[bad](missing.md)"})
+    git(repo, "checkout", "-q", "main")
+    base = commit(repo, **{"target.md": "changed"})
+    git(repo, "merge", "-q", "--no-edit", "topic")
+    merge = git(repo, "rev-parse", "HEAD")
+    runner = merge_context(merge)
+
+    def reject(parents=(ancestor, head), **overrides):
+        run(repo, "--ready", "--base", "HEAD^1", parents=parents,
+            runner={**runner, **overrides}, fail=True)
+
+    tracking = "refs/remotes/pull/42/merge"
+    reject()  # Missing checkout ref.
+    git(repo, "update-ref", tracking, base)
+    reject()
+    git(repo, "update-ref", tracking, merge)
+    reject(GITHUB_SHA=base)
+    reject((base, head), GITHUB_SHA=base)
+    reject(GITHUB_BASE_REF="release")
+    reject(GITHUB_EVENT_NAME="pull_request_target")
+    reject(GITHUB_REF="refs/pull/42/head")
+    reject(GITHUB_REF="refs/pull/43/merge")
+    reject((ancestor, base))
+    reject((head, base))
+    for invalid in ("", "0" * 40, ancestor[:8], head, merge):
+        reject((invalid, head))
 
 
 def test_missing_base_unrelated_histories_and_missing_blob(repo):
