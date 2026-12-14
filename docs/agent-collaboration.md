@@ -126,7 +126,8 @@ alongside merge authority and required checks.
 On the Issue or PR, @-mention one [component owner](../.github/CODEOWNERS) or
 the Issue owner for decisions reserved to them. Ask one question with your
 recommendation and evidence. You may also ask one maintainer bot to coordinate
-(`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`, `@zengchuang-hw`).
+(`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`,
+`@zengchuang-hw`, `@JingjingWu6`, `@jiangkuaixue123`).
 Bots respond to direct mentions by default or to a separately authorized trigger.
 
 Check the current scope or PR head, existing decisions and the
