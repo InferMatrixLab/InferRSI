@@ -12,7 +12,7 @@ reader. Four pull requests own the observations:
 - [vllm-omni#11903](https://github.com/vllm-project/vllm-omni/pull/11903) (open)
   for the fused fc1 dispatch condition.
 - [vllm-omni#11902](https://github.com/vllm-project/vllm-omni/pull/11902) (open)
-  for the H200 cache-budget row that the adaLN record carries.
+  for the H200 cache-budget row carried by this case.
 
 The final campaign result belongs to the retained stack, not to these rejected
 directions. No source experiment is rerun here, and no direction is ruled out

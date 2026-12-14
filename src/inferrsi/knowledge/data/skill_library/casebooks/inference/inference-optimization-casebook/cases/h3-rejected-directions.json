@@ -57,12 +57,12 @@
     "cuda"
   ],
   "limitations": [
-    "Two of the three sources are open pull requests whose bodies can change; the recorded commit is the head at access time.",
+    "Three of the four sources are open pull requests whose bodies can change; the recorded commit is the head at access time.",
     "The 8-step memory baseline belongs to the CI case on H100; the peak figures were measured on H200.",
     "The cross-engine row compares two engines' own serving stacks, not one operator in isolation.",
     "This is the first rejected-direction case filed as backend: common. The rows genuinely span Ascend and CUDA; splitting them per backend would duplicate the shared DLO and cross-engine rows."
   ],
-  "attribution": "Author-reported directions from the three cited vllm-project/vllm-omni pull requests; revisit conditions are diagnostic suggestions, not observed causes",
+  "attribution": "Author-reported directions from the four cited vllm-project/vllm-omni pull requests; revisit conditions are diagnostic suggestions, not observed causes",
   "findings": [
     {
       "direction": "Serve the 50-step H3 workload with the DLO host-resident recipe on Ascend",
