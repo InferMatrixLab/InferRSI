@@ -1432,7 +1432,6 @@ class ManagedModule:
             if any(not binding.alias_matches(alias_value) for _, alias_value in retained):
                 raise BoxError("binding_mismatch", "retained alias points at different code")
             self.bindings[name] = binding
-            # A context may already be open at startup. Instrument it in its first body edit.
             if kernel is None and not binding.context_decorators:
                 by_filename.setdefault(code.co_filename, []).append(name)
 

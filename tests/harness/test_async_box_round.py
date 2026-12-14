@@ -1000,7 +1000,6 @@ def test_wait_reports_authoritative_blocked_state_not_worker_crash(tmp_path, mon
     # exists: session wait MUST remain strictly lock-free and read-only (never recover or block).
     _wait_owner_state(root, "unverified_terminal", timeout=10.0)
     pending_marker = root / ".diagnosis.trace.pending"
-    # The terminal owner record can be visible before its writer releases the session lock.
     lock_deadline = time.monotonic() + 5.0
     with ExitStack() as stack:
         while True:

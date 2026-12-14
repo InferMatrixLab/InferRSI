@@ -463,7 +463,6 @@ def _check_owned_freeze(worker):
 def test_owned_freeze_checks_both_generations_and_refuses_untracked_refreeze(tmp_path):
     if gc.get_freeze_count():
         pytest.skip("fixture starts with an enumerable heap")
-    # xdist's worker channel runs on a background thread. The zygote proof requires one thread.
     script = """\
 import sys
 from pathlib import Path

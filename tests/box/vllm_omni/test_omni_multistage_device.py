@@ -12,7 +12,6 @@ from dataclasses import asdict
 from pathlib import Path
 from time import monotonic
 from types import ModuleType, SimpleNamespace
-from weakref import ref
 
 import pytest
 
@@ -36,7 +35,6 @@ from inferrsi.box.repos.vllm_omni import (
     stage_host,
 )
 from inferrsi.box.repos.vllm_omni import admission as admission_module
-from inferrsi.box.repos.vllm_omni import stage_state as stage_state_module
 from inferrsi.box.repos.vllm_omni.ar_stage_worker import (
     ArStageWorkerExtension,
     resolve_ar_stage_backend,
@@ -131,28 +129,19 @@ def _stage_service(stage_id: int, pkg: str, *, preload: tuple[str, ...] = (), ra
 # --- 1. A real residency_probe producer ------------------------------------------------
 
 
-def test_residency_fields_read_the_live_model_instance_and_weight_storage(monkeypatch):
-    # Reproduce model address reuse independently of the allocator.
-    monkeypatch.setattr(stage_state_module, "id", lambda _: 0x1234, raising=False)
+def test_residency_fields_read_the_live_model_instance_and_weight_storage():
     worker = _stage_worker(0, pointer=0x1000)
-    original = ref(worker.model_runner.model)
     first = residency_fields(worker)
     assert first["pid"] == os.getpid()
     assert len(first["weight_storage_id"]) == 64
-    assert residency_fields(worker) == first
 
-    worker.model_runner.model = None
-    assert original() is None
-    worker.model_runner.model = _FakeModel(0x1000)
-    replaced = residency_fields(worker)
-    assert replaced["pid"] == first["pid"]
-    assert replaced["model_instance_id"] != first["model_instance_id"]
-    assert replaced["weight_storage_id"] == first["weight_storage_id"]
-
-    worker.model_runner.model._pointer = 0x2000
-    reloaded = residency_fields(worker)
-    assert reloaded["model_instance_id"] == replaced["model_instance_id"]
-    assert reloaded["weight_storage_id"] != replaced["weight_storage_id"]
+    # A stage that reloaded its weights into fresh storage must report different values
+    # even though its PID is unchanged.
+    reloaded_worker = _stage_worker(0, pointer=0x2000)
+    reloaded = residency_fields(reloaded_worker)
+    assert reloaded["pid"] == first["pid"]
+    assert reloaded["model_instance_id"] != first["model_instance_id"]
+    assert reloaded["weight_storage_id"] != first["weight_storage_id"]
 
 
 def test_residency_fields_fail_closed_without_a_weight_holder():

@@ -198,7 +198,6 @@ def freeze_owned_heap():
         generators = tuple(ref(obj) for obj in objects if type(obj) is GeneratorType)
         gc.freeze()
         _frozen_generators = generators
-        # Any later, unrecorded freeze hides this tracked list from referrer scans.
         _freeze_marker = [object()]
     finally:
         if enabled:
@@ -219,7 +218,6 @@ def verify_generators(codes):
         return
     if sys.implementation.name != "cpython":
         raise BoxError("restart_required", "cannot verify context manager generators on this heap")
-    # A freeze between checking the count and walking referrers hides this probe too.
     scan_marker = [object()]
     frozen = gc.get_freeze_count()
     owned_marker = _freeze_marker if frozen else None
@@ -246,6 +244,5 @@ def verify_generators(codes):
 def write_code(function, _name, code):
     current = function.__code__
     if current is not code:
-        # Journal writes may follow candidate code that created another context.
         verify_generators((current,))
         function.__code__ = code

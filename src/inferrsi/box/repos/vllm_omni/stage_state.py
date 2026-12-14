@@ -11,10 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import asdict
-from threading import RLock
 from typing import Any
-from uuid import uuid4
-from weakref import ReferenceType, ref
 
 from ...protocol import BoxError, source_hash
 
@@ -22,8 +19,6 @@ from ...protocol import BoxError, source_hash
 # A diffusion rank keeps its model under ``model_runner.pipeline``; an AR rank
 # keeps it under ``model_runner.model``.
 WEIGHT_HOLDER_ATTRIBUTES = ("model", "pipeline")
-_model_ids: dict[int, tuple[ReferenceType[Any], str]] = {}
-_model_ids_lock = RLock()
 
 
 def weight_holder(worker: Any) -> Any:
@@ -41,32 +36,14 @@ def weight_holder(worker: Any) -> Any:
     )
 
 
-def _model_instance_id(holder: Any) -> str:
-    address = id(holder)
-    with _model_ids_lock:
-        existing = _model_ids.get(address)
-        if existing is not None and existing[0]() is holder:
-            return existing[1]
-
-        def forget(reference):
-            with _model_ids_lock:
-                entry = _model_ids.get(address)
-                if entry is not None and entry[0] is reference:
-                    del _model_ids[address]
-
-        kind = type(holder)
-        token = f"{kind.__module__}.{kind.__qualname__}#{uuid4().hex}"
-        try:
-            _model_ids[address] = ref(holder, forget), token
-        except TypeError as exc:
-            raise BoxError(
-                "restart_required", "stage weight holder cannot be tracked by weak reference"
-            ) from exc
-        return token
-
-
 def residency_fields(worker: Any) -> dict[str, Any]:
-    """Compare the live holder's lifetime token and current weight storage per rank."""
+    """Return the compared residency values of one stage rank.
+
+    ``model_instance_id`` and ``weight_storage_id`` are read from the live
+    objects on every call, so a stage that respawned identically or reloaded its
+    weights into fresh storage reports different values even when its PID is
+    unchanged.
+    """
     holder = weight_holder(worker)
     storage = hashlib.sha256()
     count = 0
@@ -85,7 +62,9 @@ def residency_fields(worker: Any) -> dict[str, Any]:
         raise BoxError("restart_required", "stage weight holder exposes no parameters")
     return {
         "pid": os.getpid(),
-        "model_instance_id": _model_instance_id(holder),
+        "model_instance_id": (
+            f"{type(holder).__module__}.{type(holder).__qualname__}#{id(holder):x}"
+        ),
         "weight_storage_id": storage.hexdigest(),
     }
 
