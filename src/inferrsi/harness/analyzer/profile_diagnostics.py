@@ -325,7 +325,7 @@ def _analysis_report(
             "rank": capture.rank,
             "clock": capture.clock,
             "window": capture.window,
-            "reference_regions": evidence.get("reference_regions", []),
+            "reference_regions": list(evidence.get("reference_regions", [])),
         })
     if evidence["status"] != "available":
         gap = comparison.coverage_gap or evidence["reason"]
@@ -357,7 +357,7 @@ def _analysis_report(
         "status": "available" if gap is None else "unavailable",
         "method": method,
         "conditions": conditions,
-        "evidence_references": comparison.references,
+        "evidence_references": [dict(ref) for ref in comparison.references],
         "hotspots": hotspots,
         "coverage_gaps": [gap] if gap else [],
         "retest_request": {"action": "replay_with_matching_retained_profiles", "reason": gap}
@@ -365,20 +365,7 @@ def _analysis_report(
     }
 
 
-def compare_manifest(
-    root,
-    doc,
-    *,
-    bindings_sha256=None,
-    include_analysis=False,
-    analysis_policy: AnalysisPolicy | Mapping | str | None = None,
-):
-    """Replay frozen diagnostic bindings, optionally with a versioned Analyzer report."""
-    resolved_policy = (
-        _resolve_policy(analysis_policy)
-        if (include_analysis or analysis_policy is not None)
-        else None
-    )
+def _replay_manifest(root, doc, *, bindings_sha256, include_analysis):
     if not isinstance(doc, dict):
         raise ValueError("expected diagnostic comparison object")
     options = {key: doc[key] for key in ("baseline_revision", "candidate_revision", "repetitions",
@@ -424,6 +411,44 @@ def compare_manifest(
         )
     except (OSError, ValueError) as error:
         comparison = _unavailable(str(error))
+    return comparison, base, options, mechanism
+
+
+def paired_analysis_reports(
+    root: Path,
+    doc: dict,
+    *,
+    bindings_sha256: str | None,
+    baseline_policy: AnalysisPolicy,
+    candidate_policy: AnalysisPolicy,
+) -> tuple[AnalysisReport, AnalysisReport]:
+    """Rank one verified manifest order twice. Replay other orders independently."""
+    comparison, base, options, _ = _replay_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=True
+    )
+    return (
+        _analysis_report(comparison, base, options, bindings_sha256, policy=baseline_policy),
+        _analysis_report(comparison, base, options, bindings_sha256, policy=candidate_policy),
+    )
+
+
+def compare_manifest(
+    root,
+    doc,
+    *,
+    bindings_sha256=None,
+    include_analysis=False,
+    analysis_policy: AnalysisPolicy | Mapping | str | None = None,
+):
+    """Replay frozen diagnostic bindings, optionally with a versioned Analyzer report."""
+    resolved_policy = (
+        _resolve_policy(analysis_policy)
+        if (include_analysis or analysis_policy is not None)
+        else None
+    )
+    comparison, base, options, mechanism = _replay_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=include_analysis
+    )
     result = {"evidence": comparison.evidence, "mechanism": explain(mechanism, comparison.evidence)}
     if include_analysis:
         result["analysis_report"] = _analysis_report(
