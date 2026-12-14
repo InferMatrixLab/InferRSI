@@ -34,7 +34,10 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
 '''
 
 
-def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None):
+def freeze_runner(
+    project, destination, names, model_id, *, serve_args=None, concurrency=None,
+    phase=None, stage_overrides=None,
+):
     if not names or len(set(names)) != len(names) or any(
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
@@ -71,11 +74,24 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     for case in cases.values():
         if serve_args:
             case["server_params"].setdefault("serve_args", {}).update(serve_args)
+        if stage_overrides:
+            stages = case["server_params"].setdefault("stage_overrides", {})
+            for stage, override in stage_overrides.items():
+                stages.setdefault(stage, {}).update(override)
+        if phase is not None:
+            selected = [
+                params for params in case["benchmark_params"]
+                if params.get("enabled", True) and params.get("eval_phase") == phase
+            ]
+            if len(selected) != 1:
+                raise ValueError(f"Expected one enabled {phase} phase in {case['test_name']}")
+            case["benchmark_params"] = selected
         if concurrency is not None:
             for params in case["benchmark_params"]:
                 loads = params["max_concurrency"]
                 if concurrency not in loads:
-                    raise ValueError(f"Upstream workload {params['name']} has no C{concurrency}")
+                    workload = params.get("name", case["test_name"])
+                    raise ValueError(f"Upstream workload {workload} has no C{concurrency}")
                 index = loads.index(concurrency)
                 params["max_concurrency"] = [concurrency]
                 params["num_prompts"] = [params["num_prompts"][index]]

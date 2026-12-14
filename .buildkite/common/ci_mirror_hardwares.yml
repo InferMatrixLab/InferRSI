@@ -12,7 +12,7 @@ cpu:
   secrets: *swr_secrets
   agents:
     queue: "910B4_1"
-  plugins:
+  plugins: &ascend_plugins
     - *swr_login
     - ./.buildkite/plugins/local-image-cleanup: {}
     - docker#v5.15.0:
@@ -46,3 +46,9 @@ cpu:
           - INFERRSI_TEST_AGENT_TASK
           - BUILDKITE_BUILD_ID
           - BUILDKITE_COMMIT
+
+910B4_2:
+  secrets: *swr_secrets
+  agents:
+    queue: "910B4_2"
+  plugins: *ascend_plugins

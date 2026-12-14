@@ -232,6 +232,8 @@ def test_agent_optimization(tmp_path):
         pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
     config_path = Path(config_path).resolve(strict=True)
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    if config.get("draft_only"):
+        pytest.fail("Draft task requires audio quality and profiler evidence before execution")
     artifacts = ("buildkite-artifacts" if os.environ.get("BUILDKITE_BUILD_ID")
                  else os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY"))
     if platform := config.get("platform"):
@@ -310,7 +312,8 @@ def test_agent_optimization(tmp_path):
     freeze_runner(
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
-        concurrency=omni_config.get("concurrency"),
+        concurrency=omni_config.get("concurrency"), phase=omni_config.get("phase"),
+        stage_overrides=omni_config.get("stage_overrides"),
     )
 
     campaign = tmp_path / "campaign"

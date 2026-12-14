@@ -1,0 +1,63 @@
+{
+  "platform": "linux",
+  "prompt": "Before editing, cite the measured baseline operator or stage bottleneck, and state the expected effect of the candidate. Preserve weights, Seed-TTS inputs, placement and evaluation settings.",
+  "device": {
+    "model": "Ascend 910B4",
+    "count": 2
+  },
+  "model": {
+    "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+  },
+  "session": {
+    "include": [
+      "vllm_omni"
+    ],
+    "instructions": "README.md",
+    "workload": "Qwen3-TTS Base English Seed-TTS voice cloning",
+    "repetitions": 1,
+    "rounds": 4,
+    "max_minutes": 720,
+    "evaluation_timeout_seconds": 14400,
+    "final_reserve_seconds": 14400
+  },
+  "agent_command": [
+    "codex",
+    "exec",
+    "-"
+  ],
+  "reference_guard": {
+    "max_age_seconds": 43200
+  },
+  "intake": {
+    "optimization.objective": "Reduce mean audio real-time factor",
+    "optimization.framework": "vllm",
+    "optimization.plane": "model",
+    "environment.backend": "ascend"
+  },
+  "omni_bench": {
+    "dataset_id": "seed-tts",
+    "phase": "throughput",
+    "concurrency": 64,
+    "stage_overrides": {
+      "0": {
+        "devices": "0"
+      },
+      "1": {
+        "devices": "1"
+      }
+    },
+    "metrics": {
+      "mean_audio_rtf": "minimize",
+      "mean_audio_ttfp_ms": "minimize",
+      "audio_throughput": "maximize",
+      "request_throughput": "maximize"
+    },
+    "performance_gate": {
+      "max_regression_pct": 5
+    },
+    "upstream_cases": [
+      "test_qwen3_tts_base"
+    ]
+  },
+  "draft_only": true
+}
