@@ -203,7 +203,7 @@ def test_ranked_case_title_counts_toward_selection_bytes_for_the_handoff():
     request = _request(query="drama3 rejected directions", ids=[], selection_limits=limits)
     ranked = provider.collect(request)
     first = "checkout:case.drama3-rejected-directions"
-    second = "checkout:case.h3-rejected-directions"
+    second = "checkout:case.qwen-b300-rejected-directions"
     assert [row["pin"] for row in ranked.items] == [
         {"reference": second, "revision": reader.read(second).revision}
     ]

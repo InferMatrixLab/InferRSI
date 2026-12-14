@@ -3,7 +3,7 @@
 Scope: MiniMax-H3 T2VA on four accelerators, Ascend 910B and NVIDIA H200.
 The [structured record](h3-rejected-directions.json) owns identity, sources,
 scope and the typed findings; this document repeats its observations for a
-reader. Three pull requests own the observations:
+reader. Four pull requests own the observations:
 
 - [vllm-omni#11761](https://github.com/vllm-project/vllm-omni/pull/11761) (merged)
   for the Ascend 50-step layout and the cross-engine comparison.
@@ -11,6 +11,8 @@ reader. Three pull requests own the observations:
   for the 8-step GPU recipe and its memory baseline.
 - [vllm-omni#11903](https://github.com/vllm-project/vllm-omni/pull/11903) (open)
   for the fused fc1 dispatch condition.
+- [vllm-omni#11902](https://github.com/vllm-project/vllm-omni/pull/11902) (open)
+  for the H200 cache-budget row that the adaLN record carries.
 
 The final campaign result belongs to the retained stack, not to these rejected
 directions. No source experiment is rerun here, and no direction is ruled out

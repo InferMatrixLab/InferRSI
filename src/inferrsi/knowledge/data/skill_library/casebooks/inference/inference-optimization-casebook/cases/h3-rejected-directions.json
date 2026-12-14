@@ -33,11 +33,18 @@
       "status": "open",
       "accessed_at": "2026-12-12",
       "upstream_head": "0c36f8bddbdefc80d1f13fc81f911716ad3d1de7"
+    },
+    {
+      "type": "pull_request",
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11902",
+      "commit": "8def10454efd241d273e259883d70f7f8083ffdf",
+      "status": "open",
+      "upstream_head": "8def10454efd241d273e259883d70f7f8083ffdf"
     }
   ],
   "applicability": [
     "MiniMax-H3 T2VA on four Accelerators: Ascend 910B/910B1 and NVIDIA H200",
-    "Only the individual directions recorded in the three pull requests; the campaigns themselves are not rerun here"
+    "Only the individual directions recorded in the four pull requests; the campaigns themselves are not rerun here"
   ],
   "tags": [
     "negative-evidence",

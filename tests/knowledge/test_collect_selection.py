@@ -15,15 +15,9 @@ H3 = "inferrsi.common.skills.audit_h3_runtime_residency"
 AFD = "inferrsi.cuda.skills.audit_afd_p2p_exchanges"
 
 
-def test_find_discovery_still_returns_the_residency_skill_for_its_cue():
-    hits = find("MiniMax-H3 AdaLN SSD", load_corpus(), limit=3, pin_material=True)["items"]
-    refs = {hit["material_ref"] for hit in hits}
-    assert "package:" + H3 in refs
-
-
 @pytest.mark.parametrize(("cue", "identity"), [
     ("cgroupv2", CGROUP),
-    ("MiniMax-H3 AdaLN SSD", "vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget"),
+    ("MiniMax-H3 AdaLN SSD", H3),
     ("P2pNccl", AFD),
     ("DLRover replica recovery", "inferrsi.common.skills.checkpoint_recovery_consistency"),
     ("cgroupv2 cpu.stat.local", CGROUP),
