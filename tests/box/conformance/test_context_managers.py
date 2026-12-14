@@ -449,7 +449,10 @@ def _check_owned_freeze(worker):
             assert (after["code"], after["phase"]) == ("unsafe_point", "rejected"), after
         assert install(box, module, 7)["code"] == "ok"
         live = module.scope.__wrapped__.__code__
+        marker = [object()]
+        assert any(referrer is marker for referrer in gc.get_referrers(marker[0]))
         gc.freeze()
+        assert not any(referrer is marker for referrer in gc.get_referrers(marker[0]))
         assert not heap_covered()
         result = box.uninstall()
         assert (result["code"], result["phase"]) == ("restart_required", "rejected"), result
