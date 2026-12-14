@@ -389,6 +389,7 @@ def test_agent_optimization(tmp_path):
         assert authorization["rule"] == ci_rule
         (artifact_directory / "ci-authorization.json").write_text(
             json.dumps({
+                "buildkite_job_id": os.environ.get("BUILDKITE_JOB_ID"),
                 "baseline_revision": source_revision,
                 "intake_sha256": receipt["sha256"],
                 "authorization": authorization,
@@ -482,6 +483,7 @@ def test_agent_optimization(tmp_path):
         artifact_directory = Path(artifacts)
         (artifact_directory / "final-retest.json").write_text(
             json.dumps({
+                "buildkite_job_id": os.environ.get("BUILDKITE_JOB_ID"),
                 "baseline_revision": source_revision,
                 "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
                 "final_attempt_id": final_id,

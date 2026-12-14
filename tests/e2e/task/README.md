@@ -85,7 +85,10 @@ To publish from Buildkite, set `INFERRSI_E2E_PR_FORK` to a writable
 experiment job uploads the patch and a version 2 publication manifest with the
 baseline revision, patch SHA-256, retest initiator and verified final measurements.
 It also archives the final retest summary and the matched CI authorization
-receipt without the policy contents. The dependent job on the `cpu` queue downloads
+receipt without the policy contents. Both record `BUILDKITE_JOB_ID` so the
+[InferRSI release gate](../../../docs/release-notes/README.md#required-a2-e2e)
+can reject stale files from a reused checkout. The gate works with upstream
+publication disabled. The dependent job on the `cpu` queue downloads
 both files from that experiment step, verifies the patch, fetches the pinned
 baseline and runs the publication script on the CPU runner using Python 3,
 Git and the GitHub API. New draft PRs include the per-workload final retest

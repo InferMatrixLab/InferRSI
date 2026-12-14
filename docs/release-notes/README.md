@@ -12,8 +12,9 @@ After weekly activation, Sunday runs both channels. Each skips an unchanged sour
 baseline. A preview can therefore become stable on the same commit. A published
 stable release also satisfies the current Sunday-to-Saturday window on retries.
 Drafts and reserved tags consume version numbers. Evidence archive tags are
-outside the numeric sequence. Both channels build and validate packages before
-publication. A stable release uses reviewed highlights from
+outside the numeric sequence. Every channel requires a [verified A2 E2E run](#required-a2-e2e)
+on the exact release commit and successful package checks before publication.
+A stable release uses reviewed highlights from
 `docs/release-notes/<tag>.md` when present. Otherwise the notes job generates a
 summary from the channel baseline. GitHub's generated changelog covers that
 same range. The daily publisher checks that the latest numeric release still
@@ -30,7 +31,7 @@ Release. It must not create code commits, edit repository files, create/update/
 delete code branches, create/approve/merge PRs or enable auto-merge. Configuration
 development and review are contributor work; they are not bot capabilities.
 
-Plan/build/notes jobs have Contents read access. Only the publisher receives Contents
+Plan, build, E2E and notes jobs have Contents read access. Only the publisher receives Contents
 write; Pull requests permission is explicitly none. The publisher validates its
 tag/SHA inputs and never checks out or executes repository code. Regression
 tests execute its actual shell commands against a recording GitHub mock that
@@ -75,7 +76,9 @@ configuration does not silently change their access or existing branch rules.
    Markdown summary is transferred as a separate artifact. Missing credentials,
    API/validation errors and unavailable notes artifacts fall back to the
    existing GitHub-generated notes.
-5. A separate write job verifies the artifacts, source ancestry and release
+5. The read-only E2E job checks the planned commit against the Buildkite experiment
+   and its final retest. It runs alongside the Windows replay and notes jobs.
+6. A separate write job verifies the E2E commit, artifacts, source ancestry and release
    state again. It creates the remote tag only after validation, creates an
    internal draft, uploads wheel/sdist/both plugin ZIPs/checksums and automatically publishes
    after confirming the attachments and tag identity. It does not execute
@@ -89,6 +92,32 @@ channel's previous published tag. A release describes
 software changes; CPU/package checks do not establish campaign `PASS`, model
 quality or service performance. Such claims retain the acceptance and evidence
 requirements in [contributing](../contributing.md#evidence-and-claims).
+
+## Required A2 E2E
+
+Run the [Buildkite agent optimization task](../../tests/e2e/task/README.md#buildkite-nightly)
+on the protected default branch before the release window. Use the full InferRSI
+commit SHA, `NIGHTLY=1` and the authorized `qwen-a2-nightly` rule. Leave
+`INFERRSI_E2E_PREPARE_INTAKE` and `INFERRSI_E2E_PR_FORK` unset. Allow time for the
+image build, the real agent and the independent final retest. Buildkite scheduling
+and compute authorization remain with the pipeline owner.
+
+The Release bot reads the newest build for the planned branch and commit from
+the [InferRSI pipeline](https://buildkite.com/infermatrixlab/inferrsi).
+It does not launch an additional A2 run. If main advanced before planning,
+run E2E for the new commit. A previously tested revision cannot qualify a later
+one. When a run is still pending, retry the release after completion.
+
+The build and its `qwen-image-agent-a2` job must both succeed. The
+[verifier](../../tools/release/check_release_e2e.py) checks `ci-authorization.json`
+and `final-retest.json` from that job. Both must identify the same job and
+upstream baseline. The authorization must match the InferRSI revision and rule.
+The final retest must record a verified binding, a matching attempt and initiator,
+and a `PASS` verdict. Skipped or prepare-only runs, unavailable or expired
+receipts, cancellations, failures and inconclusive results block the publisher
+before it creates any remote tag. A newer unsuccessful run supersedes an older
+success for the same commit. The E2E log identifies the accepted Buildkite
+build. Keep the receipts in Buildkite through publication and any retry.
 
 ## AI release summaries
 
@@ -169,14 +198,21 @@ installation wrapper is packaged.
 
 Merge the configuration into the default branch. GitHub Actions and the listed
 actions must be allowed by organization policy, and the publisher needs
-`contents: write`. Ordinary releases need no extra secret, PAT, GitHub App or
-repository-wide write default. AI summaries additionally use the optional
+`contents: write`. Configure the Actions secret `INFERRSI_BUILDKITE_READ_TOKEN`
+with read-only access to the InferRSI pipeline
+([read_builds](https://buildkite.com/docs/apis/rest-api/builds#list-builds-for-a-pipeline)
+and [read_artifacts](https://buildkite.com/docs/apis/rest-api/artifacts)).
+Only the E2E verification step receives it. No Buildkite write access is required.
+Missing access blocks publication. AI summaries additionally use the optional
 `DS_API_KEY` secret described above. The workflow guards the canonical
 repository and default branch; copies must deliberately update that repository
 guard.
 
 Under **Actions → Release bot → Run workflow**, select the default branch and
 leave **dry_run** checked. Select **weekly** to rehearse the stable path.
+For an eligible commit, check that the E2E job reports the expected commit
+and Buildkite build number and the publisher is skipped. A rehearsal with no
+eligible changes skips E2E and cannot verify setup.
 If a stable release already exists in the current Sunday-to-Saturday window,
 the dry run reports a skip before building, even if new commits have landed.
 When a build uses generated notes and `DS_API_KEY` is configured, the dry run

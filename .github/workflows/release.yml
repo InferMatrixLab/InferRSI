@@ -258,6 +258,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  e2e:
+    needs: [plan, build]
+    if: needs.plan.outputs.release == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Require a verified Buildkite A2 final retest for this source
+        id: verify
+        env:
+          BUILDKITE_READ_TOKEN: ${{ secrets.INFERRSI_BUILDKITE_READ_TOKEN }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          python -I tools/release/check_release_e2e.py --commit "$RELEASE_COMMIT" --branch "$DEFAULT_BRANCH"
+          echo "commit=$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+
   notes:
     needs: [plan, build]
     if: needs.plan.outputs.release == 'true' && needs.build.result == 'success'
@@ -314,10 +340,11 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [plan, build, windows-tasks, notes]
+    needs: [plan, build, windows-tasks, e2e, notes]
     if: >-
       always() && !cancelled() &&
       needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      needs.e2e.result == 'success' && needs.e2e.outputs.commit == needs.plan.outputs.commit &&
       ((needs.build.outputs.generation != '' && needs.windows-tasks.result == 'success') ||
        (needs.build.outputs.generation == '' && needs.windows-tasks.result == 'skipped')) &&
       (needs.build.outputs.generation == '' ||
@@ -336,6 +363,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      E2E_COMMIT: ${{ needs.e2e.outputs.commit }}
       PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
       NOTES_START_TAG: ${{ needs.plan.outputs.notes_start_tag }}
       REVIEWED_NOTES: ${{ needs.plan.outputs.reviewed_notes }}
@@ -350,6 +378,7 @@ jobs:
           version_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           [[ "$RELEASE_TAG" =~ $version_tag ]]
           [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$E2E_COMMIT" == "$RELEASE_COMMIT" ]]
           [[ -z "$PREVIOUS_TAG" || "$PREVIOUS_TAG" =~ $version_tag ]]
           [[ -z "$NOTES_START_TAG" || "$NOTES_START_TAG" =~ $version_tag ]]
           [[ "$REVIEWED_NOTES" == true || "$REVIEWED_NOTES" == false ]]

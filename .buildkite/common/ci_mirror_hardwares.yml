@@ -45,4 +45,5 @@ cpu:
           - INFERRSI_E2E_CI_RULE
           - INFERRSI_TEST_AGENT_TASK
           - BUILDKITE_BUILD_ID
+          - BUILDKITE_JOB_ID
           - BUILDKITE_COMMIT
