@@ -14,7 +14,7 @@
     "50step",
     "npu"
   ],
-  "summary": "The adaLN projection cache holds about 14 of 50 schedule steps at its 256 MiB default, so every later step stages the offloaded weights again. Two same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget measured 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base. An earlier comparison of 261.03 s to 215.38 s is not conclusive because its baseline moved to 290.5 s in a later session.",
+  "summary": "At its 256 MiB default, the adaLN projection cache is estimated to hold about 14 of 50 schedule steps for this MiniMax-H3 recipe, implying that later steps stage the offloaded weights again. Two same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget measured 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base. An earlier comparison of 261.03 s to 215.38 s is not conclusive because its baseline moved to 290.5 s in a later session.",
   "status": "imported",
   "verification": {
     "locally_verified": false,
@@ -94,7 +94,7 @@
       "id": "budget-coverage",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "At the 256 MiB default a 50-step schedule holds about 14 of 50 steps; every later step stages the offloaded AdaLN weights again.",
+      "description": "At the 256 MiB default, the cited MiniMax-H3 50-step recipe is estimated to hold about 14 of 50 steps in cache, implying that later steps stage the offloaded AdaLN weights again.",
       "when": {
         "hardware": "Ascend 910B1",
         "workload": "50step-t2va"
