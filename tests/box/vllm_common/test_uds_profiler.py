@@ -118,17 +118,22 @@ def test_controller_uds_profiler_lifecycle_guards_and_403_isolation():
             assert ("POST", "/start_profile") not in calls
             assert ("POST", "/stop_profile") not in calls
 
-            with closing(HTTPConnection("127.0.0.1", lab._port, timeout=5.0)) as conn:
-                for route in ("/start_profile", "/stop_profile"):
-                    conn.request(
-                        "POST",
-                        route,
-                        body=b"{}",
-                        headers={"Content-Type": "application/json"},
-                    )
-                    resp = conn.getresponse()
-                    resp.read()
-                    assert resp.status == 403
+            assert lab.begin_inference_stage("active-stage")
+            try:
+                with closing(HTTPConnection("127.0.0.1", lab._port, timeout=5.0)) as conn:
+                    for route in ("/start_profile", "/stop_profile"):
+                        for extra_headers in ({}, {"X-Inferrsi-Box-Profiler": "active-stage"}):
+                            conn.request(
+                                "POST",
+                                route,
+                                body=b"{}",
+                                headers={"Content-Type": "application/json", **extra_headers},
+                            )
+                            resp = conn.getresponse()
+                            resp.read()
+                            assert resp.status == 403
+            finally:
+                assert lab.finish_inference_stage("active-stage") == 0
 
             with pytest.raises(BoxError) as err:
                 lab.stop_profile(monotonic() + 5.0)

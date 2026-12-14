@@ -422,14 +422,7 @@ def main():
         return
     if phase == "profile":
         started = time.time()
-        headers = {"X-Inferrsi-Box-Profiler": os.environ["INFERRSI_BOX_PROFILER_TOKEN"]}
-        with urlopen(Request(endpoint + "/start_profile", data=b"{}", headers=headers)) as resp:
-            assert resp.status == 200
-        try:
-            _post(endpoint, {"prompt": "graph-narrow", "max_tokens": 2})
-        finally:
-            with urlopen(Request(endpoint + "/stop_profile", data=b"{}", headers=headers)) as resp:
-                assert resp.status == 200
+        _post(endpoint, {"prompt": "graph-narrow", "max_tokens": 2})
         trace = result_path.parents[2] / "profile.trace"
         trace.write_text("synthetic profile")
         atomic_write_json(result_path, {
