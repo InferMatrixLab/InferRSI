@@ -1,0 +1,9 @@
+name: Local CI Image Cleanup
+description: Remove the current build's local image tag after the test container exits.
+author: https://github.com/InferMatrixLab
+requirements:
+  - bash
+  - docker
+configuration:
+  properties: {}
+  additionalProperties: false
