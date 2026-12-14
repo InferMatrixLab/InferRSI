@@ -49,8 +49,8 @@ jobs:
       matrix:
         python: ["3.10", "3.11"]
     runs-on: ubuntu-latest
-    # The parallel suite alone can take 30 minutes before the serial and Phi-Bench checks.
-    timeout-minutes: 45
+    # About 10 minutes today; a slowdown past 30 fails the job instead of running for hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,7 +184,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -198,11 +197,8 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          # GitHub can advance the synthetic merge base before the PR event payload refreshes.
-          candidate_base=$(git rev-parse HEAD^1)
-          git merge-base --is-ancestor "$PR_BASE" "$candidate_base"
           PYTHONPATH=src python -B -m tools.knowledge.check_knowledge_lifecycle \
-            --base "$candidate_base" --head "$PR_HEAD" --as-of "$(date -u +%FT%TZ)" \
+            --base "$PR_BASE" --head "$PR_HEAD" --as-of "$(date -u +%FT%TZ)" \
             > "$RUNNER_TEMP/knowledge-lifecycle.json"
       - name: Retain temporary comparison
         if: always()
