@@ -195,10 +195,12 @@ with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
 environment so it is available when the pipeline is uploaded. Device and mount paths must match
 the assigned `910B4_1` test agent.
-The agent hook reserves one Ascend device. The repository pre-command hook
-exports the reserved ID as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
-mounts that device. The A2 job lets CANN enumerate the single mounted NPU
-using its container-local device ID.
+The deployment hook reserves the device count configured for the queue. The
+existing Qwen Image job uses `910B4_1`; the proposed dual-device TTS preset
+uses `910B4_2`. The deployment hook must supply distinct physical IDs in
+`BUILDKITE_NPU_RESERVED` as a comma-separated list. The repository pre-command
+hook validates and forwards that list as `ASCEND_VISIBLE_DEVICES`. Inside the
+container, stage placement uses container-local device IDs.
 The hardware preset mounts the shared A2 model cache `/data/nvme1/models`
 at `/opt/hf-cache`
 and sets `HF_HOME` inside the container. All agents in the queue must expose the
@@ -216,6 +218,11 @@ same host cache path.
 | `YIBU_API_KEY` | Buildkite Secret used by the Codex agent's Yibu provider. |
 | `INFERRSI_E2E_PR_FORK` | Optional fork, as `OWNER/vllm-omni`. When unset, the job exports a patch. |
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
+
+A task's optional `profiling` section enables a separate baseline diagnostic run.
+Its `requests` field caps diagnostic requests per load point. Profile summaries
+are passed to the agent before the first candidate. Changing this section changes
+the frozen launch inputs, so prepare and review the launch digest again.
 
 Prepare the launch with `INFERRSI_E2E_PREPARE_INTAKE=1` in an A2 container using
 the job's paths and options. The job selects a named rule from the appropriate

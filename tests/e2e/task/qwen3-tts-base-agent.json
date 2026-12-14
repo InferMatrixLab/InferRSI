@@ -1,5 +1,8 @@
 {
   "platform": "linux",
+  "profiling": {
+    "requests": 2
+  },
   "prompt": "Before editing, cite the measured baseline operator or stage bottleneck, and state the expected effect of the candidate. Preserve weights, Seed-TTS inputs, placement and evaluation settings.",
   "device": {
     "model": "Ascend 910B4",

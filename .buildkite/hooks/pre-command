@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 
-# The runner reserves physical devices before the container starts.
-expected_devices=${INFERRSI_E2E_NPU_COUNT:-1}
-if [[ -n ${BUILDKITE_NPU_RESERVED:-} || $expected_devices == 2 ]]; then
-  case "$expected_devices" in
-    1) pattern='^[0-9]+$' ;;
-    2) pattern='^[0-9]+,[0-9]+$' ;;
-    *) printf 'Unsupported NPU reservation count: %s\n' "$expected_devices" >&2; exit 2 ;;
-  esac
-  if [[ ! ${BUILDKITE_NPU_RESERVED:-} =~ $pattern ]]; then
-    printf 'Expected %s numeric NPU ID(s) from the Buildkite agent hook.\n' "$expected_devices" >&2
-    exit 2
+# The deployment hook reserves the physical devices configured for its queue.
+validate_npu_reservation() {
+  local reservation=$1 id
+  local -a ids
+  local -A seen=()
+  if [[ ! $reservation =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+    printf 'Expected comma-separated numeric NPU IDs from the Buildkite agent hook.\n' >&2
+    return 2
   fi
-  if [[ $expected_devices == 2 ]]; then
-    IFS=, read -r first second <<< "$BUILDKITE_NPU_RESERVED"
-    if [[ ${first#"${first%%[!0]*}"} == ${second#"${second%%[!0]*}"} ]]; then
-      printf 'Expected two distinct physical NPU IDs.\n' >&2
-      exit 2
+  IFS=, read -r -a ids <<< "$reservation"
+  for id in "${ids[@]}"; do
+    id=${id#"${id%%[!0]*}"}
+    id=${id:-0}
+    if [[ -v seen[$id] ]]; then
+      printf 'Expected distinct physical NPU IDs from the Buildkite agent hook.\n' >&2
+      return 2
     fi
-  fi
+    seen[$id]=1
+  done
+}
+
+if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
+  validate_npu_reservation "$BUILDKITE_NPU_RESERVED" || exit "$?"
   export ASCEND_VISIBLE_DEVICES="$BUILDKITE_NPU_RESERVED"
   mkdir -p -- buildkite-artifacts || exit 1
 fi
