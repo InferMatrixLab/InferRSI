@@ -261,8 +261,10 @@ def run(args, protocol):
             write_json(args.result, result)
         return result
     except (OSError, ValueError, KeyError, TypeError) as error:
+        reason = ("quality_cache_busy" if isinstance(error, quality_jobs.QualityCacheBusy)
+                  else "incomplete_or_invalid_quality_evidence")
         result = {"verdict": "INCONCLUSIVE", "quality_passed": None,
-                  "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error),
+                  "reason": reason, "detail": str(error),
                   "dataset": "vbench-fixed-target-v1",
                   "assessment_basis": plan["assessment_basis"],
                   "evaluation_scope": "custom_vbench_target",
@@ -302,7 +304,8 @@ def script_main():
     _arguments(parser)
     args = parser.parse_args()
     result = run(args, Path(sys.argv[0]).resolve().parent)
-    return 2 if result.get("reason") == "quality_execution_in_progress" else 0
+    busy = result.get("reason") in ("quality_execution_in_progress", "quality_cache_busy")
+    return 2 if busy else 0
 
 
 def register(commands):

@@ -467,8 +467,10 @@ reused from a different target, seed list, scoring definition or asset digest.
 
 The shared cache uses a nonblocking lock for evaluation. If another protocol
 holds that lock, the new invocation returns INCONCLUSIVE before registering a
-job or launching workers. Retry after the lock is released. This contention
-alone requires no recovery. Finish baseline pre-population before starting search.
+job or launching workers. For protocols with a validation budget, the generated
+`quality.py` reports `quality_cache_busy` and exits with code 2. Retry after the
+lock is released. This contention alone requires no recovery. Finish baseline
+pre-population before starting search.
 
 Candidate quality always uses its enclosing session attempt's identity and
 directory. `session final` creates another attempt and executes that candidate

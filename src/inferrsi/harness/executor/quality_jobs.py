@@ -15,6 +15,10 @@ INVENTORY_ENV = "INFERRSI_QUALITY_LAUNCH_INVENTORY"
 EMPTY = {"recorded_empty", "observed_empty", "not_spawned"}
 
 
+class QualityCacheBusy(BlockingIOError):
+    """The shared cache lock was unavailable before job admission."""
+
+
 class QualityJobBusy(ValueError):
     def __init__(self, record):
         super().__init__("Quality execution is active or unresolved; "
@@ -281,7 +285,10 @@ def claim(plan, result, work_roots, *, cache=None, baseline_cache=None):
             raise QualityJobBusy(previous)
         # Cache contention must leave the previous job intact, with nothing to recover.
         if cache is not None:
-            locks.enter_context(file_lock(cache / ".quality.lock"))
+            try:
+                locks.enter_context(file_lock(cache / ".quality.lock"))
+            except BlockingIOError as error:
+                raise QualityCacheBusy("Shared cache busy. Retry after lock release.") from error
         ident = uuid.uuid4().hex
         inventory = root / "jobs" / (ident + "-launches.json")
         durable_write_json(inventory, {"schema_version": 1, "paths": []}, exclusive=True)
