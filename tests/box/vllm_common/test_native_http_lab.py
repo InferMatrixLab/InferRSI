@@ -1016,7 +1016,6 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         fixture_flags={"abort_hang": True},
         wait_timeout=0.2,
         abort_timeout=0.3,
-        timeout=3.0,
     )
     try:
         patch = _patch(box, "cannot-abort")
@@ -1024,7 +1023,8 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
             pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-wedged"})
             _wait(lambda: (tmp_path / "hang-wedged.waiting").is_file())
             res = box.install(patch)
-            assert res["code"] == "in_doubt"
+            assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt"), res
+            assert "mode=abort timed out" in res["details"]["reason"]
             assert box.isolated
             assert _fixture_state(tmp_path)["commit_rpc_calls"] == 0
         # Respawn replaces the wedged process group cleanly.

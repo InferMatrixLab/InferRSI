@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 
@@ -999,8 +1000,18 @@ def test_wait_reports_authoritative_blocked_state_not_worker_crash(tmp_path, mon
     # exists: session wait MUST remain strictly lock-free and read-only (never recover or block).
     _wait_owner_state(root, "unverified_terminal", timeout=10.0)
     pending_marker = root / ".diagnosis.trace.pending"
-    pending_marker.write_text('{"marker": true}\n', encoding="utf-8")
-    with file_lock(root / ".session.lock"):
+    # The terminal owner record can be visible before its writer releases the session lock.
+    lock_deadline = time.monotonic() + 5.0
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(file_lock(root / ".session.lock"))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= lock_deadline:
+                    raise
+                time.sleep(0.02)
+        pending_marker.write_text('{"marker": true}\n', encoding="utf-8")
         waited = _op(WaitSession(session=root, until="settled", attempt=aid, timeout=5.0))
     assert pending_marker.is_file()
     assert waited["exit_code"] == 2
