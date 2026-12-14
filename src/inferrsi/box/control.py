@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from threading import Event, Lock
 from time import monotonic
 from typing import Protocol
@@ -13,15 +13,20 @@ from uuid import uuid4
 
 from .patch import CompoundPatchSpec, PatchSpec, module_key, validate_source
 from .protocol import (
+    MUTATIONS,
     BoxError,
     Command,
     Identity,
+    LateReceipt,
     PatchHistory,
     decode,
     encode,
     identifier,
+    public_failure_diagnostics,
     receipt,
+    validate_failure_diagnostics,
     validate_receipt,
+    validate_receipt_header,
 )
 
 _MAX_IN_DOUBT_REASON_CHARS = 4096
@@ -57,6 +62,9 @@ class Box:
         self._patches: dict[str, PatchHistory] = {}
         self._modules: dict[str, tuple[str, dict]] = {}
         self._settled: dict[str, tuple[bytes, bytes]] = {}
+        self._pending_settlement = None
+        self._transactions = {}
+        self.transaction_recorder = None
         self._diagnostics: deque[dict] = deque(maxlen=100)
         self._isolated = False
         self._closed = False
@@ -76,12 +84,12 @@ class Box:
     @property
     def isolated(self) -> bool:
         with self._lock:
-            return self._isolated
+            return self._isolated or self._pending_settlement is not None
 
     @property
     def diagnostics(self) -> tuple[dict, ...]:
         with self._lock:
-            return tuple(dict(item) for item in self._diagnostics)
+            return tuple(deepcopy(self._diagnostics))
 
     def close(self) -> bool:
         with self._lock:
@@ -152,6 +160,7 @@ class Box:
                 settled = self._settled.get(operation_id)
                 if (
                     not self._isolated
+                    and self._pending_settlement is None
                     and settled is not None
                     and settled[1] == encode(evidence)
                     and evidence.get("operation") == "check"
@@ -169,9 +178,23 @@ class Box:
         """Retain late delivery for diagnosis without changing admission or settlement."""
         with self._lock:
             try:
-                self._record("late_receipt", decode(data))
+                value = decode(data)
+                operation_id = identifier(value.get("operation_id"))
+                transaction = self._transactions.get(operation_id)
+                if transaction is None:
+                    self._record("unassociated_late_receipt", {})
+                    return
+                command, _ = transaction
+                result, _ = validate_receipt_header(command, data)
+                self._record_late(command, result)
             except BoxError:
                 self._record("malformed_late_receipt", {})
+
+    def _record_late(self, command, result):
+        self._record("late_receipt", result)
+        _, recorder = self._transactions[command.operation_id]
+        if recorder is not None:
+            recorder("late", command, result)
 
     def _record(self, reason: str, value: dict) -> None:
         details = {"reason": reason}
@@ -193,6 +216,12 @@ class Box:
                     generation=identity.generation,
                     activation_id=identity.activation_id,
                 )
+            if reason in {"late_receipt", "isolation"}:
+                diagnostic = value["details"].get("failure_diagnostics")
+                if diagnostic is not None:
+                    details["failure_diagnostics"] = public_failure_diagnostics(
+                        diagnostic, value["phase"],
+                    )
         self._diagnostics.append(details)
 
     def _start(self, deadline: float) -> Identity:
@@ -215,6 +244,7 @@ class Box:
         cancellation: Event | None = None,
     ) -> dict:
         with self._lock:
+            self._publish_settlement()
             current = self._identity
             try:
                 op_id = uuid4().hex if operation_id is None else identifier(operation_id)
@@ -230,6 +260,7 @@ class Box:
                 )
             deadline = monotonic() + self._timeout
             command = Command(operation, op_id, uuid4().hex, deadline, expected or current, payload)
+            recorder = late = None
             try:
                 if operation == "install":
                     for edit in payload.get("edits", (payload,)):
@@ -269,24 +300,50 @@ class Box:
             elif cancellation is not None and cancellation.is_set():
                 result = receipt(command, current, "cancelled")
             else:
+                recorder = (
+                    self.transaction_recorder
+                    if operation in MUTATIONS or operation == "reset_respawn" else None
+                )
+                if recorder is not None:
+                    recorder("dispatch", command, None)
+                self._transactions[op_id] = (replace(command, payload={}), recorder)
                 try:
                     if operation == "reset_respawn":
                         result = self._respawn(command, cancellation)
                     else:
-                        result = self._exchange(command, cancellation)
+                        result, late = self._exchange(command, cancellation)
                 except BaseException:
                     result = self._in_doubt(command, "interrupted while a command was in flight")
-                    self._settled[op_id] = (key, encode(result))
+                    self._settle(command, key, result, recorder)
                     raise
-            self._settled[op_id] = (key, encode(result))
+            self._settle(command, key, result, recorder, late=late)
             return result
 
-    def _exchange(self, command: Command, cancellation: Event | None) -> dict:
+    def _settle(self, command, key, result, recorder, *, late=None):
+        self._pending_settlement = command, key, encode(result), recorder, late
+        self._publish_settlement()
+
+    def _publish_settlement(self):
+        if self._pending_settlement is None:
+            return
+        command, key, result, recorder, late = self._pending_settlement
+        if recorder is not None:
+            if late is not None:
+                recorder("late", command, deepcopy(late))
+            recorder("settled", command, decode(result))
+        self._settled[command.operation_id] = (key, result)
+        self._pending_settlement = None
+
+    def _late_outcome(self, command, late, reason):
+        self._record("late_receipt", late)
+        return self._in_doubt(command, reason, late["details"].get("failure_diagnostics")), late
+
+    def _exchange(self, command: Command, cancellation: Event | None) -> tuple[dict, dict | None]:
         try:
             data = command.wire()
             Command.parse(data)
         except BoxError as exc:
-            return receipt(command, self._identity, exc.code, details={"reason": str(exc)})
+            return receipt(command, self._identity, exc.code, details={"reason": str(exc)}), None
         try:
             data = self._lab.exchange(data, command.deadline, cancellation)
             result, current = validate_receipt(
@@ -299,20 +356,35 @@ class Box:
             if monotonic() >= command.deadline or (
                 cancellation is not None and cancellation.is_set()
             ):
-                self._record("late_receipt", result)
-                return self._in_doubt(command, "deadline or cancellation expired before settlement")
+                return self._late_outcome(
+                    command, result, "deadline or cancellation expired before settlement",
+                )
             if result["code"] == "in_doubt":
-                return self._in_doubt(command, result["details"].get("reason", "endpoint isolated"))
+                return self._in_doubt(
+                    command, result["details"].get("reason", "endpoint isolated"),
+                    result["details"].get("failure_diagnostics"),
+                ), None
             if current != self._identity and current.activation_id in self._activations:
                 self._record("reused_activation", result)
-                return self._in_doubt(command, "receipt reused an activation identity")
+                return self._in_doubt(command, "receipt reused an activation identity"), None
+        except LateReceipt as exc:
+            try:
+                late, _ = validate_receipt_header(command, exc.data)
+                if exc.failure_diagnostics is not None:
+                    late["details"]["failure_diagnostics"] = validate_failure_diagnostics(
+                        {"failure_diagnostics": exc.failure_diagnostics},
+                        command.operation_id, command.transaction_id,
+                    )
+            except BoxError:
+                return self._in_doubt(command, "invalid late receipt"), None
+            return self._late_outcome(command, late, str(exc))
         except TimeoutError:
             reason = (
                 "operation cancelled while in flight"
                 if cancellation is not None and cancellation.is_set()
                 else "operation deadline expired with no receipt"
             )
-            return self._in_doubt(command, reason)
+            return self._in_doubt(command, reason), None
         except (OSError, BoxError) as exc:
             if isinstance(exc, BoxError):
                 message = str(exc).strip()
@@ -323,9 +395,11 @@ class Box:
                 )
             else:
                 reason = "transport lost"
-            return self._in_doubt(command, reason)
+            return self._in_doubt(
+                command, reason, exc.failure_diagnostics if isinstance(exc, BoxError) else None,
+            ), None
         except Exception:
-            return self._in_doubt(command, "control transport failed")
+            return self._in_doubt(command, "control transport failed"), None
         details = result["details"]
         if result["code"] == "ok" and command.operation == "install":
             from .patch import install_specs, module_key
@@ -362,10 +436,12 @@ class Box:
                 del self._patches[patch_id]
         self._identity = current
         self._activations.add(current.activation_id)
-        return result
+        return result, None
 
-    def _in_doubt(self, command: Command, reason: str) -> dict:
+    def _in_doubt(self, command: Command, reason: str, diagnostic=None) -> dict:
         self._isolated = True
+        if not isinstance(reason, str):
+            reason = "endpoint isolated"
         if len(reason) > _MAX_IN_DOUBT_REASON_CHARS:
             reason = f"{reason[: _MAX_IN_DOUBT_REASON_CHARS - 3]}..."
         isolate = getattr(self._lab, "isolate", None)
@@ -384,6 +460,14 @@ class Box:
                 "cleanup_required": True,
             },
         )
+        if diagnostic is not None:
+            try:
+                result["details"]["failure_diagnostics"] = validate_failure_diagnostics(
+                    {"failure_diagnostics": diagnostic}, command.operation_id,
+                    command.transaction_id,
+                )
+            except BoxError:
+                pass
         self._record("isolation", result)
         return result
 

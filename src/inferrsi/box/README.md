@@ -229,6 +229,18 @@ The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.
 If the participant is lost or a receipt is incomplete, late, or inconsistent,
 the controller returns `in_doubt` and closes admission until verified respawn.
 
+Protocol v1 can carry `details.failure_diagnostics` alongside participant
+evidence. The native vLLM controller reports the RPC phase, registered rank and
+role, error code, and mismatched field names. It retains up to 32 entries within
+16 KiB and counts omitted entries. A verified rejection leaves the activation
+unchanged. A verified full rollback advances the activation to the restored
+state. An `in_doubt` result leaves the activation unchanged and isolates the Box.
+
+Managed service attempts retain Box transaction dispatches and outcomes under
+`box-transactions/`. Recovery records reference the attempt's transaction
+evidence by checksum. Late results are archived with their original transaction.
+Public diagnostics expose phase, role, rank, error code, field names, and state.
+
 Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process
 supervisor.

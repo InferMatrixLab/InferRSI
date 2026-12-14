@@ -120,8 +120,8 @@ def _resident_campaign(
     configuration = settings()
     if formal:
         configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
-        if formal == "ambiguous":
-            fault = "ambiguous_second_install"
+        if formal in {"ambiguous", "diagnosed"}:
+            fault = formal + "_second_install"
         elif formal == "cleanup":
             fault = "unknown_cleanup"
     else:
@@ -239,7 +239,7 @@ def _run_cli_round(root, candidate):
 
 @pytest.mark.parametrize(
     "second", [
-        "reject", "preflight", "runtime", "static", "ambiguous", "cleanup",
+        "reject", "preflight", "runtime", "static", "ambiguous", "diagnosed", "cleanup",
         "missing_profile", "invalid_profile",
     ],
 )
@@ -272,13 +272,36 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
         second_path = next((root / "rounds/round-02").glob("attempt-*"))
         rejection = service_io.read(second_path / "observation.json")
         execution = rejection["execution"]
-        if second in ("ambiguous", "cleanup"):
+        if second in ("ambiguous", "diagnosed", "cleanup"):
             assert completed.returncode == 2, (rejection["assessment"], completed.stderr)
             assert view["state"] == "blocked"
             assert read_owner_record(root)["state"] == "unverified_terminal"
             assert execution["cleanup_verified"] is False
             assert "box_fallback" not in execution
             assert not (second_path / "service/owner.json").exists()
+            if second == "diagnosed":
+                assert rejection["assessment"]["verdict"] == "INCONCLUSIVE"
+                assert view["completed_rounds"] == 1
+                assert "box_recovery" not in view["latest_observation"]
+                install = execution["box"]["install"]
+                assert install["details"]["failure_diagnostics"] == {
+                    "state": "in_doubt", "omitted_count": 0, "entries": [{
+                        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+                        "mismatched_fields": ["identity"],
+                    }],
+                }
+                from inferrsi.harness.manager._attempt_recovery import retained_box
+
+                retained = retained_box(
+                    root, rejection["box_recovery"], rejection["path"], rejection["attempt_id"],
+                )
+                dispatch, settled = retained["box_transactions"]
+                assert dispatch["event"] == "dispatch" and settled["event"] == "settled"
+                assert settled["transaction_id"] == install["transaction_id"]
+                assert settled["operation_id"] == install["operation_id"]
+                private = json.loads((root / settled["path"]).read_text(encoding="utf-8"))
+                [entry] = private["failure_diagnostics"]["entries"]
+                assert entry["identity"] == install["identity"]
             return
         assert completed.returncode == 0, (rejection["assessment"], completed.stderr)
         if second != "static":
