@@ -648,7 +648,7 @@ def test_unmanaged_and_empty_context_read_use_prepare_read(tmp_path, capsys):
     refs = skill_dir / "references"
     refs.mkdir()
     (refs / "empty.md").touch()
-    (refs / "notes.md").write_text("line one\nline two\nline three\n", encoding="utf-8")
+    (refs / "notes.md").write_bytes(b"line one\nline two\nline three\n")
 
     root = tmp_path / "unmanaged"
     assert main(["evidence", "init", "--id", "unmanaged-read", "--directory", str(root)]) == 0

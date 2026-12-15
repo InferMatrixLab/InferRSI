@@ -22,7 +22,7 @@ from tests.knowledge.test_atomic_casebooks import (
 from tests.knowledge.test_atomic_dense_evidence import LIBRARY, stage_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import allow
-from tools.plugin_bundle import _io_path
+from tools.plugins.plugin_bundle import _io_path
 
 NAME = "optimization-search-policy"
 REF = "checkout:" + NAME

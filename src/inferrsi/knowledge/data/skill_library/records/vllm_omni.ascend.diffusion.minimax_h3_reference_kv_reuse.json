@@ -1,85 +1,174 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse",
-  "title": "MiniMax-H3 reference KV reuse must balance ownership after Ulysses",
+  "title": "MiniMax-H3 reference KV placement across Ulysses ranks",
+  "repo": "vllm_omni",
   "backend": "ascend",
+  "component": "diffusion",
   "scenario": "diffusion.video_generation",
-  "summary": "A reference-KV reuse candidate fixes a slower pre-Ulysses prototype by caching full reference sequences per local head shard after All-to-All; reuse remains quality-sensitive and evidence is one-shot.",
-  "tags": [
-    "minimax_h3",
-    "ref2va",
-    "kv_cache",
-    "ulysses",
-    "pinned_memory",
-    "approximation",
-    "counterexample"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
-      "merge_commit": null,
-      "status": "open",
-      "accessed_at": "2026-10-09"
-    }
-  ],
+  "tags": ["minimax_h3", "ref2va", "kv_cache", "ulysses", "pinned_memory", "approximation", "counterexample"],
+  "summary": "The upstream experiment compared reference cache layouts. Its hardware revision and the rebased implementation have separate evidence.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "MiniMax-H3"},
   "applicability": {
-    "hardware": [
-      "4× Ascend 910B3, 64 GiB HBM/device"
-    ],
+    "hardware": ["4× Ascend 910B3, 64 GiB HBM/device"],
     "software": [
-      "Hardware environment vLLM 0.28.0, vllm-omni abbreviated validation commit 85d63868",
+      "Hardware report on vLLM 0.28.0, vllm-omni 85d63868 (resolved in tested source)",
       "Rebased source revision at import 6de9a18572ba3211fc33f47c8e5beaea8d895e98 targets vLLM 0.30 APIs; local rebase environment was incompatible"
     ],
-    "models": [
-      "MiniMax-H3"
-    ],
+    "models": ["MiniMax-H3"],
     "conditions": [
       "USP4/Ring1, 1344×768, 5-second output, 24 FPS, 50 steps",
       "Tier2, refresh interval 8, ring size 2, unquantized BF16 host cache",
       "4 images / 2-second reference video / 5-second reference video; one warmup then one measured request each"
     ]
   },
+  "limitations": [
+    "Reported open at the 2026-10-09 import. Hardware validation and port refer to different revisions.",
+    "One-shot measurements after warmup cannot establish variance or production tail latency.",
+    "Objective quality, host quantization E2E, remote reliability and cross-backend portability remain unverified."
+  ],
+  "sources": [
+    {
+      "id": "experiment",
+      "url": "https://github.com/vllm-project/vllm-omni/",
+      "type": "upstream_report",
+      "content_sha256": "46bbdfb8b5d43588848819c10d249d383d9c5b619c1569cf4b3c41384a26360e",
+      "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABSuZEXc8AAAABAroOKQ at 2026-09-23T09:41:19Z, UTF-8 diff, Purpose, test environment, disabled/pre/post rows and quality notes",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "tested",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/85d6386828c03bd25c0c40439f9212406901a173",
+      "type": "source_code",
+      "commit": "85d6386828c03bd25c0c40439f9212406901a173",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:678-745, post-Ulysses staging. Upstream names 85d63868 as the hardware revision.",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "port",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+      "type": "source_code",
+      "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:622-687, rank ownership, ring size and events",
+      "accessed_at": "2026-10-09",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "quant-tests",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+      "type": "test_code",
+      "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+      "locator": "tests/diffusion/models/minimax_h3/test_reference_kv_tier1.py:418-491, INT8 and FP8 cases",
+      "accessed_at": "2026-10-09",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "pre-shard-imbalance",
       "kind": "counterexample",
-      "description": "Pre-Ulysses prototype worsened E2E: 4 images 878321→913491 ms; 2s video 477610→675020 ms; 5s video 925693→1270051 ms. Sequence shards gave uneven reference ownership/H2D critical paths."
+      "use": "observation",
+      "description": "Pre-Ulysses prototype worsened E2E: 4 images 878321→913491 ms; 2s video 477610→675020 ms; 5s video 925693→1270051 ms. Sequence shards gave uneven reference ownership/H2D critical paths.",
+      "when": {"hardware": "910B3", "engine_version": "0.28.0", "dtype": "BF16"},
+      "evidence_refs": ["experiment"],
+      "limitations": ["4×910B3, vLLM 0.28.0, USP4/Ring1, 1344×768, 5 s, 24 FPS, 50 steps, BF16 Tier2, refresh 8, ring 2. One request per arm after warmup. No separate prototype commit or objective quality result in the report."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "The original table preserves all three regressions against disabled caching.", "revisit_when": ["Revisit if the prototype or timing attribution is corrected."]}
     },
     {
+      "id": "kv-028-4img",
       "kind": "upstream_reported",
-      "description": "Post-Ulysses E2E: 739566 ms (4 images), 441096 ms (2s video), 846829 ms (5s video), reported reductions 15.80%, 7.65%, 8.52% against disabled baselines. Peak HBM rises slightly."
+      "use": "observation",
+      "description": "Upstream 85d63868, 4 images. Disabled → post-Ulysses E2E 878321→739566 ms (reported reduction 15.80%). Peak HBM 22912→23114 MiB.",
+      "when": {"hardware": "910B3", "engine_version": "0.28.0", "dtype": "BF16", "workload": "4-images"},
+      "evidence_refs": ["experiment", "tested"],
+      "limitations": ["4×910B3, vLLM 0.28.0, USP4/Ring1, 1344×768, 5 s, 24 FPS, 50 steps, BF16 Tier2, refresh 8, ring 2. One request after warmup per arm. Manual quality inspection only. No timing evidence for the 0.30 port."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "Matched the disabled and post-Ulysses rows to the reported hardware revision.", "revisit_when": ["Reconcile corrected results or a new matched run for this input."]}
     },
     {
+      "id": "kv-028-2s",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Upstream 85d63868, 2s reference video. Disabled → post-Ulysses E2E 477610→441096 ms (reported reduction 7.65%). Peak HBM 24312→24394 MiB.",
+      "when": {"hardware": "910B3", "engine_version": "0.28.0", "dtype": "BF16", "workload": "video-2s"},
+      "evidence_refs": ["experiment", "tested"],
+      "limitations": ["4×910B3, vLLM 0.28.0, USP4/Ring1, 1344×768, 5 s, 24 FPS, 50 steps, BF16 Tier2, refresh 8, ring 2. One request after warmup per arm. Manual quality inspection only. No timing evidence for the 0.30 port."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "Matched the disabled and post-Ulysses rows to the reported hardware revision.", "revisit_when": ["Reconcile corrected results or a new matched run for this input."]}
+    },
+    {
+      "id": "kv-028-5s",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Upstream 85d63868, 5s reference video. Disabled → post-Ulysses E2E 925693→846829 ms (reported reduction 8.52%). Peak HBM 25894→26014 MiB.",
+      "when": {"hardware": "910B3", "engine_version": "0.28.0", "dtype": "BF16", "workload": "video-5s"},
+      "evidence_refs": ["experiment", "tested"],
+      "limitations": ["4×910B3, vLLM 0.28.0, USP4/Ring1, 1344×768, 5 s, 24 FPS, 50 steps, BF16 Tier2, refresh 8, ring 2. One request after warmup per arm. Manual quality inspection only. No timing evidence for the 0.30 port."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "Matched the disabled and post-Ulysses rows to the reported hardware revision.", "revisit_when": ["Reconcile corrected results or a new matched run for this input."]}
+    },
+    {
+      "id": "kv-layout",
       "kind": "source_inspected",
-      "description": "Post-All-to-All cache keeps the full reference sequence for each rank's local head shard; pinned host storage is staged through a 2–3-slot device ring with ready/consumed events."
+      "use": "mechanism",
+      "description": "Post-All-to-All cache keeps the full reference sequence for each rank's local head shard; pinned host storage is staged through a 2–3-slot device ring with ready/consumed events.",
+      "when": {"engine_version": "0.30.0"},
+      "evidence_refs": ["port", "experiment"],
+      "limitations": ["6de9a185 targeted vLLM 0.30 APIs. Recorded open on 2026-10-09. The rebased environment was incompatible with the device stack. No parity or speed claim."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "The state constructor and rank tracking show the layout on this port.", "revisit_when": ["Check changes to SP partitioning, reference indexing or ring events."]}
     },
     {
+      "id": "quality-inspection",
       "kind": "quality_limit",
-      "description": "Outputs were manually inspected with no obvious difference on tested prompts/seeds; no objective quality metric or repeated variance. INT8/FP8 host-cache modes have unit coverage but no Ascend E2E benchmark."
+      "use": "observation",
+      "description": "Manual inspection found no obvious change on the tested outputs. Objective quality and run-to-run variance were not measured.",
+      "when": {"hardware": "910B3", "engine_version": "0.28.0", "dtype": "BF16"},
+      "evidence_refs": ["experiment"],
+      "limitations": ["Only the reported prompts and seeds on 85d63868. BF16 storage does not establish timestep invariance."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "The author reports a visual check without an objective score.", "revisit_when": ["Recheck with paired quality metrics or a correction to the report."]}
+    },
+    {
+      "id": "quantization-coverage",
+      "kind": "quality_limit",
+      "use": "observation",
+      "description": "6de9a185 has INT8/FP8 host-cache unit cases. They do not establish Ascend E2E equivalence.",
+      "when": {"engine_version": "0.30.0"},
+      "evidence_refs": ["quant-tests", "experiment"],
+      "limitations": ["The reported device comparison used BF16. Quantized Ascend quality and speed were outside that comparison."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "Inspected the two quantization unit cases on the port.", "revisit_when": ["Revisit if quantization coverage changes or paired hardware runs appear."]}
     }
   ],
   "recommendations": [
-    "Treat periodic reference reuse as approximate unless timestep invariance is proven; BF16 storage alone does not make cached values exact.",
-    "Audit token/head ownership before choosing cache placement. Balance H2D and cache synchronization across SP ranks.",
-    "Separate unquantized reuse from INT8/FP8 host-cache quality/performance rows."
+    {
+      "id": "check-refresh-accuracy",
+      "text": "Treat periodic reference reuse as approximate unless timestep invariance is proven; BF16 storage alone does not make cached values exact.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["experiment"],
+      "limitations": ["Treat this as a validation step for periodic KV reuse. No equivalence claim."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "Refresh skips reference recomputation on intervening steps.", "revisit_when": ["Revisit when the refresh policy or timestep dependence changes."]}
+    },
+    {
+      "id": "audit-shards",
+      "text": "Audit token/head ownership before choosing cache placement. Balance H2D and cache synchronization across SP ranks.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse", "id": "kv-layout"}],
+      "limitations": ["Check that the target uses the inspected layout before changing placement."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "The audit follows rank ownership, independently of historical timing.", "revisit_when": ["Revisit changes in Ulysses ownership or transfer scheduling."]}
+    },
+    {
+      "id": "isolate-quantization",
+      "text": "Separate unquantized reuse from INT8/FP8 host-cache quality/performance rows.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["quant-tests", "experiment"],
+      "limitations": ["Use matched workloads. Unit coverage cannot validate quantized device outputs."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:28:02Z", "reason": "The device report and quantized unit cases exercise different modes.", "revisit_when": ["Revisit if host formats or quality criteria change."]}
+    }
   ],
   "validation_plan": [
     "Use a dependency-compatible exact branch; do not mix the vLLM 0.28 hardware environment with rebased vLLM 0.30 APIs without revalidation.",
     "Run targeted reference-KV and parallel tests, including disabled, refresh, ring staging, fallback and SP boundary handling.",
     "Repeat each matched reference workload at least three times and capture per-rank H2D, memory, latency and balance.",
     "Compare trajectory/video/audio/temporal metrics, varied prompts/references and refresh policies before promotion."
-  ],
-  "limitations": [
-    "Unmerged candidate at import; hardware validation source differs from rebased Source revision.",
-    "One-shot measurements after warmup cannot establish variance or production tail latency.",
-    "Objective quality, host quantization E2E, remote reliability and cross-backend portability remain unverified."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

@@ -31,27 +31,57 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.runtime_and_kv_ownership.json",
-        "sha256": "fc0a7ebad55f60b6e0459e0fb34cacbf7ac739f1a801c480c80294ef7d2935a3"
+        "sha256": "d6d06cb9b98d3f14f543ee9e2221dfe5d9311c8617f89777d6e9790e7ca7c37b"
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "step",
+        "locator": "Scheduler lines 1403–1415. Scheduled tokens, input budget and running requests."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pool",
+        "locator": "Block pool lines 666–727. Allocation, reference counting and return to the free queue."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "scheduler-api",
+        "locator": "Scheduler config lines 238–253. Custom class compatibility warning and resolution."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L613-L857",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "draft-slots",
+        "locator": "Scheduler lines 613–614, 711 and 857. Per-request draft slots and batch input accounting."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L2718-L2744",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "delay-release",
+        "locator": "Scheduler lines 2718–2744. Combining deferred release with the connector decision."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L3216-L3235",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "send-complete",
+        "locator": "Scheduler lines 3216–3235. Completing asynchronous saves and releasing blocks."
       }
     ],
     "attribution": [
@@ -59,19 +89,49 @@
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "step",
+        "locator": "Scheduler lines 1403–1415. Scheduled tokens, input budget and running requests."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pool",
+        "locator": "Block pool lines 666–727. Allocation, reference counting and return to the free queue."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "scheduler-api",
+        "locator": "Scheduler config lines 238–253. Custom class compatibility warning and resolution."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L613-L857",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "draft-slots",
+        "locator": "Scheduler lines 613–614, 711 and 857. Per-request draft slots and batch input accounting."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L2718-L2744",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "delay-release",
+        "locator": "Scheduler lines 2718–2744. Combining deferred release with the connector decision."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L3216-L3235",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "send-complete",
+        "locator": "Scheduler lines 3216–3235. Completing asynchronous saves and releasing blocks."
       }
     ],
     "id": "vllm.common.llm.runtime_and_kv_ownership.original",
@@ -93,9 +153,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.runtime_and_kv_ownership.json",
         "byte_range": [
           0,
-          3283
+          6391
         ],
-        "sha256": "fc0a7ebad55f60b6e0459e0fb34cacbf7ac739f1a801c480c80294ef7d2935a3"
+        "sha256": "d6d06cb9b98d3f14f543ee9e2221dfe5d9311c8617f89777d6e9790e7ca7c37b"
       }
     }
   },
@@ -106,8 +166,6 @@
   },
   "parts": {
     "identity": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — schema_version, id, title, repo, backend, component, scenario",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L0",
       "pointers": [
         "/schema_version",
@@ -116,156 +174,95 @@
         "/repo",
         "/backend",
         "/component",
-        "/scenario"
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        226
+        316
       ],
-      "sha256": "322edf089a6e3b3dd2c9cd2cf751789dc4770a326ef79c3c9c825459dff8fff0"
+      "sha256": "ba6e4a0b15e8e6e993515e82b6d24c8713f49c59df24257be0812f7dfb462bef"
     },
     "status": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — status",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L1",
       "pointers": [
-        "/status"
+        "/status",
+        "/verification"
       ],
       "byte_range": [
-        230,
-        250
+        474,
+        571
       ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
     },
     "summary": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — summary",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L1",
       "pointers": [
         "/summary"
       ],
       "byte_range": [
-        254,
-        404
+        320,
+        470
       ],
       "sha256": "ec83498b0be8912f956e1b4689a5cdc71b740fdcacd1fd28054c6671ba7fdc22"
     },
     "translation": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — translations",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L2",
       "pointers": [
         "/translations"
       ],
       "byte_range": [
-        408,
-        658
+        6046,
+        6270
       ],
-      "sha256": "63a4e8218fe6fd03c537639c00c27240c91e147c919590549ef1634f2dfa7e71"
-    },
-    "identity-2": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — tags",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        662,
-        776
-      ],
-      "sha256": "e1c2e10e4fef7b4ae644feb6b93df6f5306b5b77b6aeaa29a2678031a555578b"
-    },
-    "sources": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — sources",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        780,
-        1601
-      ],
-      "sha256": "0a66fc4c7a0de95601f41c6dcf8edc3b3dd49836a824309bb329e5f03e1aabae"
+      "sha256": "c36bc69e374c89cfbef405796bfc5b10a8b6f2de8a490e58a6e6858ce27dd84c"
     },
     "skill-documents": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — skill_documents",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L1",
       "pointers": [
         "/skill_documents"
       ],
       "byte_range": [
-        1605,
-        1727
+        6274,
+        6388
       ],
-      "sha256": "8198a6493839d4ec42a753ec5d4ee405542f613ca794bb281489e2de4e3a0283"
-    },
-    "scope": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — applicability",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        1731,
-        2139
-      ],
-      "sha256": "73fcdfa2c3298ced655730ecc8d1c8bb5ed1a0424bd2cbe02cf82aa075217303"
+      "sha256": "932765a6aaf5e9f59cc3eaed3068510d7f1dd20a91ac23b86b631b975d1fdb19"
     },
     "actions": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — recommendations",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L2",
       "pointers": [
         "/recommendations"
       ],
       "byte_range": [
-        2143,
-        2425
+        3937,
+        5791
       ],
-      "sha256": "de17ce10d0497aabc3d6b4e46cd38030f1fc4caaba1750b87ce18e08a61eab09"
+      "sha256": "f405a0144ad80b38c4bfa9821091eb6e33ac483cb8cc9d63d846f8682dd3b599"
     },
     "validation": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — validation_plan",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
       "layer": "L2",
       "pointers": [
         "/validation_plan"
       ],
       "byte_range": [
-        2429,
-        2676
+        5795,
+        6042
       ],
       "sha256": "894cd86163a2c50efac81c3d98e37ac4bf74dc4f137befe181071c1fa44b3ed5"
     },
-    "limits": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — limitations",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
+    "when": {
       "layer": "L1",
       "pointers": [
-        "/limitations"
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
       ],
       "byte_range": [
-        2680,
-        3191
+        575,
+        3933
       ],
-      "sha256": "cbcc535e389248c6de5f768a9237daf33801fcb270070258e6d2ba186768c640"
-    },
-    "verification": {
-      "title": "vLLM V1 scheduling, token budgets and KV ownership — verification",
-      "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
-      "layer": "L1",
-      "pointers": [
-        "/verification"
-      ],
-      "byte_range": [
-        3195,
-        3280
-      ],
-      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+      "sha256": "fe4bee6b1a846f375dbfcefa35cf74ba427b84cdd95e509259c04a050f49adc4"
     }
   }
 }

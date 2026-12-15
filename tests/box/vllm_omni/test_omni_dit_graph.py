@@ -1120,7 +1120,10 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     # cumulative runner.replays increased via an evicted other key must NOT pass.
     lru_runner = _FakeGraphedForward(enabled=True, pool=(0, 80))
     lru_runner.capture(real_t1_key, "g-lru-t1", lambda: "t1")
+    # This block asserts replay attribution, not provenance: treat the binding as
+    # capture-established so the witness may attest, as a real capture would.
     bind_dit_profile_cache_key(lru_runner, profile_t1, real_t1_key)
+    lru_runner._inferrsi_bound_key_sources[profile_t1.bucket.bucket_id] = "capture"
     lru_worker = _graph_worker(lru_runner)
     before_lru = {
         "replays": lru_runner.replays,
@@ -1205,7 +1208,9 @@ def test_real_wan22_predict_noise_forward_kwargs_and_lru_eviction_witness(monkey
     entry_runner.capture(real_t1_key, "g-entry-t1", lambda: "t1")
     entry_obj = entry_runner._entries[real_t1_key]
     entry_obj.replays = 3
+    # Same as above: attribution assertions, not provenance.
     bind_dit_profile_cache_key(entry_runner, profile_t1, real_t1_key)
+    entry_runner._inferrsi_bound_key_sources[profile_t1.bucket.bucket_id] = "capture"
     entry_worker = _graph_worker(entry_runner)
 
     w_entry_unbaselined = evaluate_dit_replay_witness(
@@ -1555,6 +1560,167 @@ def test_controller_refuses_expected_key_outside_declared_bucket_shapes(monkeypa
     assert canonical_exc.value.code == "restart_required"
 
 
+def test_controller_rebind_does_not_upgrade_a_caller_binding():
+    """Re-binding a caller's key must not launder its provenance into trusted.
+
+    ``_enroll_live_runner`` and ``_recapture_on_fresh_pool`` bind the key
+    ``_resolve_profile_entry`` returned, and that key can be the one a caller bound. Since
+    the controller resolved it *from* that binding, the second bind adds no bucket evidence.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+    from inferrsi.box.repos.vllm_omni.dit_graph import _bind_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 91))
+    runner.capture(key, "g-caller-91", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    bucket_id = profile.bucket.bucket_id
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    # What the controller does on enroll and on recapture.
+    _bind_profile_cache_key(runner, profile, key, source="controller")
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    worker = _graph_worker(runner)
+    witness = evaluate_dit_replay_witness(
+        worker,
+        profile,
+        before={"bucket_replays": 2, "entry_id": id(runner._entries[key]), "pool_id": [0, 91]},
+    )
+    assert witness.state == "unverified"
+    assert witness.passed is False
+
+    # A capture of the same key does carry new evidence and may upgrade it.
+    _bind_profile_cache_key(runner, profile, key, source="capture")
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "capture"
+
+
+def test_controller_enrollment_keeps_a_caller_binding_untrusted(monkeypatch):
+    """Enrolling without an expected key must not launder a caller-bound key.
+
+    ``_enroll_live_runner`` resolves the key from the caller's own binding when
+    ``expected_cache_key`` is ``None``, so this drives the whole construction path rather
+    than the shared binder alone.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 92))
+    runner.capture(key, "g-caller-92", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    bucket_id = profile.bucket.bucket_id
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ctrl = DitDenoiseGraphController(
+        worker,
+        profile,
+        _FakeNpuDeviceOps(),
+        recapture_bucket=lambda _w, _p: None,
+        verify_replay=lambda _w, _p: None,
+    )
+    # Enrollment resolved the caller's own binding and re-bound it: provenance is unchanged.
+    assert ctrl._active_key == key
+    assert runner._inferrsi_bound_key_sources[bucket_id] == "caller"
+
+    # The controller's own window witness must not attest it either.
+    window = ctrl.begin_replay_window()
+    assert runner.replay_step(key) == "t1"
+    witness = ctrl.finish_replay_window(window)
+    assert witness.state == "unverified"
+    assert witness.passed is False
+
+    helper_witness = evaluate_dit_replay_witness(
+        worker,
+        profile,
+        before={"guard_replays": 0, "pool_id": [0, 92], "guard_id": id(ctrl.guard)},
+    )
+    assert helper_witness.state == "unverified"
+    assert helper_witness.passed is False
+
+
+def test_caller_bound_dimension_free_key_reports_unverified():
+    """A caller-bound key that proves no bucket evidence may not attest a replay.
+
+    The replays are real, so the honest answer is "unverified" rather than "no replay":
+    the key that maps them to this bucket came from a caller, not from a capture.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    runner = _FakeGraphedForward(enabled=True, pool=(0, 90))
+    runner.capture(key, "g-caller-t1", lambda: "t1")
+    runner._entries[key].replays = 3
+    bind_dit_profile_cache_key(runner, profile, key)
+    worker = _graph_worker(runner)
+    before = {"bucket_replays": 2, "entry_id": id(runner._entries[key]), "pool_id": [0, 90]}
+
+    witness = evaluate_dit_replay_witness(worker, profile, before=before)
+    assert witness.state == "unverified"
+    assert witness.passed is False
+    assert witness.replays == 1
+    assert "caller" in witness.reason
+    assert "key_shapes" in witness.reason
+    assert "capture_dit_profile_key" in witness.reason
+
+    explicit = evaluate_dit_replay_witness(
+        worker, profile, before=before, expected_cache_key=key
+    )
+    assert explicit.state == "unverified"
+    assert explicit.passed is False
+
+    # Same key, same counts, capture-established provenance: the witness may attest.
+    runner._inferrsi_bound_key_sources[profile.bucket.bucket_id] = "capture"
+    trusted = evaluate_dit_replay_witness(worker, profile, before=before)
+    assert trusted.state == "graph_replayed"
+    assert trusted.passed is True
+
+
 def test_controller_refuses_partial_bucket_dimensions_with_signature_mismatch(monkeypatch):
     """#1381 review: partial bucket dimensions must not skip the declared key shapes."""
     from inferrsi.box.repos.vllm_omni import DitGraphKeyShape
@@ -1715,6 +1881,10 @@ def test_caller_bound_partial_dim_key_is_refused_while_capture_binds(monkeypatch
         bind_dit_profile_cache_key(runner, undeclared, key_256)
     assert unprovenanced_exc.value.code == "restart_required"
     assert "key_shapes" in str(unprovenanced_exc.value)
+    # The caller is already inside bind_dit_profile_cache_key, so the only migration this
+    # refusal can offer is the capture path.
+    assert "capture_dit_profile_key" in str(unprovenanced_exc.value)
+    assert "bind_dit_profile_cache_key" not in str(unprovenanced_exc.value)
     assert not hasattr(runner, "_inferrsi_bound_keys")
 
     # Dimension-free and complete keys keep their existing caller-bound behaviour.
@@ -1984,3 +2154,54 @@ def test_dit_graph_rolled_back_swap_skips_commit_recapture_and_recovers_via_roll
         for name in (pkg, f"{pkg}.step"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def test_recapture_over_a_caller_binding_binds_the_new_capture(monkeypatch):
+    """A fresh-pool recapture attests the graph it captured despite a caller binding.
+
+    Teardown force-clears every runner entry, so the graph the recapture resolves can only be
+    the one this adapter just captured for the profile. Binding it as "controller" would keep
+    the caller provenance and fail the verification window; it must bind as a capture.
+    """
+    from inferrsi.box.repos.vllm_omni import bind_dit_profile_cache_key
+
+    profile = _wan22_profile("transformer")
+    key = (
+        ("value", "NoneType", None),
+        (
+            "dict",
+            (
+                ("component", ("value", "str", "transformer")),
+                ("current_model", ("value", "str", "high_noise")),
+                (
+                    "hidden_states",
+                    ("list", (("tensor", (1, 16, 5, 60, 104), "bfloat16", "npu:0"),)),
+                ),
+            ),
+        ),
+    )
+    pool0 = (0, 93)
+    runner = _FakeGraphedForward(enabled=True, pool=pool0)
+    runner.capture(key, "g-caller-93", lambda: 1)
+    bind_dit_profile_cache_key(runner, profile, key)
+    worker = _graph_worker(runner)
+    _install_fake_upstream_graph_module(monkeypatch, [runner])
+    ops = _FakeNpuDeviceOps()
+
+    def recapture_ok(w, prof):
+        ops.capturing = True
+        try:
+            w.model_runner.pipeline._denoise_graph_runner.capture(key, "g1", lambda: 2)
+        finally:
+            ops.capturing = False
+
+    def verify_ok(w, prof):
+        w.model_runner.pipeline._denoise_graph_runner.replay_step(key)
+
+    ctrl = DitDenoiseGraphController(
+        worker, profile, ops, recapture_bucket=recapture_ok, verify_replay=verify_ok
+    )
+    _, proof = ctrl.release_and_recapture(targets=(), swap_code=lambda: "swapped")
+    assert proof["replay_verification"]["state"] == "graph_replayed"
+    assert proof["replay_verification"]["passed"] is True
+    assert runner._inferrsi_bound_key_sources[profile.bucket.bucket_id] == "capture"

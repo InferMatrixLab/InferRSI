@@ -2,7 +2,7 @@
   "metadata": {
     "kind": "knowledge",
     "title": "MiniMax-H3 Ref2VA TeaCache needs task-specific calibration and step defaults",
-    "summary": "A Ref2VA TeaCache candidate calibrates a conservative late-step budget; quality and speed depend on task/step policy, and some cases produce zero hits and no gain.",
+    "summary": "The Ref2VA proposal uses its own residual calibration. Verify the effective schedule, request state and hit count before comparing outputs.",
     "applicability": {
       "hardware": [
         "1× NVIDIA B300"
@@ -21,9 +21,9 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; no claim of main support or InferRSI reproduction.",
-      "Reported quality results are a small same-seed sample set; full perception/temporal quality acceptance remains user-specific.",
-      "TeaCache and Cache-DiT are separate mutually exclusive backend choices in the reviewed branch."
+      "Historical proposal f86bd6ad7. Confirm target support before use.",
+      "The same-seed examples leave perception and temporal quality open.",
+      "Check cache backend exclusivity on the target branch before attempting composition with Cache-DiT."
     ],
     "state": "imported",
     "verification": {
@@ -37,27 +37,149 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.json",
-        "sha256": "8aeb3f99ac4227cf8b3a5cece13d938b19082e265a557eddae27b7e495bcc22e"
+        "sha256": "ba0aea7233b41d690aff0a400c1ab40e5eaf40890b996322a832955e3b31599e"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5952",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "a41efc844a96520fc2c67b12fd0472427277dd98c9987a86ffd6bb84b691cebe",
+        "locator": "UTF-8 body, Summary and B300 validation. Reviewed head f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/quality_policy.py",
         "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 40–78, calibrated limits and partition-specific hooks",
+        "content_sha256": "ccb83a3ad333457889a8f35038e1a9d91a8d3b4d200fe290719d15d49b042f88",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refresh",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/backend.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 150–154 and 231–251, component registration and request refresh",
+        "content_sha256": "5a4b8802381b234ab744e058db31bfaff7fa72b5b5a36d78afa278d88d000da1",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "fallback",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/config.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 154–161, mismatched request lengths",
+        "content_sha256": "99e9aeefaf357d59c22d9fcd266a968a47127de886761560e14057ae90e788b2",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "pipeline",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/pipeline_minimax_h3.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 557 and 1811–1828, uniform default versus distilled schedules",
+        "content_sha256": "7a054c9e352cb6e34da6dc9b10afc5fdba1814e85bfee8cd2b4cb89dea85e100",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mismatch",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3756706344",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "5e62c4ea961487a83366f4ef64d81905ba133048bec9a98f9fd28ef658938228",
+        "locator": "UTF-8 body, omitted step count on d99674dd",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "corrected",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5288600990",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "8b38a18fae31a1d6a0bd66237f8079e53f699aca8a8f29c443f49401a10c7b08",
+        "locator": "UTF-8 body, 0d9594f21 rebased as f86bd6ad7 and regression status",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5952",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "a41efc844a96520fc2c67b12fd0472427277dd98c9987a86ffd6bb84b691cebe",
+        "locator": "UTF-8 body, Summary and B300 validation. Reviewed head f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/quality_policy.py",
         "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 40–78, calibrated limits and partition-specific hooks",
+        "content_sha256": "ccb83a3ad333457889a8f35038e1a9d91a8d3b4d200fe290719d15d49b042f88",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refresh",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/backend.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 150–154 and 231–251, component registration and request refresh",
+        "content_sha256": "5a4b8802381b234ab744e058db31bfaff7fa72b5b5a36d78afa278d88d000da1",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "fallback",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/config.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 154–161, mismatched request lengths",
+        "content_sha256": "99e9aeefaf357d59c22d9fcd266a968a47127de886761560e14057ae90e788b2",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "pipeline",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/pipeline_minimax_h3.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 557 and 1811–1828, uniform default versus distilled schedules",
+        "content_sha256": "7a054c9e352cb6e34da6dc9b10afc5fdba1814e85bfee8cd2b4cb89dea85e100",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mismatch",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3756706344",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "5e62c4ea961487a83366f4ef64d81905ba133048bec9a98f9fd28ef658938228",
+        "locator": "UTF-8 body, omitted step count on d99674dd",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "corrected",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5288600990",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "8b38a18fae31a1d6a0bd66237f8079e53f699aca8a8f29c443f49401a10c7b08",
+        "locator": "UTF-8 body, 0d9594f21 rebased as f86bd6ad7 and regression status",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
@@ -76,102 +198,91 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original",
-          "revision": "sha256:5e1d40009c6ad09bb8536ac345e836e56148a5b881051e4191ba0f39aec7299e"
+          "revision": "sha256:a2be4026124e465180aef67978149b4f777d968eb960fcb684480e4472e03193"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.identity",
-          "revision": "sha256:6a6b9c41306f8d0c12affea21d6839ea4aac7d75a17c8fb65b40b7ef452b5564"
+          "revision": "sha256:2669aeb4e46dddd8b6a3cfa73de4925dacb0b88cb95864804f7eb4cbf25e3c3c"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.summary",
-          "revision": "sha256:98ee33a6e164fcfe85edab4e39beb1db7ad4374f018c61c26fba835ea1a9c031"
+          "revision": "sha256:05a96c82eb32327595a03c355263a65eb2de7ac89f9334cc9dc5c6f6cbae5728"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.identity-2",
-          "revision": "sha256:44a40715115e15fec9295ccd29b88db799a5b92e85146579abc46ae62cafd987"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.sources",
-          "revision": "sha256:1357cf7c8e81e38210ee7e4f3c57d6a926e525d70e29dd9eb52ffba77b957e2f"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.scope",
-          "revision": "sha256:26bcabd7e3c748cfa09a722c6f41d6a6bf0df253430788f108f774f44ed6d60a"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-0",
-          "revision": "sha256:2a9c6b931bd0ea1c1448191275b3b00559782c1e7221ee75452974a4fd19b969",
+        "claim-video-audio": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-video-audio",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6708c055ec0e758edd128abfc37871a4d43b2a0a27a22e87fdeb6959f79cdf24"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-1",
-          "revision": "sha256:ff8d5fd94d7f4491abf0a4a5afd3841dbdf5317fae2a256b30ea12f3fc7b31da",
+        "claim-image-only": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-image-only",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:41bfce89597f92577180d87a34490df497aad94d7f86d9b335af076ee5e1a72f"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-2",
-          "revision": "sha256:53e64458c41819a8666514bec589c012a6dab72a4fa2e889dbf3aad2c87445c6",
+        "claim-peak": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-peak",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:147793f3e583acce3b3d9bb2eef8877a64d4616276806ca6ae1b7e3916174823"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-3",
-          "revision": "sha256:bdc3b39449bfc8fe3140d80b2ebd9cde96e8ea0c6a856521d7e499f8026e18b8",
+        "claim-missing-steps": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-missing-steps",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:d22745eee1fc85775fc31c14f694f3e22da1db070afc7b7e12f152c33da9cc26"
+        },
+        "claim-uniform-steps": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-uniform-steps",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:07b6f82b136596032f12b897acd5e1b0ce64ea80325fdd94b251451e82d31567"
+        },
+        "claim-hit-budget": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-hit-budget",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7dcec681fd2bbd9427789c2293cfc48474a9dded6303bd0b34cde9257777b7df"
+        },
+        "claim-partition-hooks": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.claim-partition-hooks",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:46e944e1e04d6284e1995bc7a676c3a27311813c6ee7c83e4993f132fbada677"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.actions",
-          "revision": "sha256:9d92d98f59ea83f9b8f924c0742f5d89d526bbde9c2bc13a789f1c33daac60c5",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:483f79f28ca8717465e1f3b33d07e8c0e4754c4d68f8886e742c49453c0fdeca"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.validation",
-          "revision": "sha256:48e8312d5dde71743158384e6c01072af95719fec4ca5efa3608ca76fd60b08f"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.limits",
-          "revision": "sha256:bf9db6d8dd39621ddfde22e95aea5c5f92cd0b930a5f1d3cdbf8c36ec9e5c053"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.identity-3",
-          "revision": "sha256:0e1d03e8e6fef4b4fb4447087be32b2044fd2b9441cd2a2191251a0b7a499e1b"
+          "revision": "sha256:1ec8b1f1bbaab1edaeb2ddfe510839d528da7cdada3ea8c88a8ffdaf046e5166"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.status",
-          "revision": "sha256:64e0be714be64de30d1cf08eaca8822d9a9db49ded61856a782d45230ecaaea9"
+          "revision": "sha256:f1076551e98b2764f9455c7353d67bc323b531b06c9223fc1ebec330c6721957"
         },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.verification",
-          "revision": "sha256:564def8ba0308d98488a4ad7575fb8185e7bc108ce623afcfd330149a4ef9c20"
+        "when": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original.when",
+          "revision": "sha256:f9db6e037026acbc1f09992789c6d9024bf9107b3d0df43fcf436d349a59e031"
         }
       },
       "routes": {
@@ -180,20 +291,20 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
+            "claim-video-audio",
+            "claim-image-only",
+            "claim-peak",
+            "claim-missing-steps",
+            "claim-uniform-steps",
+            "claim-hit-budget",
+            "claim-partition-hooks",
             "actions",
             "validation"
           ]

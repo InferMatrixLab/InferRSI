@@ -1,21 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "tensorrt_llm.cuda.llm.prefill_decode_disaggregation",
+  "title": "TensorRT-LLM disaggregation trades phase interference for KV transfer",
   "tier": "peer",
   "repo": "tensorrt_llm",
   "backend": "cuda",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "TensorRT-LLM disaggregation trades phase interference for KV transfer",
-  "status": "imported",
+  "tags": ["disaggregation", "prefill", "decode", "kv_transfer", "slo", "transfer_hypothesis"],
   "summary": "Separate prefill and decode resources when workload interference dominates the added transfer, queueing and layout-conversion costs.",
-  "tags": [
-    "disaggregation",
-    "prefill",
-    "decode",
-    "kv_transfer",
-    "slo",
-    "transfer_hypothesis"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["Separate NVIDIA GPU resources with a qualified KV transport such as RDMA or NVLink"],
+    "software": ["NVIDIA/TensorRT-LLM at c9b18eefa731dc59b0091bdfff6d890aa9d1e98e; later revisions need reinspection"],
+    "conditions": ["Serving workload has measured prefill/decode interference and compatible KV layouts"]
+  },
+  "limitations": [
+    "No numeric speedup or cost reduction is transferable from architecture alone.",
+    "Short prompts, weak interconnects or imbalanced pools can make disaggregation slower.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -23,28 +28,31 @@
       "type": "technical_document",
       "commit": "c9b18eefa731dc59b0091bdfff6d890aa9d1e98e",
       "accessed_at": "2026-10-15",
-      "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8"
+      "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8",
+      "id": "disaggregation",
+      "locator": "Disaggregated serving lines 39–48, 65–78, 379 and 402. Worker pools, transfer overlap, layout mapping and limitations."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "Separate NVIDIA GPU resources with a qualified KV transport such as RDMA or NVLink"
-    ],
-    "software": [
-      "NVIDIA/TensorRT-LLM at c9b18eefa731dc59b0091bdfff6d890aa9d1e98e; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Serving workload has measured prefill/decode interference and compatible KV layouts"
-    ]
-  },
   "claims": [
     {
+      "id": "worker-pools",
       "kind": "upstream_reported",
-      "description": "Separate context and generation pools permit different resource and parallelism choices, while adding KV transfer between them."
+      "use": "mechanism",
+      "description": "Separate context and generation pools permit different resource and parallelism choices, while adding KV transfer between them.",
+      "when": {},
+      "evidence_refs": ["disaggregation"],
+      "limitations": ["The inspected design covers decoder-only models with homogeneous KV dtype and head count across layers."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The two pools can use separate parallel strategies and exchange KV blocks at the phase boundary.", "revisit_when": ["Model support or the context to generation handoff changes."]}
     },
     {
+      "id": "kv-exchange",
       "kind": "upstream_reported",
-      "description": "The inspected design overlaps transfers with other requests and handles mapping between different parallel layouts; these are performance-critical operations."
+      "use": "mechanism",
+      "description": "The inspected design overlaps transfers with other requests and handles mapping between different parallel layouts; these are performance-critical operations.",
+      "when": {},
+      "evidence_refs": ["disaggregation"],
+      "limitations": ["Overlap depends on other work and can be disabled. Layout transformation and interconnect costs remain."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The guide describes overlapping independent requests, gives a TP2 to PP2 example and documents the overlap switch.", "revisit_when": ["The transport, overlap control or parallel layout mapping changes."]}
     }
   ],
   "downstream_impact": [
@@ -52,19 +60,17 @@
     "vLLM-Omni: stage disaggregation is a hypothesis, but a diffusion pipeline does not share the same autoregressive prefill/decode cost model."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "compare-pools",
+      "text": "Compare colocated and separate pools. Verify KV block mapping and trace queueing, cache transfer, first-token latency and per-token time under the same service objectives.",
+      "when": {},
+      "requires": [{"ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation", "id": "worker-pools"}, {"ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation", "id": "kv-exchange"}],
+      "limitations": ["Keep total devices and load fixed. Short prompts, slow links or imbalanced pools can negate any benefit. This applies to autoregressive serving."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Changing worker layout can alter interference and transfer time in opposite directions.", "revisit_when": ["The worker topology, workload mix or transport changes."]}
+    }
   ],
   "validation_plan": [
     "Freeze input/output-length and arrival distributions; report queue time, TTFT, TPOT, tail latency, goodput and total GPU/network resources.",
     "Include cache transfer bytes, layout conversion, backpressure, cancellation and failed-worker recovery."
-  ],
-  "limitations": [
-    "No numeric speedup or cost reduction is transferable from architecture alone.",
-    "Short prompts, weak interconnects or imbalanced pools can make disaggregation slower.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

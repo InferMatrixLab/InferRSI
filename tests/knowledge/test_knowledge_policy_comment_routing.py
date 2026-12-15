@@ -9,7 +9,7 @@ import re
 import unittest
 from pathlib import Path
 
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 
 ROOT = Path(__file__).resolve().parents[2]
 ELIGIBILITY = (

@@ -48,8 +48,8 @@ flowchart TB
 `src/inferrsi/harness/manager/search/improvement.py` the search progression and
 `src/inferrsi/harness/records/usage.py` usage accounting; `src/inferrsi/apps/workflows/improvement.py`
 composes them.
-`tools/skill_eval_improve.py` owns freezing, declarative snapshot materialization
-and orchestration through `tools/skill_eval_compare.py`. There is no second
+`tools/skill_eval/compare/improve.py` owns freezing, declarative snapshot materialization
+and orchestration through `tools/skill_eval/compare/core.py`. There is no second
 subprocess runner. The engine lane and its acceptance contract remain separate.
 
 1. **Freeze before probing.** `prepare(config, repo, output)` validates disjoint

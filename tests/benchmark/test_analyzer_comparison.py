@@ -6,6 +6,7 @@ import ast
 import json
 import shutil
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -19,6 +20,7 @@ from inferrsi.benchmark.analyzer_comparison import (
     validate_analyzer_suite,
 )
 from inferrsi.harness.analyzer import AnalysisPolicy, AnalysisSpace
+from inferrsi.harness.analyzer import profile_diagnostics as diag
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = REPO_ROOT / "tests/fixtures/analyzer"
@@ -238,6 +240,114 @@ def test_compare_arms_reports_tradeoff_when_net_hit_rate_rises_with_case_regress
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("suite, captures", [(DEV_SUITE, 146), (HELDOUT_SUITE, 48)])
+def test_each_manifest_order_replays_once_for_both_policies(suite, captures):
+    policy = AnalysisPolicy("boost", {"paired_confirmed_regression": 1.0})
+    with (
+        patch.object(diag, "_compare_profiles", wraps=diag._compare_profiles) as compare,
+        patch.object(diag, "replay_profile", wraps=diag.replay_profile) as replay,
+        patch.object(diag, "_analysis_report", wraps=diag._analysis_report) as render,
+    ):
+        compare_analyzer_policies(suite, candidate=policy)
+
+    cases = json.loads(suite.read_text(encoding="utf-8"))["cases"]
+    assert compare.call_count == 2 * len(cases)
+    assert replay.call_count == captures
+    assert render.call_count == 2 * compare.call_count
+    for i, call in enumerate(compare.call_args_list):
+        root, base, cand = call.args
+        case = cases[i // 2]
+        assert root == suite.parent / case["directory"]
+        assert call.kwargs["include_analysis"] is True
+        doc = json.loads((root / case["manifest"]).read_text(encoding="utf-8"))
+        for side, rows in (("baseline", base), ("candidate", cand)):
+            ids = [entry["capture_id"] for entry in doc[side]]
+            assert [c.capture_id for c in rows] == (ids[::-1] if i % 2 else ids)
+        # Valid captures agree on identity, so report equality cannot prove order.
+        for rendered in render.call_args_list[2 * i:2 * i + 2]:
+            assert rendered.args[1] is base
+
+
+@pytest.mark.parametrize("case_id", ["dev02-confirmed-regression", "dev06-binding-mismatch"])
+def test_paired_reports_match_single_policy_replay(case_id):
+    suite = json.loads(DEV_SUITE.read_text(encoding="utf-8"))
+    case = next(c for c in suite["cases"] if c["id"] == case_id)
+    root = DEV_SUITE.parent / case["directory"]
+    doc = json.loads((root / case["manifest"]).read_text(encoding="utf-8"))
+    digest = case["bindings_sha256"]
+    baseline = AnalysisPolicy()
+    candidate = AnalysisPolicy("boost", {"paired_confirmed_regression": 1.0})
+    with patch.object(diag, "_analysis_report", wraps=diag._analysis_report) as render:
+        first, second = diag.paired_analysis_reports(
+            root, doc, bindings_sha256=digest, baseline_policy=baseline, candidate_policy=candidate
+        )
+
+    for policy, report in ((baseline, first), (candidate, second)):
+        single = diag.compare_manifest(
+            root, doc, bindings_sha256=digest, include_analysis=True, analysis_policy=policy
+        )["analysis_report"]
+        assert json.dumps(report) == json.dumps(single)
+
+    # Render A again on the very same comparison after B changed the ranking.
+    a, b = render.call_args_list
+    assert a.args[0] is b.args[0]
+    again = diag._analysis_report(*a.args, **a.kwargs)
+    assert json.dumps(again) == json.dumps(first)
+    if case["expected_status"] == "available":
+        assert first["hotspots"] != second["hotspots"]
+        first["evidence_references"][0].clear()
+        assert second["evidence_references"][0]["arm"] == "baseline"
+
+
+def test_frozen_scope_mismatch_stops_both_policies_before_replay(tmp_path, monkeypatch):
+    case = json.loads(DEV_SUITE.read_text(encoding="utf-8"))["cases"][0]
+    doc = json.loads((FIXTURES_DIR / case["directory"] / case["manifest"]).read_text("utf-8"))
+    plan = {"profiler": {"workload": doc["baseline"][0]["workload"], "scopes": []}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    def forbid_replay(*args, **kwargs):
+        pytest.fail("out-of-plan scopes must be rejected before profile replay")
+
+    monkeypatch.setattr(diag, "_compare_profiles", forbid_replay)
+    policies = (AnalysisPolicy(), AnalysisPolicy("candidate"))
+    with patch.object(diag, "bounded_json", wraps=diag.bounded_json) as read_plan:
+        reports = diag.paired_analysis_reports(
+            tmp_path, doc, bindings_sha256=case["bindings_sha256"],
+            baseline_policy=policies[0], candidate_policy=policies[1],
+        )
+    read_plan.assert_called_once()
+    for report, policy in zip(reports, policies):
+        single = diag.compare_manifest(
+            tmp_path, doc, include_analysis=True, analysis_policy=policy
+        )["analysis_report"]
+        assert json.dumps(report) == json.dumps(single)
+        assert report["status"] == "unavailable"
+        assert report["coverage_gaps"] == [
+            "comparison differs from the frozen workload or projected scopes"
+        ]
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_reversed_report_mismatch_is_local_to_one_policy(monkeypatch, arm):
+    render = diag._analysis_report
+
+    def change_condition(comparison, baseline, *args, policy):
+        report = render(comparison, baseline, *args, policy=policy)
+        if baseline[0].repetition != 0 and policy.policy_id == arm and comparison.references:
+            # Keep rankings and counts intact. Only full report equality catches this.
+            report["conditions"]["window"] = "different"
+        return report
+
+    monkeypatch.setattr(diag, "_analysis_report", change_condition)
+    report = compare_analyzer_policies(
+        DEV_SUITE, baseline=AnalysisPolicy("baseline"), candidate=AnalysisPolicy("candidate")
+    )
+    for side in ("baseline", "candidate"):
+        summary = report["summary"][side]
+        assert summary["exact_replay_consistent"] is (side != arm)
+        assert ("dev01-dominant-stage" in summary["replay_mismatch_cases"]) is (side == arm)
+
+
 def test_frozen_development_and_heldout_suites_h0_vs_h1_h2_and_readonly():
     before = {p: p.read_bytes() for p in FIXTURES_DIR.rglob("*") if p.is_file()}
 
@@ -404,9 +514,9 @@ def test_workflow_rejects_missing_raw_sha256_manifest_pins_before_replay(
     from inferrsi.apps.workflows import analyzer_comparison as wf
 
     def _forbid_replay(*_args, **_kwargs):
-        raise AssertionError("compare_manifest must not run when capture pins are missing")
+        raise AssertionError("paired_analysis_reports must not run when capture pins are missing")
 
-    monkeypatch.setattr(wf, "compare_manifest", _forbid_replay)
+    monkeypatch.setattr(wf, "paired_analysis_reports", _forbid_replay)
 
     copied_root = tmp_path / "missing-pin-suite"
     shutil.copytree(FIXTURES_DIR, copied_root)
@@ -473,9 +583,9 @@ def test_workflow_and_cli_reject_mixed_development_and_heldout_suites(
     from inferrsi.apps.workflows import analyzer_comparison as wf
 
     def _forbid_replay(*_args, **_kwargs):
-        raise AssertionError("compare_manifest must not run on mixed-split suites")
+        raise AssertionError("paired_analysis_reports must not run on mixed-split suites")
 
-    monkeypatch.setattr(wf, "compare_manifest", _forbid_replay)
+    monkeypatch.setattr(wf, "paired_analysis_reports", _forbid_replay)
 
     dev_doc = json.loads(DEV_SUITE.read_text(encoding="utf-8"))
     hold_doc = json.loads(HELDOUT_SUITE.read_text(encoding="utf-8"))

@@ -4,9 +4,9 @@ Generated from the registry, SKILL.md frontmatter and the two maintained
 matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
-- Input digest: `sha256:a3cb302b233890f091e0561d2659e961210fafaf13b92dd585df8d9f40aabe06`
-- Regenerate: `python tools/build_skill_coverage.py`
-- Verify without writing: `python tools/build_skill_coverage.py --check`
+- Input digest: `sha256:6d79d386c06f893b53a61cf94b3dbbbf416c712b8061245dabb6a7d2cd278c61`
+- Regenerate: `python tools/knowledge/build_skill_coverage.py`
+- Verify without writing: `python tools/knowledge/build_skill_coverage.py --check`
 
 The digest covers every source file this view reads. It changes when an
 input changes and stays fixed across commits that touch neither the view

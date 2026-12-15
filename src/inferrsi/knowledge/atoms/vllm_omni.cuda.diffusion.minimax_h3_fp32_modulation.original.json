@@ -2,7 +2,7 @@
   "metadata": {
     "kind": "knowledge",
     "title": "MiniMax-H3 modulation fusion changes rounding and requires platform guards",
-    "summary": "Merged FP32-accumulating modulation fusion reduces launch count but removes intermediate BF16 rounding; its numerical drift and historical non-CUDA dispatch finding must remain visible.",
+    "summary": "The FP32 Triton path changes intermediate rounding. The merge revision also warrants a separate check of device and layout guards.",
     "applicability": {
       "hardware": [
         "CUDA GPU SKU not stated in source benchmark; do not substitute H200/B200"
@@ -36,27 +36,95 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_fp32_modulation.json",
-        "sha256": "abb8d94a1b025f0e2c8e085275e96ee85d68aeb27cb12d0918e4647f8255b693"
+        "sha256": "898917cd7dc7e31268b3211e4a884fadbe96dd325b966adafde0ab408e8e585d"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/6281",
         "type": "upstream_report",
-        "commit": "7d74126f0723d355d82b47e98f820394320e1a4a",
-        "merge_commit": "14f2c16fb28e1e0c8615372675f2757466260ad8",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "gcanlin"
+        ],
+        "content_sha256": "107982087b8d56a18daf7f7ba87d4d87727b987603a6757836827e9573c59c2a",
+        "locator": "UTF-8 body, End-to-End Performance, Single DiT Forward Profile and Accuracy. Reviewed head 7d74126f0723d355d82b47e98f820394320e1a4a.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/14f2c16fb28e1e0c8615372675f2757466260ad8/vllm_omni/diffusion/attention/ops/minimax_h3_modulation.py",
+        "commit": "14f2c16fb28e1e0c8615372675f2757466260ad8",
+        "type": "source_code",
+        "locator": "Lines 30–146 and 151–294, FP32 loads, row offsets and four wrappers",
+        "content_sha256": "1f3bc21a0806c36825b3e149f6ab50268b417833a48c64959e53c21b635224f7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "device",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3809815474",
+        "type": "review_guidance",
+        "authors": [
+          "hsliuustc0106"
+        ],
+        "content_sha256": "ce736df2c5275482bc8e2688ce96f38accbb87623c50176c7df407351d7e477c",
+        "locator": "UTF-8 body, device dispatch at 7d74126f",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "layout",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3809815639",
+        "type": "review_guidance",
+        "authors": [
+          "hsliuustc0106"
+        ],
+        "content_sha256": "8b7b3a797acd33dae4601f3458f75dc6e304ee4feeda876bec7f08ecdeb99144",
+        "locator": "UTF-8 body, row-major access at 7d74126f",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/6281",
         "type": "upstream_report",
-        "commit": "7d74126f0723d355d82b47e98f820394320e1a4a",
-        "merge_commit": "14f2c16fb28e1e0c8615372675f2757466260ad8",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "gcanlin"
+        ],
+        "content_sha256": "107982087b8d56a18daf7f7ba87d4d87727b987603a6757836827e9573c59c2a",
+        "locator": "UTF-8 body, End-to-End Performance, Single DiT Forward Profile and Accuracy. Reviewed head 7d74126f0723d355d82b47e98f820394320e1a4a.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/14f2c16fb28e1e0c8615372675f2757466260ad8/vllm_omni/diffusion/attention/ops/minimax_h3_modulation.py",
+        "commit": "14f2c16fb28e1e0c8615372675f2757466260ad8",
+        "type": "source_code",
+        "locator": "Lines 30–146 and 151–294, FP32 loads, row offsets and four wrappers",
+        "content_sha256": "1f3bc21a0806c36825b3e149f6ab50268b417833a48c64959e53c21b635224f7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "device",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3809815474",
+        "type": "review_guidance",
+        "authors": [
+          "hsliuustc0106"
+        ],
+        "content_sha256": "ce736df2c5275482bc8e2688ce96f38accbb87623c50176c7df407351d7e477c",
+        "locator": "UTF-8 body, device dispatch at 7d74126f",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "layout",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3809815639",
+        "type": "review_guidance",
+        "authors": [
+          "hsliuustc0106"
+        ],
+        "content_sha256": "8b7b3a797acd33dae4601f3458f75dc6e304ee4feeda876bec7f08ecdeb99144",
+        "locator": "UTF-8 body, row-major access at 7d74126f",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_fp32_modulation.original",
@@ -78,9 +146,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_fp32_modulation.json",
         "byte_range": [
           0,
-          3625
+          9641
         ],
-        "sha256": "abb8d94a1b025f0e2c8e085275e96ee85d68aeb27cb12d0918e4647f8255b693"
+        "sha256": "898917cd7dc7e31268b3211e4a884fadbe96dd325b966adafde0ab408e8e585d"
       }
     }
   },
@@ -93,16 +161,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        217
+        401
       ],
-      "sha256": "fccf17e368d65f5832f9abf1b552007ebf70516ace3976a9abda3dc49c303a17"
+      "sha256": "23b9e0197b1d5221fc7aa368349207d0bcc8c6e94c558b3a50e7474dd35d20ac"
     },
     "summary": {
       "layer": "L1",
@@ -110,79 +182,76 @@
         "/summary"
       ],
       "byte_range": [
-        221,
-        419
+        405,
+        548
       ],
-      "sha256": "d7fe2d38f4ee2cf169ed83308ca3ed0f5fbc47a66b710ac1e60888133ad10433"
+      "sha256": "6ad0313db9eec415eee19e1c5a2c6f05c15b05a84ddb4dd7b6665bfc86b32100"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        423,
-        557
-      ],
-      "sha256": "8869579b5f77bdd34aa9ebf541f2f1493e8ef29deb78b5b9bc0b35a629c4692a"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        561,
-        867
-      ],
-      "sha256": "780bdc46436b2cc3919ae20de8cd566c80b8bd3eb3b43035ab15c7da4e1bc3f0"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        871,
-        1405
-      ],
-      "sha256": "6da4a126a59328655c790018de3db4bdd3e59cd2ccf858112da02d3e70dd444b"
-    },
-    "claim-0": {
-      "summary": "Engine E2E fell from 136961 ms to 134707 ms (1.65%); a single DiT profile reports 1969→1234 CUDA kernels (37.33% fewer). Profiled wall time is diagnostic and not interchangeable with unprofiled engine E2E.",
+    "claim-engine-time": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1425,
-        1698
+        3287,
+        3925
       ],
-      "sha256": "6a91b1cc8b70c07a595c4312ef55d2b16c4183745bbb3fd20ccfa87a9857d549"
+      "sha256": "78f3ac96d920c19773030f9ac36e7667699c5601c0d52c418a178aa8b6ce2f02"
     },
-    "claim-1": {
-      "summary": "FP32 accumulation removes intermediate BF16 rounding. Reported output PSNR is 39.55 dB and SSIM 0.9750; the author explicitly says outputs are not bit-exact.",
+    "claim-kernel-count": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1704,
-        1927
+        3931,
+        4629
       ],
-      "sha256": "135afca6ffd284d3012773e60cfe40295d5bd59dca5b4c3949e86664a9b9f1ff"
+      "sha256": "e1d77371e7d32368e7c928e3fbd799684cc6b6a5a97c4a5403ad54bbcacb8f59"
     },
-    "claim-2": {
-      "summary": "Review identified x.is_cpu-only gating, which could launch Triton on NPU/XPU/MUSA, and noted row-major contiguity assumptions. The fetched source patch still contains that historical guard; verify subsequent target-source fixes rather than inferring safe non-CUDA support.",
+    "claim-media-drift": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        1933,
-        2268
+        4635,
+        5318
       ],
-      "sha256": "c4e224911466fdfca9a4ec76a687d1c8a6da626bc0c7d964a6f47ee1cbc10993"
+      "sha256": "48c6ff0f786ed6e5ce505ec3b7534eed10bb7422d7e664e190e2f2f1f466d87d"
+    },
+    "claim-rounding": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        5324,
+        5935
+      ],
+      "sha256": "edfe563ce1643f68799807f02ad50f86d3fb403f5a3d4e3cb47cad219e917265"
+    },
+    "claim-platform-guard": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        5941,
+        6585
+      ],
+      "sha256": "c60d811fdb65b68471db01827088b4edd569b6fb323cfbf1726fd6b15f8b6741"
+    },
+    "claim-column-stride": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/5"
+      ],
+      "byte_range": [
+        6591,
+        7193
+      ],
+      "sha256": "31305b890d1330649246070799dbd5367bb058822cbbec48ad4519e77202536a"
     },
     "actions": {
       "layer": "L2",
@@ -190,10 +259,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2276,
-        2644
+        7201,
+        9160
       ],
-      "sha256": "dccc5b7bed5570b1236ef390ca88922b76d4dea105a5da585e9b7c057ab62660"
+      "sha256": "85e06af168a371e067b1a2eef862f8ad93f90d353b4d5f71b493a4e7b4919448"
     },
     "validation": {
       "layer": "L2",
@@ -201,56 +270,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2648,
-        3122
+        9164,
+        9638
       ],
       "sha256": "16f7cf6d99fffdb7f1e4b03ea1ae2112a2af7dc2ac304d540bb4f7f0acbf11ea"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3126,
-        3426
-      ],
-      "sha256": "04caffd5615b9b6eb3a3e18aac30d2c6b984b556fe5e5b72f431b6732ab00ad8"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        3430,
-        3500
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        3504,
-        3524
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        3528,
-        3622
+        552,
+        658
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        662,
+        3267
+      ],
+      "sha256": "504e562c80ffee9aefef9c6c3e74ab3527963982e2c0862e285b59d9a7750565"
     }
   }
 }

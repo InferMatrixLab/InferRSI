@@ -172,6 +172,15 @@ def run_session(
         comparison, lifetime, guard = resolve_project_start(request) if project else (
             "task_protocol", "task_protocol", None,
         )
+        if project and request.exploratory_target and (
+            lifetime != "task_protocol" or comparison != "reference_then_candidate"
+            or request.decision != "point" or request.min_improvement_pct != 0
+            or request.target_review is not None
+        ):
+            raise ValueError(
+                "--exploratory-target requires sequential one-shot point evaluation, "
+                "a zero minimum improvement, and no --target-review"
+            )
         if root.exists():
             raise ValueError("Session directory must be new")
         if not isinstance(request.ranking_policy, (str, Mapping)):
@@ -282,11 +291,17 @@ def run_session(
                 settings = prepare_project(frozen, request.protocol.resolve(),
                                            request.instructions.resolve(), specification,
                                            reference_guard=guard)
-                settings["target_review"] = review_one_shot_targets(
-                    request.target_review, settings, baseline=baseline,
-                    device_scope=request.device_scope, comparison=comparison,
-                    python=request.python, evaluation_prefix=evaluation_prefix,
-                )
+                if request.exploratory_target:
+                    settings["target_review"] = {
+                        "status": "exploratory", "device_scope": request.device_scope,
+                        "baseline_snapshot": baseline,
+                    }
+                else:
+                    settings["target_review"] = review_one_shot_targets(
+                        request.target_review, settings, baseline=baseline,
+                        device_scope=request.device_scope, comparison=comparison,
+                        python=request.python, evaluation_prefix=evaluation_prefix,
+                    )
                 if retain(repo, frozen / "baseline", request.include) != baseline:
                     raise ValueError("Reviewed baseline changed during campaign freeze")
                 settings["frozen_files"].update({
@@ -405,7 +420,7 @@ def run_session(
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
-        if request.action in ("round", "recover"):
+        if request.action in ("round", "recover") and not getattr(request, "async_round", False):
             return state.continue_static_round(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
@@ -438,7 +453,8 @@ def run_session(
         )
     if (
         isinstance(request, ScreenServiceCandidates)
-        or request.action in ("baseline", "refresh-references", "resume", "profile")
+        or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
+        or getattr(request, "async_round", False)
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)

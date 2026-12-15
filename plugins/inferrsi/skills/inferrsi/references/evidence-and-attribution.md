@@ -1,5 +1,12 @@
 ### Record research and campaign evidence
 
+When contributing a finding from another project, keep the raw run there.
+For example, correct the affected Record's scope and cite the fixed upstream
+comparison. An ordinary contribution needs no campaign or `evidence/` PR.
+Keep dashboard capture local. Sharing a selected round or redacted run
+requires specific consent and review. A formal archive needs its own
+authorization and complete trial index, including unsuccessful attempts.
+
 When the requested deliverable includes an optimization dashboard or a
 replayable campaign trace, record the research as the work happens. Preserve
 the selected queries, exact revisions, source order, omissions and the complete

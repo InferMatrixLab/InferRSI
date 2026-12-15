@@ -26,6 +26,7 @@ import contextlib
 import ctypes
 import errno
 import gc
+import hashlib
 import importlib
 import json
 import os
@@ -35,6 +36,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import traceback
 from collections import OrderedDict
@@ -47,6 +49,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX hosts
     fcntl = None  # type: ignore[assignment]
 
+from ...kernel.context_managers import freeze_owned_heap
 from .forksafe_npu import (
     ForksafeGuardHandle,
     assert_npu_uninitialized,
@@ -89,6 +92,50 @@ def _set_pdeathsig_linux(sig: int = signal.SIGTERM) -> bool:
         return False
 
 
+_MAX_THREAD_NAME_ENTRIES = 16
+_PRELOAD_THREAD_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("OMP_NUM_THREADS", "1"),
+    ("OPENBLAS_NUM_THREADS", "1"),
+    ("MKL_NUM_THREADS", "1"),
+    ("NUMEXPR_NUM_THREADS", "1"),
+    ("TOKENIZERS_PARALLELISM", "false"),
+)
+
+
+def _hash_preloaded_parent_files(
+    preloaded_files: Sequence[str],
+    parent_root: Path | None,
+) -> dict[str, str] | None:
+    if parent_root is None:
+        return None
+    try:
+        resolved_root = parent_root.resolve()
+    except (OSError, RuntimeError):
+        return None
+    hashes: dict[str, str] = {}
+    for raw_file in preloaded_files:
+        raw_path = Path(raw_file)
+        try:
+            resolved_file = raw_path.resolve()
+        except (OSError, RuntimeError):
+            return None
+        lexical_under = raw_path.is_relative_to(parent_root) or raw_path.is_relative_to(
+            resolved_root
+        )
+        if not resolved_file.is_relative_to(resolved_root):
+            if lexical_under:
+                return None
+            continue
+        if not resolved_file.is_file():
+            return None
+        rel = resolved_file.relative_to(resolved_root).as_posix()
+        try:
+            hashes[rel] = hashlib.sha256(resolved_file.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return hashes
+
+
 def _thread_count() -> int:
     try:
         with open("/proc/self/status", encoding="utf-8") as fh:
@@ -98,6 +145,32 @@ def _thread_count() -> int:
     except OSError:
         pass
     return -1
+
+
+def _os_thread_names(limit: int = _MAX_THREAD_NAME_ENTRIES) -> list[str]:
+    if sys.platform != "linux":
+        return []
+    task_dir = Path("/proc/self/task")
+    names: list[str] = []
+    try:
+        entries = sorted(task_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    for entry in entries:
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if comm:
+            names.append(comm)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def _python_thread_snapshot(limit: int = _MAX_THREAD_NAME_ENTRIES) -> tuple[int, list[str]]:
+    threads = threading.enumerate()
+    return len(threads), [thread.name for thread in threads[:limit]]
 
 
 def _read_start_ticks(pid: int) -> int | None:
@@ -245,6 +318,7 @@ class AscendZygoteServer:
 
         self._start_env: dict[str, str] = dict(os.environ)
         self._import_mutated_keys: set[str] = set()
+        self._preload_default_env_keys: set[str] = set()
         self._guard_handle: ForksafeGuardHandle | None = None
         self._preload_summary: dict[str, Any] = {}
         self._preloaded_files: tuple[str, ...] = ()
@@ -259,8 +333,12 @@ class AscendZygoteServer:
 
     def preload(self) -> dict[str, Any]:
         """Execute layered pre-import while asserting NPU stays uninitialized."""
-        os.environ.setdefault("OMP_NUM_THREADS", "1")
-        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+        preload_defaults = dict(_PRELOAD_THREAD_ENV_DEFAULTS)
+        self._preload_default_env_keys = set()
+        for key, value in _PRELOAD_THREAD_ENV_DEFAULTS:
+            if key not in os.environ:
+                os.environ[key] = value
+                self._preload_default_env_keys.add(key)
 
         t0 = time.perf_counter()
         guard_summary: dict[str, Any] = {"installed": False, "reason": "disabled"}
@@ -284,18 +362,32 @@ class AscendZygoteServer:
         _install_npu_safe_maybe_force_spawn()
 
         for key, value in os.environ.items():
+            if (
+                key in self._preload_default_env_keys
+                and value == preload_defaults.get(key)
+            ):
+                continue
             if self._start_env.get(key) != value:
                 self._import_mutated_keys.add(key)
 
         _release_omp_threads()
         gc.collect()
         if hasattr(gc, "freeze"):
-            gc.freeze()
+            if _thread_count() == 1 and all(
+                not callable(handler) or handler is signal.default_int_handler
+                for handler in map(signal.getsignal, signal.valid_signals())
+            ):
+                freeze_owned_heap()
+            else:
+                gc.freeze()
 
         self._preloaded_files, self._preloaded_modules = snapshot_loaded_modules()
         assert_npu_uninitialized("after zygote preload")
         excluded_prefix_leaks = sorted(
             mod_name for mod_name in self._preloaded_modules if self.policy.is_excluded(mod_name)
+        )
+        preloaded_parent_hashes = _hash_preloaded_parent_files(
+            self._preloaded_files, self.parent_root
         )
 
         self._preload_summary = {
@@ -304,6 +396,8 @@ class AscendZygoteServer:
             "guard": guard_summary,
             "npu_initialized": is_npu_initialized(),
             "threads": _thread_count(),
+            "python_threads": threading.active_count(),
+            "os_thread_names": _os_thread_names(),
             "modules_loaded": len(self._preloaded_modules),
             "preloaded_files_count": len(self._preloaded_files),
             "import_mutated_env": sorted(self._import_mutated_keys),
@@ -311,6 +405,7 @@ class AscendZygoteServer:
             "excluded_prefix_leaks": excluded_prefix_leaks,
             "excluded_prefix_leak_count": len(excluded_prefix_leaks),
             "parent_root": str(self.parent_root) if self.parent_root is not None else None,
+            "preloaded_parent_hashes": preloaded_parent_hashes,
             "timings": timings,
         }
         return dict(self._preload_summary)
@@ -391,6 +486,12 @@ class AscendZygoteServer:
             if cwd:
                 os.chdir(cwd)
 
+            # Clear preload-only thread clamp defaults unless mutated during import,
+            # so forked children see the same default env as cold-launched processes.
+            for key in self._preload_default_env_keys:
+                if key not in self._import_mutated_keys:
+                    os.environ.pop(key, None)
+
             # Apply per-launch environment overrides without clobbering import-time
             # mutations (such as ASCEND_CUSTOM_OPP_PATH) with pre-import defaults.
             for key, value in (req.get("env") or {}).items():
@@ -434,16 +535,25 @@ class AscendZygoteServer:
                 if raw_rm:
                     text = str(raw_rm)
                     remove_paths.add(text)
-                    with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError, RuntimeError):
                         remove_paths.add(str(Path(text).resolve()))
             if remove_paths:
+                remove_path_objs = tuple(Path(rm) for rm in remove_paths)
                 kept_sys_path: list[str] = []
                 for entry in sys.path:
                     resolved_entry = entry
-                    with contextlib.suppress(OSError):
+                    with contextlib.suppress(OSError, RuntimeError):
                         if entry:
                             resolved_entry = str(Path(entry).resolve())
-                    if entry in remove_paths or resolved_entry in remove_paths:
+                    entry_path = Path(resolved_entry) if resolved_entry else None
+                    if (
+                        entry in remove_paths
+                        or resolved_entry in remove_paths
+                        or (
+                            entry_path is not None
+                            and any(entry_path.is_relative_to(rm) for rm in remove_path_objs)
+                        )
+                    ):
                         continue
                     kept_sys_path.append(entry)
                 sys.path[:] = kept_sys_path
@@ -709,6 +819,8 @@ class AscendZygoteServer:
                         "fenced": self._fenced,
                         "npu_initialized": is_npu_initialized(),
                         "threads": _thread_count(),
+                        "python_threads": threading.active_count(),
+                        "os_thread_names": _os_thread_names(),
                         "guard_counts": (
                             dict(self._guard_handle.counts)
                             if self._guard_handle is not None
@@ -844,6 +956,20 @@ class AscendZygoteServer:
 
                 assert_npu_uninitialized("before fork in AscendZygoteServer")
                 _release_omp_threads()
+                py_threads, py_thread_names = _python_thread_snapshot()
+                os_threads_before_fork = _thread_count()
+                if py_threads > 1:
+                    send_frame(
+                        conn,
+                        {
+                            "ok": False,
+                            "error": "python_threads_active_before_fork",
+                            "python_threads": py_threads,
+                            "python_thread_names": py_thread_names,
+                            "threads": os_threads_before_fork,
+                        },
+                    )
+                    return False
 
                 ready_r, ready_w = os.pipe()
                 t_fork0 = time.perf_counter()
@@ -884,6 +1010,8 @@ class AscendZygoteServer:
                     "spawn_seq": spawn_seq,
                     "generation": self.generation,
                     "fork_ms": round(fork_ms, 2),
+                    "threads_before_fork": os_threads_before_fork,
+                    "python_threads_before_fork": py_threads,
                 }
                 request_id = req.get("request_id")
                 if isinstance(request_id, str) and request_id:

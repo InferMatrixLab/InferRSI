@@ -8,7 +8,7 @@ from functools import partial
 
 from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
-from ..records import knowledge_capture, service_io
+from ..records import decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
 from . import _state
@@ -101,6 +101,7 @@ def _prepared(root, key, record):
                 or ticket.diagnosis_id != binding["diagnosis_id"]
                 or ticket.reference_epoch != binding["epoch"]
                 or any(request[field] != options[field] for field in fixed_fields)
+                or request.get("decision") != options.get("decision")
                 or (options["backend"] is not None and request["backend"] != options["backend"])
                 or request["external_source"] != "none" or len(context["items"]) > options["limit"]
                 or ref != expected_ref or context["context_id"] != ticket.context_id
@@ -108,6 +109,8 @@ def _prepared(root, key, record):
                 or context["retrieval"]["entrypoint"] != "find"
                 or request["knowledge_generation"] != binding["generation"]):
             raise ValueError("Prepared Find differs from its ticket")
+        if "decision" in options:
+            decision_capture.verify(context)
     except (KeyError, TypeError, ValueError) as exc:
         durable_write_json(_record_path(root, key, "rejection.json"),
                            {"reason": "Invalid prepared Find"})

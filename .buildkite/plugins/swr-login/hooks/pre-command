@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+# Keep shell options local because Buildkite sources this hook.
+(
+  set +x
+  set -euo pipefail
+
+  if [[ -z ${SWR_USERNAME:-} && -z ${SWR_PASSWORD:-} ]]; then
+    exit 0
+  fi
+
+  : "${INFERRSI_E2E_IMAGE_REPOSITORY:?Set the registry image repository}"
+  : "${SWR_USERNAME:?Set the SWR login username}"
+  : "${SWR_PASSWORD:?Set the SWR login password}"
+  registry=${INFERRSI_E2E_IMAGE_REPOSITORY%%/*}
+  if [[ $registry != swr.*.myhuaweicloud.com ]]; then
+    echo 'SWR credentials require an SWR registry hostname' >&2
+    exit 2
+  fi
+
+  printf '%s\n' "$SWR_PASSWORD" | docker login "$registry" \
+    --username "$SWR_USERNAME" --password-stdin
+)

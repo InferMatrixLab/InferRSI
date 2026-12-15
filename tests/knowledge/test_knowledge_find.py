@@ -56,7 +56,7 @@ def _ranked(result, identity):
     return None
 
 
-def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
+def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch, legacy_records):
     from inferrsi.knowledge import catalog
 
     def unexpected_view(*args, **kwargs):
@@ -64,10 +64,11 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
     corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 141
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 142
 
 
-def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
+def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
+    corpus = load_corpus(ROOT)
     kinds = {}
     for document in corpus.documents:
         kinds[document.kind] = kinds.get(document.kind, 0) + 1
@@ -78,7 +79,7 @@ def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
     assert navigation.isdisjoint(document.identity for document in corpus.documents)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 8
+    assert kinds["case"] == 9
     assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
@@ -137,7 +138,10 @@ def test_partial_query_still_ranks_instead_of_filtering(corpus):
     ("offload graph qxsearchtoken", {"repo": "vllm_omni", "tier": "contribution",
                                     "backend": "ascend", "scenario": "diffusion.t2v"}),
 ])
-def test_catalog_ranks_find_documents_over_the_filtered_package_scope(corpus, query, filters):
+def test_catalog_ranks_find_documents_over_the_filtered_package_scope(
+    legacy_records, query, filters,
+):
+    corpus = load_corpus(ROOT)
     inventory = search_knowledge(**filters, limit=1000)
     by_find_ref = {record.get("checkout_ref", f"package:{record['id']}"): record
                    for record in inventory}
@@ -170,7 +174,8 @@ def test_repeated_query_terms_contribute_once(corpus):
     "CUDA graph capture",
     "How should I warm up CUDA graph capture?",
 ])
-def test_cuda_graph_capture_queries_reach_cuda_guidance(corpus, query):
+def test_cuda_graph_capture_queries_reach_cuda_guidance(legacy_records, query):
+    corpus = load_corpus(ROOT)
     result = find(query, corpus, limit=3, explain=True)
     assert _ranked(result, "pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes") == 1
     assert _ranked(result, "skill-evolution-playbook") is None
@@ -296,7 +301,7 @@ def test_packaged_cases_declare_known_outcomes():
             assert finding["direction"].strip() and finding["reason"].strip()
             assert finding["keywords"]
             total += 1
-    assert total == 37
+    assert total == 42
 
 
 def test_result_carries_a_reference_the_caller_can_open(corpus):
@@ -645,7 +650,7 @@ def _plant_custom_case(root: Path, record: dict) -> None:
     )
 
 
-def test_find_opens_both_authorities_when_ids_overlap(tmp_path, capsys):
+def test_find_opens_both_authorities_when_ids_overlap(tmp_path, capsys, legacy_records):
     identity = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
     _plant_custom_case(tmp_path, {
         "id": identity, "kind": "case", "content": "demo.md",
@@ -912,7 +917,7 @@ def test_cli_json_mode_states_its_limits(capsys):
     assert any("not a learned ranking" in line for line in payload["limitations"])
 
 
-def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys):
+def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys, legacy_records):
     assert main([
         "find", "vae tiling", "--kinds", "record", "--skill-root", str(tmp_path / "missing"),
         "--limit", "1", "--json",
@@ -923,7 +928,8 @@ def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys):
     assert item["locally_verified"] is False
 
 
-def test_record_body_excludes_fields_scored_separately(corpus):
+def test_record_body_excludes_fields_scored_separately(legacy_records):
+    corpus = load_corpus(ROOT, kinds=("record",))
     record = next(document for document in corpus.documents if document.kind == "record")
     fields = json.loads(record.fields["body"])
     assert fields.keys().isdisjoint({"title", "summary", "tags", "applicability"})

@@ -24,6 +24,12 @@ from ...protocol import (
     receipt,
 )
 from ..vllm_common.owned import read_frame, write_ready
+from ..vllm_common.participants import (
+    _collect_commit_errors,
+    class_witness_disagrees,
+    class_witness_rejection,
+    valid_class_witness,
+)
 from .admission import Admission
 from .config import VllmOmniConfig, parse_omni_workload
 from .engine_hook import remaining
@@ -335,8 +341,14 @@ class DiffusionParticipants:
                     frame["result"].get("authorized") == command.transaction_id,
                     "diffusion participant did not authorize this transaction",
                 )
-        if rejected:
-            result = self._rejection(command, rejected, field="rejection")
+        result = self._rejection(command, rejected, field="rejection") if rejected else None
+        for label, frame in prepared.items():
+            if label not in rejected and "class_witness" in frame["result"]:
+                _require(valid_class_witness(frame["result"]["class_witness"]),
+                         "participant did not supply a valid class witness")
+        if class_witness_disagrees(prepared, rejected, result):
+            result = class_witness_rejection(command, rejected)
+        if result is not None:
             cancelled = self.call("cancel_prepare", command, valid_identities=expected)
             _require(
                 all(frame["result"] is (k not in rejected) for k, frame in cancelled.items()),
@@ -376,9 +388,7 @@ class DiffusionParticipants:
         doc = self._mutation_receipt(
             command, reversed_frames, reversed_replies, "rolled_back", settled
         )
-        doc["details"]["commit_errors"] = {
-            k: f["error"] for k, f in committed.items() if f["error"] is not None
-        }
+        doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
         return encode(doc), settled
 
     def _mutation_receipt(
@@ -401,6 +411,8 @@ class DiffusionParticipants:
                 proof["source_hashes"],
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
                 proof.get("structure_hashes", {}),
+                proof.get("class_branches", {}),
+                proof.get("annotation_writes", {}),
             )
             participants[label].update(
                 source_hashes=sig[0],

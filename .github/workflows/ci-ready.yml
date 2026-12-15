@@ -49,8 +49,8 @@ jobs:
       matrix:
         python: ["3.10", "3.11"]
     runs-on: ubuntu-latest
-    # About 10 minutes today; a slowdown past 30 fails the job instead of running for hours.
-    timeout-minutes: 30
+    # Python 3.10 leg takes ~25-32 minutes today (40 is a runaway bound, not a performance gate); Python 3.11 stays at 30.
+    timeout-minutes: ${{ matrix.python == '3.10' && 40 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,15 +175,49 @@ jobs:
           path: ${{ runner.temp }}/dashboard-browser-results.xml
           retention-days: 30
 
+  knowledge-lifecycle:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the checkout Skill parser
+        run: python -m pip install "PyYAML>=6.0"
+      - name: Compare proposal and verified merge separately
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          PYTHONPATH=src python -B -m tools.knowledge.check_knowledge_lifecycle \
+            --base "$PR_BASE" --head "$PR_HEAD" --as-of "$(date -u +%FT%TZ)" \
+            > "$RUNNER_TEMP/knowledge-lifecycle.json"
+      - name: Retain temporary comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-knowledge-lifecycle
+          path: ${{ runner.temp }}/knowledge-lifecycle.json
+          retention-days: 7
+          if-no-files-found: error
+
   pr-references:
     if: github.event_name == 'pull_request'
-    # Advisory PR body and contract-scope feedback at each ready-lane event.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -192,7 +226,47 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/check_pr_references.py
+        run: python3 tools/governance/check_pr_references.py
+      - name: Check documentation navigation
+        id: navigation
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        working-directory: ${{ github.workspace }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          python3 -B -E -S -m tools.doc_navigation --ready --base HEAD^1 --head HEAD \
+            > "$RUNNER_TEMP/navigation.txt" 2>&1
+          echo 'complete=true' >> "$GITHUB_OUTPUT"
+      - name: Summarize documentation navigation
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          OUTCOME: ${{ steps.navigation.outcome }}
+          COMPLETE: ${{ steps.navigation.outputs.complete }}
+        shell: python3 -I -S {0}
+        run: |
+          import os
+          from pathlib import Path
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "navigation.txt"
+          text = ""
+          if report.is_file():
+              with report.open(encoding="utf-8", errors="replace") as stream:
+                  text = stream.read(65537)
+          done = os.environ["OUTCOME"] == "success" and os.environ["COMPLETE"] == "true"
+          status = "complete" if done and text.strip() else "incomplete"
+          if status == "incomplete":
+              print("::warning::Documentation navigation incomplete. Check the Ready job summary.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"### Documentation navigation ({status})\n", file=summary)
+              for line in text[:65536].splitlines():
+                  print("    " + line, file=summary)
+              if len(text) > 65536:
+                  print("\nReport truncated. Run the check locally for details.", file=summary)
 
   host-compatibility:
     if: github.event_name == 'pull_request'

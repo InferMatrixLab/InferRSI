@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.check_release import check_sdist, check_versions, plan_release, release_version
+from tools.release.check_release import check_sdist, check_versions, plan_release, release_version
 
 try:
     import tomllib

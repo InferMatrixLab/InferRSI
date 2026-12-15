@@ -26,7 +26,7 @@ from .knowledge_find import (
 )
 from .knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
 from .legacy_package import RECORD, InstalledLegacyPackage
-from .read_contract import PinnedRead
+from .read_contract import DecisionQuery, PinnedRead
 from .reader import AtomicReader, GroupDelivery, _refused, _selected
 from .records import InstalledRecords
 from .skills import InstalledSkills
@@ -84,11 +84,16 @@ class InstalledKnowledge:
                 "title": entry.get("title", ref.partition(":")[2]),
                 "summary": entry.get("summary", ""),
             }
+            if self.records.scoped(ref):
+                # A directory request has no target or purpose. Do not suggest
+                # a legacy material read or reuse the free-text L0 description.
+                item.update(title=ref.partition(":")[2], summary="", requires_decision=True)
+                groups.setdefault(("records",), []).append(item)
+                continue
             if ref in task_names:
                 name = task_names[ref]
                 tasks.append({**item, "name": name, "skill_path": f"skills/{name}/SKILL.md",
-                              "task_read_args": ["read", "--task", name],
-                              "enter_args": ["skills", "enter", name]})
+                              "task_read_args": ["read", "--task", name]})
                 continue
             _, bundle = self.source.read_resolved(ref, revision=revision)
             registration = entry.get("skill_registration", {}).get("path")
@@ -177,11 +182,17 @@ class InstalledKnowledge:
                 )
                 if field in bundle.metadata
             }
+            if self.records.scoped(ref):
+                item = {
+                    "id": ref.partition(":")[2], "kind": "knowledge",
+                    "requires_decision": True,
+                }
             item.update(
                 authority=ref.partition(":")[0], ref=ref, revision=revision,
                 knowledge_generation=self.generation, receipt=receipt,
-                read_args=list(_read_args(ref, revision, "L0")),
             )
+            if not item.get("requires_decision"):
+                item["read_args"] = list(_read_args(ref, revision, "L0"))
             size = len(_json(item))
             if max_bytes is not None and used + size > max_bytes:
                 exclusions["material_bytes"] += 1
@@ -218,11 +229,20 @@ class InstalledKnowledge:
 
     def corpus(
         self, kinds: tuple[str, ...], *, backend: str | None = None, repo: str | None = None,
-        tier: str | None = None, scenario: str | None = None,
+        tier: str | None = None, scenario: str | None = None, decision: DecisionQuery | None = None,
     ) -> Corpus:
         documents = []
+        scoped = self.records.documents(
+            decision, repo=repo, tier=tier, scenario=scenario, backend=backend,
+        ) if "record" in kinds else {}
+        if decision is not None:
+            if "record" not in kinds:
+                raise ValueError("A Record decision requires record in --kinds")
+            return Corpus(list(scoped.values()), sources=("installed",))
         catalog_scope = any(value is not None for value in (repo, tier, scenario))
         for reference, entry in self.catalog.items():
+            if self.records.scoped(reference):
+                continue
             registration = entry.get("skill_registration")
             kind = {"case": "case", "skill": "skill", "knowledge": "record"}.get(entry["kind"])
             if registration:
@@ -290,8 +310,10 @@ class InstalledKnowledge:
             documents = [row for row in documents if row.backend in (None, "", "common", backend)]
         return Corpus(documents, sources=("installed",))
 
-    def find_source(self, query, *, kinds, backend, repo, tier, scenario, revisions,
-                    limit, explain, ranking_policy) -> FindSource:
+    def find_source(
+        self, query, *, kinds, backend, repo, tier, scenario, revisions,
+        limit, explain, ranking_policy, decision: DecisionQuery | None = None,
+    ) -> FindSource:
         """Prepare the generation-scoped corpus and project its pinned revisions."""
         require_find_kinds(kinds)
         if any((repo, tier, scenario, revisions)):
@@ -307,14 +329,24 @@ class InstalledKnowledge:
             }
 
         return pinned_find_source(
-            query, self.corpus(kinds, backend=backend), limit=limit, explain=explain,
-            ranking_policy=ranking_policy, render=render,
+            query, self.corpus(kinds, backend=backend, decision=decision), limit=limit,
+            explain=explain, ranking_policy=ranking_policy, render=render,
         )
 
     def retaining_reader(self) -> AtomicReader:
         # Manager calls this only after checking the exact Find hit and current session.
         # The Reader still requires the authored grants for each selected atom and route.
         return AtomicReader(self.source, permits=lambda _pin, action: action in {"read", "retain"})
+
+    def session_decisions(self, facts: dict, *, backend: str | None, service: bool = False):
+        """Reauthorize every source and dependency for session retention."""
+        if not isinstance(facts, dict) or facts.keys() != {"purpose", "target"}:
+            raise ValueError("Invalid session decision request")
+        query = DecisionQuery.from_request(facts["target"], facts["purpose"])
+        if backend and query.target.get("backend") not in (None, backend):
+            raise ValueError("Session backend conflicts with decision target")
+        records = InstalledRecords(self.source, self.retaining_reader(), retain=True)
+        return KnowledgeReader.for_decisions(records.decision_reader(by_value=service)), query
 
     def _skill_ranking_fields(
         self, ref: str, revision: str, entrypoint: str,
@@ -359,6 +391,8 @@ class InstalledKnowledge:
     def find_view(
         self, document: Document, score: float, query_tokens: list[str], decision_cards: bool,
     ) -> dict:
+        if document.requires_decision:
+            return document.view(score=score)
         ref = document.qualified
         if ref in self._record_navigation_bytes:
             return self.records.find_view(
@@ -433,6 +467,13 @@ class InstalledKnowledge:
     def read(self, request: PinnedRead) -> dict:
         if not request.revision:
             raise ValueError("Pinned generation reads require --revision from find")
+        if self.records.scoped(request.ref):
+            if not request.history:
+                return self.records.read(request)
+            if not self.records.allows_history(request):
+                raise ValueError("Historical Record requires its authorized exact L3 revision")
+        elif request.decision is not None or request.registered is not None:
+            raise ValueError("Record decision unavailable")
         legacy = self.source.legacy_packages.get(request.ref)
         current = self.catalog.get(request.ref)
         if legacy is not None and (current is None or request.revision != current["revision"]):

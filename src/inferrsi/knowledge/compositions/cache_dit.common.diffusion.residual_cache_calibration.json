@@ -32,23 +32,27 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/cache_dit.common.diffusion.residual_cache_calibration.json",
-        "sha256": "bb9509ad0225a91b52bc6787477581d05f0ecd5e44fa59f08f718eea36a2ac45"
+        "sha256": "5ca947bda84e5889b2de7552ed09fe3280ba7109109c600d12e45d08bf84ce1b"
       },
       {
         "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/docs/user_guide/CACHE_API.md",
         "type": "technical_document",
         "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
         "accessed_at": "2026-10-15",
-        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265"
+        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265",
+        "id": "cache-api",
+        "locator": "CACHE_API.md lines 214–250 and 290–321. Per-block overrides, DBCache boundary blocks, disabled caching during warmup and the residual threshold."
       },
       {
         "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/README.md",
         "type": "technical_document",
         "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
         "accessed_at": "2026-10-15",
-        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30"
+        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30",
+        "id": "feature-matrix",
+        "locator": "README lines 15 and 93. Combined caching, calibration, parallelism, quantization and offloading features."
       }
     ],
     "attribution": [
@@ -57,14 +61,18 @@
         "type": "technical_document",
         "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
         "accessed_at": "2026-10-15",
-        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265"
+        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265",
+        "id": "cache-api",
+        "locator": "CACHE_API.md lines 214–250 and 290–321. Per-block overrides, DBCache boundary blocks, disabled caching during warmup and the residual threshold."
       },
       {
         "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/README.md",
         "type": "technical_document",
         "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
         "accessed_at": "2026-10-15",
-        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30"
+        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30",
+        "id": "feature-matrix",
+        "locator": "README lines 15 and 93. Combined caching, calibration, parallelism, quantization and offloading features."
       }
     ],
     "id": "cache_dit.common.diffusion.residual_cache_calibration",
@@ -83,87 +91,59 @@
       "nodes": {
         "original": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original",
-          "revision": "sha256:1078a8b75c42eac677a4ed2603fd123b1c4ba6bd0d6d97f635492bf825caa242"
+          "revision": "sha256:b2313e5554d91bb5124a7caff36f46a9fe85eaf22efa68420adaa444730d25a8"
         },
         "identity": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.identity",
-          "revision": "sha256:0b8a386bd8ab16c2cc79a300312371579acf48bc0fd3837992f333530ff80f92"
+          "revision": "sha256:8f9a5ed3f557b224602ab2a18c99482e7e9e93ead458f4e130e33a9e6b8192f8"
         },
         "status": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.status",
-          "revision": "sha256:1ca43434b5a0d9b744d66b3d5044e412e513104cb4b1776562aa8e597c330430"
+          "revision": "sha256:46f621a57eb567e23cc6bd2c981b9fce68bcf701514b737ab01eaeffc9647634"
         },
         "summary": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.summary",
-          "revision": "sha256:c211cec4eca32334f27b960bb2167c2d2d198ab45bc0c7fd4549661d37472677"
+          "revision": "sha256:f9ba78fd7d8363a3dc5f6e3d67191e3e42c543c04e403854aba76e10ca0dfbb3"
         },
-        "identity-2": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.identity-2",
-          "revision": "sha256:106a8e6446f2dfab94e5d446bd37b2da8300694e53411a2984aa049d975ead11"
-        },
-        "sources": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.sources",
-          "revision": "sha256:adb76dc75abf282fe01267143598bf83ce1be0eb05c63a88624c6e3b3e7df14e"
-        },
-        "scope": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.scope",
-          "revision": "sha256:4ba04c10d71993624a66beec1ea655a2565179e8924676ad3d8b50216620d457"
-        },
-        "claim-0": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.claim-0",
-          "revision": "sha256:1139b195dcf457e3f6b20dff9e768804491d0bf0d5a7402055e6d36c6454b0e9",
+        "claim-boundary-blocks": {
+          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.claim-boundary-blocks",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6794990b3f73c04b8e8c152af58ecbe88cca954773af570df13eefe532f1f7c7"
         },
-        "claim-1": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.claim-1",
-          "revision": "sha256:d6113518809ffb48ad0d79c02ed276c0033ab53055e20e761f62bd38e3d2966d",
+        "claim-context-overrides": {
+          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.claim-context-overrides",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:ba66c99cfe2296a196450bfe278a7f3d8f0b8989f14737b0649cc7d4d96eccb1"
         },
         "transfer": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.transfer",
-          "revision": "sha256:d102427d74ea96c17958fe856d9ae150c96fb3e45180c6ae8ab67b5f26b54269",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:8b9f01d2be530e8310221e9bb85d11f07f4715be4dd25d1eccac9424a885274d"
         },
         "actions": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.actions",
-          "revision": "sha256:4aecacaa5d7b949d40e79130b44177a63ac32a9bb42586c82ff3565074d97347",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:2817177b474ce0f2a4a5684069e0f894b0db83683a38766143b4544cf1569615"
         },
         "validation": {
           "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.validation",
-          "revision": "sha256:e7cdc6c359cc3bd9917fd74f2408212af51b3aa7817c981fbcca2ae5b93f2383"
+          "revision": "sha256:84c9eb43698edd53acca65d37bbb1c798c2ca8220d5861dfe74326b06d54582b"
         },
-        "limits": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.limits",
-          "revision": "sha256:b63a8a71491cffb9bcced5967d0317c98aa84d0d39d04733b2b1e0b58a2e9eb0"
-        },
-        "verification": {
-          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.verification",
-          "revision": "sha256:894883dc0bddaf8163b7da5274a38dadf466d99b10f9bb7132eb4fa8845bccca"
+        "when": {
+          "ref": "package:cache_dit.common.diffusion.residual_cache_calibration.original.when",
+          "revision": "sha256:e7cd82081c5a53535b55de5bbdac91fdc7f525408538d72fab83a79d93a38fb2"
         }
       },
       "routes": {
@@ -172,17 +152,15 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
+            "claim-boundary-blocks",
+            "claim-context-overrides",
             "transfer",
             "actions",
             "validation"

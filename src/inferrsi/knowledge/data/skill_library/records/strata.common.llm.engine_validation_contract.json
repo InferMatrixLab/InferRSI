@@ -1,75 +1,89 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "strata.common.llm.engine_validation_contract",
   "title": "Strata engine validation from native builds to request lifecycle",
   "repo": "strata",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "status": "imported",
+  "tags": ["validation", "native_build", "numerical_parity", "cancellation", "concurrency"],
   "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
-  "translations": {
-    "zh-CN": {
-      "title": "Strata 原生构建与请求生命周期验证",
-      "summary": "区分源码及 CPU 检查、必需的加速器一致性、模型输出、取消清理和配对性能证据。"
-    }
-  },
-  "tags": [
-    "validation",
-    "native_build",
-    "numerical_parity",
-    "cancellation",
-    "concurrency"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/strata/sub-skills/validate-engine/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
-    ],
+    "software": ["Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"],
     "conditions": [
       "Record executable/build hashes, model bytes, backend, tokenizer, resolved config and workload.",
       "Use the matching source checkout for native tests and the supplied model for runtime gates."
     ]
   },
+  "limitations": [
+    "Engine validation remains INCONCLUSIVE when required hardware or fixtures are missing. Import and configure checks alone are insufficient.",
+    "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
+    "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+    "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+  ],
+  "sources": [
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt#L58-L71",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "build",
+      "locator": "Lines 58–71. Explicit CUDA and HIP build options."
+    },
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py#L78-L124",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "paired-run",
+      "locator": "Lines 78–124. Arm order, engine restart, readiness and request metrics."
+    },
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L783-L802",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "report",
+      "locator": "Lines 783–802. Fresh prompt, short chat and follow-up measurements."
+    },
+    {
+      "type": "source_code",
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/setup.py#L4-L30",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "content_sha256": "dd8c42cc1bd1f7b0c2316410b21ac39dcbbf7ff3b69cd3f0a7aae96648882e29",
+      "accessed_at": "2026-12-13",
+      "id": "installer",
+      "locator": "Lines 4–30. Installation, dependency setup, model download and server startup."
+    }
+  ],
   "recommendations": [
-    "Treat setup.py as an application installer/launcher rather than setuptools packaging or a smoke test.",
-    "Freeze correctness and quality gates before comparisons; preserve source/CPU/device/model/service evidence as separate layers."
+    {
+      "id": "check-build",
+      "text": "Inspect setup.py as an installer and launcher. Check the intended native build target directly, then run separate CPU, accelerator and service checks.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["build", "installer"],
+      "limitations": ["Read the chosen installer options before execution. The installation path may fetch models, build binaries and start a server."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The setup script manages an application installation. CMake exposes separate backend build options.", "revisit_when": ["Installation defaults, backend selection or build targets change."]}
+    },
+    {
+      "id": "freeze-gates",
+      "text": "Freeze correctness and quality gates before timing. Retain source, CPU, device, model-output and request-lifecycle evidence separately. Alternate arms and distinguish startup from prompt and decode rates.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["paired-run", "report"],
+      "limitations": ["The timing tools cannot establish model parity, cancellation safety or task quality. Compare matched builds, prompts, settings and reuse."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The A/B script reverses arm order and restarts the server. The report separates chat decode, prompt and follow-up traffic.", "revisit_when": ["The comparison order, readiness signal, report fields or request mix changes."]}
+    }
   ],
   "validation_plan": [
     "Run applicable no-download CPU checks, build the changed native backend and execute its actual parity targets.",
     "Test cache restoration, long prompts, concurrent slots, cancellation and the next request, then compare repeated same-day baseline/candidate runs."
   ],
-  "limitations": [
-    "A configure/import check or absent fixture cannot certify the engine; unavailable required hardware leaves the campaign INCONCLUSIVE.",
-    "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
-    "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
-    "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "translations": {"zh-CN": {"title": "Strata 原生构建与请求生命周期验证", "summary": "区分源码及 CPU 检查、必需的加速器一致性、模型输出、取消清理和配对性能证据。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/strata/sub-skills/validate-engine/SKILL.md"}
 }

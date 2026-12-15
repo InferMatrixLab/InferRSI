@@ -52,6 +52,7 @@ class StartProjectSession(_StartSession):
     evaluation_mode: Literal["abba", "service_reuse"] | None = None
     evaluation_config: Path | None = None
     target_review: Path | None = None
+    exploratory_target: bool = False
     device_scope: str | None = None
     reference_guard: Path | dict | None = None
     cumulative_regression_limit: float = 0.0
@@ -140,6 +141,15 @@ class EvaluateSessionRound(_Retryable):
     usage_export: Path | None = None
     continue_after_final: str | None = None
     continuation_reason: str | None = None
+    async_round: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class WaitSession(_Session):
+    action: ClassVar[str] = "wait"
+    until: Literal["measured", "settled"] = "settled"
+    attempt: str | None = None
+    timeout: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -193,6 +203,7 @@ class ResumeSession(_Session):
 SessionRequest = (
     StartProjectSession | StartBenchmarkSession | SessionStatus | DiagnoseSession
     | ReadSessionKnowledge | SelectSessionKnowledge | BaselineSession | EvaluateSessionRound
+    | WaitSession
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
     | ScreenServiceCandidates
 )

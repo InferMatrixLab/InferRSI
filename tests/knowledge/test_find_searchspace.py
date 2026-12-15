@@ -19,7 +19,7 @@ from inferrsi.knowledge.searchspace_index import (
     StaleSearchspaceIndex,
     load_searchspace_coordinate,
 )
-from tools.build_skill_coverage import render_coordinate_index
+from tools.knowledge.build_skill_coverage import render_coordinate_index
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / LIBRARY
@@ -64,11 +64,12 @@ def test_find_filters_real_pairs_before_limit_without_changing_rank(corpus):
     }
 
 
-def test_find_filters_out_other_document_kinds_even_when_they_rank_first(corpus):
+def test_find_filters_out_other_document_kinds_even_when_they_rank_first(legacy_records):
     query = "prefill decode graph"
+    coordinate = load_searchspace_coordinate(ROOT, "Accelerator", "Configure")
+    corpus = load_corpus(ROOT, searchspace_index=coordinate.index)
     baseline = find(query, corpus, limit=20)
     assert baseline["items"][0]["kind"] == "record"
-    coordinate = load_searchspace_coordinate(ROOT, "Accelerator", "Configure")
     filtered = find(query, corpus, searchspace_coordinate=coordinate, limit=1)
     assert filtered["items"] == [next(item for item in baseline["items"] if item["id"] == GRAPH)]
 
@@ -152,7 +153,7 @@ def test_cli_rejects_an_exclusion_written_after_index_load(checkout, monkeypatch
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "SearchSpace sources changed during Find" in captured.err
-    assert "python tools/build_skill_coverage.py --searchspace-index" in captured.err
+    assert "python tools/knowledge/build_skill_coverage.py --searchspace-index" in captured.err
 
 
 @pytest.mark.parametrize("path", (MATRIX, CATALOG))
@@ -234,7 +235,7 @@ def test_cli_reports_actionable_index_failures(tmp_path, capsys, case, diagnosti
     assert exc.value.code == 2
     text = capsys.readouterr().err
     assert diagnostic in text
-    assert "python tools/build_skill_coverage.py --searchspace-index" in text
+    assert "python tools/knowledge/build_skill_coverage.py --searchspace-index" in text
 
 
 @pytest.mark.parametrize("args, stage, diagnostic", [

@@ -1,19 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "vllm_omni.common.diffusion.step_state_and_output_validation",
   "title": "vLLM-Omni diffusion step state and output/transport validation",
   "repo": "vllm_omni",
   "backend": "common",
   "component": "diffusion",
   "scenario": "diffusion.*",
-  "status": "imported",
-  "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
-  "translations": {
-    "zh-CN": {
-      "title": "vLLM-Omni 扩散单步状态与输出/传输验证",
-      "summary": "跨执行模式保持每请求 RNG、潜变量/调度状态、准备与最终解码、输出累积及取消释放职责。"
-    }
-  },
   "tags": [
     "diffusion",
     "step_execution",
@@ -24,47 +16,10 @@
     "abort_acknowledgment",
     "transfer_cleanup"
   ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
-      "type": "source",
-      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-      "accessed_at": "2026-10-22"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
-      "type": "source",
-      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-      "accessed_at": "2026-10-22"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
-      "type": "source",
-      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-      "accessed_at": "2026-10-22"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-validation/SKILL.md"
-  },
+  "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
     "software": [
@@ -76,15 +31,6 @@
       "Check supported execution-mode combinations in the pinned implementation rather than inferring them from method names."
     ]
   },
-  "recommendations": [
-    "Prepare once, isolate request RNG/latent/scheduler state, finalize once and retire state on cancel/failure.",
-    "Preserve delta versus snapshot accumulation and correct tensor axes; transport success requires consumer-safe data, not only an enqueued send.",
-    "For the incremental abort path at 18c3bd5, distinguish enqueue, acknowledged logical cleanup and separately queued best-effort transfer reclamation; inspect the linked validation reference before treating a receipt or timeout as a resource-completion guarantee."
-  ],
-  "validation_plan": [
-    "Run relevant step lifecycle, output accumulation, orchestrator abort and connector failure tests, including races and late results.",
-    "Exercise actual accelerator/native transport, real-model final media quality and resource growth before matched performance comparisons."
-  ],
   "limitations": [
     "The engine output enum does not use video as a canonical value; video serving has a separate media contract.",
     "The 18c3bd5 sources extend only abort/cleanup evidence; the earlier step/output guidance retains its original 52194f24 source pin. Neither revision was qualified on a device or service here.",
@@ -92,8 +38,97 @@
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
+      "type": "source",
+      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+      "accessed_at": "2026-10-22",
+      "id": "abort",
+      "locator": "Lines 774–838, abort and abort_async"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
+      "type": "source",
+      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+      "accessed_at": "2026-10-22",
+      "id": "cleanup",
+      "locator": "Lines 1791–1854, request cleanup and release calls"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
+      "type": "source",
+      "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+      "accessed_at": "2026-10-22",
+      "id": "reclaim",
+      "locator": "Lines 1402–1459, per-replica release scheduling"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "protocol",
+      "locator": "Lines 88–121, step protocol and partial decode"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "runner",
+      "locator": "Lines 772–813, batch support and request preparation"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "outputs",
+      "locator": "Lines 34–42 and 114–178, draining, overrides and tensor axes"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "connector",
+      "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "isolate-steps",
+      "text": "Verify one-time preparation and per-request RNG, latent and scheduler state. Distinguish partial decode from terminal output and test state retirement on failure or cancellation.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["protocol", "runner"],
+      "limitations": ["52194f24 allows partial chunk decode. A protocol check alone cannot certify state isolation."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "The step protocol separates setup from scheduler updates and decode. Request batching has its own guard.", "revisit_when": ["Check runner, batching or chunk-boundary changes."]}
+    },
+    {
+      "id": "validate-output",
+      "text": "Verify snapshot replacement, delta accumulation and tensor axes per output key. Confirm that a consumer can safely use the data before reclaiming transfer resources.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["outputs", "connector"],
+      "limitations": ["Check per-key overrides and actual consumer completion at the target revision."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "At 52194f24, accumulation policy and producer resource release have different contracts.", "revisit_when": ["Recheck output key, transport or tensor layout changes."]}
+    },
+    {
+      "id": "verify-reclamation",
+      "text": "When auditing the 18c3bd5d abort path, distinguish enqueue from acknowledged logical cleanup. Verify per-replica transfer reclamation separately.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["abort", "cleanup", "reclaim"],
+      "limitations": ["Inspect 18c3bd5d separately from the earlier step protocol. A timeout cannot establish reclamation."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "The synchronous API enqueues. Logical cleanup schedules a separate best-effort release.", "revisit_when": ["Revisit acknowledgment, timeout or replica-release changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Run relevant step lifecycle, output accumulation, orchestrator abort and connector failure tests, including races and late results.",
+    "Exercise actual accelerator/native transport, real-model final media quality and resource growth before matched performance comparisons."
+  ],
+  "translations": {"zh-CN": {"title": "vLLM-Omni 扩散单步状态与输出/传输验证", "summary": "跨执行模式保持每请求 RNG、潜变量/调度状态、准备与最终解码、输出累积及取消释放职责。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-validation/SKILL.md"}
 }

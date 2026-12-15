@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from ...endpoint import Endpoint
 from ...kernel import syntax
-from ...kernel.swap import ManagedModule, discover_targets
+from ...kernel.swap import ManagedModule, discover_targets, has_annotated_target
+from ...kernel.transaction import class_witness
 from ...kernel.witness import WitnessWindow
 from ...patch import install_rebuild, install_specs, uninstall_rebuild
 from ...protocol import (
@@ -140,7 +141,7 @@ class DiffusionWorkerService:
             ):
                 continue
             candidate = self._resolve_module(name, instrument=True, strict=False)
-            if candidate is not None:
+            if candidate is not None and candidate.registered_bindings:
                 modules[name] = candidate
                 break
         return modules
@@ -210,12 +211,15 @@ class DiffusionWorkerService:
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
         )
+        def allowed(target):
+            return self.config.is_target_allowed(module_name, target)
+
         targets = discover_targets(
             source_root,
             module,
-            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            allow_target=allowed,
         )
-        if not targets:
+        if not targets and not has_annotated_target(module, allowed):
             if not strict:
                 return None
             raise BoxError(
@@ -339,11 +343,14 @@ class DiffusionWorkerService:
             plan = self.endpoint.preflight_mutation(command, role=self.role)
             if self.dit_graphs is not None:
                 graph_prep = self.dit_graphs.prepare()
+            witness = class_witness(plan)
             self.synchronize()
         except BoxError as exc:
             return self._rejection(command, exc)
         self.prepared, self.plan = command, plan
         result: dict[str, Any] = {"authorized": command.transaction_id}
+        if witness is not None:
+            result["class_witness"] = witness
         if graph_prep is not None:
             result["dit_graph"] = graph_prep
         return result
@@ -514,7 +521,7 @@ class DiffusionWorkerService:
                     managed = self.endpoint.log.inspect_module(mod_name)
                     if mod_name not in self.endpoint.log.modules:
                         pending[mod_name] = managed
-                if target_name not in managed.bindings:
+                if target_name not in managed.registered_bindings:
                     raise BoxError(
                         "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
@@ -547,7 +554,7 @@ class DiffusionWorkerService:
         targets = {
             f"{mod}:{target}": binding
             for mod, module in self.endpoint.log.modules.items()
-            for target, binding in module.bindings.items()
+            for target, binding in module.registered_bindings.items()
         }
         bindings = {key: binding.describe() for key, binding in targets.items()}
         window = WitnessWindow(tuple(bindings), track_graphs=self.dit_graphs is not None)
