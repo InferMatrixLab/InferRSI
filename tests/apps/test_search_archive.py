@@ -169,6 +169,7 @@ def test_nl_logical_page_keeps_physical_source_line(tmp_path):
     with pytest.raises(ValueError, match="exact delivered source passage"):
         import_search(campaign, archive_review=review, **inputs)
     assert not (campaign / "search/round-1.json").exists()
+    assert not (campaign / "search/archive/round-1.json").exists()
 
     review = _review(tmp_path / "review.json", decisions=[{**use, "passage_line": 4}])
     record = json.loads(import_search(campaign, archive_review=review, **inputs).read_text())
