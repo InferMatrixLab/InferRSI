@@ -225,6 +225,12 @@ temporary local stores and processes only. Run `python -m pytest tests/harness/t
 
 ## Experiments
 
+Benchmark maintainers own the read-only Indexer replay until the fixed suite is retired.
+Run `python -m tools.experiments.indexer_replay` in an editable checkout. It prints scores or
+a JSON report to stdout and rejects changed inputs, policy or corpus. The separate
+`knowledge/evaluate_indexer.py` compares worktrees and timings. Check the ranking replay
+offline with `python -m pytest tests/benchmark/test_indexer_replay.py`.
+
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
@@ -233,6 +239,7 @@ explicit permission to use it. Run `python -m pytest tests/harness/test_parallel
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
