@@ -50,7 +50,10 @@ def test_isolated_qwen4_ttft_entry_prepares_its_bundled_workload(distribution, t
     prepared = tmp_path / "prepared-qwen4"
     result = invoke(
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-ttft-npu", "prepare",
-        "--output-dir", str(prepared), "--profile", "a2", "--concurrency", "1", "--warmups", "1",
+        "--output-dir", str(prepared), "--profile", "a2",
+        "--image-digest", "sha256:" + "a" * 64,
+        "--baseline-vllm-ascend-commit", "b" * 40,
+        "--concurrency", "1", "--warmups", "1",
         "--min-improvement-pct", "5", "--max-tpot-regression-pct", "5", "--min-needle-recall", "1",
     )
     assert result.returncode == 0, result.stderr

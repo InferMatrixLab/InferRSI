@@ -32,8 +32,8 @@
     "usage.prompt_tokens calibrated and verified near 131072 tokens",
     "complete natural termination (finish_reason == stop) and non-empty decoded response",
     "unique per-request leading prefix nonce and mandatory usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens (via --enable-prompt-tokens-details)",
-    "decode TPOT (tpot_median_ms) regression within frozen campaign gate",
-    "mandatory baseline and candidate service identity parity (serve_args, env_overrides, devices, launcher_sha256)"
+    "decode TPOT (tpot_median_ms) recomputed from timestamps and gated within frozen campaign policy",
+    "per-trial service_identity_sha256 binding and baseline/candidate parity (image_digest, baseline vllm-ascend commit, source_tree_sha256, serve_args, env_overrides, devices, launcher_sha256)"
   ],
   "runtime_dependencies": [
     "PyTorch and torch_npu/CANN 9.3.0+",
@@ -44,9 +44,10 @@
   ],
   "hardware_profiles": {
     "a2": {
-      "label": "Ascend A2 series (TP2 x DP1, EP, W4A8)",
+      "label": "Ascend A2 series (TP2 x DP1, EP, W4A8, 32 GiB HBM verified max_model_len 524288)",
       "status": "default_profile",
       "devices": 2,
+      "verified_max_model_len": 524288,
       "parallelism": {
         "tp": 2,
         "dp": 1,
@@ -82,7 +83,7 @@
         "2",
         "--enable-expert-parallel",
         "--max-model-len",
-        "1048576",
+        "524288",
         "--max-num-seqs",
         "32",
         "--max-num-batched-tokens",

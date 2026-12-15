@@ -23,6 +23,9 @@ qwen4 = load_task_module("qwen4-35b-ttft-npu", "benchmark")
 launcher = load_task_module("qwen4-35b-ttft-npu", "baseline")
 main = qwen4.main
 
+_TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+_TEST_BASE_COMMIT = "b" * 40
+
 
 def _prepare_synthetic(tmp_path, name="prepared", **overrides):
     root = tmp_path / name
@@ -30,6 +33,8 @@ def _prepare_synthetic(tmp_path, name="prepared", **overrides):
         concurrencies=[1],
         warmups=1,
         profile="a2",
+        image_digest=_TEST_IMAGE_DIGEST,
+        baseline_vllm_ascend_commit=_TEST_BASE_COMMIT,
         target_prompt_tokens=256,
         prompt_token_tolerance=32,
         max_cached_prefix_tokens=32,
@@ -43,6 +48,55 @@ def _prepare_synthetic(tmp_path, name="prepared", **overrides):
     params.update(overrides)
     qwen4.prepare(root, **params)
     return root
+
+
+def _make_vllm_ascend_dir(tmp_path, name="vllm-ascend", content="# base\n"):
+    repo = tmp_path / name
+    pkg = repo / "vllm_ascend"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text(content, encoding="utf-8")
+    return repo
+
+
+def _write_identity(
+    plan,
+    tmp_path,
+    filename,
+    *,
+    profile="a2",
+    port=18100,
+    base_env=None,
+    vllm_ascend_dir=None,
+    git_head=_TEST_BASE_COMMIT,
+    git_dirty=False,
+    max_model_len=None,
+    extra_serve_args=None,
+    allow_unverified_profile=False,
+):
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    src_dir = vllm_ascend_dir or _make_vllm_ascend_dir(tmp_path)
+    default_env = {"ASCEND_VISIBLE_DEVICES": "2" if profile == "a5" else "6,7"}
+    _, _, ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=port,
+        host="127.0.0.1",
+        profile_name=profile,
+        vllm_ascend_dir=src_dir,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=extra_serve_args or [],
+        base_env=base_env or default_env,
+        image_digest=_TEST_IMAGE_DIGEST,
+        max_model_len=max_model_len,
+        allow_unverified_profile=allow_unverified_profile,
+    )
+    ident["vllm_ascend_source"]["git_head"] = git_head
+    ident["vllm_ascend_source"]["git_dirty"] = git_dirty
+    out = tmp_path / filename
+    qwen4.write(out, ident)
+    return out
 
 
 @contextlib.contextmanager
@@ -194,6 +248,7 @@ def _scale_trial_timings(trial_dir, *, ttft_scale=1.0, tpot_scale=1.0):
 @pytest.mark.parametrize("use_reasoning_first", [False, True])
 def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_reasoning_first):
     plan = _prepare_synthetic(tmp_path)
+    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service(chunked=chunked, use_reasoning_first=use_reasoning_first) as (url, headers):
         result = qwen4.collect(
@@ -202,14 +257,15 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
             endpoint=url,
             model="qwen4-35B",
             timeout=5,
+            service_identity=ident,
             trial_nonce="unit-trial-a",
         )
     assert result["status"] == "collected"
+    assert result["service_identity_sha256"] == qwen4.sha(ident.read_bytes())
     cohort = result["cohorts"][0]
     assert cohort["metrics"]["needle_recall"] == 1.0
     assert cohort["metrics"]["request_count"] == 6
     assert cohort["metrics"]["ttft_median_ms"] >= 8.0
-    # Warmup + 6 measured requests all have distinct leading prefix nonces.
     assert len(headers) == 7
     assert len(set(headers)) == 7
     assert all(h.startswith("PREFIX_NONCE::c1-") for h in headers)
@@ -217,6 +273,7 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
 
 def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     plan = _prepare_synthetic(tmp_path, tokenizer_mode="server")
+    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service() as (url, _):
         result = qwen4.collect(
@@ -225,6 +282,7 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
             endpoint=url,
             model="qwen4-35B",
             timeout=5,
+            service_identity=ident,
             trial_nonce="server-tok-trial",
         )
     assert result["status"] == "collected"
@@ -245,9 +303,17 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
 )
 def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
     plan = _prepare_synthetic(tmp_path)
+    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service(**kwargs) as (url, _):
-        result = qwen4.collect(plan, out, endpoint=url, model="qwen4-35B", timeout=5)
+        result = qwen4.collect(
+            plan,
+            out,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=ident,
+        )
     assert result["status"] == "request_failure"
     assert not result["cohorts"][0]["warmups"][0]["success"]
 
@@ -335,52 +401,51 @@ def _write_identity_pair(
     cand_env=None,
     name_prefix="",
 ):
-    model = tmp_path / f"{name_prefix}model"
-    model.mkdir(exist_ok=True)
-    _, _, base_ident = launcher.build_launch_spec(
-        task_root=plan,
-        model_path=str(model),
+    base_src = _make_vllm_ascend_dir(tmp_path, f"{name_prefix}vllm-base", "# base\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, f"{name_prefix}vllm-cand", "# optimized\n")
+    bi = _write_identity(
+        plan,
+        tmp_path,
+        f"{name_prefix}base-ident.json",
         port=18100,
-        host="127.0.0.1",
-        profile_name="a2",
-        vllm_ascend_dir=None,
-        verify_mode="none",
-        allow_remote_model=False,
-        extra_serve_args=[],
-        base_env=base_env or {"ASCEND_VISIBLE_DEVICES": "6,7"},
+        base_env=base_env,
+        vllm_ascend_dir=base_src,
+        git_head=_TEST_BASE_COMMIT,
+        git_dirty=False,
     )
-    _, _, cand_ident = launcher.build_launch_spec(
-        task_root=plan,
-        model_path=str(model),
+    ci = _write_identity(
+        plan,
+        tmp_path,
+        f"{name_prefix}cand-ident.json",
         port=18101,
-        host="127.0.0.1",
-        profile_name="a2",
-        vllm_ascend_dir=None,
-        verify_mode="none",
-        allow_remote_model=False,
-        extra_serve_args=[],
-        base_env=cand_env or {"ASCEND_VISIBLE_DEVICES": "6,7"},
+        base_env=cand_env,
+        vllm_ascend_dir=cand_src,
+        git_head=_TEST_BASE_COMMIT,
+        git_dirty=True,
     )
-    bi = tmp_path / f"{name_prefix}base-ident.json"
-    ci = tmp_path / f"{name_prefix}cand-ident.json"
-    qwen4.write(bi, base_ident)
-    qwen4.write(ci, cand_ident)
     return bi, ci
 
 
 @pytest.fixture
 def comparison(tmp_path):
     plan = _prepare_synthetic(tmp_path)
+    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     with sse_service() as (url, _):
-        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="base-1")
-        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="cand-1")
-    # Hand-authored 2x TTFT improvement with identical decode TPOT isolates offline math.
+        qwen4.collect(
+            plan,
+            base,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=bi,
+            trial_nonce="base-1",
+        )
     _scale_trial_timings(base, ttft_scale=1.0, tpot_scale=1.0)
-    shutil.rmtree(cand)
     shutil.copytree(base, cand)
     doc = qwen4.read(cand / "result.json")
     doc["trial_nonce"] = "cand-1"
+    doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
     for cohort in doc["cohorts"]:
         for phase in ("warmups", "requests"):
             for row in cohort[phase]:
@@ -394,7 +459,6 @@ def comparison(tmp_path):
                 qwen4.write(cand / (row["id"] + ".json"), row)
     qwen4.write(cand / "result.json", doc)
     _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
-    bi, ci = _write_identity_pair(plan, tmp_path)
     return plan, base, cand, bi, ci
 
 
@@ -423,28 +487,108 @@ def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys)
 
 def test_paired_abba_multi_trial_assessment_passes(tmp_path):
     plan = _prepare_synthetic(tmp_path)
+    bi1, ci1 = _write_identity_pair(plan, tmp_path, name_prefix="pair1-")
+    bi2, ci2 = _write_identity_pair(plan, tmp_path, name_prefix="pair2-")
     b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
     with sse_service() as (url, _):
-        for path, nonce in ((b1, "b1"), (b2, "b2"), (c1, "c1"), (c2, "c2")):
-            qwen4.collect(plan, path, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce=nonce)
+        for path, nonce, ident in (
+            (b1, "b1", bi1),
+            (b2, "b2", bi2),
+            (c1, "c1", ci1),
+            (c2, "c2", ci2),
+        ):
+            qwen4.collect(
+                plan,
+                path,
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident,
+                trial_nonce=nonce,
+            )
     for path in (c1, c2):
         _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
-    bi, ci = _write_identity_pair(plan, tmp_path)
-    report = qwen4.assess(plan, [b1, b2], [c1, c2], baseline_identity=bi, candidate_identity=ci)
+    report = qwen4.assess(
+        plan,
+        [b1, b2],
+        [c1, c2],
+        baseline_identity=[bi1, bi2],
+        candidate_identity=[ci1, ci2],
+    )
     assert report["verdict"] == "PASS"
     assert report["cases"][0]["baseline"]["trial_count"] == 2
     assert report["cases"][0]["candidate"]["request_count"] == 12
 
 
+def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    bi1, ci1 = _write_identity_pair(plan, tmp_path, name_prefix="p1-")
+    bi2, ci2 = _write_identity_pair(plan, tmp_path, name_prefix="p2-")
+    rogue_cand = _write_identity(
+        plan,
+        tmp_path,
+        "rogue-cand-ident.json",
+        port=18199,
+        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "p2-vllm-cand", "# optimized\n"),
+        extra_serve_args=["--disable-log-requests"],
+        git_dirty=True,
+    )
+    b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
+    with sse_service() as (url, _):
+        for path, ident, nonce in (
+            (b1, bi1, "b1"),
+            (b2, bi2, "b2"),
+            (c1, ci1, "c1"),
+            (c2, rogue_cand, "c2"),
+        ):
+            qwen4.collect(
+                plan,
+                path,
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident,
+                trial_nonce=nonce,
+            )
+    for path in (c1, c2):
+        _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
+    report = qwen4.assess(
+        plan,
+        [b1, b2],
+        [c1, c2],
+        baseline_identity=[bi1, bi2],
+        candidate_identity=[ci1, ci2],
+    )
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("does not match its launch identity" in r for r in report["reasons"])
+
+
 def test_faster_candidate_with_needle_loss_fails(tmp_path):
     plan = _prepare_synthetic(tmp_path)
+    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service(corrupt_needle=False) as (url, _):
-        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="b")
+        qwen4.collect(
+            plan,
+            base,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=bi,
+            trial_nonce="b",
+        )
     with sse_service(corrupt_needle=True) as (url, _):
-        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
+        qwen4.collect(
+            plan,
+            cand,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=ci,
+            trial_nonce="c",
+        )
     _scale_trial_timings(cand, ttft_scale=0.4, tpot_scale=1.0)
-    bi, ci = _write_identity_pair(plan, tmp_path)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
@@ -462,12 +606,28 @@ def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
 
 def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
     plan = _prepare_synthetic(tmp_path)
+    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service(corrupt_needle=True) as (url, _):
-        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="b")
+        qwen4.collect(
+            plan,
+            base,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=bi,
+            trial_nonce="b",
+        )
     with sse_service(corrupt_needle=False) as (url, _):
-        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
-    bi, ci = _write_identity_pair(plan, tmp_path)
+        qwen4.collect(
+            plan,
+            cand,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=ci,
+            trial_nonce="c",
+        )
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "INCONCLUSIVE"
     assert report["speedup"] is None
@@ -478,6 +638,7 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
     [
         "needle_lie",
         "ttft_edit",
+        "tpot_edit",
         "cached_tokens_high",
         "cached_tokens_missing",
         "duplicate_prefix",
@@ -496,9 +657,10 @@ def test_tampered_evidence_is_inconclusive(comparison, tamper):
         if tamper == "needle_lie":
             row["output_text"] = "No code here."
             row["output_sha256"] = qwen4.sha(row["output_text"].encode("utf-8"))
-            # Leave needle_matched=True dishonestly.
         elif tamper == "ttft_edit":
             row["ttft_ms"] = 0.001
+        elif tamper == "tpot_edit":
+            row["tpot_ms"] = 0.001
         elif tamper == "cached_tokens_high":
             row["cached_tokens"] = 999
         elif tamper == "cached_tokens_missing":
@@ -604,12 +766,15 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
             allow_remote_model=False,
             extra_serve_args=[],
             base_env={"ASCEND_VISIBLE_DEVICES": vis},
+            image_digest=_TEST_IMAGE_DIGEST,
             allow_unverified_profile=opt_in,
         )
         assert cmd[1] == "serve"
         assert "--host" in cmd and "127.0.0.1" in cmd
+        assert "--enable-prompt-tokens-details" in cmd
         assert env_ov["PYTHONPATH"].startswith(str(candidate_dir.resolve()))
         assert ident["profile"] == profile
+        assert ident["image_digest"] == _TEST_IMAGE_DIGEST
         assert ident["allow_unverified_profile"] is opt_in
         assert ident["vllm_ascend_source"]["file_count"] == 1
         assert not ident_path.exists()
@@ -639,17 +804,143 @@ def test_reserved_unverified_profiles_fail_closed_without_opt_in(tmp_path, profi
             allow_remote_model=False,
             extra_serve_args=[],
             base_env={"ASCEND_VISIBLE_DEVICES": vis},
+            image_digest=_TEST_IMAGE_DIGEST,
         )
+
+
+@pytest.mark.parametrize(
+    ("max_model_len", "extra_args"),
+    [
+        (1048576, []),
+        (None, ["--max-model-len", "1048576"]),
+        (None, ["--max-model-len=1048576"]),
+        (None, ["--max_model_len=1048576"]),
+    ],
+)
+def test_a2_resolved_max_model_len_exceeding_524288_fails_closed(
+    tmp_path, max_model_len, extra_args
+):
+    model = tmp_path / "model"
+    model.mkdir()
+    plan = _prepare_synthetic(tmp_path)
+    with pytest.raises(ValueError, match="exceeds verified limit 524288"):
+        launcher.build_launch_spec(
+            task_root=plan,
+            model_path=str(model),
+            port=18094,
+            host="127.0.0.1",
+            profile_name="a2",
+            vllm_ascend_dir=None,
+            verify_mode="none",
+            allow_remote_model=False,
+            extra_serve_args=extra_args,
+            base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+            image_digest=_TEST_IMAGE_DIGEST,
+            max_model_len=max_model_len,
+        )
+
+
+def test_unverified_profile_opt_in_returns_inconclusive_in_assess(tmp_path):
+    plan = _prepare_synthetic(
+        tmp_path,
+        name="prepared-a2-1m",
+        profile="a2",
+        allow_unverified_profile=True,
+    )
+    bi = _write_identity(
+        plan,
+        tmp_path,
+        "base-1m.json",
+        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+        max_model_len=1048576,
+        allow_unverified_profile=True,
+    )
+    ci = _write_identity(
+        plan,
+        tmp_path,
+        "cand-1m.json",
+        port=18101,
+        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
+        git_dirty=True,
+        max_model_len=1048576,
+        allow_unverified_profile=True,
+    )
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service() as (url, _):
+        for path, ident, nonce in ((base, bi, "b1"), (cand, ci, "c1")):
+            qwen4.collect(
+                plan,
+                path,
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident,
+                trial_nonce=nonce,
+            )
+    _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("Unverified hardware profile" in r for r in report["reasons"])
+
+
+def test_prepare_rejects_mutable_image_tag_and_assess_checks_baseline_commit(tmp_path):
+    with pytest.raises(ValueError, match="immutable sha256"):
+        _prepare_synthetic(
+            tmp_path,
+            name="bad-tag",
+            image_digest="quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0",
+        )
+    with pytest.raises(ValueError, match="40-hex"):
+        _prepare_synthetic(tmp_path, name="bad-sha", baseline_vllm_ascend_commit="e1ee54b")
+
+    plan = _prepare_synthetic(tmp_path, name="good-pins")
+    dirty_base = _write_identity(
+        plan,
+        tmp_path,
+        "dirty-base.json",
+        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+        git_dirty=True,
+    )
+    cand_id = _write_identity(
+        plan,
+        tmp_path,
+        "cand.json",
+        port=18101,
+        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
+        git_dirty=True,
+    )
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service() as (url, _):
+        for path, ident, nonce in ((base, dirty_base, "b"), (cand, cand_id, "c")):
+            qwen4.collect(
+                plan,
+                path,
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident,
+                trial_nonce=nonce,
+            )
+    _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
+    report = qwen4.assess(
+        plan, base, cand, baseline_identity=dirty_base, candidate_identity=cand_id
+    )
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert any("baseline_vllm_ascend_commit" in r for r in report["reasons"])
 
 
 def test_serve_cli_execs_verified_bundle(tmp_path, monkeypatch):
     plan = _prepare_synthetic(tmp_path)
+    src_dir = _make_vllm_ascend_dir(tmp_path)
 
     def fake_execv(python, command):
         assert python == sys.executable
         assert command[:2] == [python, str((plan / "baseline.py").resolve())]
         assert "--profile" in command and "a2" in command
-        assert "--max-model-len" in command and "524288" in command
+        assert "--image-digest" in command and _TEST_IMAGE_DIGEST in command
+        assert "--vllm-ascend-dir" in command
+        assert "--max-model-len" in command and "262144" in command
         assert "--extra-serve-arg=--language-model-only" in command
         raise SystemExit(0)
 
@@ -672,12 +963,14 @@ def test_serve_cli_execs_verified_bundle(tmp_path, monkeypatch):
                 str(plan),
                 "--model-path",
                 str(tmp_path / "model"),
+                "--vllm-ascend-dir",
+                str(src_dir),
                 "--port",
                 "18091",
                 "--identity-output",
                 str(tmp_path / "identity.json"),
                 "--max-model-len",
-                "524288",
+                "262144",
                 "--extra-serve-arg=--language-model-only",
             ]
         )
@@ -699,11 +992,13 @@ def test_launcher_max_model_len_override_replaces_profile_value(tmp_path):
         allow_remote_model=False,
         extra_serve_args=["--language-model-only"],
         base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
-        max_model_len=524288,
+        image_digest=_TEST_IMAGE_DIGEST,
+        max_model_len=262144,
     )
     assert cmd.count("--max-model-len") == 1
     idx = cmd.index("--max-model-len")
-    assert cmd[idx + 1] == "524288"
+    assert cmd[idx + 1] == "262144"
+    assert ident["resolved_max_model_len"] == 262144
     assert "--language-model-only" in ident["serve_args"]
 
 
@@ -728,6 +1023,7 @@ def test_a5_profile_rejects_mismatched_pinned_manifest_unless_none(tmp_path):
             allow_remote_model=False,
             extra_serve_args=[],
             base_env={"ASCEND_VISIBLE_DEVICES": "2"},
+            image_digest=_TEST_IMAGE_DIGEST,
             allow_unverified_profile=True,
         )
 
@@ -737,7 +1033,7 @@ def test_assess_requires_both_service_identities_for_pass(comparison):
     missing_both = qwen4.assess(plan, base, cand)
     assert missing_both["verdict"] == "INCONCLUSIVE"
     assert missing_both["speedup"] is None
-    assert any("required for parity" in r for r in missing_both["reasons"])
+    assert any("One service identity file" in r for r in missing_both["reasons"])
 
     missing_cand = qwen4.assess(plan, base, cand, baseline_identity=bi)
     assert missing_cand["verdict"] == "INCONCLUSIVE"
@@ -745,9 +1041,8 @@ def test_assess_requires_both_service_identities_for_pass(comparison):
     assert missing_base["verdict"] == "INCONCLUSIVE"
 
 
-def test_assess_checks_identity_serve_args_and_env_parity(comparison, tmp_path):
-    plan, base, cand, _, _ = comparison
-    # Different device-visibility env var spellings for the same 2 cards still pass parity.
+def test_assess_checks_identity_serve_args_and_env_parity(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
     bi, ci = _write_identity_pair(
         plan,
         tmp_path,
@@ -755,21 +1050,37 @@ def test_assess_checks_identity_serve_args_and_env_parity(comparison, tmp_path):
         cand_env={"ASCEND_RT_VISIBLE_DEVICES": "6,7"},
         name_prefix="parity-",
     )
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service() as (url, _):
+        for path, ident, nonce in ((base, bi, "b"), (cand, ci, "c")):
+            qwen4.collect(
+                plan,
+                path,
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident,
+                trial_nonce=nonce,
+            )
+    _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
     ok = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert ok["verdict"] == "PASS"
 
-    # Mutating a runtime env override invalidates fairness -> INCONCLUSIVE.
     cand_ident = qwen4.read(ci)
     cand_ident["env_overrides"]["HCCL_BUFFSIZE"] = "2048"
     qwen4.write(ci, cand_ident)
+    cand_doc = qwen4.read(cand / "result.json")
+    cand_doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
+    qwen4.write(cand / "result.json", cand_doc)
     bad_env = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert bad_env["verdict"] == "INCONCLUSIVE"
     assert any("env_overrides differ" in r for r in bad_env["reasons"])
 
-    # Mutating serve_args on candidate arm invalidates fairness -> INCONCLUSIVE.
     cand_ident["env_overrides"]["HCCL_BUFFSIZE"] = "1024"
     cand_ident["serve_args"].append("--disable-log-requests")
     qwen4.write(ci, cand_ident)
+    cand_doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
+    qwen4.write(cand / "result.json", cand_doc)
     bad_args = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert bad_args["verdict"] == "INCONCLUSIVE"
     assert any("serve_args differ" in r for r in bad_args["reasons"])

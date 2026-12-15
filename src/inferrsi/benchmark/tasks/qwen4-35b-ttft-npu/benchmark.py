@@ -14,12 +14,17 @@ import json
 import math
 import os
 import random
+import re
 import statistics
 import sys
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 TASK_FILES = (
     "task.json",
@@ -136,12 +141,37 @@ def percentile(values: list[float], pct: float) -> float:
     return float(ordered[low] * (1.0 - weight) + ordered[high] * weight)
 
 
+def _resolve_final_max_model_len(serve_args: list[str]) -> int | None:
+    resolved: int | None = None
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token in {"--max-model-len", "--max_model_len"}:
+            if idx + 1 >= len(serve_args):
+                raise ValueError("Missing value after --max-model-len")
+            raw = str(serve_args[idx + 1])
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+            idx += 2
+            continue
+        if token.startswith(("--max-model-len=", "--max_model_len=")):
+            raw = token.split("=", 1)[1]
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+        idx += 1
+    return resolved
+
+
 def prepare(
     output: Path,
     *,
     concurrencies: list[int],
     warmups: int,
     profile: str,
+    image_digest: str,
+    baseline_vllm_ascend_commit: str,
     target_prompt_tokens: int,
     prompt_token_tolerance: int,
     max_cached_prefix_tokens: int,
@@ -149,7 +179,7 @@ def prepare(
     gates: dict[str, float],
     allow_unverified_profile: bool = False,
 ) -> dict:
-    """Freeze task files, 128K workload specs, hardware profile, and explicit campaign gates."""
+    """Freeze task files, 128K workload specs, hardware profile, pins, and explicit gates."""
     if (
         not concurrencies
         or any(type(c) is not int or c < 1 for c in concurrencies)
@@ -158,6 +188,12 @@ def prepare(
         raise ValueError("Concurrencies must be distinct positive integers")
     if type(warmups) is not int or warmups < 1:
         raise ValueError("At least one explicit warmup is required")
+    if not isinstance(image_digest, str) or not _IMAGE_DIGEST_RE.fullmatch(image_digest):
+        raise ValueError("image_digest must be an immutable sha256:<64-hex> digest")
+    if not isinstance(baseline_vllm_ascend_commit, str) or not _GIT_SHA_RE.fullmatch(
+        baseline_vllm_ascend_commit
+    ):
+        raise ValueError("baseline_vllm_ascend_commit must be a 40-hex git commit SHA")
     if type(target_prompt_tokens) is not int or target_prompt_tokens < 128:
         raise ValueError("target_prompt_tokens must be an integer >= 128")
     if type(prompt_token_tolerance) is not int or prompt_token_tolerance < 0:
@@ -204,6 +240,8 @@ def prepare(
         "profile": profile,
         "profile_status": profile_spec.get("status"),
         "allow_unverified_profile": bool(allow_unverified_profile),
+        "image_digest": image_digest,
+        "baseline_vllm_ascend_commit": baseline_vllm_ascend_commit,
         "concurrencies": concurrencies,
         "warmups": warmups,
         "target_prompt_tokens": target_prompt_tokens,
@@ -300,7 +338,6 @@ def _derive_seed(seed: int, request_id: str, trial_nonce: str) -> int:
 
 
 def _prefix_header(prefix_nonce: str, rng: random.Random) -> str:
-    # Place high-entropy unique words at position 0 so KV block 0 diverges across requests.
     words = " ".join(rng.choice(_NONCE_WORDS) for _ in range(24))
     tag = f"{rng.getrandbits(64):016x}-{rng.getrandbits(64):016x}"
     return (
@@ -443,7 +480,6 @@ def build_calibrated_prompt(
         next_count = max(4, count + step)
         if next_count == count:
             break
-        # Refine tokens_per_para using observed full-length density.
         tokens_per_para = max(1.0, (actual - overhead) / float(count))
         count = next_count
 
@@ -768,6 +804,7 @@ def collect(
     endpoint: str,
     model: str,
     timeout: float,
+    service_identity: Path,
     tokenizer_path: Path | None = None,
     trial_nonce: str | None = None,
     max_requests: int | None = None,
@@ -781,6 +818,10 @@ def collect(
     selected_workload = workload[:max_requests] if max_requests is not None else workload
     if max(policy["concurrencies"]) > len(selected_workload):
         raise ValueError("Concurrency exceeds selected request count")
+
+    task_spec = read(Path(prepared) / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+    verified_ident = _verify_identity(Path(service_identity), policy, profile_spec, model)
 
     nonce = trial_nonce or f"t-{os.urandom(8).hex()}"
     counter = _make_token_counter(
@@ -796,6 +837,7 @@ def collect(
     document: dict = {
         "schema_version": 1,
         "policy_sha256": policy_hash,
+        "service_identity_sha256": verified_ident["identity_sha256"],
         "profile": policy["profile"],
         "tokenizer_mode": policy["tokenizer_mode"],
         "model": model,
@@ -852,7 +894,6 @@ def collect(
                 write(output / "result.json", document)
                 return document
 
-        # Pre-build all prompts before starting the measured cohort clock.
         prepared_requests = []
         for index, row in enumerate(selected_workload):
             request_id = f"c{concurrency}-r{index}"
@@ -924,6 +965,9 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
     trial_nonce = document.get("trial_nonce")
     if not isinstance(trial_nonce, str) or not trial_nonce.strip():
         raise ValueError("Missing trial_nonce")
+    identity_digest = document.get("service_identity_sha256")
+    if not isinstance(identity_digest, str) or not _HEX64_RE.fullmatch(identity_digest):
+        raise ValueError("Missing or invalid service_identity_sha256")
 
     seen_nonces: set[str] = set()
     seen_head_hashes: set[str] = set()
@@ -1031,6 +1075,13 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                 expected_ttft = (first_ns - dispatch_ns) / 1e6
                 if abs(expected_ttft - row["ttft_ms"]) > 1e-6:
                     raise ValueError(f"TTFT arithmetic mismatch: {row['id']}")
+                expected_tpot = (
+                    ((last_ns - first_ns) / 1e6) / (usage["completion_tokens"] - 1)
+                    if usage["completion_tokens"] > 1
+                    else 0.0
+                )
+                if abs(expected_tpot - row["tpot_ms"]) > 1e-6:
+                    raise ValueError(f"TPOT arithmetic mismatch: {row['id']}")
 
         if (
             not positive(cohort["wall_seconds"])
@@ -1075,7 +1126,6 @@ def _aggregate_arm(documents: list[dict]) -> dict[int, dict]:
 def _parity_env(env_overrides: object) -> dict[str, str]:
     if not isinstance(env_overrides, dict):
         raise ValueError("Service identity missing env_overrides")
-    # Exclude caller-managed device index formatting; device count is verified separately.
     return {
         str(k): str(v)
         for k, v in env_overrides.items()
@@ -1086,10 +1136,11 @@ def _parity_env(env_overrides: object) -> dict[str, str]:
 def _verify_identity(
     path: Path,
     policy: dict,
+    profile_spec: dict,
     expected_model: str,
-    expected_devices: int,
 ) -> dict:
-    ident = read(path)
+    raw_bytes = Path(path).read_bytes()
+    ident = json.loads(raw_bytes.decode("utf-8"))
     if (
         ident.get("task_sha256") != policy["task_sha256"]
         or ident.get("launcher_sha256") != policy["baseline_launcher_sha256"]
@@ -1098,25 +1149,52 @@ def _verify_identity(
         raise ValueError("Service identity does not match frozen prepared task/profile/launcher")
     if ident.get("served_model_name") != expected_model:
         raise ValueError("Service identity served_model_name does not match collected model")
-    if ident.get("devices") != expected_devices:
+    if ident.get("devices") != int(profile_spec["devices"]):
         raise ValueError("Service identity device count does not match frozen profile")
-    if bool(ident.get("allow_unverified_profile", False)) != bool(
-        policy.get("allow_unverified_profile", False)
-    ):
+    if ident.get("image_digest") != policy["image_digest"]:
+        raise ValueError("Service identity image_digest does not match frozen policy")
+    allow_unverified = bool(policy.get("allow_unverified_profile", False))
+    if bool(ident.get("allow_unverified_profile", False)) != allow_unverified:
         raise ValueError("Service identity allow_unverified_profile mismatches frozen policy")
-    if not isinstance(ident.get("serve_args"), list):
+    serve_args = ident.get("serve_args")
+    if not isinstance(serve_args, list):
         raise ValueError("Service identity missing serve_args")
+    resolved_max_len = _resolve_final_max_model_len(serve_args)
+    verified_limit = profile_spec.get("verified_max_model_len")
+    if (
+        verified_limit is not None
+        and resolved_max_len is not None
+        and resolved_max_len > int(verified_limit)
+        and not allow_unverified
+    ):
+        raise ValueError("Service identity serve_args exceeds verified max_model_len")
+    source = ident.get("vllm_ascend_source")
+    if (
+        not isinstance(source, dict)
+        or not isinstance(source.get("source_tree_sha256"), str)
+        or not _HEX64_RE.fullmatch(source["source_tree_sha256"])
+    ):
+        raise ValueError("Service identity missing valid vllm_ascend_source digest")
     parity_env = _parity_env(ident.get("env_overrides"))
     return {
+        "identity_sha256": sha(raw_bytes),
         "profile": ident["profile"],
         "devices": ident["devices"],
-        "served_model_name": ident.get("served_model_name"),
-        "vllm_ascend_source": ident.get("vllm_ascend_source"),
+        "image_digest": ident["image_digest"],
+        "resolved_max_model_len": resolved_max_len,
+        "served_model_name": ident["served_model_name"],
+        "vllm_ascend_source": source,
         "model_assets": ident.get("model_assets"),
-        "serve_args": ident["serve_args"],
+        "serve_args": serve_args,
         "env_overrides": ident["env_overrides"],
         "parity_env": parity_env,
     }
+
+
+def _normalize_paths(value: Path | list[Path] | None) -> list[Path]:
+    if value is None:
+        return []
+    return [Path(value)] if isinstance(value, (str, Path)) else [Path(p) for p in value]
 
 
 def assess(
@@ -1124,12 +1202,14 @@ def assess(
     baseline: Path | list[Path],
     candidate: Path | list[Path],
     *,
-    baseline_identity: Path | None = None,
-    candidate_identity: Path | None = None,
+    baseline_identity: Path | list[Path] | None = None,
+    candidate_identity: Path | list[Path] | None = None,
 ) -> dict:
     """Assess retained cold-prefill 128K SSE trials offline without network or NPU access."""
-    base_dirs = [baseline] if isinstance(baseline, (str, Path)) else list(baseline)
-    cand_dirs = [candidate] if isinstance(candidate, (str, Path)) else list(candidate)
+    base_dirs = _normalize_paths(baseline)
+    cand_dirs = _normalize_paths(candidate)
+    base_ident_paths = _normalize_paths(baseline_identity)
+    cand_ident_paths = _normalize_paths(candidate_identity)
     result: dict = {
         "scope": (
             "retained C1 128K cold-prefill SSE timing, prompt length, cache bound, "
@@ -1146,9 +1226,13 @@ def assess(
         result["policy_sha256"] = policy_hash
         if not base_dirs or len(base_dirs) != len(cand_dirs):
             raise ValueError("Equal non-empty lists of baseline and candidate trials are required")
+        if len(base_ident_paths) != len(base_dirs) or len(cand_ident_paths) != len(cand_dirs):
+            raise ValueError(
+                "One service identity file per baseline and candidate trial is required"
+            )
 
-        base_docs = [_verify_trial(Path(d), policy, workload, policy_hash) for d in base_dirs]
-        cand_docs = [_verify_trial(Path(d), policy, workload, policy_hash) for d in cand_dirs]
+        base_docs = [_verify_trial(d, policy, workload, policy_hash) for d in base_dirs]
+        cand_docs = [_verify_trial(d, policy, workload, policy_hash) for d in cand_dirs]
 
         models = {d["model"] for d in base_docs + cand_docs}
         if len(models) != 1:
@@ -1157,29 +1241,60 @@ def assess(
         if len(set(all_nonces)) != len(all_nonces):
             raise ValueError("Duplicate trial_nonce across compared trials")
 
-        if baseline_identity is None or candidate_identity is None:
-            raise ValueError(
-                "Both baseline_identity and candidate_identity are required for parity verification"
-            )
         task_spec = read(Path(prepared) / "task.json")
-        expected_devices = int(task_spec["hardware_profiles"][policy["profile"]]["devices"])
+        profile_spec = task_spec["hardware_profiles"][policy["profile"]]
         single_model = next(iter(models))
-        base_ident = _verify_identity(
-            Path(baseline_identity), policy, single_model, expected_devices
-        )
-        cand_ident = _verify_identity(
-            Path(candidate_identity), policy, single_model, expected_devices
-        )
-        if base_ident["serve_args"] != cand_ident["serve_args"]:
-            raise ValueError("Baseline and candidate serve_args differ")
-        if base_ident["parity_env"] != cand_ident["parity_env"]:
-            raise ValueError("Baseline and candidate env_overrides differ")
-        result["baseline_identity"] = {
-            k: v for k, v in base_ident.items() if k != "parity_env"
-        }
-        result["candidate_identity"] = {
-            k: v for k, v in cand_ident.items() if k != "parity_env"
-        }
+
+        base_idents = [
+            _verify_identity(p, policy, profile_spec, single_model) for p in base_ident_paths
+        ]
+        cand_idents = [
+            _verify_identity(p, policy, profile_spec, single_model) for p in cand_ident_paths
+        ]
+        for idx, (doc, ident) in enumerate(zip(base_docs, base_idents)):
+            if doc["service_identity_sha256"] != ident["identity_sha256"]:
+                raise ValueError(f"Baseline trial {idx} does not match its launch identity")
+            src = ident["vllm_ascend_source"]
+            if (
+                src.get("git_head") != policy["baseline_vllm_ascend_commit"]
+                or src.get("git_dirty") is not False
+            ):
+                raise ValueError(
+                    f"Baseline trial {idx} does not match pinned clean baseline_vllm_ascend_commit"
+                )
+        for idx, (doc, ident) in enumerate(zip(cand_docs, cand_idents)):
+            if doc["service_identity_sha256"] != ident["identity_sha256"]:
+                raise ValueError(f"Candidate trial {idx} does not match its launch identity")
+
+        if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in base_idents}) != 1:
+            raise ValueError("Baseline trials used differing vllm-ascend source trees")
+        if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in cand_idents}) != 1:
+            raise ValueError("Candidate trials used differing vllm-ascend source trees")
+
+        ref_args = base_idents[0]["serve_args"]
+        ref_env = base_idents[0]["parity_env"]
+        for ident in base_idents[1:] + cand_idents:
+            if ident["serve_args"] != ref_args:
+                raise ValueError("Baseline and candidate serve_args differ across launches")
+            if ident["parity_env"] != ref_env:
+                raise ValueError("Baseline and candidate env_overrides differ across launches")
+
+        result["baseline_identities"] = [
+            {k: v for k, v in ident.items() if k != "parity_env"} for ident in base_idents
+        ]
+        result["candidate_identities"] = [
+            {k: v for k, v in ident.items() if k != "parity_env"} for ident in cand_idents
+        ]
+        result["baseline_identity"] = result["baseline_identities"][0]
+        result["candidate_identity"] = result["candidate_identities"][0]
+
+        if (
+            policy.get("allow_unverified_profile")
+            or profile_spec.get("status") != "default_profile"
+        ):
+            raise ValueError(
+                "Unverified hardware profile or context override opt-in cannot yield a PASS verdict"
+            )
 
         base_agg = _aggregate_arm(base_docs)
         cand_agg = _aggregate_arm(cand_docs)
@@ -1250,6 +1365,8 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--warmups", type=int, required=True)
     prep_cmd.add_argument("--profile", default="a2")
     prep_cmd.add_argument("--allow-unverified-profile", action="store_true")
+    prep_cmd.add_argument("--image-digest", required=True)
+    prep_cmd.add_argument("--baseline-vllm-ascend-commit", required=True)
     prep_cmd.add_argument("--target-prompt-tokens", type=int, default=131072)
     prep_cmd.add_argument("--prompt-token-tolerance", type=int, default=512)
     prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=64)
@@ -1270,7 +1387,7 @@ def main(argv=None) -> int:
     serve_cmd.add_argument("--model-path", required=True)
     serve_cmd.add_argument("--port", type=int, required=True)
     serve_cmd.add_argument("--host", default="127.0.0.1")
-    serve_cmd.add_argument("--vllm-ascend-dir", type=Path, default=None)
+    serve_cmd.add_argument("--vllm-ascend-dir", type=Path, required=True)
     serve_cmd.add_argument("--identity-output", type=Path, required=True)
     serve_cmd.add_argument(
         "--verify-assets", choices=("metadata", "full", "none"), default="metadata"
@@ -1288,6 +1405,7 @@ def main(argv=None) -> int:
     collect_cmd.add_argument("--endpoint", required=True)
     collect_cmd.add_argument("--model", required=True)
     collect_cmd.add_argument("--timeout-seconds", type=float, required=True)
+    collect_cmd.add_argument("--service-identity", type=Path, required=True)
     collect_cmd.add_argument("--tokenizer-path", type=Path, default=None)
     collect_cmd.add_argument("--trial-nonce", default=None)
     collect_cmd.add_argument("--max-requests", type=int, default=None)
@@ -1298,8 +1416,8 @@ def main(argv=None) -> int:
     assess_cmd.add_argument("--prepared", type=Path, required=True)
     assess_cmd.add_argument("--baseline", type=Path, nargs="+", required=True)
     assess_cmd.add_argument("--candidate", type=Path, nargs="+", required=True)
-    assess_cmd.add_argument("--baseline-identity", type=Path, required=True)
-    assess_cmd.add_argument("--candidate-identity", type=Path, required=True)
+    assess_cmd.add_argument("--baseline-identity", type=Path, nargs="+", required=True)
+    assess_cmd.add_argument("--candidate-identity", type=Path, nargs="+", required=True)
 
     args = parser.parse_args(argv)
 
@@ -1316,13 +1434,15 @@ def main(argv=None) -> int:
             str(args.host),
             "--profile",
             str(policy["profile"]),
+            "--image-digest",
+            str(policy["image_digest"]),
+            "--vllm-ascend-dir",
+            str(args.vllm_ascend_dir.resolve()),
             "--identity-output",
             str(args.identity_output.resolve()),
             "--verify-assets",
             args.verify_assets,
         ]
-        if args.vllm_ascend_dir is not None:
-            command.extend(["--vllm-ascend-dir", str(args.vllm_ascend_dir.resolve())])
         if args.allow_remote_model:
             command.append("--allow-remote-model")
         if policy.get("allow_unverified_profile"):
@@ -1346,6 +1466,8 @@ def main(argv=None) -> int:
             concurrencies=args.concurrency,
             warmups=args.warmups,
             profile=args.profile,
+            image_digest=args.image_digest,
+            baseline_vllm_ascend_commit=args.baseline_vllm_ascend_commit,
             target_prompt_tokens=args.target_prompt_tokens,
             prompt_token_tolerance=args.prompt_token_tolerance,
             max_cached_prefix_tokens=args.max_cached_prefix_tokens,
@@ -1360,6 +1482,7 @@ def main(argv=None) -> int:
             endpoint=args.endpoint,
             model=args.model,
             timeout=args.timeout_seconds,
+            service_identity=args.service_identity,
             tokenizer_path=args.tokenizer_path,
             trial_nonce=args.trial_nonce,
             max_requests=args.max_requests,

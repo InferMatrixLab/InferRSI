@@ -6,10 +6,13 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 IGNORED_DIRS = {
     ".git",
@@ -203,6 +206,35 @@ def _runtime_versions() -> dict[str, str | None]:
     return versions
 
 
+def _validate_image_digest(image_digest: str) -> str:
+    if not isinstance(image_digest, str) or not _IMAGE_DIGEST_RE.fullmatch(image_digest):
+        raise ValueError("image_digest must be an immutable sha256:<64-hex> digest")
+    return image_digest
+
+
+def resolve_final_max_model_len(serve_args: list[str]) -> int | None:
+    resolved: int | None = None
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token in {"--max-model-len", "--max_model_len"}:
+            if idx + 1 >= len(serve_args):
+                raise ValueError("Missing value after --max-model-len")
+            raw = str(serve_args[idx + 1])
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+            idx += 2
+            continue
+        if token.startswith(("--max-model-len=", "--max_model_len=")):
+            raw = token.split("=", 1)[1]
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+        idx += 1
+    return resolved
+
+
 def build_launch_spec(
     *,
     task_root: Path,
@@ -215,12 +247,14 @@ def build_launch_spec(
     allow_remote_model: bool,
     extra_serve_args: list[str],
     base_env: dict[str, str],
+    image_digest: str,
     max_model_len: int | None = None,
     allow_unverified_profile: bool = False,
 ) -> tuple[list[str], dict[str, str], dict]:
     """Resolve and validate the launch command, environment, and identity metadata."""
     if not 1 <= port <= 65535:
         raise ValueError("Port must be in 1..65535")
+    _validate_image_digest(image_digest)
     task = json.loads((task_root / "task.json").read_text(encoding="utf-8"))
     profiles = task["hardware_profiles"]
     if profile_name not in profiles:
@@ -293,6 +327,19 @@ def build_launch_spec(
             updated.extend(["--max-model-len", str(max_model_len)])
         serve_args = updated
     serve_args.extend(extra_serve_args)
+    resolved_max_len = resolve_final_max_model_len(serve_args)
+    verified_limit = profile.get("verified_max_model_len")
+    if (
+        verified_limit is not None
+        and resolved_max_len is not None
+        and resolved_max_len > int(verified_limit)
+        and not allow_unverified_profile
+    ):
+        raise ValueError(
+            f"Resolved --max-model-len {resolved_max_len} exceeds verified limit "
+            f"{verified_limit} for profile {profile_name!r}; pass "
+            "--allow-unverified-profile to opt in"
+        )
     command = [
         vllm_bin,
         "serve",
@@ -312,6 +359,8 @@ def build_launch_spec(
         "profile": profile_name,
         "profile_status": profile["status"],
         "allow_unverified_profile": bool(allow_unverified_profile),
+        "image_digest": image_digest,
+        "resolved_max_model_len": resolved_max_len,
         "served_model_name": profile["served_model_name"],
         "devices": profile["devices"],
         "device_allocation_source": allocation["source"],
@@ -340,7 +389,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--profile", default="a2")
-    parser.add_argument("--vllm-ascend-dir", type=Path, default=None)
+    parser.add_argument("--vllm-ascend-dir", type=Path, required=True)
+    parser.add_argument("--image-digest", required=True)
     parser.add_argument("--identity-output", type=Path, required=True)
     parser.add_argument(
         "--verify-assets",
@@ -369,6 +419,7 @@ def main(argv=None):
         allow_remote_model=args.allow_remote_model,
         extra_serve_args=args.extra_serve_arg,
         base_env=dict(os.environ),
+        image_digest=args.image_digest,
         max_model_len=args.max_model_len,
         allow_unverified_profile=args.allow_unverified_profile,
     )

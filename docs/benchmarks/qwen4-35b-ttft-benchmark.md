@@ -25,19 +25,26 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 `task.json` 通过 `hardware_profiles` 管理不同 Ascend 硬件基线，仓库内不写死私有主机名、
 IP、个人路径或默认加速比门槛：
 
-- **`a2`（默认）**：Ascend A2 系列，TP2 × DP1 + Expert Parallel，权重
+- **`a2`（默认，已验证上限 `--max-model-len 524288`）**：Ascend A2 系列，TP2 × DP1 + Expert Parallel，权重
   `Eco-Tech/Qwen4-35B-A3B-w4a8`（基于 `Qwen/Qwen4-35B-A3B` 由 Ascend `msModelSlim 26.1.0`
   commit `7889bce0` 量化，权重许可为 Apache-2.0，与题包代码 `LICENSE` 独立），上游参考镜像标签
   `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`（及教程标签
-  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`；正式验收实验应在 acceptance issue 中固定不可变
-  镜像 digest 与基线 `vllm-ascend` commit SHA），沿用上游 `Qwen4-35B-A3B.md` A2 系列环境变量
-  与 `vllm serve` 启动参数（32 GiB 卡显存适配见下方说明）。
+  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`），默认 `--max-model-len 524288`（与 2× 32 GiB
+  `Ascend 910B4` 实机基线一致；`524288` 为服务上下文上限，评测请求仍为 C1 128K Prefill）。
+  64 GiB A2 原生 `1048576` 保留为未验证显式选项：对最终解析后的 `serve_args`（含
+  `--extra-serve-arg`），超过 `524288` 默认 **fail-closed**，仅在显式 `--allow-unverified-profile`
+  下放行实验性联调，且 `assess` 对任何未验证 opt-in 均返回 `INCONCLUSIVE`。
 - **`a3`（预留，未验证，默认 fail-closed）**：Ascend A3 系列，TP2 × PP1 × DP1 + EP，
   `VLLM_USE_V2_MODEL_RUNNER=1`，`--block-size 1024`。`prepare` 与 `serve` 默认拒绝选择
-  `reserved_unverified` 配置，仅在显式传入 `--allow-unverified-profile` 时放行实验性联调。
+  `reserved_unverified` 配置，仅在显式传入 `--allow-unverified-profile` 时放行实验性联调，
+  且 `assess` 返回 `INCONCLUSIVE`。
 - **`a5`（预留，未验证，默认 fail-closed）**：Ascend 950DT / A5 系列，TP1 × DP1，权重
   `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`，`--tokenizer-mode qwen4`，`--mamba-ssm-cache-dtype bfloat16`，
-  默认同样 fail-closed。
+  默认同样 fail-closed，且 `assess` 返回 `INCONCLUSIVE`。
+
+题包不全局钉死某一个 `vllm-ascend` 版本；每次正式 A/B 必须在 `prepare` 中显式固定不可变镜像
+`--image-digest`（`sha256:<64-hex>`）与干净的 40 位 `--baseline-vllm-ascend-commit`，并在每轮
+`serve` / `collect` / `assess` 中强制留痕与核对。
 
 ## 防作弊与评测口径
 
@@ -58,10 +65,13 @@ IP、个人路径或默认加速比门槛：
 ## 冻结、启动、采集与离线验收
 
 ```bash
-# 1. 冻结题包与本次实验显式门槛
+# 1. 冻结题包、不可变镜像 digest、基线 vllm-ascend commit 与本次实验显式门槛
 inferrsi benchmarks run qwen4-35b-ttft-npu prepare \
   --output-dir <new-prepared-dir> \
-  --profile a2 --concurrency 1 --warmups 1 \
+  --profile a2 \
+  --image-digest sha256:<64-hex-image-digest> \
+  --baseline-vllm-ascend-commit <40-hex-baseline-commit> \
+  --concurrency 1 --warmups 1 \
   --target-prompt-tokens 131072 --prompt-token-tolerance 512 \
   --max-cached-prefix-tokens 64 \
   --min-improvement-pct <gain-gate> \
@@ -69,7 +79,6 @@ inferrsi benchmarks run qwen4-35b-ttft-npu prepare \
   --min-needle-recall 1.0
 
 # 2. 在调用方分配的 2 张空闲 Ascend NPU 上以全新进程启动基线或候选 vllm-ascend
-#    （32 GiB 910B4 卡请双侧一致追加 --max-model-len 524288）
 ASCEND_RT_VISIBLE_DEVICES=0,1 \
 inferrsi benchmarks run qwen4-35b-ttft-npu serve \
   --prepared <prepared-dir> \
@@ -78,42 +87,45 @@ inferrsi benchmarks run qwen4-35b-ttft-npu serve \
   --port <port> \
   --identity-output <new-identity.json>
 
-# 3. 采集 C1 128K 冷 Prefill SSE 计时与 Needle 召回
+# 3. 采集 C1 128K 冷 Prefill SSE 计时与 Needle 召回（强制绑定本轮 launch identity）
 inferrsi benchmarks run qwen4-35b-ttft-npu collect \
   --prepared <prepared-dir> \
+  --service-identity <new-identity.json> \
   --endpoint http://127.0.0.1:<port>/v1/chat/completions \
   --model qwen4-35B \
   --tokenizer-path <local-qwen4-w4a8-dir> \
   --timeout-seconds 600 \
   --output-dir <new-trial-dir>
 
-# 4. 离线复核（支持单组或 AB/BA 多组配对目录）
+# 4. 离线复核（每轮 trial 需提供对应的一份 identity 文件，支持 AB/BA 多组配对）
 inferrsi benchmarks run qwen4-35b-ttft-npu assess \
   --prepared <prepared-dir> \
   --baseline <baseline-dir-1> [<baseline-dir-2> ...] \
   --candidate <candidate-dir-1> [<candidate-dir-2> ...] \
-  --baseline-identity <baseline-identity.json> \
-  --candidate-identity <candidate-identity.json>
+  --baseline-identity <baseline-identity-1.json> [<baseline-identity-2.json> ...] \
+  --candidate-identity <candidate-identity-1.json> [<candidate-identity-2.json> ...]
 ```
 
-`assess` 强制要求同时传入 `--baseline-identity` 与 `--candidate-identity`（校验 `serve_args`、
-`devices`、`launcher_sha256`、`allow_unverified_profile` 以及不含 `PYTHONPATH` /
-`ASCEND_RT_VISIBLE_DEVICES` 后的 `env_overrides` 一致性），在缺失/篡改证据、缺失身份文件、
-基线与候选启动参数或环境变量不一致、缺失 `cached_tokens` 字段、基线 Needle 召回不达标或触发
-前缀缓存假命中时返回 `INCONCLUSIVE`（退出码 `2`）；
-候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回 `FAIL`（退出码 `1`）；
-全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
+`assess` 强制要求每一轮 baseline 与 candidate trial 均提供对应的 `--baseline-identity` /
+`--candidate-identity`（逐轮核对 `result.json` 中的 `service_identity_sha256`、`image_digest`、
+干净的 `baseline_vllm_ascend_commit`、臂内一致的 `source_tree_sha256`、`serve_args`、
+`devices`、`launcher_sha256` 以及不含 `PYTHONPATH` / `ASCEND_RT_VISIBLE_DEVICES` 后的
+`env_overrides`），并依据纳秒时间戳与 `completion_tokens` 独立重算 TTFT 与 Decode TPOT。
+缺失/篡改证据、轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、缺失整型 `cached_tokens`、
+基线 Needle 召回不达标、触发前缀缓存假命中或使用 `--allow-unverified-profile` opt-in 时一律返回
+`INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回
+`FAIL`（退出码 `1`）；全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
 
 ## Ascend A2 实机基线环境适配说明（非优化 Campaign 验收）
 
-在 2× Ascend 910B4（单卡 32 GiB HBM，aarch64；CANN 9.3.0，PyTorch 2.13 / `torch_npu` 2.13，`vllm` 0.35.0，`vllm-ascend` `e1ee54b6c`）上完成了题包全链路基线联调（仅证明基线可运行与口径闭环，不构成任何优化 `PASS` 或加速主张）：
+在 2× Ascend 910B4（单卡 32 GiB HBM，aarch64；CANN 9.3.0，PyTorch 2.13 / `torch_npu` 2.13，`vllm` 0.35.0，`vllm-ascend` `e1ee54b6c`，镜像 digest `sha256:ac735f8b...`）上按默认 `a2` 最终采集合同完成了单臂基线全链路联调（仅证明服务就绪并预热后的单臂基线可运行与新契约闭环，非冷启动耗时，也不构成任何优化 `PASS` 或加速主张）：
 
-- **32 GiB vs 64 GiB A2 显存适配**：TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用官方 64 GiB A2 默认的 `--max-model-len 1048576`（需 `12.16 GiB` KV Cache）。在 32 GiB A2 卡上通过 `serve --max-model-len 524288`（基线与候选双侧一致，`assess` 会校验 `serve_args` 一致性）即可稳定覆盖 128K 请求；额外启动参数可使用 `--extra-serve-arg=<flag>` 透传。
-- **实测基线观测（`--max-model-len 524288`，1 warmup + 6 measured 128K 用例）**：
-  - Warmup 首请求含 128K 首次 kernel 编译（TTFT 约 `83.75 s`），验证了显式分离 warmup 与 measured 的必要性；
-  - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,058–131,096`（与本地 `Qwen4Tokenizer` 校准值 0 误差），Needle 召回 `6/6`（100%），`finish_reason == "stop"`，服务端 Prefix Cache 命中率持续为 `0.0%`；
-  - C1 冷 Prefill 128K TTFT 中位数 `17,073.15 ms`（区间 `17,035.23–17,090.76 ms`，均值 `17,070.59 ms`，P95 `17,087.98 ms`），MTP-3 下 Decode TPOT 中位数 `10.31 ms/token`（chunk ITL 中位数 `30.36 ms`）。注：上述 6 条实机采集发生在向 `serve_args` 默认追加 `--enable-prompt-tokens-details` 之前，当时由 vLLM Engine 日志确认 Prefix Cache 命中率为 `0.0%`；随后已核验 vLLM `cli_args.py` / `chat_completion/serving.py` 与 `output_processor.py` 并在全部 profile 中默认启用 `--enable-prompt-tokens-details` 以强制返回整型 `cached_tokens`。
-- **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机验证，当前标记为 `reserved_unverified`。
+- **32 GiB vs 64 GiB A2 显存适配**：TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用 64 GiB A2 的 `1048576`（需 `12.16 GiB` KV Cache）。因此默认 `a2` 使用 `--max-model-len 524288`（作为服务上下文上限，单条评测请求仍为 C1 128K Prefill），并在 `baseline.py` 与 `assess` 中对超过 `524288` 的解析结果默认 fail-closed。
+- **最终契约实测观测（默认 `a2`，`--max-model-len 524288`，`--enable-prompt-tokens-details`，1 warmup + 6 measured 128K 用例）**：
+  - 首次编译 128K kernel 的冷 warmup TTFT 约 `83.75 s`，编译缓存热态下的独立新进程 warmup TTFT 为 `17,396.25 ms`，验证了显式分离 warmup 与 measured 的必要性；
+  - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,046–131,093`（与本地 `Qwen4Tokenizer` 校准值 0 误差），每条 warmup 与实测请求均返回整型 `cached_tokens == 0`，Needle 召回 `6/6`（100%），`finish_reason == "stop"`，且全部通过 `service_identity_sha256` 绑定、干净基线 commit 校验与 TTFT/TPOT 时间戳重算；
+  - 服务就绪并预热后的单臂 C1 冷 Prefill 128K TTFT 中位数 `17,073.24 ms`（区间 `17,029.96–17,097.41 ms`，均值 `17,070.40 ms`，P95 `17,096.48 ms`），MTP-3 下 Decode TPOT 中位数 `10.74 ms/token`（chunk ITL 中位数 `30.24 ms`）。
+- **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机验证，均默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 
 ## 对接多轮 RSI 优化（`session start project`）
 
