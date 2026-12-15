@@ -1,4 +1,4 @@
-"""Offline Continuous Lane coordinator (sibling of tools/parallel_round.py)."""
+"""Offline Continuous Lane coordinator (sibling of tools/experiments/parallel_round.py)."""
 
 from __future__ import annotations
 

@@ -20,7 +20,7 @@ Continuous Lane primitive (caller-driven `open` / `claim` / `serve` /
 | Primitives | `src/inferrsi/harness/continuous_lane/primitives.py` |
 | Manager re-export | `src/inferrsi/harness/manager/_continuous_lane.py` |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
-| Offline CLI | `tools/continuous_lane.py` (`open|claim|serve|status|drain|cancel`) |
+| Offline CLI | `tools/experiments/continuous_lane.py` (`open|claim|serve|status|drain|cancel`) |
 | Tests | `tests/test_continuous_lane.py` |
 
 CPU / directory-digest substrate proves no-barrier interleaving, claim-bound
@@ -38,7 +38,7 @@ https://numberwan.github.io/campaign-round-flow.html
 | Question | Decision for this contract |
 | --- | --- |
 | New mode inside `parallel_round`? | **No.** `parallel_round` freezes `incumbent_tree_digest` across prepare → close and keys replay on `close.json`. Mutating a trunk `HEAD` mid-run does not fit that ledger. |
-| Separate offline API? | **Yes.** Introduce a sibling offline primitive family (working name `continuous_lane`) next to `parallel_round`, callable from an external orchestrator the same way today's Ascend image campaigns call `tools/parallel_round.py`. |
+| Separate offline API? | **Yes.** Introduce a sibling offline primitive family (working name `continuous_lane`) next to `parallel_round`, callable from an external orchestrator the same way today's Ascend image campaigns call `tools/experiments/parallel_round.py`. |
 | Online managed session? | **Out of scope** for #1197. Session plan / state / final / export remain unchanged. |
 
 The existing sync round remains the default parallel campaign path. Continuous
@@ -358,7 +358,7 @@ so a promote that is only faster by noise can be audited offline.
 | --- | --- |
 | open / claim / serve / drain | `src/inferrsi/harness/continuous_lane/primitives.py` |
 | Manager surface (like `_parallel_round`) | `src/inferrsi/harness/manager/_continuous_lane.py` |
-| Offline CLI | `tools/continuous_lane.py` |
+| Offline CLI | `tools/experiments/continuous_lane.py` |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
 | Tests | `tests/test_continuous_lane.py` |
 
@@ -370,7 +370,7 @@ silently keeping HEAD copies through overlay apply. Promote writes
 
 ```bash
 PYTHONPATH=src python -m unittest tests.test_continuous_lane -v
-PYTHONPATH=src python tools/continuous_lane.py open --spec camp.json --seed ./seed --campaign-dir /tmp/cl
+PYTHONPATH=src python tools/experiments/continuous_lane.py open --spec camp.json --seed ./seed --campaign-dir /tmp/cl
 ```
 
 ## Open items for maintainer stamp
