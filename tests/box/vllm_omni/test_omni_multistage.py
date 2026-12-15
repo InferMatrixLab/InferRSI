@@ -2582,7 +2582,10 @@ def test_multistage_compound_core_and_all_roles_never_reach_the_manifest(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "prepare_mode", ["match", "rank_mismatch", "first_rank_refuses", "omit_uninstall_proof"],
+    "prepare_mode", [
+        "match", "rank_mismatch", "first_rank_refuses", "omit_uninstall_proof",
+        "foreign_uninstall_proof",
+    ],
 )
 def test_multistage_class_update_uses_stage_rank_witness(tmp_path, monkeypatch, prepare_mode):
     pkg = "omni_multistage_class_update"
@@ -2611,7 +2614,8 @@ def test_multistage_class_update_uses_stage_rank_witness(tmp_path, monkeypatch, 
         )
 
     try:
-        matching = prepare_mode in ("match", "omit_uninstall_proof")
+        undo_fault = prepare_mode in ("omit_uninstall_proof", "foreign_uninstall_proof")
+        matching = prepare_mode == "match" or undo_fault
         encoder_ranks = 1 if matching else 2
         p0 = participant(0, "ar_encoder", 0)
         p1 = participant(1, "dit_diffusion", 0)
@@ -2664,23 +2668,31 @@ def test_multistage_class_update_uses_stage_rank_witness(tmp_path, monkeypatch, 
         assert set(result["details"]["class_branches"][key]) == {"Counter.read"}
         assert module.Counter.__annotations__["total"] == int | None
         assert module.Counter().read() == 2
-        if prepare_mode == "omit_uninstall_proof":
+        if undo_fault:
             original_commit = p0.service.group_commit
 
-            def omit_proof(command):
+            def invalid_proof(command):
                 reply = decode(original_commit(command))
-                del reply["details"]["class_branches"]
-                del reply["details"]["annotation_writes"]
+                details = reply["details"]
+                if prepare_mode == "omit_uninstall_proof":
+                    del details["class_branches"]
+                    del details["annotation_writes"]
+                else:
+                    details["annotation_writes"][f"{pkg}.other"] = {"Counter.total": ["class"]}
                 return encode(reply)
 
             with monkeypatch.context() as context:
-                context.setattr(p0.service, "group_commit", omit_proof)
+                context.setattr(p0.service, "group_commit", invalid_proof)
                 refused = coord.execute_uninstall(Command(
                     "uninstall", "missing-proof", "missing-proof", monotonic() + 10,
                     coord.identity, {"patch_id": patch.patch_id},
                 ))
             assert (refused["code"], refused["phase"]) == ("in_doubt", "in_doubt"), refused
-            assert "stage omitted the prepared class proof" in refused["details"]["reason"]
+            reason = (
+                "stage omitted the prepared class proof" if prepare_mode == "omit_uninstall_proof"
+                else "stage class proof names an unedited module"
+            )
+            assert reason in refused["details"]["reason"]
             assert coord.isolated
             assert module.Counter.__annotations__["total"] == int | None
             assert module.Counter().read() == 2

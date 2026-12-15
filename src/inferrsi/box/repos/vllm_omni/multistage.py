@@ -22,7 +22,7 @@ from ...protocol import (
     valid_annotation_writes,
     validate_receipt_header,
 )
-from ..vllm_common.participants import _truncate_text, valid_class_witness
+from ..vllm_common.participants import bounded_participant_reason, valid_class_witness
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
 # Every state a whole-pipeline reset must clear before a new generation runs.
@@ -458,7 +458,9 @@ class MultiStageCoordinator:
             self._connectors[conn.connector_id] = conn
         self._validate_enrollment()
         self._baseline_residency: dict[tuple[int, str, int], ResidencyWitness] = {}
-        self._applied_stages_by_patch: dict[str, tuple[tuple[int, str], ...]] = {}
+        self._applied_modules_by_patch: dict[
+            str, dict[tuple[int, str], list[tuple[str, str]]]
+        ] = {}
         self._patch_stack: list[str] = []
         self._reset_items: tuple[str, ...] = PIPELINE_RESET_ITEMS
 
@@ -1047,10 +1049,8 @@ class MultiStageCoordinator:
             }
             if cleanup_errors:
                 details["cleanup_errors"] = cleanup_errors
-            if isinstance(participant_reason, str) and participant_reason:
-                details["participant_reason"] = _truncate_text(
-                    " ".join(participant_reason.split()), 256,
-                )
+            if participant_reason := bounded_participant_reason(participant_reason):
+                details["participant_reason"] = participant_reason
             return receipt(
                 command, self.identity, code,
                 phase="in_doubt" if code == "in_doubt" else "rejected", details=details,
@@ -1099,7 +1099,7 @@ class MultiStageCoordinator:
                 witnessed.add(participant.address)
         return None, witnessed
 
-    def _class_proofs(self, replies, witnessed, extra_modules=None):
+    def _class_proofs(self, replies, witnessed, edited_modules):
         stage_proofs = {}
         merged = {"class_branches": {}, "annotation_writes": {}}
         for participant, details in replies:
@@ -1119,8 +1119,8 @@ class MultiStageCoordinator:
             for key, modules in proofs.items():
                 for name, proof in modules.items():
                     if not isinstance(name, str) or (
-                        extra_modules is not None and ("worker", name) not in extra_modules[address]
-                    ):
+                        "worker", name
+                    ) not in edited_modules.get(address, ()):
                         raise BoxError("conflict", "stage class proof names an unedited module")
                     merged[key][module_key(
                         "worker", name, stage_id=participant.stage_id,
@@ -1329,7 +1329,7 @@ class MultiStageCoordinator:
                 phase="rejected",
                 details=details,
             )
-        if patch_id in self._applied_stages_by_patch:
+        if patch_id in self._applied_modules_by_patch:
             return receipt(
                 command,
                 self.identity,
@@ -1426,7 +1426,7 @@ class MultiStageCoordinator:
                 next_gen = self.pipeline_generation + 1
                 reset_proof = self._reset_pipeline_state(next_gen)
                 summary = install_summary(command.payload)
-                self._applied_stages_by_patch[patch_id] = tuple(sorted(routed))
+                self._applied_modules_by_patch[patch_id] = extra_modules
                 if candidate_manifest is not None:
                     self._active_manifest = dict(sorted(candidate_manifest.items()))
                     self._manifest_by_patch[patch_id] = dict(self._active_manifest)
@@ -1551,19 +1551,13 @@ class MultiStageCoordinator:
             )
         index = self._patch_stack.index(patch_id)
         removed_ids = list(reversed(self._patch_stack[index:]))
-        ordered_addresses = tuple(
-            dict.fromkeys(
-                addr
-                for pid in removed_ids
-                for addr in self._applied_stages_by_patch.get(pid, ())
-            )
-        )
-        # For each address, find the earliest removed patch_id installed on that stage so
-        # each worker unwinds its stack consistently.
+        removed_modules: dict[tuple[int, str], set[tuple[str, str]]] = {}
         stage_target_patch: dict[tuple[int, str], str] = {}
-        for pid in self._patch_stack[index:]:
-            for addr in self._applied_stages_by_patch.get(pid, ()):
-                stage_target_patch.setdefault(addr, pid)
+        # Preserve latest-stage-first order and end at each stage's oldest removed patch.
+        for pid in removed_ids:
+            for address, modules in sorted(self._applied_modules_by_patch[pid].items()):
+                removed_modules.setdefault(address, set()).update(modules)
+                stage_target_patch[address] = pid
 
         self.draining = True
         prepared: list[tuple[StageParticipant, Command]] = []
@@ -1581,7 +1575,7 @@ class MultiStageCoordinator:
                     expected=participant.service.endpoint.identity,
                     payload={"patch_id": stage_target_patch[address]},
                 )) for participant in self._stage_participants(address)]
-                for address in ordered_addresses
+                for address in removed_modules
             )
             rejection, witnessed = self._prepare_mutation(command, stages, prepared, started)
             if rejection is not None:
@@ -1615,7 +1609,7 @@ class MultiStageCoordinator:
             removed_by_address: dict[tuple[int, str], list[tuple[str, str]]] = {}
             try:
                 residency_proof = self.verify_residency()
-                class_proofs = self._class_proofs(replies, witnessed)
+                class_proofs = self._class_proofs(replies, witnessed, removed_modules)
                 if self._active_manifest is not None:
                     remaining_stack = self._patch_stack[:index]
                     if remaining_stack:
@@ -1669,7 +1663,7 @@ class MultiStageCoordinator:
                 next_gen = self.pipeline_generation + 1
                 reset_proof = self._reset_pipeline_state(next_gen)
                 for pid in removed_ids:
-                    self._applied_stages_by_patch.pop(pid, None)
+                    del self._applied_modules_by_patch[pid]
                     self._manifest_by_patch.pop(pid, None)
                 self._patch_stack = self._patch_stack[:index]
                 if restored_manifest is not None:
@@ -1702,7 +1696,7 @@ class MultiStageCoordinator:
                     "structure_hashes": structures,
                     "reset_items": list(self._reset_items),
                     "patch_stack": list(self._patch_stack),
-                    "stages": [list(addr) for addr in ordered_addresses],
+                    "stages": [list(address) for address in removed_modules],
                     "reset": reset_proof,
                     "residency": residency_proof,
                     **self._provenance_details(self._active_manifest),

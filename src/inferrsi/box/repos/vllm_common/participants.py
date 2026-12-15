@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from itertools import islice
 
 from ...patch import module_key, module_role
 from ...protocol import (
@@ -42,13 +43,13 @@ def class_witness_disagrees(prepared, rejected, refusal):
 def class_witness_rejection(command, rejected):
     details = {"reason": "participants did not agree on the class update witness"}
     refusals = {}
-    for label, frame in list(rejected.items())[:_MAX_COMMIT_ERROR_ENTRIES]:
-        refusal = decode(frame["result"]["rejection"])
-        reason = refusal["details"].get("reason")
-        if isinstance(reason, str) and reason:
-            refusals[label] = _truncate_text(
-                " ".join(reason.split()), _MAX_PARTICIPANT_REASON_CHARS,
-            )
+    for label, frame in islice(rejected.items(), _MAX_COMMIT_ERROR_ENTRIES):
+        refusal_details = decode(frame["result"]["rejection"]).get("details")
+        reason = bounded_participant_reason(
+            refusal_details.get("reason") if isinstance(refusal_details, dict) else None
+        )
+        if reason:
+            refusals[label] = reason
     if refusals:
         details["prepare_refusals"] = refusals
     return encode(receipt(command, command.expected, "binding_mismatch", details=details))
@@ -58,6 +59,13 @@ def _truncate_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 3]}..."
+
+
+def bounded_participant_reason(value: object) -> str:
+    return (
+        _truncate_text(" ".join(value.split()), _MAX_PARTICIPANT_REASON_CHARS)
+        if isinstance(value, str) else ""
+    )
 
 
 def _collect_commit_errors(committed, replies) -> dict[str, str]:

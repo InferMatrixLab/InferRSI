@@ -507,6 +507,22 @@ def test_class_witness_rejection_keeps_the_refusing_rank_reason():
     }
 
 
+@pytest.mark.parametrize("invalid_details", [None, []])
+def test_class_witness_rejection_tolerates_missing_refusal_diagnostics(invalid_details):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = receipt(command, parent, "restart_required")
+    if invalid_details is None:
+        del refusal["details"]
+    else:
+        refusal["details"] = invalid_details
+    result = decode(class_witness_rejection(command, {
+        "workers/rank1": {"result": {"rejection": encode(refusal)}},
+    }))
+    assert result["code"] == "binding_mismatch"
+    assert "prepare_refusals" not in result["details"]
+
+
 def test_class_and_runtime_proofs_use_the_same_participant_module_keys(monkeypatch):
     parent = Identity("w", "lease", "test", 0, "parent")
     command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
