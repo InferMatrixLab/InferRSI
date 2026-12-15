@@ -8,10 +8,16 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-from omni_bench_trial import compare_metrics, performance_gate, read_json, reference_medians
+# Use the trial in this verifier checkout, including during its move into the benchmark package.
+HERE = Path(__file__).resolve().parent
+if (HERE / "omni_bench_trial.py").is_file():
+    import omni_bench_trial as trial
+else:
+    sys.path.insert(0, str(HERE.parents[1] / "src"))
+    from inferrsi.benchmark.omni_http import trial
 
 NAME = "A2 / Qwen-Image evidence"
-TASK = read_json(Path(__file__).with_name("task") / "qwen-image-21-turbo-agent.json")
+TASK = trial.read_json(HERE / "task" / "qwen-image-21-turbo-agent.json")
 BENCH = TASK["omni_bench"]
 LOADS = [f"{name}.c{BENCH['concurrency']}" for name in BENCH["upstream_cases"]]
 METRICS = BENCH["metrics"]
@@ -81,16 +87,16 @@ def _calculate(data):
         _require(sample["metrics"].keys() == sample["requests"].keys() == set(LOADS))
         for load, row in sample["metrics"].items():
             _require(row.keys() == METRICS.keys())
-            compare_metrics(row, row, METRICS)  # Check every sample before taking the median.
+            trial.compare_metrics(row, row, METRICS)  # Validate before taking the median.
             plan = source["workload"][load]
             expected = {**plan, "completed": plan["num_prompts"], "failed": 0}
             _require(_encode(sample["requests"][load]) == _encode(expected))
-    reference = reference_medians([s["metrics"] for s in baseline], METRICS)
+    reference = trial.reference_medians([s["metrics"] for s in baseline], METRICS)
     comparison = {
-        load: compare_metrics(data["candidate"]["metrics"][load], reference[load], METRICS)
+        load: trial.compare_metrics(data["candidate"]["metrics"][load], reference[load], METRICS)
         for load in LOADS
     }
-    gate = performance_gate(comparison, **BENCH["performance_gate"])
+    gate = trial.performance_gate(comparison, **BENCH["performance_gate"])
     return {"comparison": comparison, "performance_gate": gate}
 
 

@@ -6,7 +6,6 @@ import subprocess
 import sys
 
 import a2_review as review
-import omni_bench_trial as trial
 import pytest
 
 FIRST, SECOND = review.LOADS
@@ -42,12 +41,12 @@ def example(tmp_path, monkeypatch):
                            "log": "PRIVATE"}
                     for i, load in enumerate(review.LOADS)}
 
-        monkeypatch.setattr(trial, "run_upstream", reports)
+        monkeypatch.setattr(review.trial, "run_upstream", reports)
 
         def measure(snapshot):
             path = tmp_path / "result.json"
-            trial.run_trial(snapshot, path, tmp_path, score=False, reference=reference,
-                            campaign=tmp_path)
+            review.trial.run_trial(snapshot, path, tmp_path, score=False, reference=reference,
+                                   campaign=tmp_path)
             return path.read_bytes()
 
         baseline = measure(reference)
