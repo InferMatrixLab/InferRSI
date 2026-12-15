@@ -36,7 +36,7 @@ def _fresh_json(script: str, *args: str) -> dict:
 
 
 def _dispatch(argv: list[str], *, compare_preloaded: bool = False) -> dict:
-    """Run a CLI command that needs neither campaign creation nor report rendering."""
+    """Check import isolation. Only replay read-only, idempotent commands for comparison."""
     result = _fresh_json("""
 import io, json, sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -57,6 +57,7 @@ def dispatch(argv):
 mode, *argv = sys.argv[1:]
 before = set(sys.modules)
 result = dispatch(argv)
+# Snapshot the cold run before deliberately loading the two implementations.
 loaded = before.union(sys.modules)
 if mode == "compare":
     import inferrsi.apps.legacy.reporting
