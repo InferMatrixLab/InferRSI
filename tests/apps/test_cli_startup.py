@@ -10,7 +10,6 @@ import pytest
 
 from inferrsi.apps import cli
 from inferrsi.harness import manager
-from tests.apps.test_summary_chart import evaluation
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 LIBRARY = SRC / "inferrsi/knowledge/data/skill_library"
@@ -36,7 +35,7 @@ def _fresh_json(script: str, *args: str) -> dict:
     return json.loads(result.stdout)
 
 
-def _dispatch(argv: list[str]) -> dict:
+def _dispatch(argv: list[str], *, compare_preloaded: bool = False) -> dict:
     """Run a CLI command that needs neither campaign creation nor report rendering."""
     result = _fresh_json("""
 import io, json, sys
@@ -46,17 +45,28 @@ from inferrsi.apps import cli
 assert callable(cli.create_campaign)
 assert callable(cli.inspect_environment)
 assert callable(cli.write_report)
+
+def dispatch(argv):
+    with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+        try:
+            code = cli.main(argv)
+        except SystemExit as exc:
+            code = exc.code
+    return {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
+
+mode, *argv = sys.argv[1:]
 before = set(sys.modules)
-with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
-    try:
-        code = cli.main(sys.argv[1:])
-    except SystemExit as exc:
-        code = exc.code
-print(json.dumps({
-    "code": code, "stdout": out.getvalue(), "stderr": err.getvalue(),
-    "modules": sorted(name for name in before.union(sys.modules) if name.startswith("inferrsi.")),
-}))
-""", *argv)
+result = dispatch(argv)
+loaded = before.union(sys.modules)
+if mode == "compare":
+    import inferrsi.apps.legacy.reporting
+    import inferrsi.apps.workflows.campaign
+
+    preloaded = dispatch(argv)
+    assert preloaded == result, (preloaded, result)
+result["modules"] = sorted(name for name in loaded if name.startswith("inferrsi."))
+print(json.dumps(result))
+""", "compare" if compare_preloaded else "once", *argv)
     assert not CAMPAIGN_AND_REPORT.intersection(result["modules"])
     return result
 
@@ -70,7 +80,7 @@ print(json.dumps({
     (["report"], 2),
 ], ids=["version", "session-help", "find-help", "capabilities", "task-read", "parser-error"])
 def test_standalone_dispatch_skips_execution_and_rendering(argv, expected):
-    result = _dispatch(argv)
+    result = _dispatch(argv, compare_preloaded=True)
     assert not EXECUTION.intersection(result["modules"])
     assert result["code"] == expected
     assert bool(result["stdout"]) == (expected == 0)
@@ -115,7 +125,8 @@ def test_first_use_retries_and_preserves_the_implementation_signature(tmp_path, 
         hook = "write_report"
         argv = ["report", "--output-dir", str(tmp_path.parent), "--run-id", tmp_path.name]
         (tmp_path / "run.lock.json").write_text("{}", encoding="utf-8")
-        (tmp_path / "evaluation.json").write_text(json.dumps(evaluation()), encoding="utf-8")
+        evaluation = {"baseline": {"median": 100}, "candidate": {"median": 80}}
+        (tmp_path / "evaluation.json").write_text(json.dumps(evaluation), encoding="utf-8")
         artifact = tmp_path / "report.html"
 
     result = _fresh_json("""
