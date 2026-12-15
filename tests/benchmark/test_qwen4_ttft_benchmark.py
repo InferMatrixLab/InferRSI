@@ -2010,3 +2010,80 @@ def test_live_launch_refuses_preexisting_listener_on_target_port(tmp_path):
     assert rc.returncode != 0
     assert "already accepting connections before launch" in rc.stderr
     assert not ident_path.exists()
+
+
+@pytest.mark.parametrize("failure_point", ["session_listener", "identity_write"])
+def test_live_launch_terminates_child_on_post_ready_exception(
+    tmp_path, monkeypatch, failure_point
+):
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, f"cleanup-src-{failure_point}", "# cleanup\n")
+    port = _free_loopback_port()
+    ident_path = tmp_path / f"cleanup-{failure_point}-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_SCRIPT)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
+
+    spawned = []
+    real_popen = launcher.subprocess.Popen
+
+    def tracking_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", tracking_popen)
+
+    session_urls = []
+    if failure_point == "session_listener":
+        def fail_listener(**_kwargs):
+            raise OSError("simulated session socket failure")
+
+        monkeypatch.setattr(launcher, "_start_session_attestation_server", fail_listener)
+        expected_msg = "simulated session socket failure"
+    else:
+        real_start = launcher._start_session_attestation_server
+
+        def tracking_start(**kwargs):
+            server, thread, url = real_start(**kwargs)
+            session_urls.append(url)
+            return server, thread, url
+
+        def fail_write(_path, _payload):
+            raise OSError("simulated identity write failure")
+
+        monkeypatch.setattr(launcher, "_start_session_attestation_server", tracking_start)
+        monkeypatch.setattr(launcher, "_write_json_atomic_new", fail_write)
+        expected_msg = "simulated identity write failure"
+
+    with pytest.raises(OSError, match=expected_msg):
+        launcher.main(
+            [
+                "--model-path",
+                str(model),
+                "--port",
+                str(port),
+                "--host",
+                "127.0.0.1",
+                "--vllm-ascend-dir",
+                str(src_dir),
+                "--image-digest",
+                _TEST_IMAGE_DIGEST,
+                "--verify-assets",
+                "none",
+                "--ready-timeout-seconds",
+                "10",
+                "--identity-output",
+                str(ident_path),
+            ]
+        )
+
+    assert not ident_path.exists()
+    assert len(spawned) == 1
+    assert spawned[0].poll() is not None
+    if os.name != "nt":
+        assert not launcher._port_is_listening("127.0.0.1", port)
+    if session_urls:
+        session_port = _url_port(session_urls[0])
+        assert not launcher._port_is_listening("127.0.0.1", session_port)

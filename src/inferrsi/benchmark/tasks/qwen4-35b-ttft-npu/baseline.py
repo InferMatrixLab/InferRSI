@@ -550,6 +550,17 @@ def build_launch_spec(
     return command, env_overrides, identity
 
 
+def _terminate_and_reap(proc: subprocess.Popen, timeout: float = 15.0) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", required=True, help="Local checkpoint dir or ModelScope ID")
@@ -654,13 +665,7 @@ def main(argv=None):
             time.sleep(0.2 if elapsed < 5.0 else 1.0)
 
         if readiness is None or proc.poll() is not None:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+            _terminate_and_reap(proc)
             return proc.returncode or 1
 
         launch_session_id = secrets.token_hex(16)
@@ -681,13 +686,16 @@ def main(argv=None):
         _write_json_atomic_new(args.identity_output, identity)
         return proc.wait()
     finally:
-        if session_server is not None:
-            session_server.shutdown()
-            session_server.server_close()
-        if session_thread is not None:
-            session_thread.join(timeout=2)
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGINT, prev_int)
+        try:
+            _terminate_and_reap(proc)
+        finally:
+            if session_server is not None:
+                session_server.shutdown()
+                session_server.server_close()
+            if session_thread is not None:
+                session_thread.join(timeout=2)
+            signal.signal(signal.SIGTERM, prev_term)
+            signal.signal(signal.SIGINT, prev_int)
 
 
 if __name__ == "__main__":
