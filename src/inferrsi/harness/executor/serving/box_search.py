@@ -33,6 +33,7 @@ from inferrsi.box.protocol import (
     Identity,
     decode,
     encode,
+    public_failure_diagnostics,
     runtime_manifest_digest,
     source_hash,
 )
@@ -42,6 +43,7 @@ from inferrsi.box.serving import exchange
 from ... import evaluator
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
+from ...records.box_transactions import AttemptTransactions
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
@@ -1064,7 +1066,7 @@ class ManagedBoxSearch:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         self.end = end
         self._active_profile_stage_id = None
@@ -1105,6 +1107,9 @@ class ManagedBoxSearch:
             self._domain = domain
             self.box = Box(_AttachedLab(self), timeout=self._timeout)
         self.require_owner()
+        self.box.transaction_recorder = (
+            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+        )
         if launch and launch.get("cold"):
             evidence.update(cold_loaded=True, startup_seconds=time.monotonic() - started)
             self._current_evidence = evidence
@@ -1211,6 +1216,8 @@ class ManagedBoxSearch:
             self._active_witnesses = [
                 {f"{name}:{target}"} for name, targets in observed.items() for target in targets
             ]
+            if not self._active_witnesses:
+                self._rollback_for_cold(evidence, "metadata-only patch has no service witness")
             evidence["runtime_targets"] = observed
         else:
             self._active_witnesses = self._witness_groups(affected, details["bindings"])
@@ -1284,9 +1291,17 @@ class ManagedBoxSearch:
             k: receipt[k] for k in ("operation_id", "transaction_id", "identity", "code", "phase")
         }
         details = receipt["details"]
+        failure = details.get("failure_diagnostics")
+        excluded = {"source", "output", "failure_diagnostics"}
+        if failure is not None:
+            excluded.update(("reason", "commit_errors"))
         evidence[key]["details"] = {
-            k: v for k, v in details.items() if k not in ("source", "output")
+            k: v for k, v in details.items() if k not in excluded
         }
+        if failure is not None:
+            evidence[key]["details"]["failure_diagnostics"] = public_failure_diagnostics(
+                failure, receipt["phase"],
+            )
         if receipt["code"] != "ok" or self.box.isolated:
             raise BoxSearchError(f"Box {key} did not settle (code {receipt['code']})")
         return details
@@ -2195,7 +2210,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         self.end = end
         self._active_profile_stage_id = None
@@ -2235,6 +2250,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 },
             )
         self.require_owner()
+        self.box.transaction_recorder = (
+            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+        )
         self._assert_admission_open()
         if launch and launch.get("cold"):
             self._stage_identity = self.box.identity
