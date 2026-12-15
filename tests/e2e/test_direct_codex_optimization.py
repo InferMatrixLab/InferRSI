@@ -103,7 +103,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
             pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
         checkout = Path(__file__).resolve().parents[2]
-        checkout_commit = _git(checkout, "rev-parse", "HEAD").decode().strip()
+        checkout_commit = _git(
+            checkout, "-c", f"safe.directory={checkout}", "rev-parse", "HEAD",
+        ).decode().strip()
         revision = _authorized_ci_revision(os.environ, checkout_commit)
     else:
         revision = os.getenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT")
