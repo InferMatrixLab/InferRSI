@@ -6,13 +6,20 @@ import os
 import re
 import subprocess
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 
 import pytest
 from omni_bench_trial import compare_metrics
-from test_agent_optimization import _codex_command, _find_omni_checkout, _model_environment
+from test_agent_optimization import (
+    _codex_command,
+    _find_omni_checkout,
+    _model_environment,
+    _private_log_values,
+    _redact_log_line,
+)
 from upstream_omni import freeze_runner, run_upstream
 
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
@@ -147,6 +154,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
     }
     original_environ = dict(os.environ)
+    private_log_values = _private_log_values()
     model_env = _model_environment(config["model"])
     for key in original_environ:
         if key not in agent_env or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
@@ -160,7 +168,17 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     search_deadline = deadline - config["session"]["final_reserve_seconds"]
 
     def measure(snapshot, name, cutoff):
-        return run_upstream(snapshot, tmp_path / name, frozen, collect_only=False, deadline=cutoff)
+        directory = tmp_path / name
+        try:
+            return run_upstream(snapshot, directory, frozen, collect_only=False, deadline=cutoff)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            for log in sorted(directory.glob("*/pytest.log")):
+                with log.open(encoding="utf-8", errors="replace") as stream:
+                    tail = deque(stream, maxlen=50)
+                print(f"Upstream pytest output for {name}/{log.parent.name}", flush=True)
+                for line in tail:
+                    print(_redact_log_line(line, private_log_values), end="", flush=True)
+            raise
 
     baseline_metrics = measure(baseline, "initial-baseline", search_deadline)
     feedback = {}
