@@ -44,7 +44,7 @@
   ],
   "hardware_profiles": {
     "a2": {
-      "label": "Ascend A2 series (TP2 x DP1, EP, W4A8, 32 GiB HBM verified max_model_len 524288)",
+      "label": "Ascend A2 series (TP2 x DP1, EP, W4A8, 32 GiB HBM configured max_model_len 524288)",
       "status": "default_profile",
       "devices": 2,
       "verified_max_model_len": 524288,
