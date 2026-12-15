@@ -266,6 +266,7 @@ function checkText(text){
     [/^capture (.+) is (.+); its text is not shown$/,(_,path,reason)=>'采集 '+path+' 不可用（'+checkText(reason)+'），正文已隐藏'],
     [/^(candidate|evidence) (.+) has (.+)$/,(_,kind,id,why)=>(kind==='candidate'?'候选方案 ':'证据 ')+id+'：'+checkText(why)],
     [/^candidate (.+) is recorded in round (\d+)$/,(_,id,num)=>'候选方案 '+id+' 记录在第 '+num+' 轮'],
+    [/^external record (.+) does not verify an improvement for candidate (.+)$/,(_,path,id)=>'外部记录 '+path+' 无法证实候选方案 '+id+' 有提升'],
     [/^the decision names (.+), which is not a candidate of this round$/,(_,id)=>'决定中指定的 '+id+' 不在本轮候选方案中'],
     [/^(.+) is adopted but its recorded outcome is (.+)$/,(_,id,outcome)=>'已采纳 '+id+'，其运行结果为'+label(outcome)],
     [/^marked (.+), but round (\d+) tried it$/,(_,state,num)=>'标记为'+checkText(state)+'，第 '+num+' 轮已尝试'],
