@@ -208,10 +208,11 @@ inferrsi benchmarks external selfcheck --suite openrsi --root openrsi \
 ```
 
 `selfcheck` invokes the upstream `rsi-harness run --agent oracle`; it requires a
-completed run with reward 1.0. This checks the evaluator, not a speedup. For
-other GPU types recalibrate the H100 baseline as upstream specifies and export
-`RSI_BASELINE_JSON` for the selected task. The Oracle assesses only whether the
-reference package obtains reward 1.0. When running
+completed run with reward 1.0. It writes the combined report to
+`<output>/selfcheck.json` as well as the per-mode `oracle/result.json`. This checks
+the evaluator, not a speedup. For other GPU types recalibrate the H100 baseline as
+upstream specifies and export `RSI_BASELINE_JSON` for the selected task. The Oracle
+assesses only whether the reference package obtains reward 1.0. When running
 `run --mode oracle`, reward 1.0 exits 0 and any other graded reward is `FAIL`
 (exit 1); an ungraded result is `INCONCLUSIVE` (exit 1). Configure agent credentials with the
 harness, not command-line secrets. The following starts a potentially billable
