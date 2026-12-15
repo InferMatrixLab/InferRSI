@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
-from upstream_omni import run_upstream
+from .upstream_omni import run_upstream
 
 
 def read_json(path):
@@ -134,16 +134,32 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
     result.write_text(json.dumps(document), encoding="utf-8")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("measure-snapshot", "validate-snapshot"))
+    parser.add_argument(
+        "phase", choices=("measure-snapshot", "validate-snapshot", "profile-snapshot"),
+    )
     parser.add_argument("result", type=Path)
     parser.add_argument("--snapshot", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--protocol", type=Path, required=True)
-    parser.add_argument("--campaign", type=Path, required=True)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--campaign", type=Path)
     args = parser.parse_args()
+    result = args.result.resolve()
+    if args.phase == "profile-snapshot":
+        from .omni_profile import kernel_summary
+
+        profile = read_json(args.protocol / "diagnostic-profiling.json")
+        run_upstream(
+            args.snapshot, result.parent, args.protocol / "upstream-omni",
+            collect_only=False, profile=profile,
+        )
+        summary = kernel_summary(result.parent)
+        result.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return
+    if args.reference is None or args.campaign is None:
+        parser.error("--reference and --campaign are required for snapshot evaluation")
     run_trial(
-        args.snapshot, args.result.resolve(), args.protocol,
+        args.snapshot, result, args.protocol,
         score=args.phase == "validate-snapshot", reference=args.reference, campaign=args.campaign,
     )

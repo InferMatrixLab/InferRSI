@@ -217,6 +217,10 @@ same host cache path.
 | `INFERRSI_E2E_PR_FORK` | Optional fork, as `OWNER/vllm-omni`. When unset, the job exports a patch. |
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
 
+The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
+measurement, upstream pytest collection and the diagnostic replay. The task
+keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
+
 A task's optional `profiling` section enables a separate baseline diagnostic run.
 Its `requests` field caps diagnostic requests per load point. The diagnostic
 runner sets warmups to zero so these are the only captured requests. Profile summaries

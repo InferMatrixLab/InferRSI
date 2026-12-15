@@ -14,9 +14,9 @@ from threading import Event, Thread
 
 import pytest
 from agent_measurement import run_agent
-from omni_bench_trial import performance_gate
-from omni_profile import kernel_summary
-from upstream_omni import freeze_runner, run_upstream
+
+from inferrsi.benchmark.omni_http.trial import performance_gate
+from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
@@ -346,7 +346,7 @@ def test_agent_optimization(tmp_path):
         } | agent_keys},
         "PYTHONPATH": os.pathsep.join(pythonpath),
     }
-    benchmark = [sys.executable, str(Path(__file__).with_name("omni_bench_trial.py"))]
+    benchmark = [*cli, "benchmarks", "run", "omni-http-e2e"]
     benchmark_options = ["--campaign", str(campaign)]
     measure = shlex.join([
         *benchmark, "measure-snapshot", "{result}", "--snapshot", "{candidate}",
@@ -419,11 +419,13 @@ def test_agent_optimization(tmp_path):
     if profiling is not None:
         output = tmp_path / "baseline-profiling"
         output.mkdir()
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", environment["INFERRSI_E2E_MODEL_SNAPSHOT"])
-            run_upstream(project, output, staged / "upstream-omni",
-                         collect_only=False, profile=profiling)
-        summary = kernel_summary(output)
+        profile_result = output / "summary.json"
+        subprocess.run(
+            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(project),
+             "--protocol", str(staged)],
+            cwd=config_path.parent, env=environment, check=True,
+        )
+        summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary["baseline_revision"] = source_revision
         summary_text = json.dumps(summary, indent=2) + "\n"
         if artifacts:

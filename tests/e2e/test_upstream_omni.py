@@ -6,9 +6,9 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-import omni_profile
 import pytest
-import upstream_omni
+
+from inferrsi.benchmark.omni_http import omni_profile, upstream_omni
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")
