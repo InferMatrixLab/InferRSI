@@ -153,4 +153,5 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
                 report = reports.get(f"{name}.c{load}")
                 if report is None or report["completed"] != count:
                     raise ValueError(f"Missing complete upstream result for {name} C{load}")
+                report["configured_warmups"] = params.get("num_warmups")
     return reports

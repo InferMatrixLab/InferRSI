@@ -83,6 +83,10 @@ def measured_reference(campaign, metrics):
             documents.append(json.loads(receipt)["metrics"])
     if not documents:
         raise ValueError("No committed local baseline measurements")
+    return reference_medians(documents, metrics)
+
+
+def reference_medians(documents, metrics):
     return {
         load: {key: median(doc[load][key] for doc in documents) for key in metrics}
         for load in documents[0]
@@ -100,6 +104,12 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
     else:
         document["metrics"] = {
             load: {key: report[key] for key in metrics} for load, report in reports.items()
+        }
+        document["requests"] = {
+            load: {key: report[key] for key in (
+                "num_prompts", "completed", "failed", "configured_warmups",
+            )}
+            for load, report in reports.items()
         }
         if snapshot.resolve() == reference.resolve():
             for report in reports.values():

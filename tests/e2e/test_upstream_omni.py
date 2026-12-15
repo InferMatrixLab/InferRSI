@@ -24,7 +24,7 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
     case = {
         "test_name": "t2i",
         "server_params": {},
-        "benchmark_params": [{"max_concurrency": [1], "num_prompts": [1]}],
+        "benchmark_params": [{"max_concurrency": [1], "num_prompts": [1], "num_warmups": 8}],
     }
     (frozen / "cases.json").write_text(json.dumps([case]), encoding="utf-8")
     monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture-model")
@@ -54,6 +54,7 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", run_pytest)
-    assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen, collect_only=False)
+    reports = upstream_omni.run_upstream(candidate, output, frozen, collect_only=False)
+    assert reports["t2i.c1"]["configured_warmups"] == 8
     receipt, = (output / "t2i").glob("service-source-*.json")
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())

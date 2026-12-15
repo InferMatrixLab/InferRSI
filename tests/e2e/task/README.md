@@ -242,3 +242,38 @@ creator or team to those Secrets. Start the manual build with `NIGHTLY=1`
 and leave `INFERRSI_E2E_PR_FORK` unset. Remove the temporary access entries
 after testing. Keep GitHub publication credentials scoped to protected main.
 The selected job uploads the accepted patch and PR URL when available.
+
+## Recheck a Qwen-Image A2 report offline
+
+Use a trusted checkout at the authorized verifier revision. The reader uses
+the task and trial code in that checkout and needs only Python. With a current
+authorization record and the GitHub Check Run API response, run
+
+```sh
+python tests/e2e/a2_review.py pin.json check.json
+```
+
+The reader prints the verified summary for either `PASS` or `FAIL`. Exit 2
+means `INCONCLUSIVE`. A successful Check means the report was delivered.
+The experiment verdict depends on the frozen performance gate. Quality
+coverage here is limited to upstream pytest collection.
+
+This is an offline interface. The protected collector and publisher are not
+wired up yet. See `example` and `publish` in `../test_a2_review.py` for sample
+inputs. Never take the authorization record from the PR, comment or Check.
+
+- The protected resolver must first verify the authorized checkout, launch,
+  job mode, exit status and latest attempt. A pending retry invalidates the
+  old record. The record pins the repository, PR, HEAD, workload, experiment
+  job and attempt in `source`, the protected main definition and build commit,
+  the Buildkite App ID, pipeline, publishing job, Check ID and report digest.
+  The Check URL identifies the build and job. The resolver supplies their
+  association with the authorized attempt.
+- `prepare` takes the job-bound authorization and retest receipts, raw campaign
+  and measurement bytes, and digests from the verified initial observation.
+  Keep those inputs private. Publish only its generated Check output. Its
+  `summary` can also be displayed in the PR discussion. A comment cannot
+  establish provenance.
+- The reader compares the Check's identity, recomputes baseline medians,
+  changes and verdict, then verifies the entire output. The protected
+  collector remains responsible for authenticating the private originals.
