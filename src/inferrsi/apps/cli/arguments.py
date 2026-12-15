@@ -1106,8 +1106,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         if name == "run":
             rsi.add_argument("--agent", help="RSI-Harness agent name for --mode agent")
             rsi.add_argument("--model", help="Agent model ID")
-            rsi.add_argument("--reasoning-effort")
-            rsi.add_argument("--agent-auth", choices=("local",))
+            rsi.add_argument("--reasoning-effort", help="Effort accepted by the selected agent")
+            rsi.add_argument("--agent-auth", choices=("local",), help="Use the host CLI login")
         action.add_argument("--executor", choices=("rootless", "docker"), default="docker")
         action.add_argument("--proot", help="proot binary for the rootless executor")
         action.add_argument("--python", help="Interpreter for the runner or the task venv")

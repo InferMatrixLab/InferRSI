@@ -609,11 +609,14 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
         str(logs),
         *options,
     ]
-    result = {"suite": "openrsi", "task": args.task, "mode": mode, "agent": agent}
+    result = {"suite": openrsi.SUITE, "task": args.task, "mode": mode, "agent": agent,
+              "gpus": args.gpus, "model": getattr(args, "model", None)}
     # Keep the harness's shared data root for GPU leases; only logs are per invocation.
-    run = subprocess.run(argv, stdout=sys.stderr, check=False)
-    result["returncode"] = run.returncode
-    if run.returncode:
+    try:
+        result["returncode"] = subprocess.run(argv, stdout=sys.stderr, check=False).returncode
+    except OSError as exc:
+        result.update(returncode=None, launch_error=type(exc).__name__)
+    if result["returncode"] != 0:
         result["status"] = "runner_failed"
     else:
         try:
@@ -622,12 +625,9 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
             result["status"] = "invalid_result"
         else:
             result["status"] = "graded"
-    ok = result["status"] == "graded"
     if mode == "oracle":
-        ok = ok and result["best_score"] == 1.0
-        result["verdict"] = (
-            "PASS" if ok else "FAIL" if result["status"] == "graded" else "INCONCLUSIVE"
-        )
+        result.update(openrsi.assess_oracle(result))
+    ok = result["verdict"] == "PASS" if mode == "oracle" else result["status"] == "graded"
     text = json.dumps(result, indent=2) + "\n"
     (directory / "result.json").write_text(text, encoding="utf-8")
     if args.external_action == "selfcheck":

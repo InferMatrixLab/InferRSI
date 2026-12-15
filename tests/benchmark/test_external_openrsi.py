@@ -8,6 +8,7 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import external_benchmark
+from inferrsi.benchmark.external import openrsi
 
 TASK = "example-tts-dual-mode"
 
@@ -23,6 +24,8 @@ def suite(tmp_path):
             f'[metadata]\ntags = ["sglang-omni", "{kind}"]\n[agent]\ntimeout_sec = 86400\n',
             encoding="utf-8",
         )
+    (tmp_path / "manifest.json").write_text('{"task_count": 2}', encoding="utf-8")
+    (tmp_path / "tasks" / "README.md").write_text("Task index", encoding="utf-8")
     return tmp_path
 
 
@@ -100,6 +103,8 @@ def test_agent(suite, harness, score, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "graded" and report["best_score"] == score
     assert report["run_id"] == "example-run" and "verdict" not in report
+    assert report["timed_out"] is True
+    assert report["warnings"] == ["Agent budget exhausted; retaining completed score"]
 
 
 @pytest.mark.parametrize(
@@ -141,6 +146,9 @@ def test_oracle_wrong_score(suite, harness, capsys):
         ("--mode", "oracle", "--runner-arg=--dry-run"),
         ("--mode", "oracle", "--gpus", "0,1"),
         ("--mode", "oracle", "--task", "../other"),
+        ("--mode", "oracle", "--executor", "rootless"),
+        ("--mode", "oracle", "--model", "example-model"),
+        ("--mode", "agent", "--agent", "oracle"),
     ],
 )
 def test_reject_unsupported_before_execution(suite, harness, args):
@@ -148,3 +156,68 @@ def test_reject_unsupported_before_execution(suite, harness, args):
         cli(suite, "run", *args)
     assert exc.value.code == 2
     assert not harness[1] and not (suite / "out").exists()
+
+
+@pytest.mark.parametrize("change", ["unmatched", "missing", "malformed", "count", "no_index"])
+def test_discovery_fails_closed(suite, change):
+    manifest = suite / "tasks" / TASK / "task.toml"
+    if change == "unmatched":
+        (suite / "tasks" / "new-task").mkdir()
+    elif change == "missing":
+        manifest.unlink()
+    elif change == "malformed":
+        manifest.write_text("[invalid", encoding="utf-8")
+    elif change == "count":
+        (suite / "manifest.json").write_text('{"task_count": 3}', encoding="utf-8")
+    else:
+        (suite / "manifest.json").unlink()
+    with pytest.raises(ValueError, match="Invalid OpenRSI task|OpenRSI manifest|task count"):
+        openrsi.list_tasks(suite)
+
+
+@pytest.mark.parametrize("flag", ["gpus", "agent", "model", "reasoning-effort", "agent-auth"])
+def test_phibench_rejects_openrsi_flags(suite, harness, flag):
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "benchmarks",
+                "external",
+                "run",
+                "--root",
+                str(suite),
+                "--task",
+                TASK,
+                "--output",
+                str(suite / "out"),
+                "--mode",
+                "agent",
+                "--" + flag,
+                "local" if flag == "agent-auth" else "example",
+            ]
+        )
+    assert exc.value.code == 2
+    assert not harness[1]
+
+
+def test_runner_unavailable_is_retained(suite, monkeypatch, capsys):
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("rsi-harness")
+
+    monkeypatch.setattr(external_benchmark.subprocess, "run", unavailable)
+    assert cli(suite, "selfcheck") == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "runner_failed" and result["verdict"] == "INCONCLUSIVE"
+    assert result == json.loads((suite / "out" / "oracle" / "result.json").read_text())
+
+
+@pytest.mark.parametrize(
+    "status,score,verdict",
+    [
+        ("graded", 1.0, "PASS"),
+        ("graded", 0.0, "FAIL"),
+        ("runner_failed", None, "INCONCLUSIVE"),
+        ("invalid_result", None, "INCONCLUSIVE"),
+    ],
+)
+def test_oracle_assessment_owned_by_benchmark(status, score, verdict):
+    assert openrsi.assess_oracle({"status": status, "best_score": score})["verdict"] == verdict
