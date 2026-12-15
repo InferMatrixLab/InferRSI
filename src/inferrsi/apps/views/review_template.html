@@ -227,6 +227,7 @@ function profileTable(box,d){
     d.components.map(c=>[recorded(c.name),range(c.samples),fmt(median(c.samples))]));
 }
 function status(state){
+  if(state==='external_recorded')return tr('外部记录 · 未经验证','External record · Unverified');
   const zh={completed:'已完成',running:'运行中',cancelled:'已中止',failed:'失败',crashed:'异常退出',queued:'已排队',
     passed:'通过',not_recorded:'未记录',pending:'待决策',adopted:'已采纳',rejected:'未采纳',rolled_back:'已回滚',
     no_gain:'未见收益',noise:'噪声范围内',noise_not_recorded:'未记录噪声范围',unverified:'未经验证',
