@@ -15,9 +15,11 @@ import math
 import os
 import random
 import re
+import secrets
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -25,6 +27,7 @@ from pathlib import Path
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 TASK_FILES = (
@@ -853,6 +856,111 @@ def _validate_readiness_record(
     }
 
 
+def _session_attestation_digest(
+    launch_session_id: str, launch_pid: int, bind_port: int, challenge: str
+) -> str:
+    return sha(f"{launch_session_id}:{launch_pid}:{bind_port}:{challenge}".encode("utf-8"))
+
+
+def _validate_session_attestation(
+    record: object,
+    *,
+    expected_session_id: str | None = None,
+    expected_pid: int | None = None,
+    expected_port: int | None = None,
+    expected_challenge: str | None = None,
+    not_before_utc: str | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live launch session attestation record")
+    if record.get("child_alive") is not True:
+        raise ValueError("Launch session attestation reports child process is not alive")
+    session_id = record.get("launch_session_id")
+    if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("Session attestation missing valid launch_session_id")
+    launch_pid = record.get("launch_pid")
+    bind_port = record.get("bind_port")
+    if (
+        type(launch_pid) is not int
+        or launch_pid <= 0
+        or type(bind_port) is not int
+        or not 1 <= bind_port <= 65535
+    ):
+        raise ValueError("Session attestation missing valid launch_pid / bind_port")
+    challenge = record.get("challenge")
+    if (
+        not isinstance(challenge, str)
+        or not 8 <= len(challenge) <= 128
+        or any(ch.isspace() for ch in challenge)
+    ):
+        raise ValueError("Session attestation missing valid challenge")
+    observed_utc = record.get("observed_utc")
+    if not isinstance(observed_utc, str) or not _UTC_RE.fullmatch(observed_utc):
+        raise ValueError("Session attestation missing valid observed_utc")
+    digest = record.get("attestation_sha256")
+    expected_digest = _session_attestation_digest(session_id, launch_pid, bind_port, challenge)
+    if digest != expected_digest:
+        raise ValueError("Session attestation digest mismatch")
+    if expected_session_id is not None and session_id != expected_session_id:
+        raise ValueError("Session attestation launch_session_id does not match service identity")
+    if expected_pid is not None and launch_pid != expected_pid:
+        raise ValueError("Session attestation launch_pid does not match service identity")
+    if expected_port is not None and bind_port != expected_port:
+        raise ValueError("Session attestation bind_port does not match service identity")
+    if expected_challenge is not None and challenge != expected_challenge:
+        raise ValueError("Session attestation challenge mismatch")
+    if not_before_utc is not None and observed_utc < not_before_utc:
+        raise ValueError("Session attestation predates launch readiness or prior probe")
+    return {
+        "launch_session_id": session_id,
+        "launch_pid": launch_pid,
+        "bind_host": str(record.get("bind_host", "")),
+        "bind_port": bind_port,
+        "child_alive": True,
+        "challenge": challenge,
+        "observed_utc": observed_utc,
+        "attestation_sha256": digest,
+    }
+
+
+def _attest_live_session(
+    verified_ident: dict,
+    *,
+    timeout: float,
+    not_before_utc: str | None = None,
+) -> dict:
+    challenge = secrets.token_hex(12)
+    base_url = verified_ident["session_attestation_url"]
+    parsed = urllib.parse.urlsplit(base_url)
+    query = urllib.parse.urlencode({"challenge": challenge})
+    url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    handlers: list[urllib.request.BaseHandler] = []
+    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        with opener.open(req, timeout=_remaining(deadline)) as resp:
+            if resp.status != 200:
+                raise ValueError(f"Session attestation endpoint returned HTTP {resp.status}")
+            raw = resp.read()
+    except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
+        raise ValueError(
+            "Live launch session attestation unreachable; service may have exited or restarted"
+        ) from error
+    payload = json.loads(raw.decode("utf-8"))
+    return _validate_session_attestation(
+        payload,
+        expected_session_id=verified_ident["launch_session_id"],
+        expected_pid=verified_ident["launch_pid"],
+        expected_port=verified_ident["bind_port"],
+        expected_challenge=challenge,
+        not_before_utc=not_before_utc or verified_ident["ready_at_utc"],
+    )
+
+
 def _probe_models_endpoint(endpoint: str, expected_model: str, timeout: float) -> dict:
     parsed = urllib.parse.urlsplit(endpoint)
     models_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1/models", "", ""))
@@ -920,6 +1028,7 @@ def collect(
         parsed_endpoint.hostname, verified_ident["bind_host"]
     ):
         raise ValueError("Collection endpoint host/port does not match live service identity")
+    session_before = _attest_live_session(verified_ident, timeout=timeout)
     endpoint_readiness = _probe_models_endpoint(endpoint, model, timeout)
     launch_max_len = verified_ident["readiness"]["reported_max_model_len"]
     if (
@@ -944,6 +1053,7 @@ def collect(
         "policy_sha256": policy_hash,
         "service_identity_sha256": verified_ident["identity_sha256"],
         "endpoint_readiness": endpoint_readiness,
+        "session_continuity": {"before": session_before, "after": None},
         "profile": policy["profile"],
         "tokenizer_mode": policy["tokenizer_mode"],
         "model": model,
@@ -1048,6 +1158,21 @@ def collect(
             write(output / "result.json", document)
             return document
 
+    try:
+        session_after = _attest_live_session(
+            verified_ident,
+            timeout=timeout,
+            not_before_utc=session_before["observed_utc"],
+        )
+        if session_after["challenge"] == session_before["challenge"]:
+            raise ValueError("Duplicate session continuity challenge")
+    except ValueError as error:
+        document["status"] = "session_continuity_failure"
+        document["session_continuity_error"] = str(error)[:240]
+        write(output / "result.json", document)
+        raise
+
+    document["session_continuity"]["after"] = session_after
     document["status"] = "collected"
     write(output / "result.json", document)
     return document
@@ -1078,6 +1203,19 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
         document.get("endpoint_readiness"),
         expected_model=str(document.get("model", "")),
     )
+    continuity = document.get("session_continuity")
+    if not isinstance(continuity, dict):
+        raise ValueError("Missing session_continuity evidence")
+    before_att = _validate_session_attestation(continuity.get("before"))
+    after_att = _validate_session_attestation(
+        continuity.get("after"),
+        expected_session_id=before_att["launch_session_id"],
+        expected_pid=before_att["launch_pid"],
+        expected_port=before_att["bind_port"],
+        not_before_utc=before_att["observed_utc"],
+    )
+    if after_att["challenge"] == before_att["challenge"]:
+        raise ValueError("session_continuity before/after challenges must be distinct")
 
     seen_nonces: set[str] = set()
     seen_head_hashes: set[str] = set()
@@ -1256,6 +1394,9 @@ def _verify_identity(
             f"Service identity launch_mode must be 'live', got {ident.get('launch_mode')!r} "
             "(dry-run plans cannot be used for collect or assess)"
         )
+    launch_session_id = ident.get("launch_session_id")
+    if not isinstance(launch_session_id, str) or not _SESSION_ID_RE.fullmatch(launch_session_id):
+        raise ValueError("Service identity missing valid 32-hex launch_session_id")
     launch_pid = ident.get("launch_pid")
     if type(launch_pid) is not int or launch_pid <= 0:
         raise ValueError("Service identity missing positive live launch_pid")
@@ -1278,6 +1419,17 @@ def _verify_identity(
         or not 1 <= bind_port <= 65535
     ):
         raise ValueError("Service identity missing valid bind_host / bind_port")
+    session_url = ident.get("session_attestation_url")
+    if not isinstance(session_url, str) or not session_url:
+        raise ValueError("Service identity missing session_attestation_url")
+    parsed_session = urllib.parse.urlsplit(session_url)
+    if (
+        parsed_session.scheme not in {"http", "https"}
+        or parsed_session.path != "/session"
+        or _endpoint_port(parsed_session) is None
+        or not _hosts_compatible(parsed_session.hostname, bind_host)
+    ):
+        raise ValueError("Service identity has invalid session_attestation_url")
     readiness = _validate_readiness_record(
         ident.get("readiness"),
         expected_model=expected_model,
@@ -1329,6 +1481,8 @@ def _verify_identity(
     return {
         "identity_sha256": sha(raw_bytes),
         "launch_mode": ident["launch_mode"],
+        "launch_session_id": launch_session_id,
+        "session_attestation_url": session_url,
         "launch_pid": launch_pid,
         "launch_started_utc": started_utc,
         "ready_at_utc": ready_utc,
@@ -1423,6 +1577,20 @@ def assess(
                 raise ValueError(
                     f"Baseline trial {idx} endpoint host mismatches launch identity bind_host"
                 )
+            before_att = _validate_session_attestation(
+                doc["session_continuity"]["before"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pid=ident["launch_pid"],
+                expected_port=ident["bind_port"],
+                not_before_utc=ident["ready_at_utc"],
+            )
+            _validate_session_attestation(
+                doc["session_continuity"]["after"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pid=ident["launch_pid"],
+                expected_port=ident["bind_port"],
+                not_before_utc=before_att["observed_utc"],
+            )
             launch_max = ident["readiness"]["reported_max_model_len"]
             if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
                 raise ValueError(
@@ -1450,11 +1618,31 @@ def assess(
                 raise ValueError(
                     f"Candidate trial {idx} endpoint host mismatches launch identity bind_host"
                 )
+            before_att = _validate_session_attestation(
+                doc["session_continuity"]["before"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pid=ident["launch_pid"],
+                expected_port=ident["bind_port"],
+                not_before_utc=ident["ready_at_utc"],
+            )
+            _validate_session_attestation(
+                doc["session_continuity"]["after"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pid=ident["launch_pid"],
+                expected_port=ident["bind_port"],
+                not_before_utc=before_att["observed_utc"],
+            )
             launch_max = ident["readiness"]["reported_max_model_len"]
             if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
                 raise ValueError(
                     f"Candidate trial {idx} endpoint max_model_len mismatches launch readiness"
                 )
+
+        all_sessions = [i["launch_session_id"] for i in base_idents + cand_idents]
+        if len(set(all_sessions)) != len(all_sessions):
+            raise ValueError(
+                "Duplicate launch_session_id across trials; each trial requires a fresh process"
+            )
 
         if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in base_idents}) != 1:
             raise ValueError("Baseline trials used differing vllm-ascend source trees")

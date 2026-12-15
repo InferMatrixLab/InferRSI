@@ -9,7 +9,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -119,6 +121,8 @@ def _write_identity(
     if not dry_run:
         reported_len = ident["resolved_max_model_len"]
         ident["launch_mode"] = "live"
+        ident["launch_session_id"] = secrets.token_hex(16)
+        ident["session_attestation_url"] = f"http://127.0.0.1:{port}/session"
         ident["launch_pid"] = 42424
         ident["launch_started_utc"] = "2026-12-15T16:00:00Z"
         ident["ready_at_utc"] = "2026-12-15T16:01:00Z"
@@ -134,6 +138,65 @@ def _write_identity(
     out = tmp_path / filename
     qwen4.write(out, ident)
     return out
+
+
+@contextlib.contextmanager
+def _live_session_for(ident_path):
+    ident = qwen4.read(ident_path)
+    sid = ident["launch_session_id"]
+    pid = ident["launch_pid"]
+    bind_port = ident["bind_port"]
+    bind_host = ident["bind_host"]
+
+    class SessionHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path != "/session":
+                self.send_response(404)
+                self.end_headers()
+                return
+            challenge = urllib.parse.parse_qs(parsed.query).get("challenge", [""])[0]
+            body = json.dumps(
+                {
+                    "launch_session_id": sid,
+                    "launch_pid": pid,
+                    "bind_host": bind_host,
+                    "bind_port": bind_port,
+                    "child_alive": True,
+                    "challenge": challenge,
+                    "observed_utc": "2026-12-15T16:05:00Z",
+                    "attestation_sha256": qwen4._session_attestation_digest(
+                        sid, pid, bind_port, challenge
+                    ),
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *a):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SessionHandler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    ident["session_attestation_url"] = f"http://127.0.0.1:{server.server_address[1]}/session"
+    qwen4.write(ident_path, ident)
+    try:
+        yield ident_path
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _collect_live(plan, output, *, service_identity, **kwargs):
+    with _live_session_for(service_identity):
+        return qwen4.collect(plan, output, service_identity=service_identity, **kwargs)
 
 
 @contextlib.contextmanager
@@ -220,7 +283,6 @@ def sse_service(
                 self.wfile.write(raw_bytes)
                 self.wfile.flush()
 
-            # Role-only initial delta must NOT trigger TTFT before first non-empty token.
             emit(
                 b"data: "
                 + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant"}}]}).encode()
@@ -275,7 +337,9 @@ def sse_service(
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}/v1/chat/completions", received_headers
@@ -332,7 +396,7 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
     out = tmp_path / "trial"
     with sse_service(chunked=chunked, use_reasoning_first=use_reasoning_first) as (url, headers):
         ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
-        result = qwen4.collect(
+        result = _collect_live(
             plan,
             out,
             endpoint=url,
@@ -344,6 +408,14 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
     assert result["status"] == "collected"
     assert result["service_identity_sha256"] == qwen4.sha(ident.read_bytes())
     assert result["endpoint_readiness"]["served_model_id"] == "qwen4-35B"
+    assert (
+        result["session_continuity"]["before"]["launch_session_id"]
+        == qwen4.read(ident)["launch_session_id"]
+    )
+    assert (
+        result["session_continuity"]["before"]["challenge"]
+        != result["session_continuity"]["after"]["challenge"]
+    )
     cohort = result["cohorts"][0]
     assert cohort["metrics"]["needle_recall"] == 1.0
     assert cohort["metrics"]["request_count"] == 6
@@ -358,7 +430,7 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     out = tmp_path / "trial"
     with sse_service() as (url, _):
         ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
-        result = qwen4.collect(
+        result = _collect_live(
             plan,
             out,
             endpoint=url,
@@ -388,7 +460,7 @@ def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
     out = tmp_path / "trial"
     with sse_service(**kwargs) as (url, _):
         ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
-        result = qwen4.collect(
+        result = _collect_live(
             plan,
             out,
             endpoint=url,
@@ -440,7 +512,9 @@ def test_absolute_deadline_covers_all_sse_reads(tmp_path, stream):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         started = time.perf_counter()
@@ -517,7 +591,7 @@ def comparison(tmp_path):
     with sse_service() as (url, _):
         port = _url_port(url)
         bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
-        qwen4.collect(
+        _collect_live(
             plan,
             base,
             endpoint=url,
@@ -529,8 +603,18 @@ def comparison(tmp_path):
     _scale_trial_timings(base, ttft_scale=1.0, tpot_scale=1.0)
     shutil.copytree(base, cand)
     doc = qwen4.read(cand / "result.json")
+    cand_ident = qwen4.read(ci)
     doc["trial_nonce"] = "cand-1"
     doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
+    for phase in ("before", "after"):
+        att = doc["session_continuity"][phase]
+        att["launch_session_id"] = cand_ident["launch_session_id"]
+        att["launch_pid"] = cand_ident["launch_pid"]
+        att["bind_port"] = cand_ident["bind_port"]
+        att["challenge"] = secrets.token_hex(12)
+        att["attestation_sha256"] = qwen4._session_attestation_digest(
+            att["launch_session_id"], att["launch_pid"], att["bind_port"], att["challenge"]
+        )
     for cohort in doc["cohorts"]:
         for phase in ("warmups", "requests"):
             for row in cohort[phase]:
@@ -587,7 +671,7 @@ def test_paired_abba_multi_trial_assessment_passes(tmp_path):
             (c1, "c1", ci1),
             (c2, "c2", ci2),
         ):
-            qwen4.collect(
+            _collect_live(
                 plan,
                 path,
                 endpoint=url,
@@ -638,7 +722,7 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
             (c1, ci1, "c1"),
             (c2, rogue_cand, "c2"),
         ):
-            qwen4.collect(
+            _collect_live(
                 plan,
                 path,
                 endpoint=url,
@@ -676,7 +760,7 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path):
             git_head=_TEST_BASE_COMMIT,
             git_dirty=False,
         )
-        qwen4.collect(
+        _collect_live(
             plan,
             base,
             endpoint=url,
@@ -695,7 +779,7 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path):
             git_head=_TEST_BASE_COMMIT,
             git_dirty=True,
         )
-        qwen4.collect(
+        _collect_live(
             plan,
             cand,
             endpoint=url,
@@ -754,7 +838,7 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
             git_head=_TEST_BASE_COMMIT,
             git_dirty=False,
         )
-        qwen4.collect(
+        _collect_live(
             plan,
             base,
             endpoint=url,
@@ -773,7 +857,7 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
             git_head=_TEST_BASE_COMMIT,
             git_dirty=True,
         )
-        qwen4.collect(
+        _collect_live(
             plan,
             cand,
             endpoint=url,
@@ -895,7 +979,6 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
     with pytest.raises(ValueError, match="hash mismatch"):
         launcher.verify_assets(model, manifest, mode="full")
 
-    # Dry-run test for a2, a3, and a5 profiles without requiring real NPU or 49 GB weights.
     candidate_dir = tmp_path / "vllm-ascend"
     (candidate_dir / "vllm_ascend").mkdir(parents=True)
     (candidate_dir / "vllm_ascend" / "__init__.py").write_text("", encoding="utf-8")
@@ -1024,7 +1107,7 @@ def test_unverified_profile_opt_in_returns_inconclusive_in_assess(tmp_path):
             allow_unverified_profile=True,
         )
         for path, ident, nonce in ((base, bi, "b1"), (cand, ci, "c1")):
-            qwen4.collect(
+            _collect_live(
                 plan,
                 path,
                 endpoint=url,
@@ -1071,7 +1154,7 @@ def test_prepare_rejects_mutable_image_tag_and_assess_checks_baseline_commit(tmp
             git_dirty=True,
         )
         for path, ident, nonce in ((base, dirty_base, "b"), (cand, cand_id, "c")):
-            qwen4.collect(
+            _collect_live(
                 plan,
                 path,
                 endpoint=url,
@@ -1216,7 +1299,7 @@ def test_assess_checks_identity_serve_args_and_env_parity(tmp_path):
             name_prefix="parity-",
         )
         for path, ident, nonce in ((base, bi, "b"), (cand, ci, "c")):
-            qwen4.collect(
+            _collect_live(
                 plan,
                 path,
                 endpoint=url,
@@ -1364,10 +1447,11 @@ def test_dry_run_identity_is_rejected_by_collect_and_assess_as_inconclusive(
         assert rc.returncode == 0, rc.stderr
         raw_dry = qwen4.read(dry_ident)
         assert raw_dry["launch_mode"] == "dry_run"
+        assert raw_dry["launch_session_id"] is None
+        assert raw_dry["session_attestation_url"] is None
         assert raw_dry["launch_pid"] is None
         assert raw_dry["readiness"] is None
 
-        # Even if model_assets and git metadata are populated, dry-run must be rejected.
         manifest = qwen4.read(plan / "model-assets.json")
         raw_dry["vllm_ascend_source"]["git_head"] = _TEST_BASE_COMMIT
         raw_dry["vllm_ascend_source"]["git_dirty"] = True
@@ -1433,16 +1517,8 @@ def test_collect_and_assess_reject_endpoint_port_mismatch_with_identity(comparis
     assert any("does not match service identity bind_port" in r for r in report["reasons"])
 
 
-def test_live_launch_writes_readiness_receipt_only_after_models_ready(tmp_path):
-    plan = _prepare_synthetic(tmp_path, name="live-launch-plan")
-    model = tmp_path / "model"
-    model.mkdir()
-    src_dir = _make_vllm_ascend_dir(tmp_path, "live-vllm-ascend", "# live\n")
-    port = _free_loopback_port()
-    ident_path = tmp_path / "live-ident.json"
-
-    mock_script = """
-import json, re, signal, sys, threading, time
+_MOCK_VLLM_SCRIPT = """
+import json, os, re, signal, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 args = sys.argv[1:]
@@ -1450,9 +1526,9 @@ port = int(args[args.index("--port") + 1])
 host = args[args.index("--host") + 1]
 model_name = args[args.index("--served-model-name") + 1]
 max_len = int(args[args.index("--max-model-len") + 1])
-
-# Simulate startup delay before /v1/models binds so launcher must wait for live readiness.
-time.sleep(0.35)
+startup_delay = float(os.environ.get("MOCK_VLLM_STARTUP_DELAY", "0"))
+if startup_delay > 0:
+    time.sleep(startup_delay)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -1507,7 +1583,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         return
 
-server = ThreadingHTTPServer((host, port), Handler)
+class ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+server = ReusableHTTPServer((host, port), Handler)
 
 def _stop(*_a):
     threading.Thread(target=server.shutdown, daemon=True).start()
@@ -1515,15 +1594,18 @@ def _stop(*_a):
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
 threading.Timer(20.0, server.shutdown).start()
-server.serve_forever()
+server.serve_forever(poll_interval=0.02)
 server.server_close()
 """
-    bin_dir = _install_mock_vllm(tmp_path, mock_script)
+
+
+def _spawn_launcher(plan, model, src_dir, port, ident_path, bin_dir, extra_env=None):
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env["ASCEND_VISIBLE_DEVICES"] = "6,7"
-
-    proc = subprocess.Popen(
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.Popen(
         [
             sys.executable,
             str(plan / "baseline.py"),
@@ -1549,19 +1631,58 @@ server.server_close()
         stderr=subprocess.PIPE,
         text=True,
     )
+
+
+def _wait_for_identity(proc, ident_path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not ident_path.exists():
+        assert proc.poll() is None, proc.stderr.read() if proc.stderr else "launcher exited"
+        time.sleep(0.05)
+    assert ident_path.exists(), "Live launcher did not write readiness receipt after /v1/models"
+    return qwen4.read(ident_path)
+
+
+def _stop_launcher_proc(proc, ident_path=None):
+    if ident_path is not None and ident_path.exists():
+        try:
+            child_pid = qwen4.read(ident_path).get("launch_pid")
+            if isinstance(child_pid, int) and child_pid > 0:
+                os.kill(child_pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def test_live_launch_writes_readiness_receipt_only_after_models_ready(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="live-launch-plan")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "live-vllm-ascend", "# live\n")
+    port = _free_loopback_port()
+    ident_path = tmp_path / "live-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_SCRIPT)
+    proc = _spawn_launcher(
+        plan,
+        model,
+        src_dir,
+        port,
+        ident_path,
+        bin_dir,
+        extra_env={"MOCK_VLLM_STARTUP_DELAY": "0.35"},
+    )
     try:
-        # Immediately after spawn (during mock vllm 0.35s startup), receipt must NOT exist yet.
         time.sleep(0.1)
         assert not ident_path.exists()
-
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline and not ident_path.exists():
-            assert proc.poll() is None, proc.stderr.read() if proc.stderr else "launcher exited"
-            time.sleep(0.05)
-        assert ident_path.exists(), "Live launcher did not write readiness receipt after /v1/models"
-
-        ident = qwen4.read(ident_path)
+        ident = _wait_for_identity(proc, ident_path)
         assert ident["launch_mode"] == "live"
+        assert len(ident["launch_session_id"]) == 32
+        assert ident["session_attestation_url"].endswith("/session")
         assert isinstance(ident["launch_pid"], int) and ident["launch_pid"] > 0
         assert ident["launch_started_utc"] <= ident["ready_at_utc"]
         assert ident["readiness"]["served_model_id"] == "qwen4-35B"
@@ -1580,14 +1701,233 @@ server.server_close()
         )
         assert collected["status"] == "collected"
         assert collected["endpoint_readiness"]["reported_max_model_len"] == 524288
+        assert (
+            collected["session_continuity"]["before"]["launch_session_id"]
+            == ident["launch_session_id"]
+        )
+        assert (
+            collected["session_continuity"]["after"]["launch_session_id"]
+            == ident["launch_session_id"]
+        )
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+        _stop_launcher_proc(proc, ident_path)
+
+
+def test_collect_rejects_old_receipt_after_service_restart_on_same_port(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="restart-plan")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "restart-vllm-ascend", "# restart\n")
+    port = _free_loopback_port()
+    ident1_path = tmp_path / "launch-1-ident.json"
+    ident2_path = tmp_path / "launch-2-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_SCRIPT)
+
+    proc1 = _spawn_launcher(plan, model, src_dir, port, ident1_path, bin_dir)
+    try:
+        ident1 = _wait_for_identity(proc1, ident1_path)
+    finally:
+        _stop_launcher_proc(proc1, ident1_path)
+
+    proc2 = _spawn_launcher(plan, model, src_dir, port, ident2_path, bin_dir)
+    try:
+        ident2 = _wait_for_identity(proc2, ident2_path)
+        assert ident2["launch_session_id"] != ident1["launch_session_id"]
+        with pytest.raises(ValueError, match="session attestation unreachable"):
+            qwen4.collect(
+                plan,
+                tmp_path / "stale-receipt-collect",
+                endpoint=f"http://127.0.0.1:{port}/v1/chat/completions",
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident1_path,
+                trial_nonce="stale-1",
+                max_requests=1,
+            )
+        fresh = qwen4.collect(
+            plan,
+            tmp_path / "fresh-receipt-collect",
+            endpoint=f"http://127.0.0.1:{port}/v1/chat/completions",
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=ident2_path,
+            trial_nonce="fresh-2",
+            max_requests=1,
+        )
+        assert fresh["status"] == "collected"
+        assert (
+            fresh["session_continuity"]["before"]["launch_session_id"]
+            == ident2["launch_session_id"]
+        )
+    finally:
+        _stop_launcher_proc(proc2, ident2_path)
+
+    bare_proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(bin_dir / "mock_vllm.py"),
+            "serve",
+            str(model),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--served-model-name",
+            "qwen4-35B",
+            "--max-model-len",
+            "524288",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if launcher.probe_models_endpoint(
+                f"http://127.0.0.1:{port}/v1/models", "qwen4-35B", timeout=1.0
+            ):
+                break
+            time.sleep(0.05)
+        with pytest.raises(ValueError, match="session attestation unreachable"):
+            qwen4.collect(
+                plan,
+                tmp_path / "bare-restart-collect",
+                endpoint=f"http://127.0.0.1:{port}/v1/chat/completions",
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=ident2_path,
+                trial_nonce="stale-bare",
+                max_requests=1,
+            )
+    finally:
+        bare_proc.terminate()
+        try:
+            bare_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            bare_proc.kill()
+            bare_proc.wait()
+
+
+def test_collect_fails_closed_if_service_exits_mid_collection(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="mid-exit-plan")
+    out_dir = tmp_path / "mid-exit-collect"
+
+    with sse_service() as (url, _):
+        port = _url_port(url)
+        ident_path = _write_identity(plan, tmp_path, "mid-exit-ident.json", port=port)
+        ident = qwen4.read(ident_path)
+        sid = ident["launch_session_id"]
+        pid = ident["launch_pid"]
+        probes = [0]
+
+        class DyingSessionHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                challenge = urllib.parse.parse_qs(parsed.query).get("challenge", [""])[0]
+                probes[0] += 1
+                if probes[0] > 1:
+                    body = json.dumps({"child_alive": False}).encode("utf-8")
+                    self.send_response(410)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = json.dumps(
+                    {
+                        "launch_session_id": sid,
+                        "launch_pid": pid,
+                        "bind_host": "127.0.0.1",
+                        "bind_port": port,
+                        "child_alive": True,
+                        "challenge": challenge,
+                        "observed_utc": "2026-12-15T16:05:00Z",
+                        "attestation_sha256": qwen4._session_attestation_digest(
+                            sid, pid, port, challenge
+                        ),
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *a):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), DyingSessionHandler)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        ident["session_attestation_url"] = f"http://127.0.0.1:{server.server_address[1]}/session"
+        qwen4.write(ident_path, ident)
+        try:
+            with pytest.raises(ValueError, match="session attestation unreachable"):
+                qwen4.collect(
+                    plan,
+                    out_dir,
+                    endpoint=url,
+                    model="qwen4-35B",
+                    timeout=5,
+                    service_identity=ident_path,
+                    trial_nonce="mid-exit",
+                    max_requests=1,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    assert probes[0] == 2
+    doc = qwen4.read(out_dir / "result.json")
+    assert doc["status"] == "session_continuity_failure"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "reused_session_id",
+        "bad_digest",
+        "child_not_alive",
+        "duplicate_challenge",
+        "predates_ready",
+    ],
+)
+def test_assess_rejects_reused_launch_session_and_tampered_session_continuity(comparison, defect):
+    plan, base, cand, bi, ci = comparison
+    cand_doc = qwen4.read(cand / "result.json")
+    cand_ident = qwen4.read(ci)
+    if defect == "reused_session_id":
+        base_sid = qwen4.read(bi)["launch_session_id"]
+        cand_ident["launch_session_id"] = base_sid
+        qwen4.write(ci, cand_ident)
+        cand_doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
+        for phase in ("before", "after"):
+            att = cand_doc["session_continuity"][phase]
+            att["launch_session_id"] = base_sid
+            att["attestation_sha256"] = qwen4._session_attestation_digest(
+                base_sid, att["launch_pid"], att["bind_port"], att["challenge"]
+            )
+    elif defect == "bad_digest":
+        cand_doc["session_continuity"]["after"]["attestation_sha256"] = "0" * 64
+    elif defect == "child_not_alive":
+        cand_doc["session_continuity"]["after"]["child_alive"] = False
+    elif defect == "duplicate_challenge":
+        cand_doc["session_continuity"]["after"] = dict(cand_doc["session_continuity"]["before"])
+    elif defect == "predates_ready":
+        cand_doc["session_continuity"]["before"]["observed_utc"] = "2026-12-15T15:59:00Z"
+    qwen4.write(cand / "result.json", cand_doc)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any(
+        "session" in r.lower() or "attestation" in r.lower() or "child" in r.lower()
+        for r in report["reasons"]
+    )
 
 
 def test_failed_live_launch_writes_no_identity_receipt(tmp_path):

@@ -8,14 +8,18 @@ import importlib.metadata
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -284,6 +288,80 @@ def _write_json_atomic_new(path: Path, payload: dict) -> None:
                 pass
 
 
+def _session_attestation_digest(
+    launch_session_id: str, launch_pid: int, bind_port: int, challenge: str
+) -> str:
+    payload = f"{launch_session_id}:{launch_pid}:{bind_port}:{challenge}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _start_session_attestation_server(
+    *,
+    bind_host: str,
+    probe_host: str,
+    bind_port: int,
+    launch_session_id: str,
+    proc: subprocess.Popen,
+) -> tuple[ThreadingHTTPServer, threading.Thread, str]:
+    class SessionHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path != "/session":
+                self.send_response(404)
+                self.end_headers()
+                return
+            challenge = urllib.parse.parse_qs(parsed.query).get("challenge", [""])[0].strip()
+            if not 8 <= len(challenge) <= 128 or any(ch.isspace() for ch in challenge):
+                self.send_response(400)
+                self.end_headers()
+                return
+            if proc.poll() is not None:
+                body = json.dumps({"child_alive": False}).encode("utf-8")
+                self.send_response(410)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = json.dumps(
+                {
+                    "launch_session_id": launch_session_id,
+                    "launch_pid": proc.pid,
+                    "bind_host": bind_host,
+                    "bind_port": bind_port,
+                    "child_alive": True,
+                    "challenge": challenge,
+                    "observed_utc": _utc_now(),
+                    "attestation_sha256": _session_attestation_digest(
+                        launch_session_id, proc.pid, bind_port, challenge
+                    ),
+                },
+                allow_nan=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            return
+
+    family = socket.AF_INET6 if ":" in probe_host else socket.AF_INET
+
+    class _SessionServer(ThreadingHTTPServer):
+        address_family = family
+
+    server = _SessionServer((probe_host, 0), SessionHandler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    session_port = int(server.server_address[1])
+    url = f"http://{_url_host(probe_host)}:{session_port}/session"
+    return server, thread, url
+
+
 def probe_models_endpoint(
     models_url: str, expected_model: str, timeout: float = 5.0
 ) -> dict | None:
@@ -436,6 +514,8 @@ def build_launch_spec(
     identity = {
         "schema_version": 1,
         "launch_mode": "dry_run" if dry_run else "live",
+        "launch_session_id": None,
+        "session_attestation_url": None,
         "launch_pid": None,
         "launch_started_utc": None,
         "ready_at_utc": None,
@@ -552,6 +632,8 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
+    session_server = None
+    session_thread = None
     try:
         models_url = f"http://{_url_host(probe_host)}:{args.port}/v1/models"
         started_mono = time.monotonic()
@@ -581,7 +663,17 @@ def main(argv=None):
                     proc.wait()
             return proc.returncode or 1
 
+        launch_session_id = secrets.token_hex(16)
+        session_server, session_thread, session_url = _start_session_attestation_server(
+            bind_host=args.host,
+            probe_host=probe_host,
+            bind_port=args.port,
+            launch_session_id=launch_session_id,
+            proc=proc,
+        )
         identity["launch_mode"] = "live"
+        identity["launch_session_id"] = launch_session_id
+        identity["session_attestation_url"] = session_url
         identity["launch_pid"] = proc.pid
         identity["launch_started_utc"] = started_utc
         identity["ready_at_utc"] = _utc_now()
@@ -589,6 +681,11 @@ def main(argv=None):
         _write_json_atomic_new(args.identity_output, identity)
         return proc.wait()
     finally:
+        if session_server is not None:
+            session_server.shutdown()
+            session_server.server_close()
+        if session_thread is not None:
+            session_thread.join(timeout=2)
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
 

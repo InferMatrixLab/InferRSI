@@ -114,10 +114,13 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
 `env_overrides`），并依据纳秒时间戳与 `completion_tokens` 独立重算 TTFT 与 Decode TPOT。
 `serve` 默认执行 `--verify-assets full` 对 `model-assets.json` 全部 37 个文件（含 14 个 `.safetensors`
 分片，约 48.9 GB，NVMe 实测约 1–2 分钟）逐字节比对 SHA-256；真实启动会在子进程 `/v1/models`
-就绪后才写出带 `launch_mode="live"`、`launch_pid` 与 `readiness` 的正式 identity（启动失败则不写
-正式 receipt），而 `--dry-run` 仅写出 `launch_mode="dry_run"` 预演计划，无法进入 `collect` 或通过
-`assess`。`collect` 会校验 `--endpoint` 的 host/port 与 live identity 一致并实时探测 `/v1/models`
-写入 `endpoint_readiness`。本地调试虽可通过 `--verify-assets metadata|none` 跳过分片哈希，
+就绪后启动绑定该子进程存活状态的本地会话证明端点，再原子写出带 `launch_mode="live"`、
+唯一 `launch_session_id`、`session_attestation_url`、`launch_pid` 与 `readiness` 的正式
+identity（启动失败则不写正式 receipt，子进程退出或重启时证明端点立即关闭），而 `--dry-run`
+仅写出 `launch_mode="dry_run"` 预演计划，无法进入 `collect` 或通过 `assess`。`collect` 会校验
+`--endpoint` 的 host/port 与 live identity 一致、实时探测 `/v1/models` 写入 `endpoint_readiness`，
+并在采集前后向该次启动的会话证明端点发起挑战应答（写入 `session_continuity`），拒绝沿用
+重启前旧 receipt；`assess` 亦要求各轮 trial 拥有互异的 `launch_session_id`。本地调试虽可通过 `--verify-assets metadata|none` 跳过分片哈希，
 但 `assess` 会将其一律判为 `INCONCLUSIVE`。缺失/篡改证据、提交 `dry-run` 计划、缺失就绪证明或端口错配、
 模型未全量 SHA-256 校验或双臂模型来源不一致、轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、
 缺失整型 `cached_tokens`、基线 Needle 召回不达标、触发前缀缓存假命中或使用 `--allow-unverified-profile`
