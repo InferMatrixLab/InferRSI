@@ -210,7 +210,10 @@ inferrsi benchmarks external selfcheck --suite openrsi --root openrsi \
 `selfcheck` invokes the upstream `rsi-harness run --agent oracle`; it requires a
 completed run with reward 1.0. This checks the evaluator, not a speedup. For
 other GPU types recalibrate the H100 baseline as upstream specifies and export
-`RSI_BASELINE_JSON` for the selected task. Configure agent credentials with the
+`RSI_BASELINE_JSON` for the selected task. The Oracle assesses only whether the
+reference package obtains reward 1.0. When running
+`run --mode oracle`, reward 1.0 exits 0 and any other graded reward is `FAIL`
+(exit 1); an ungraded result is `INCONCLUSIVE` (exit 1). Configure agent credentials with the
 harness, not command-line secrets. The following starts a potentially billable
 agent run with the task's full time budget:
 
@@ -234,4 +237,8 @@ or InferRSI campaign verdict. `--reasoning-effort` is passed to the chosen agent
 the harness's environment configuration. `--executor docker` is the only accepted
 executor for this suite, with isolation delegated to RSI-Harness. Φ-Bench patch,
 rootless and plugin options do not apply. Upstream submission and telemetry paths
-have not been verified; this adapter makes no separate leaderboard upload call.
+The adapter's command flags and `final_result.json` schema are based on
+[OpenRSI-Index revision 1223c5f3](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/1223c5f3542bc56bf853547a026d1b85e56bcb42/RSI-Harness).
+The adapter reads the completed run's agent, score, round, total rounds and
+`timed_out` fields; it does not independently verify telemetry or leaderboard
+submission behavior. The adapter makes no separate leaderboard upload call.

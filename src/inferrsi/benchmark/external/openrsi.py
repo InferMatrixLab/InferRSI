@@ -25,7 +25,12 @@ def list_tasks(root: Path) -> list[dict]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError("Invalid OpenRSI manifest task_count") from exc
     tasks = []
-    for directory in sorted((root / "tasks").iterdir()):
+    tasks_root = root / "tasks"
+    try:
+        entries = sorted(tasks_root.iterdir())
+    except OSError as exc:
+        raise ValueError("Invalid OpenRSI tasks directory") from exc
+    for directory in entries:
         if directory.name == "README.md" and directory.is_file():
             continue
         if (

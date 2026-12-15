@@ -158,7 +158,9 @@ def test_reject_unsupported_before_execution(suite, harness, args):
     assert not harness[1] and not (suite / "out").exists()
 
 
-@pytest.mark.parametrize("change", ["unmatched", "missing", "malformed", "count", "no_index"])
+@pytest.mark.parametrize(
+    "change", ["unmatched", "missing", "malformed", "count", "no_index", "no_tasks"]
+)
 def test_discovery_fails_closed(suite, change):
     manifest = suite / "tasks" / TASK / "task.toml"
     if change == "unmatched":
@@ -169,9 +171,14 @@ def test_discovery_fails_closed(suite, change):
         manifest.write_text("[invalid", encoding="utf-8")
     elif change == "count":
         (suite / "manifest.json").write_text('{"task_count": 3}', encoding="utf-8")
-    else:
+    elif change == "no_index":
         (suite / "manifest.json").unlink()
-    with pytest.raises(ValueError, match="Invalid OpenRSI task|OpenRSI manifest|task count"):
+    else:
+        (suite / "tasks").rename(suite / "tasks-away")
+    with pytest.raises(
+        ValueError,
+        match="Invalid OpenRSI task|OpenRSI manifest|task count|tasks directory",
+    ):
         openrsi.list_tasks(suite)
 
 
