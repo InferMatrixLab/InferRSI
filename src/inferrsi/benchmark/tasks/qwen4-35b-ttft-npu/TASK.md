@@ -100,12 +100,15 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --identity-output <new-identity.json>
    ```
 
-   `serve` binds loopback (`127.0.0.1`) by default, verifies `model-assets.json`, hashes the
-   `vllm-ascend` source tree and records `image_digest`, `git_head`, `git_dirty`, and
-   `resolved_max_model_len` into `<new-identity.json>`, prepends `--vllm-ascend-dir` to
-   `PYTHONPATH`, and execs the frozen hardware profile's `vllm serve` command. Start each
-   arm in an independent fresh process; compare arms sequentially on the same allocated NPUs
-   with paired AB/BA repeats.
+   `serve` binds loopback (`127.0.0.1`) by default, verifies every file in
+   `model-assets.json` by reading actual bytes and comparing SHA-256 digests
+   (`--verify-assets full` by default; `--verify-assets metadata` / `none` remain available
+   only for local bring-up and fail closed as `INCONCLUSIVE` in `assess`), hashes the
+   `vllm-ascend` source tree and records `image_digest`, `git_head`, `git_dirty`,
+   `model_source`, `model_assets`, and `resolved_max_model_len` into `<new-identity.json>`,
+   prepends `--vllm-ascend-dir` to `PYTHONPATH`, and execs the frozen hardware profile's
+   `vllm serve` command. Start each arm in an independent fresh process; compare arms
+   sequentially on the same allocated NPUs with paired AB/BA repeats.
 
    **32 GiB vs 64 GiB A2 HBM note:** The default `a2` profile uses `--max-model-len 524288`
    (matching 2x 32 GiB `Ascend 910B4` where W4A8 weights use ~13.45 GiB/card, host-pinned
@@ -156,7 +159,9 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    `assess` runs offline on CPU (no subprocess, network, or device calls). One launch
    identity file per baseline and candidate trial is **required**: `assess` verifies every
    frozen hash (including `baseline.py`), confirms each trial's `service_identity_sha256`
-   matches its submitted launch identity, verifies clean pinned
+   matches its submitted launch identity, requires `model_source == "local_directory"` and
+   full SHA-256 byte verification (`model_assets.mode == "full"`, all pinned manifest files
+   hashed and matching across arms), verifies clean pinned
    `baseline_vllm_ascend_commit`, matching `image_digest`, consistent `source_tree_sha256`
    within each arm, and matching `serve_args`, `devices`, `allow_unverified_profile`, and
    `env_overrides` (excluding `PYTHONPATH` and caller device-index formatting

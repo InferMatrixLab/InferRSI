@@ -33,7 +33,7 @@
     "complete natural termination (finish_reason == stop) and non-empty decoded response",
     "unique per-request leading prefix nonce and mandatory usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens (via --enable-prompt-tokens-details)",
     "decode TPOT (tpot_median_ms) recomputed from timestamps and gated within frozen campaign policy",
-    "per-trial service_identity_sha256 binding and baseline/candidate parity (image_digest, baseline vllm-ascend commit, source_tree_sha256, serve_args, env_overrides, devices, launcher_sha256)"
+    "per-trial service_identity_sha256 binding and baseline/candidate parity (full SHA-256 model_assets, local_directory model_source, image_digest, baseline vllm-ascend commit, source_tree_sha256, serve_args, env_overrides, devices, launcher_sha256)"
   ],
   "runtime_dependencies": [
     "PyTorch and torch_npu/CANN 9.3.0+",

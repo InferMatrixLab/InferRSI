@@ -395,7 +395,7 @@ def main(argv=None):
     parser.add_argument(
         "--verify-assets",
         choices=("metadata", "full", "none"),
-        default="metadata",
+        default="full",
     )
     parser.add_argument("--allow-remote-model", action="store_true")
     parser.add_argument("--allow-unverified-profile", action="store_true")

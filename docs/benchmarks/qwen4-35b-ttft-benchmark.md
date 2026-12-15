@@ -107,11 +107,15 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
 ```
 
 `assess` 强制要求每一轮 baseline 与 candidate trial 均提供对应的 `--baseline-identity` /
-`--candidate-identity`（逐轮核对 `result.json` 中的 `service_identity_sha256`、`image_digest`、
+`--candidate-identity`（逐轮核对 `result.json` 中的 `service_identity_sha256`、`model_source == "local_directory"`、
+全量字节 SHA-256 模型校验 `model_assets.mode == "full"` 且双臂一致、`image_digest`、
 干净的 `baseline_vllm_ascend_commit`、臂内一致的 `source_tree_sha256`、`serve_args`、
 `devices`、`launcher_sha256` 以及不含 `PYTHONPATH` / `ASCEND_RT_VISIBLE_DEVICES` 后的
 `env_overrides`），并依据纳秒时间戳与 `completion_tokens` 独立重算 TTFT 与 Decode TPOT。
-缺失/篡改证据、轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、缺失整型 `cached_tokens`、
+`serve` 默认执行 `--verify-assets full` 对 `model-assets.json` 全部 37 个文件（含 14 个 `.safetensors`
+分片）逐字节比对 SHA-256；本地调试虽可通过 `--verify-assets metadata|none` 跳过分片哈希，
+但 `assess` 会将其一律判为 `INCONCLUSIVE`。缺失/篡改证据、模型未全量 SHA-256 校验或双臂模型来源不一致、
+轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、缺失整型 `cached_tokens`、
 基线 Needle 召回不达标、触发前缀缓存假命中或使用 `--allow-unverified-profile` opt-in 时一律返回
 `INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回
 `FAIL`（退出码 `1`）；全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
@@ -123,7 +127,7 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
 - **32 GiB vs 64 GiB A2 显存适配**：TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用 64 GiB A2 的 `1048576`（需 `12.16 GiB` KV Cache）。因此默认 `a2` 使用 `--max-model-len 524288`（作为服务上下文上限，单条评测请求仍为 C1 128K Prefill），并在 `baseline.py` 与 `assess` 中对超过 `524288` 的解析结果默认 fail-closed。
 - **最终契约实测观测（默认 `a2`，`--max-model-len 524288`，`--enable-prompt-tokens-details`，1 warmup + 6 measured 128K 用例）**：
   - 首次编译 128K kernel 的冷 warmup TTFT 约 `83.75 s`，编译缓存热态下的独立新进程 warmup TTFT 为 `17,396.25 ms`，验证了显式分离 warmup 与 measured 的必要性；
-  - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,046–131,093`（与本地 `Qwen4Tokenizer` 校准值 0 误差），每条 warmup 与实测请求均返回整型 `cached_tokens == 0`，Needle 召回 `6/6`（100%），`finish_reason == "stop"`，且全部通过 `service_identity_sha256` 绑定、干净基线 commit 校验与 TTFT/TPOT 时间戳重算；
+  - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,046–131,093`（与本地 `Qwen4Tokenizer` 校准值 0 误差），每条 warmup 与实测请求均返回整型 `cached_tokens == 0`，Needle 召回 `6/6`（100%），`finish_reason == "stop"`，且全部通过 `service_identity_sha256` 绑定、干净基线 commit 校验与 TTFT/TPOT 时间戳重算；另已对同一本地权重目录独立运行 `baseline.verify_assets(..., mode="full")` 完成全部 37 个文件（48.92 GB，含 14 个 `.safetensors` 分片）逐字节 SHA-256 核验（耗时 `98.5 s`，`verified=37, hashed=37`；上述 6 条服务启动时使用了修改默认前的 `--verify-assets metadata`）。
   - 服务就绪并预热后的单臂 C1 冷 Prefill 128K TTFT 中位数 `17,073.24 ms`（区间 `17,029.96–17,097.41 ms`，均值 `17,070.40 ms`，P95 `17,096.48 ms`），MTP-3 下 Decode TPOT 中位数 `10.74 ms/token`（chunk ITL 中位数 `30.24 ms`）。
 - **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机验证，均默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 

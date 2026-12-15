@@ -94,6 +94,16 @@ def _write_identity(
     )
     ident["vllm_ascend_source"]["git_head"] = git_head
     ident["vllm_ascend_source"]["git_dirty"] = git_dirty
+    manifest = qwen4.read(plan / "model-assets.json")
+    asset_count = len(manifest["files"])
+    ident["model_source"] = "local_directory"
+    ident["model_assets"] = {
+        "mode": "full",
+        "model": manifest["model"],
+        "revision": manifest["revision"],
+        "verified_files": asset_count,
+        "hashed_files": asset_count,
+    }
     out = tmp_path / filename
     qwen4.write(out, ident)
     return out
@@ -984,6 +994,8 @@ def test_serve_cli_execs_verified_bundle(tmp_path, monkeypatch):
         assert "--profile" in command and "a2" in command
         assert "--image-digest" in command and _TEST_IMAGE_DIGEST in command
         assert "--vllm-ascend-dir" in command
+        assert "--verify-assets" in command
+        assert command[command.index("--verify-assets") + 1] == "full"
         assert "--max-model-len" in command and "262144" in command
         assert "--extra-serve-arg=--language-model-only" in command
         raise SystemExit(0)
@@ -1129,3 +1141,59 @@ def test_assess_checks_identity_serve_args_and_env_parity(tmp_path):
     bad_args = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert bad_args["verdict"] == "INCONCLUSIVE"
     assert any("serve_args differ" in r for r in bad_args["reasons"])
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "metadata_mode",
+        "none_mode",
+        "missing_assets",
+        "partial_hash_count",
+        "remote_source",
+        "revision_mismatch",
+    ],
+)
+def test_assess_requires_full_model_assets_and_cross_arm_parity(comparison, defect):
+    plan, base, cand, bi, ci = comparison
+    cand_ident = qwen4.read(ci)
+    if defect == "metadata_mode":
+        cand_ident["model_assets"]["mode"] = "metadata"
+        cand_ident["model_assets"]["hashed_files"] = 23
+    elif defect == "none_mode":
+        cand_ident["model_assets"]["mode"] = "none"
+        cand_ident["model_assets"]["verified_files"] = 0
+        cand_ident["model_assets"]["hashed_files"] = 0
+    elif defect == "missing_assets":
+        cand_ident.pop("model_assets", None)
+    elif defect == "partial_hash_count":
+        cand_ident["model_assets"]["hashed_files"] = 10
+    elif defect == "remote_source":
+        cand_ident["model_source"] = "remote_id"
+    elif defect == "revision_mismatch":
+        cand_ident["model_assets"]["revision"] = "0" * 40
+    qwen4.write(ci, cand_ident)
+    cand_doc = qwen4.read(cand / "result.json")
+    cand_doc["service_identity_sha256"] = qwen4.sha(ci.read_bytes())
+    qwen4.write(cand / "result.json", cand_doc)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any(
+        "model_assets" in r or "model_source" in r for r in report["reasons"]
+    )
+
+
+def test_resolve_final_max_model_len_matches_between_benchmark_and_baseline():
+    samples = [
+        ["--max-model-len", "524288"],
+        ["--max-model-len", "524288", "--max-model-len=262144"],
+        ["--max-model-len", "524288", "--max_model_len", "1048576"],
+        ["--max-model-len", "524288", "--max_model_len=131072"],
+        ["--trust-remote-code"],
+    ]
+    for sample in samples:
+        assert qwen4._resolve_final_max_model_len(sample) == (
+            launcher.resolve_final_max_model_len(sample)
+        )

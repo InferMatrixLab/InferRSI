@@ -1183,6 +1183,7 @@ def _verify_identity(
         "image_digest": ident["image_digest"],
         "resolved_max_model_len": resolved_max_len,
         "served_model_name": ident["served_model_name"],
+        "model_source": ident.get("model_source"),
         "vllm_ascend_source": source,
         "model_assets": ident.get("model_assets"),
         "serve_args": serve_args,
@@ -1278,6 +1279,37 @@ def assess(
                 raise ValueError("Baseline and candidate serve_args differ across launches")
             if ident["parity_env"] != ref_env:
                 raise ValueError("Baseline and candidate env_overrides differ across launches")
+
+        expected_manifest = read(Path(prepared) / "model-assets.json")
+        expected_asset_count = len(expected_manifest["files"])
+        expected_assets = {
+            "mode": "full",
+            "model": expected_manifest["model"],
+            "revision": expected_manifest["revision"],
+            "verified_files": expected_asset_count,
+            "hashed_files": expected_asset_count,
+        }
+        for ident in base_idents + cand_idents:
+            if ident.get("model_source") != "local_directory":
+                raise ValueError(
+                    "Full local model-asset verification is required "
+                    "(model_source must be local_directory)"
+                )
+            assets = ident.get("model_assets")
+            if not isinstance(assets, dict):
+                raise ValueError("Service identity missing model_assets verification record")
+            observed_assets = {
+                "mode": assets.get("mode"),
+                "model": assets.get("model"),
+                "revision": assets.get("revision"),
+                "verified_files": assets.get("verified_files"),
+                "hashed_files": assets.get("hashed_files"),
+            }
+            if observed_assets != expected_assets:
+                raise ValueError(
+                    "Service identity model_assets must verify all pinned manifest files "
+                    "with mode='full' and match across baseline and candidate launches"
+                )
 
         result["baseline_identities"] = [
             {k: v for k, v in ident.items() if k != "parity_env"} for ident in base_idents
@@ -1396,7 +1428,7 @@ def main(argv=None) -> int:
     serve_cmd.add_argument("--vllm-ascend-dir", type=Path, required=True)
     serve_cmd.add_argument("--identity-output", type=Path, required=True)
     serve_cmd.add_argument(
-        "--verify-assets", choices=("metadata", "full", "none"), default="metadata"
+        "--verify-assets", choices=("metadata", "full", "none"), default="full"
     )
     serve_cmd.add_argument("--allow-remote-model", action="store_true")
     serve_cmd.add_argument("--max-model-len", type=int, default=None)
