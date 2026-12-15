@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "code_license": "Apache-2.0",
+  "code_license_scope": "Package LICENSE covers task code in this directory only; model checkpoints remain governed by their upstream weights licenses.",
+  "implementation": "Serving-level 128K cold-prefill TTFT benchmark task targeting direct edits to a vllm-ascend source checkout under a frozen hardware profile and OpenAI SSE streaming protocol",
+  "checkpoint_provenance": {
+    "base_model": "Qwen/Qwen4-35B-A3B",
+    "base_model_url": "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B",
+    "quantized_model": "Eco-Tech/Qwen4-35B-A3B-w4a8",
+    "quantized_revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+    "quantizer": "msModelSlim 26.1.0",
+    "quantizer_repo": "https://gitcode.com/Ascend/msmodelslim",
+    "quantizer_commit": "7889bce00c5f84750a51a21c90756db6b128d716",
+    "quantizer_config": "qwen4_w4a8_experts_qsa_w8a8_o_fp_ple_int8.yaml",
+    "weights_license": "Apache-2.0"
+  },
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/1269d38f604aa43d7ddbc5b1a6eb1bdcead0ea75/docs/source/tutorials/models/Qwen4-35B-A3B.md",
+      "role": "Official A2, A3, and 950DT single-node deployment parameters, environment variables, checkpoint links, and QSA/GBSA verification check",
+      "inspected": [
+        "docs/source/tutorials/models/Qwen4-35B-A3B.md"
+      ]
+    },
+    {
+      "url": "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B",
+      "role": "Upstream Qwen4-35B-A3B base model referenced by Eco-Tech/Qwen4-35B-A3B-w4a8 README metadata",
+      "inspected": [
+        "README.md (referenced via quantized checkpoint metadata)"
+      ]
+    },
+    {
+      "url": "https://www.modelscope.cn/models/Eco-Tech/Qwen4-35B-A3B-w4a8",
+      "revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+      "role": "Official tutorial-referenced Apache-2.0 msModelSlim W4A8 quantized Qwen4-35B-A3B checkpoint for A2/A3 series",
+      "inspected": [
+        "config.json",
+        "README.md",
+        "qwen4_w4a8_experts_qsa_w8a8_o_fp_ple_int8.yaml",
+        "Qwen3.8-Flash-Next_best_practice.yaml",
+        "tokenizer_config.json",
+        "tokenization_qwen4.py"
+      ]
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/InferRSI",
+      "role": "Serving-level task CLI structure (prepare / serve / collect / assess) modeled on qwen3-tts-npu",
+      "inspected": [
+        "src/inferrsi/benchmark/tasks/qwen3-tts-npu/benchmark.py",
+        "src/inferrsi/benchmark/tasks/qwen3-tts-npu/baseline.py",
+        "src/inferrsi/benchmark/registry.py"
+      ]
+    }
+  ],
+  "decisions": [
+    "Target direct edits to a vllm-ascend source directory (candidate_kind: directory) via PYTHONPATH isolation and source-tree SHA256 + git HEAD capture",
+    "Measure C1 cold-prefill 128K TTFT using client-side SSE time.perf_counter_ns from HTTP dispatch to first non-empty token delta, separating warmups from measured requests",
+    "Prevent prefix-cache false hits with unique leading request prefix nonces and a frozen max_cached_prefix_tokens ceiling",
+    "Calibrate each request near 131072 prompt tokens using the real Qwen4Tokenizer and cross-check server usage.prompt_tokens",
+    "Embed deterministic early/middle/late Needles with temperature=0 to guard sparse-attention and prefill correctness while tracking decode ITL/TPOT",
+    "Default a2 profile uses --max-model-len 524288 (configured for 2x 32 GiB Ascend 910B4 HBM) while enforcing fail-closed rejection of >524288 overrides or reserved_unverified a3/a5 profiles unless --allow-unverified-profile is explicitly passed (and assess returns INCONCLUSIVE for unverified opt-ins)",
+    "Require immutable container image_digest (sha256:<64-hex>) and clean 40-hex baseline_vllm_ascend_commit in prepare, bind every collect trial to its launch service_identity_sha256, and enforce per-trial identity and source parity in assess"
+  ],
+  "qualification": "Offline CPU tests verify CLI, SSE timing, fail-closed profile guards, anti-cheat checks, and assessment logic; hardware acceptance requires fresh-process paired device execution."
+}
