@@ -124,6 +124,7 @@ def prepare(source, *, launch, retest, campaign, baseline_digests, baseline, can
     """
     _validate_source(source)
     auth = launch["authorization"]
+    _require(re.fullmatch("[a-f0-9]{64}", launch["intake_sha256"]), "launch.intake")
     _require(launch["buildkite_job_id"] == retest["buildkite_job_id"] == source["job"])
     _require(launch["baseline_revision"] == retest["baseline_revision"]
              == source["baseline_revision"])
@@ -136,6 +137,10 @@ def prepare(source, *, launch, retest, campaign, baseline_digests, baseline, can
     final, selected, acceptance = (report[k] for k in ("final", "selected_candidate", "acceptance"))
     attempt = final["attempt_id"]
     _require(attempt == retest["final_attempt_id"])
+    ref = f"source:final/attempt-{attempt}/observation.json"
+    execution = final["execution"]
+    _require(execution["status"] == "completed" and type(execution["returncode"]) is int
+             and execution["returncode"] == 0, "final.execution")
     _require(retest["final_retest_initiator"] == retest["attempt_initiators"][attempt] == "agent")
     _require(report["completion"]["status"] == final["status"] == "completed")
     _require(selected["kind"] == "candidate" and final["binding"]["kind"] == "fingerprint")
@@ -151,7 +156,8 @@ def prepare(source, *, launch, retest, campaign, baseline_digests, baseline, can
     _require(provenance["kind"] == "retained_observation"
              and provenance["verification"] == "verified"
              and provenance["artifact_ref"] == final["assessment_ref"]
-             == acceptance["assessment_ref"])
+             == acceptance["assessment_ref"] == ref and provenance["json_pointer"] == "/assessment"
+             and ref in check["evidence_refs"], "final.assessment")
     observation = check["observation"]
     _require(observation["status"] == check["execution_state"] == "completed")
     _require(observation["quality_passed"] is True)
@@ -166,6 +172,7 @@ def prepare(source, *, launch, retest, campaign, baseline_digests, baseline, can
     _require(all(_encode(receipt[k]) == _encode(v) for k, v in result.items()))
     primary, = [row for row in report["metrics"]
                 if row["phase"] == "final" and row["name"] == "performance_gate.score"]
+    _require(primary["evidence_refs"] == [ref], "metric.evidence_refs")
     _require(primary["comparability"]["comparable"] is True and primary["direction"] == "maximize")
     _require(type(primary["baseline"]) in (float, int) and primary["baseline"] == 1 and
              _encode(primary["candidate"]) == _encode(result["performance_gate"]["score"]))
@@ -235,7 +242,7 @@ def review(pin, check):
     _require(check.get("status") == "completed" and check.get("conclusion") == "success",
              "check.delivery")
     app = check.get("app") or {}
-    _require(app.get("slug") == "buildkite" and type(app.get("id")) is int
+    _require(app.get("slug") == "buildkite" and type(pin["app_id"]) is type(app.get("id")) is int
              and app["id"] == pin["app_id"] > 0, "check.app")
     # A separate publishing job may attest to the experiment in this same build.
     # The URL carries the job UUID. Only the protected resolver maps it to an attempt.
@@ -247,7 +254,8 @@ def review(pin, check):
     _require(pin["definition_ref"] == "refs/heads/main" and
              pin["definition_sha"] == source["verifier"], "build.definition")
     _require(pin["build_commit"] == source["head"], "build.commit")
-    _require(type(check.get("id")) is int and check["id"] == pin["run_id"] > 0, "check.id")
+    _require(type(pin["run_id"]) is type(check.get("id")) is int
+             and check["id"] == pin["run_id"] > 0, "check.id")
     output = check["output"]
     text = output["text"].removeprefix("```json\n").removesuffix("\n```")
     _require(_digest(text.encode()) == pin["report_sha256"], "report.sha256")

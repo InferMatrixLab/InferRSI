@@ -66,7 +66,8 @@ def example(tmp_path, monkeypatch):
         verdict = "PASS" if passed else "FAIL"
         attempt = "a" * 32
         provenance = {"verification": "verified", "kind": "retained_observation",
-                      "artifact_ref": "source:final/attempt/observation.json"}
+                      "json_pointer": "/assessment",
+                      "artifact_ref": f"source:final/attempt-{attempt}/observation.json"}
         bound = {"assessment_provenance": provenance, "assessment_ref": provenance["artifact_ref"]}
         campaign = encoded({
             "completion": {"status": "completed"},
@@ -76,12 +77,15 @@ def example(tmp_path, monkeypatch):
                                    "observed_fingerprint": "c" * 64,
                                    "sha256": "c" * 64, "path": "PRIVATE"},
             "final": {**bound, "attempt_id": attempt, "fingerprint": "c" * 64,
+                      "execution": {"status": "completed", "returncode": 0},
                       "status": "completed", "binding": {"verified": True, "kind": "fingerprint"}},
             "metrics": [{"phase": "final", "name": "performance_gate.score", "baseline": 1.0,
+                         "evidence_refs": [provenance["artifact_ref"]],
                          "candidate": gate["score"], "direction": "maximize",
                          "comparability": {"comparable": True}}],
             "acceptance": {**bound, "delivery_accepted": passed, "verdict": verdict},
             "checks": [{"phase": "final", "name": "frozen_assessment", "verdict": verdict,
+                        "evidence_refs": [provenance["artifact_ref"]],
                         "assessment_provenance": provenance, "execution_state": "completed",
                         "observation": {"quality_passed": True, "verdict": verdict,
                                         "status": "completed",
@@ -89,7 +93,7 @@ def example(tmp_path, monkeypatch):
         })
         common = {"buildkite_job_id": source["job"],
                   "baseline_revision": source["baseline_revision"]}
-        launch = {**common, "authorization": {
+        launch = {**common, "intake_sha256": "0" * 64, "authorization": {
             "rule": "qwen-a2-nightly", "inferrsi_revision": source["head"],
             "launch_sha256": source["launch_sha256"], "policy_sha256": source["policy_sha256"],
         }}
@@ -252,3 +256,91 @@ def test_check_identity_and_recalculation(example, fault):
         pin["report_sha256"] = updated
     with pytest.raises(ValueError):
         review.review(pin, check)
+
+
+@pytest.mark.parametrize("fault", ["redirect", "pointer", "metric", "exit", "status"])
+def test_same_digest_chain_must_name_the_actual_final(example, fault):
+    inputs = example()
+    report = json.loads(inputs["campaign"])
+    final, acceptance = report["final"], report["acceptance"]
+    check, = report["checks"]
+    metric, = report["metrics"]
+    previous = f"source:final/attempt-{'9' * 32}/observation.json"
+    if fault == "redirect":
+        check["evidence_refs"] = metric["evidence_refs"] = [previous]
+        final["assessment_ref"] = acceptance["assessment_ref"] = previous
+        for row in (check, final, acceptance):
+            row["assessment_provenance"]["artifact_ref"] = previous
+    elif fault == "pointer":
+        for row in (check, final, acceptance):
+            row["assessment_provenance"]["json_pointer"] = "/cached"
+    elif fault == "metric":
+        metric["evidence_refs"] = [previous]
+    elif fault == "exit":
+        final["execution"]["returncode"] = 1
+    else:
+        final["execution"]["status"] = "failed"
+    inputs["campaign"] = encoded(report)
+    inputs["retest"]["campaign_result_sha256"] = digest(inputs["campaign"])
+    with pytest.raises(review.EvidenceError, match="final|metric"):
+        review.prepare(**inputs)
+
+
+@pytest.mark.parametrize("fault", [None, "intake", "observation", "newer", "baseline", "files",
+                                  "drift", "integrity"])
+def test_collect_keeps_originals_private(example, tmp_path, fault):
+    from a2_collect import collect
+
+    def save(name, raw):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(raw)
+        return path
+
+    inputs = example()
+    launch = inputs["launch"]
+    intake = encoded({"ci_authorization": launch["authorization"], "private": "PRIVATE"})
+    launch["intake_sha256"] = digest(intake)
+    save("intake.json", intake + (b" " if fault == "intake" else b""))
+    save("ci-authorization.json", encoded(launch))
+    save("final-retest.json", encoded(inputs["retest"]))
+    save("campaign-result.json", inputs["campaign"])
+    attempts = []
+    for kind, attempt, files in [("baseline", "b" * 32, inputs["baseline"]),
+                                 ("final", "a" * 32, inputs["candidate"])]:
+        path = f"{kind}/attempt-{attempt}"
+        hashes = {}
+        for name, raw in files.items():
+            hashes[name] = digest(raw)
+            if kind == "baseline" and fault == "baseline":
+                raw += b"\n"
+            save(f"{path}/{name}", raw)
+        if fault == "files" and kind == "final":
+            hashes[FINAL] = "d" * 64
+        row = {"path": path, "attempt_id": attempt, "kind": kind,
+               "execution": {"status": "completed", "returncode": 0},
+               "candidate_sha256": "c" * 64, "assessment": {"evidence_files": hashes}}
+        raw = encoded(row)
+        save(f"{path}/observation.json", raw + (b"\n" if fault == "observation" else b""))
+        attempts.append({**row, "observation_sha256": digest(raw)})
+    initial = attempts[0]
+    state = {"state": "completed", "pending": None, "final": attempts[-1], "attempts": attempts,
+             "initial_reference": {**initial, "observation": initial["path"] + "/observation.json"}}
+    if fault == "newer":
+        attempts.append({"kind": "final", "attempt_id": "d" * 32})
+    if fault == "drift":
+        initial["execution"]["returncode"] = 1
+    if fault == "integrity":
+        state["integrity_error"] = "changed"
+    save("state.json", encoded(state))
+    roots = dict(receipts=tmp_path, export=tmp_path, session=tmp_path)
+    if fault:
+        with pytest.raises(review.EvidenceError):
+            collect(inputs["source"], **roots)
+        return
+    output, private = collect(inputs["source"], **roots)
+    assert output == review.prepare(**inputs)
+    assert "PRIVATE" not in json.dumps(output)
+    assert private["campaign-result.json"] == inputs["campaign"]
+    assert len(private) == 7 and "intake.json" not in private
+    assert all((tmp_path / name).read_bytes() == data for name, data in private.items())
