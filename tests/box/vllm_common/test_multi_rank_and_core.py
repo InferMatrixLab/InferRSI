@@ -19,8 +19,13 @@ from test_native_http_lab import (
 )
 
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt
 from inferrsi.box.repos.vllm_common import http_lab
+from inferrsi.box.repos.vllm_common.participants import (
+    Participants,
+    class_witness_disagrees,
+    class_witness_rejection,
+)
 from inferrsi.harness.records.box_transactions import AttemptTransactions
 
 
@@ -430,3 +435,114 @@ def test_dataclass_tail_fields_settle_on_two_workers(tmp_path):
         assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
     finally:
         assert box.close()
+
+
+def test_two_worker_annotation_witness_and_rollback(tmp_path, monkeypatch):
+    lab, box = _launch_http(
+        tmp_path, "Cuda", ranks=2, enable_prefix_caching=False, structural=True,
+    )
+    try:
+        parent = box.identity
+        baseline = _ok(box.source(MODULE))
+        candidate = baseline["source"].replace("offset: int = field(default=0)",
+                                                "offset: int | None = field(default=0)")
+        mutation = replace(_patch(box, "existing-annotation"), source=candidate, targets=())
+        call = http_lab._HttpWorkerGroup.call
+
+        def conflicting_witness(group, action, command, *args, **kwargs):
+            frames = call(group, action, command, *args, **kwargs)
+            if action == "prepare":
+                result = frames["workers/rank1"]["result"]
+                assert "class_witness" in result
+                result["class_witness"] = "a" * 64
+            return frames
+
+        with monkeypatch.context() as context:
+            context.setattr(http_lab._HttpWorkerGroup, "call", conflicting_witness)
+            refused = box.install(mutation)
+        assert (refused["code"], refused["phase"]) == ("binding_mismatch", "rejected"), refused
+        assert box.identity == parent and not box.isolated
+        assert _fixture_state(tmp_path).get("commit_rpc_calls", 0) == 0
+
+        failed = box.install(replace(mutation, patch_id="commit-fault"))
+        assert failed["code"] == "rolled_back" and not box.isolated, failed
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+        _visible(lab, [1, 2])
+
+        installed = _ok(box.install(replace(mutation, generation=box.identity.generation)))
+        assert installed["annotation_writes"] == {
+            MODULE: {"TokenMetadata.offset": ["class", "field", "constructor"]},
+        }
+        assert len(installed["participants"]) == 2
+        _ok(box.uninstall())
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+    finally:
+        assert box.close()
+
+
+@pytest.mark.parametrize("rejected_role", ["worker", "core"])
+def test_class_witness_disagreement_is_scoped_to_the_participant_role(rejected_role):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = encode(receipt(command, parent, "restart_required"))
+    rejected = {"other": {"role": rejected_role, "result": {"rejection": refusal}}}
+    prepared = {"first": {"role": "worker", "result": {"class_witness": "a" * 64}},
+                **rejected}
+    assert class_witness_disagrees(prepared, rejected, refusal) is (rejected_role == "worker")
+
+
+
+def test_class_witness_rejection_keeps_the_refusing_rank_reason():
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = encode(receipt(command, parent, "restart_required", details={
+        "reason": "class guard inputs require restart",
+    }))
+    result = decode(class_witness_rejection(command, {
+        "workers/rank1": {"result": {"rejection": refusal}},
+    }))
+    assert result["code"] == "binding_mismatch"
+    assert result["details"]["prepare_refusals"] == {
+        "workers/rank1": "class guard inputs require restart",
+    }
+
+
+@pytest.mark.parametrize("invalid_details", [None, []])
+def test_class_witness_rejection_tolerates_missing_refusal_diagnostics(invalid_details):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = receipt(command, parent, "restart_required")
+    if invalid_details is None:
+        del refusal["details"]
+    else:
+        refusal["details"] = invalid_details
+    result = decode(class_witness_rejection(command, {
+        "workers/rank1": {"result": {"rejection": encode(refusal)}},
+    }))
+    assert result["code"] == "binding_mismatch"
+    assert "prepare_refusals" not in result["details"]
+
+
+def test_class_and_runtime_proofs_use_the_same_participant_module_keys(monkeypatch):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    settled = replace(parent, generation=1, activation_id=command.transaction_id)
+    frames = {"worker": {"role": "worker"}, "core": {"role": "core"}}
+    controller = Participants(None)
+    monkeypatch.setattr(controller, "_evidence", lambda *_: {label: {} for label in frames})
+    proofs = {
+        label: receipt(command, settled, "ok", phase="committed", details={
+            "patch_stack": ["patch"],
+            "source_hashes": {"model": "a" * 64},
+            "bindings": {"model": {}},
+            "runtime_targets": {"model": ["run"] if label == "worker" else []},
+            "first_bindings": ["model"],
+            **({"annotation_writes": {"model": {"Fields.total": ["class"]}}}
+               if label == "core" else {}),
+        })
+        for label in frames
+    }
+    details = controller._mutation_receipt(command, frames, proofs, "ok", settled)["details"]
+    assert details["runtime_targets"] == {"model": ["run"], "core@model": []}
+    assert details["first_bindings"] == ["core@model", "model"]
+    assert details["annotation_writes"] == {"core@model": {"Fields.total": ["class"]}}

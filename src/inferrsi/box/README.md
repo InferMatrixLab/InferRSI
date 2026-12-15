@@ -49,6 +49,15 @@ An unverifiable reversal isolates the participant until verified respawn.
   A frozen heap requires a restart for these edits.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
+  Existing class-field annotation edits require structural discovery, even when
+  the enrolled policy allows the qualified field name. A nonempty `targets` list
+  selects executable bodies and cannot authorize annotation writes.
+- Immediate annotation rebinding checks inspect the edited module and class
+  bodies. Changes to bindings inside external providers are outside this source
+  scan. The worker resolves loaded types at prepare and verifies them before
+  publication. Cache invalidation covers class-keyed reader caches explicitly
+  enrolled by their owner. A declared cache that cannot be verified refuses the
+  update. External caches are outside the transaction's evidence.
 - An existing `contextlib.contextmanager` keeps its wrapper, closure and aliases.
   The first body edit enrolls it for instrumentation. Box changes the captured
   generator's body and preserves its signature, suspension sites and cleanup
