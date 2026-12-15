@@ -523,7 +523,13 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
     (candidate_dir / "vllm_ascend" / "__init__.py").write_text("", encoding="utf-8")
 
     for profile, vis in (("a2", "6,7"), ("a3", "0,1"), ("a5", "2")):
-        plan = _prepare_synthetic(tmp_path, name=f"prepared-{profile}", profile=profile)
+        opt_in = profile != "a2"
+        plan = _prepare_synthetic(
+            tmp_path,
+            name=f"prepared-{profile}",
+            profile=profile,
+            allow_unverified_profile=opt_in,
+        )
         ident_path = tmp_path / f"identity-{profile}.json"
         cmd, env_ov, ident = launcher.build_launch_spec(
             task_root=plan,
@@ -536,13 +542,42 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
             allow_remote_model=False,
             extra_serve_args=[],
             base_env={"ASCEND_VISIBLE_DEVICES": vis},
+            allow_unverified_profile=opt_in,
         )
         assert cmd[1] == "serve"
         assert "--host" in cmd and "127.0.0.1" in cmd
         assert env_ov["PYTHONPATH"].startswith(str(candidate_dir.resolve()))
         assert ident["profile"] == profile
+        assert ident["allow_unverified_profile"] is opt_in
         assert ident["vllm_ascend_source"]["file_count"] == 1
         assert not ident_path.exists()
+
+
+@pytest.mark.parametrize(("profile", "vis"), [("a3", "0,1"), ("a5", "2")])
+def test_reserved_unverified_profiles_fail_closed_without_opt_in(tmp_path, profile, vis):
+    with pytest.raises(ValueError, match="reserved_unverified"):
+        _prepare_synthetic(tmp_path, name=f"blocked-{profile}", profile=profile)
+    plan = _prepare_synthetic(
+        tmp_path,
+        name=f"optin-{profile}",
+        profile=profile,
+        allow_unverified_profile=True,
+    )
+    model = tmp_path / f"model-{profile}"
+    model.mkdir()
+    with pytest.raises(ValueError, match="reserved_unverified"):
+        launcher.build_launch_spec(
+            task_root=plan,
+            model_path=str(model),
+            port=18093,
+            host="127.0.0.1",
+            profile_name=profile,
+            vllm_ascend_dir=None,
+            verify_mode="none",
+            allow_remote_model=False,
+            extra_serve_args=[],
+            base_env={"ASCEND_VISIBLE_DEVICES": vis},
+        )
 
 
 def test_serve_cli_execs_verified_bundle(tmp_path, monkeypatch):
@@ -613,7 +648,12 @@ def test_launcher_max_model_len_override_replaces_profile_value(tmp_path):
 def test_a5_profile_rejects_mismatched_pinned_manifest_unless_none(tmp_path):
     model = tmp_path / "mxfp-model"
     model.mkdir()
-    plan = _prepare_synthetic(tmp_path, name="prepared-a5-manifest", profile="a5")
+    plan = _prepare_synthetic(
+        tmp_path,
+        name="prepared-a5-manifest",
+        profile="a5",
+        allow_unverified_profile=True,
+    )
     with pytest.raises(ValueError, match="Pinned model-assets.json covers"):
         launcher.build_launch_spec(
             task_root=plan,
@@ -626,6 +666,7 @@ def test_a5_profile_rejects_mismatched_pinned_manifest_unless_none(tmp_path):
             allow_remote_model=False,
             extra_serve_args=[],
             base_env={"ASCEND_VISIBLE_DEVICES": "2"},
+            allow_unverified_profile=True,
         )
 
 

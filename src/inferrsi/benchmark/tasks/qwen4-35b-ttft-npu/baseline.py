@@ -216,6 +216,7 @@ def build_launch_spec(
     extra_serve_args: list[str],
     base_env: dict[str, str],
     max_model_len: int | None = None,
+    allow_unverified_profile: bool = False,
 ) -> tuple[list[str], dict[str, str], dict]:
     """Resolve and validate the launch command, environment, and identity metadata."""
     if not 1 <= port <= 65535:
@@ -225,6 +226,11 @@ def build_launch_spec(
     if profile_name not in profiles:
         raise ValueError(f"Unknown hardware profile: {profile_name!r}")
     profile = profiles[profile_name]
+    if profile.get("status") == "reserved_unverified" and not allow_unverified_profile:
+        raise ValueError(
+            f"Hardware profile {profile_name!r} is reserved_unverified; "
+            "pass --allow-unverified-profile to opt in for experimental bring-up"
+        )
 
     allocation = resolve_visible_devices(profile["devices"], base_env)
 
@@ -305,6 +311,7 @@ def build_launch_spec(
         "launcher_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "profile": profile_name,
         "profile_status": profile["status"],
+        "allow_unverified_profile": bool(allow_unverified_profile),
         "served_model_name": profile["served_model_name"],
         "devices": profile["devices"],
         "device_allocation_source": allocation["source"],
@@ -341,6 +348,7 @@ def main(argv=None):
         default="metadata",
     )
     parser.add_argument("--allow-remote-model", action="store_true")
+    parser.add_argument("--allow-unverified-profile", action="store_true")
     parser.add_argument("--max-model-len", type=int, default=None)
     parser.add_argument("--extra-serve-arg", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true")
@@ -362,6 +370,7 @@ def main(argv=None):
         extra_serve_args=args.extra_serve_arg,
         base_env=dict(os.environ),
         max_model_len=args.max_model_len,
+        allow_unverified_profile=args.allow_unverified_profile,
     )
 
     args.identity_output.parent.mkdir(parents=True, exist_ok=True)

@@ -147,6 +147,7 @@ def prepare(
     max_cached_prefix_tokens: int,
     tokenizer_mode: str,
     gates: dict[str, float],
+    allow_unverified_profile: bool = False,
 ) -> dict:
     """Freeze task files, 128K workload specs, hardware profile, and explicit campaign gates."""
     if (
@@ -178,6 +179,12 @@ def prepare(
     task = read(task_resources() / "task.json")
     if profile not in task["hardware_profiles"]:
         raise ValueError(f"Unknown hardware profile: {profile!r}")
+    profile_spec = task["hardware_profiles"][profile]
+    if profile_spec.get("status") == "reserved_unverified" and not allow_unverified_profile:
+        raise ValueError(
+            f"Hardware profile {profile!r} is reserved_unverified; "
+            "pass --allow-unverified-profile to opt in for experimental bring-up"
+        )
 
     workload_bytes = (task_resources() / "workload.jsonl").read_bytes()
     request_count = len([line for line in workload_bytes.splitlines() if line.strip()])
@@ -195,6 +202,8 @@ def prepare(
         "task_sha256": sha((output / "task.json").read_bytes()),
         "workload_sha256": sha((output / "workload.jsonl").read_bytes()),
         "profile": profile,
+        "profile_status": profile_spec.get("status"),
+        "allow_unverified_profile": bool(allow_unverified_profile),
         "concurrencies": concurrencies,
         "warmups": warmups,
         "target_prompt_tokens": target_prompt_tokens,
@@ -1207,6 +1216,7 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--concurrency", type=int, nargs="+", default=[1])
     prep_cmd.add_argument("--warmups", type=int, required=True)
     prep_cmd.add_argument("--profile", default="a2")
+    prep_cmd.add_argument("--allow-unverified-profile", action="store_true")
     prep_cmd.add_argument("--target-prompt-tokens", type=int, default=131072)
     prep_cmd.add_argument("--prompt-token-tolerance", type=int, default=512)
     prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=64)
@@ -1282,6 +1292,8 @@ def main(argv=None) -> int:
             command.extend(["--vllm-ascend-dir", str(args.vllm_ascend_dir.resolve())])
         if args.allow_remote_model:
             command.append("--allow-remote-model")
+        if policy.get("allow_unverified_profile"):
+            command.append("--allow-unverified-profile")
         if args.max_model_len is not None:
             command.extend(["--max-model-len", str(args.max_model_len)])
         for extra in args.extra_serve_arg:
@@ -1306,6 +1318,7 @@ def main(argv=None) -> int:
             max_cached_prefix_tokens=args.max_cached_prefix_tokens,
             tokenizer_mode=args.tokenizer_mode,
             gates=gates,
+            allow_unverified_profile=args.allow_unverified_profile,
         )
     elif args.action == "collect":
         result = collect(

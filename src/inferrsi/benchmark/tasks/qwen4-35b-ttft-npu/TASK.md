@@ -18,20 +18,27 @@ connections, and a 3-token native Multi-Token Prediction (MTP) head.
 `task.json` defines structured `hardware_profiles`:
 
 - **`a2` (default):** Ascend A2 series, TP2 x DP1 with expert parallelism (`2` allocated
-  NPUs), `Eco-Tech/Qwen4-35B-A3B-w4a8` (pinned ModelScope revision
+  NPUs), `Eco-Tech/Qwen4-35B-A3B-w4a8` (Apache-2.0 weights quantized from
+  `Qwen/Qwen4-35B-A3B` via Ascend `msModelSlim 26.1.0` commit
+  `7889bce00c5f84750a51a21c90756db6b128d716`; pinned ModelScope revision
   `2b3c63170839dd188025a5aaf96d73336fde2e49`, asset manifest in `model-assets.json`),
-  reference container `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0` (and upstream
-  tutorial tag `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`), official A2 environment
-  variables and `vllm serve` parameters.
-- **`a3` (reserved, unverified):** Ascend A3 series, TP2 x PP1 x DP1 with expert
-  parallelism (`2` dies), `Eco-Tech/Qwen4-35B-A3B-w4a8`, `VLLM_USE_V2_MODEL_RUNNER=1`,
-  `--block-size 1024`.
-- **`a5` (reserved, unverified):** Ascend 950DT / A5 series, TP1 x DP1 (`1` device),
-  `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`, `--tokenizer-mode qwen4`,
-  `--mamba-ssm-cache-dtype bfloat16`, `--max-model-len 131072`.
+  upstream reference container tags `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`
+  and `quay.io/ascend/vllm-ascend:qwen4-35b-a3b` (campaigns should pin an immutable image
+  digest and baseline `vllm-ascend` commit SHA in their acceptance issue), and official A2
+  environment variables and `vllm serve` parameters (card-memory note below).
+- **`a3` (reserved, unverified; fails closed):** Ascend A3 series, TP2 x PP1 x DP1 with
+  expert parallelism (`2` dies), `Eco-Tech/Qwen4-35B-A3B-w4a8`,
+  `VLLM_USE_V2_MODEL_RUNNER=1`, `--block-size 1024`. Both `prepare` and `serve` refuse
+  `reserved_unverified` profiles unless `--allow-unverified-profile` is passed.
+- **`a5` (reserved, unverified; fails closed):** Ascend 950DT / A5 series, TP1 x DP1
+  (`1` device), `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`, `--tokenizer-mode qwen4`,
+  `--mamba-ssm-cache-dtype bfloat16`, `--max-model-len 131072`. Refused by default unless
+  `--allow-unverified-profile` is passed.
 
-Never commit private hostnames, IP addresses, personal filesystem paths, credentials, or
-default numeric speedup thresholds into the repository.
+The package `LICENSE` covers task code in this directory only; model weights are governed
+by their upstream Apache-2.0 checkpoint license (see `sources.json`). Never commit private
+hostnames, IP addresses, personal filesystem paths, credentials, or default numeric speedup
+thresholds into the repository.
 
 ## Allowed and prohibited changes
 

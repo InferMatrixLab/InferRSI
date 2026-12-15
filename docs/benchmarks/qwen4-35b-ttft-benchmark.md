@@ -26,14 +26,18 @@ Decode 阶段 ITL/TPOT。
 IP、个人路径或默认加速比门槛：
 
 - **`a2`（默认）**：Ascend A2 系列，TP2 × DP1 + Expert Parallel，权重
-  `Eco-Tech/Qwen4-35B-A3B-w4a8`，参考镜像
-  `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`（及官方教程镜像
-  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`），沿用上游 `Qwen4-35B-A3B.md` A2 系列环境变量
-  与 `vllm serve` 启动参数。
-- **`a3`（预留，未验证）**：Ascend A3 系列，TP2 × PP1 × DP1 + EP，`VLLM_USE_V2_MODEL_RUNNER=1`，
-  `--block-size 1024`。
-- **`a5`（预留，未验证）**：Ascend 950DT / A5 系列，TP1 × DP1，权重
-  `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`，`--tokenizer-mode qwen4`，`--mamba-ssm-cache-dtype bfloat16`。
+  `Eco-Tech/Qwen4-35B-A3B-w4a8`（基于 `Qwen/Qwen4-35B-A3B` 由 Ascend `msModelSlim 26.1.0`
+  commit `7889bce0` 量化，权重许可为 Apache-2.0，与题包代码 `LICENSE` 独立），上游参考镜像标签
+  `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`（及教程标签
+  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`；正式验收实验应在 acceptance issue 中固定不可变
+  镜像 digest 与基线 `vllm-ascend` commit SHA），沿用上游 `Qwen4-35B-A3B.md` A2 系列环境变量
+  与 `vllm serve` 启动参数（32 GiB 卡显存适配见下方说明）。
+- **`a3`（预留，未验证，默认 fail-closed）**：Ascend A3 系列，TP2 × PP1 × DP1 + EP，
+  `VLLM_USE_V2_MODEL_RUNNER=1`，`--block-size 1024`。`prepare` 与 `serve` 默认拒绝选择
+  `reserved_unverified` 配置，仅在显式传入 `--allow-unverified-profile` 时放行实验性联调。
+- **`a5`（预留，未验证，默认 fail-closed）**：Ascend 950DT / A5 系列，TP1 × DP1，权重
+  `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`，`--tokenizer-mode qwen4`，`--mamba-ssm-cache-dtype bfloat16`，
+  默认同样 fail-closed。
 
 ## 防作弊与评测口径
 
