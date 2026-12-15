@@ -343,6 +343,7 @@ def test_read_tools_infer_only_reliable_line_numbers(tmp_path):
     cases = [
         ("cat case.md", "first\nsecond\n", [1, 2]),
         ("nl -ba case.md", "     1\tfirst\n     2\tsecond\n", [1, 2]),
+        ("nl -ba case.md", "     1\tsame\n\n       42\theader\n\n     1\tsame\n", [1, 5]),
     ]
     rows = [_meta(corpus)]
     for index, (command, output, _) in enumerate(cases):
@@ -355,9 +356,9 @@ def test_read_tools_infer_only_reliable_line_numbers(tmp_path):
     _rollout(trace, *rows)
 
     _, events, _, uncertain, _ = read_window(trace, (2, len(rows)), corpus, archive=True)
-    assert [event["delivery"]["state"] for event in events] == ["visible", "visible"]
+    assert [event["delivery"]["state"] for event in events] == ["visible"] * len(cases)
     assert [[passage["line"] for passage in event["delivery"]["passages"]]
-            for event in events] == [[1, 2], [1, 2]]
+            for event in events] == [line_numbers for _, _, line_numbers in cases]
     assert uncertain == []
 
 

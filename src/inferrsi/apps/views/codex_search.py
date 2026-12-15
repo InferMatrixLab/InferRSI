@@ -513,10 +513,8 @@ def _command(item, corpus):
             selected = argv[2][:-1].split(",")
             spec["line_start"] = int(selected[0])
             spec["line_end"] = int(selected[-1])
-        elif tool == "cat":
-            spec["line_start"] = 1
         else:
-            spec["line_mode"] = "numbered"
+            spec["line_start"] = 1
     return event, True, spec
 
 
@@ -631,13 +629,15 @@ def _delivery(event, spec, join, corpus, event_line, selections, excerpts):
             if truncation_index is not None and index >= truncation_index:
                 continue
             text = re.sub(r"\r?\n$", "", aggregate_lines[index])
-            if spec.get("line_mode") == "numbered":
-                match = re.match(r"^\s*(\d+)\t(.*)$", text)
+            if spec["tool"] == "nl":
+                # nl -ba restarts numbering on logical pages, but emits one row
+                # per source line, including blank rows for page delimiters.
+                # Unnumbered headers have padding beyond the six-column field.
+                match = re.match(r"^ {0,5}[0-9]+\t", text)
                 if not match:
                     continue
-                line_number, text = int(match[1]), match[2]
-            else:
-                line_number = spec["line_start"] + index
+                text = text[match.end():]
+            line_number = spec["line_start"] + index
             candidates.append({"ref": ref, "line": line_number, "text": text})
     excerpts = excerpts if event["action"] == "read" else {}
     passages, omitted, unmatched = _select_passages(candidates, event_line, selections, excerpts)

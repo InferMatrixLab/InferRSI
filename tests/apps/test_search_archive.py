@@ -150,6 +150,34 @@ def test_shell_hash_filenames_and_comments_match_real_bash(tmp_path, command, re
     assert record["coverage"] == "complete" and record["counts"]["used"] == 1
 
 
+def test_nl_logical_page_keeps_physical_source_line(tmp_path):
+    nl = shutil.which("nl")
+    if not nl:
+        pytest.skip("nl is required for the logical page regression")
+    campaign, corpus = tmp_path / "campaign", tmp_path / "corpus"
+    create_campaign(campaign, "example")
+    corpus.mkdir()
+    source = [r"\:\:\:", "header", r"\:\:", "Use the stable RoPE case."]
+    (corpus / "case.md").write_bytes(("\n".join(source) + "\n").encode())
+    output = subprocess.check_output([nl, "-ba", "case.md"], cwd=corpus, timeout=15)
+    trace = tmp_path / "rollout.jsonl"
+    _real_read_trace(trace, corpus, command="nl -ba case.md", output=output.decode())
+    inputs = {"number": 1, "trace": trace, "lines": [2, 5],
+              "knowledge_root": corpus, "complete": True}
+    use = _decision(ref="case.md", event_line=3, decision_line=5, passage_line=1)
+    review = _review(tmp_path / "review.json", decisions=[use])
+    with pytest.raises(ValueError, match="exact delivered source passage"):
+        import_search(campaign, archive_review=review, **inputs)
+    assert not (campaign / "search/round-1.json").exists()
+    assert not (campaign / "search/archive/round-1.json").exists()
+
+    review = _review(tmp_path / "review.json", decisions=[{**use, "passage_line": 4}])
+    record = json.loads(import_search(campaign, archive_review=review, **inputs).read_text())
+    evidence, = record["materials"]["case.md"]["evidence"]
+    assert (evidence["passage_line"], evidence["passage_text"]) == (4, source[3])
+    assert record["coverage"] == "complete" and record["counts"]["used"] == 1
+
+
 @pytest.mark.parametrize("command", ["cat case.md", "sed -n '1,3p' case.md"])
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_read_source_lines_do_not_split_form_feeds(tmp_path, command, newline):
