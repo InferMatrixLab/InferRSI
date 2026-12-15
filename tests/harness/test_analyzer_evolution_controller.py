@@ -1396,3 +1396,264 @@ def test_crash_after_dev_report_before_round_state_preserves_h0_control_budget(
     assert not (
         tmp_path / "evo-bad-write-dev-report" / "rounds" / "round-0001" / "dev_report.json"
     ).exists()
+
+
+def test_deterministic_freeze_crash_recovers_round_and_budget_idempotently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Crash after frozen_candidate.json before state.json restores round + charge once."""
+    p1 = {"case": "dev-01", "summary": "latency regression on paired dev case"}
+    ev1 = {
+        "evidence_id": "ev1",
+        "split": "development",
+        "payload": p1,
+        "expected_sha256": _sha256_payload(p1),
+    }
+    out_dir = tmp_path / "evo-det-freeze-crash"
+    cfg = {
+        "max_rounds": 2,
+        "total_budget_units": 3.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 4096,
+        "development_split": "development",
+        "heldout_split": "heldout",
+        "h0_control_repeats": 1,
+        "require_zero_regressions": True,
+        "tolerance": 1e-6,
+    }
+    ctrl = AnalyzerEvolutionController(out_dir)
+    ctrl.initialize(
+        evolver_mode="deterministic",
+        config=cfg,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+        heldout_suite_sha256="h" * 64,
+    )
+
+    # Simulate an abrupt crash immediately after durable_write_json(frozen_candidate.json)
+    # and before _save_state(state) persists the round ledger and deterministic budget spend.
+    def _crash_on_save(_state: dict) -> None:
+        assert (out_dir / "frozen_candidate.json").is_file()
+        raise RuntimeError("simulated crash after frozen_candidate.json before state save")
+
+    monkeypatch.setattr(ctrl, "_save_state", _crash_on_save)
+    with pytest.raises(RuntimeError, match="simulated crash after frozen_candidate.json"):
+        ctrl.run_round(
+            evidence_items=[ev1],
+            validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+                p, parent_receipt=pr, delivery_receipt=dr
+            ),
+            build_candidate=lambda v: SPACE.apply(
+                v["candidate_id"], v["weight_overrides"]
+            ).receipt(),
+            weight_key_for=_wkey,
+            evaluate_development=lambda _c: _fake_report(
+                "development", "improved", hit_rate=0.75, hits=3, suite_sha="d" * 64
+            ),
+            select_development=select_development_candidate,
+            check_rerun=check_rerun_agreement,
+            propose_deterministic=lambda *_a: _proposal_for(
+                "cand-det-freeze", 1.0, "ev1", ev1["expected_sha256"]
+            ),
+        )
+
+    # Confirm pre-recovery state.json on disk still lacks the round, spend, and frozen_candidate.
+    raw_before = json.loads((out_dir / "state.json").read_text(encoding="utf-8"))
+    assert raw_before["status"] == "running"
+    assert raw_before["current_round"] == 0
+    assert raw_before["rounds"] == []
+    assert raw_before["frozen_candidate"] is None
+    assert raw_before["budget"]["spent_units"] == 0.0
+    assert raw_before["budget"]["evolver_calls_submitted"] == 0
+    assert raw_before["budget"]["evolver_calls_reconciled"] == 0
+
+    # Resume #1: reconstructs frozen_candidate, round ledger, weight_key, and deterministic charge.
+    resumed_1 = AnalyzerEvolutionController(out_dir)
+    st1 = resumed_1.status()
+    assert st1["status"] == "ready_for_holdout"
+    assert st1["current_round"] == 1
+    assert len(st1["rounds"]) == 1
+    assert st1["rounds"][0]["round"] == 1
+    assert st1["rounds"][0]["outcome"] == "frozen_for_holdout"
+    assert st1["rounds"][0]["dev_evaluated"] is True
+    assert st1["rounds"][0]["reconciled_from_frozen_candidate"] is True
+    assert st1["budget"]["evolver_calls_submitted"] == 1
+    assert st1["budget"]["evolver_calls_reconciled"] == 1
+    assert st1["budget"]["spent_units"] == pytest.approx(1.0)
+    assert st1["budget"]["effective_remaining_units"] == pytest.approx(2.0)
+    assert resumed_1.required_h0_control_repeats() == 1
+
+    # Resume #2 (twice-resumed idempotency): fresh controller must NOT double-charge or duplicate.
+    resumed_2 = AnalyzerEvolutionController(out_dir)
+    st2 = resumed_2.status()
+    assert st2["status"] == "ready_for_holdout"
+    assert st2["current_round"] == 1
+    assert len(st2["rounds"]) == 1
+    assert st2["budget"]["evolver_calls_submitted"] == 1
+    assert st2["budget"]["evolver_calls_reconciled"] == 1
+    assert st2["budget"]["spent_units"] == pytest.approx(1.0)
+    assert st2["budget"]["settled_job_ids"] == ["deterministic-r0001"]
+
+    # Completing H0 control and single-use holdout yields accepted_h1 with round & spend intact.
+    resumed_2.run_h0_control(
+        evaluate_h0_control=lambda _i: _fake_report(
+            "development", "no_change", hit_rate=0.5, hits=2, suite_sha="d" * 64
+        ),
+        min_repeats=resumed_2.required_h0_control_repeats(),
+    )
+    hold_res = resumed_2.evaluate_holdout(
+        evaluate_heldout=lambda _c: _fake_report(
+            "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+        ),
+        evaluate_gate=evaluate_holdout_gate,
+    )
+    assert hold_res["gate"]["decision"] == "accept_h1"
+    final_view = AnalyzerEvolutionController(out_dir).status()
+    assert final_view["status"] == "accepted_h1"
+    assert final_view["current_round"] == 1
+    assert len(final_view["rounds"]) == 1
+    assert final_view["budget"]["evolver_calls_submitted"] == 1
+    assert final_view["budget"]["evolver_calls_reconciled"] == 1
+    assert final_view["budget"]["spent_units"] == pytest.approx(1.0)
+
+
+def test_deterministic_freeze_crash_end_to_end_report_and_unreconcilable_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end resume produces intact report.json; missing ledger/charge refuses holdout."""
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document(), indent=2), encoding="utf-8")
+
+    # 1. End-to-end deterministic workflow interrupted after frozen_candidate.json before save.
+    e2e_dir = tmp_path / "evo-e2e-det-freeze-crash"
+    orig_save = AnalyzerEvolutionController._save_state
+
+    def _crash_once_after_freeze(self: AnalyzerEvolutionController, state: dict) -> None:
+        if (
+            self.root == e2e_dir
+            and state.get("status") == "ready_for_holdout"
+            and (e2e_dir / "frozen_candidate.json").is_file()
+        ):
+            raise RuntimeError("crash before saving frozen round state")
+        orig_save(self, state)
+
+    monkeypatch.setattr(AnalyzerEvolutionController, "_save_state", _crash_once_after_freeze)
+    with pytest.raises(RuntimeError, match="crash before saving frozen round state"):
+        run_analyzer_evolution(
+            output_dir=e2e_dir,
+            dev_suite_path=DEV_SUITE,
+            heldout_suite_path=HELDOUT_SUITE,
+            space_file=space_path,
+            mode="deterministic",
+            max_rounds=6,
+            total_budget_units=6.0,
+            call_reservation_units=1.0,
+            evaluate_holdout=True,
+        )
+
+    monkeypatch.setattr(AnalyzerEvolutionController, "_save_state", orig_save)
+    frozen_on_disk = json.loads((e2e_dir / "frozen_candidate.json").read_text(encoding="utf-8"))
+    frozen_round = int(frozen_on_disk["round"])
+    raw_before = json.loads((e2e_dir / "state.json").read_text(encoding="utf-8"))
+    assert raw_before["current_round"] == frozen_round - 1
+    assert raw_before["frozen_candidate"] is None
+
+    # First resume via status(), second resume via full run_analyzer_evolution(resume=True).
+    st_mid = AnalyzerEvolutionController(e2e_dir).status()
+    assert st_mid["status"] == "ready_for_holdout"
+    assert st_mid["current_round"] == frozen_round
+    assert len(st_mid["rounds"]) == frozen_round
+    assert st_mid["budget"]["evolver_calls_submitted"] == frozen_round
+    assert st_mid["budget"]["evolver_calls_reconciled"] == frozen_round
+    assert st_mid["budget"]["spent_units"] == pytest.approx(float(frozen_round))
+
+    final_report = run_analyzer_evolution(
+        output_dir=e2e_dir,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        mode="deterministic",
+        max_rounds=6,
+        total_budget_units=6.0,
+        call_reservation_units=1.0,
+        evaluate_holdout=True,
+        resume=True,
+    )
+    assert final_report["status"] == "accepted_h1"
+    assert final_report["rounds_attempted"] == frozen_round
+    assert len(final_report["rounds"]) == frozen_round
+    assert final_report["rounds"][-1]["outcome"] == "frozen_for_holdout"
+    assert final_report["budget"]["evolver_calls_submitted"] == frozen_round
+    assert final_report["budget"]["evolver_calls_reconciled"] == frozen_round
+    assert final_report["budget"]["spent_units"] == pytest.approx(float(frozen_round))
+    persisted = json.loads((e2e_dir / "report.json").read_text(encoding="utf-8"))
+    assert persisted["rounds_attempted"] == frozen_round
+    assert persisted["budget"]["spent_units"] == pytest.approx(float(frozen_round))
+
+    # 2. Fail-closed refusal: durable frozen_candidate.json missing round_record or
+    # deterministic_charge must refuse holdout instead of advancing with zero ledger/spend.
+    base_frozen = json.loads(json.dumps(frozen_on_disk))
+    base_frozen["round"] = 1
+    base_frozen["round_record"]["round"] = 1
+    base_frozen["deterministic_charge"]["round"] = 1
+    base_frozen["deterministic_charge"]["job_id"] = "deterministic-r0001"
+    cfg = {
+        "max_rounds": 2,
+        "total_budget_units": 3.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 4096,
+        "development_split": "development",
+        "heldout_split": "heldout",
+        "h0_control_repeats": 1,
+        "require_zero_regressions": True,
+        "tolerance": 1e-6,
+    }
+    for label, mutator, expected_msg in (
+        (
+            "missing-round-record",
+            lambda d: d.pop("round_record", None),
+            "missing a valid round_record",
+        ),
+        (
+            "missing-deterministic-charge",
+            lambda d: d.pop("deterministic_charge", None),
+            "missing valid deterministic_charge",
+        ),
+        (
+            "wrong-charge-units",
+            lambda d: d["deterministic_charge"].update({"charged_units": 0.25}),
+            "missing valid deterministic_charge",
+        ),
+        (
+            "skipped-round-gap",
+            lambda d: (d.update({"round": 2}), d["round_record"].update({"round": 2})),
+            "cannot be reconciled against current_round",
+        ),
+    ):
+        bad_dir = tmp_path / f"evo-refuse-{label}"
+        bad_ctrl = AnalyzerEvolutionController(bad_dir)
+        bad_ctrl.initialize(
+            evolver_mode="deterministic",
+            config=cfg,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+            h0_receipt=H0_RECEIPT,
+            dev_suite_sha256="d" * 64,
+            heldout_suite_sha256="h" * 64,
+        )
+        raw_plan_digest = json.loads((bad_dir / "state.json").read_text(encoding="utf-8"))[
+            "plan_digest"
+        ]
+        mutated = json.loads(json.dumps(base_frozen))
+        mutated["plan_digest"] = raw_plan_digest
+        mutator(mutated)
+        (bad_dir / "frozen_candidate.json").write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ValueError, match=expected_msg):
+            bad_ctrl.evaluate_holdout(
+                evaluate_heldout=lambda _c: _fake_report(
+                    "heldout", "improved", hit_rate=1.0, hits=2, suite_sha="h" * 64
+                ),
+                evaluate_gate=evaluate_holdout_gate,
+            )

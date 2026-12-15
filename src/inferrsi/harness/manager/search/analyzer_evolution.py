@@ -435,18 +435,23 @@ class AnalyzerEvolutionController:
             if isinstance(pending, Mapping) and pending.get("job_id") == job_id:
                 state["pending_provider_job"] = None
                 changed = True
-            if not any(rec.get("round") == next_round for rec in state["rounds"]):
+            frozen_covers_round = False
+            if self._frozen_candidate_path.is_file():
+                try:
+                    frozen_doc = json.loads(self._frozen_candidate_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    frozen_doc = None
+                if (
+                    isinstance(frozen_doc, Mapping)
+                    and frozen_doc.get("plan_digest") == state["plan_digest"]
+                    and frozen_doc.get("round") == next_round
+                ):
+                    frozen_covers_round = True
+            if not frozen_covers_round and not any(
+                rec.get("round") == next_round for rec in state["rounds"]
+            ):
                 dev_done = self._durable_dev_report_evaluated(plan, round_dir)
-                frozen = state.get("frozen_candidate")
-                if isinstance(frozen, Mapping) and frozen.get("round") == next_round:
-                    rec = {
-                        "round": next_round,
-                        "job_id": job_id,
-                        "outcome": "frozen_for_holdout",
-                        "reason": "rerun_confirmed",
-                        "dev_evaluated": True,
-                    }
-                elif settlement.get("status") == "not_created" and not dev_done:
+                if settlement.get("status") == "not_created" and not dev_done:
                     rec = {
                         "round": next_round,
                         "job_id": job_id,
@@ -472,14 +477,15 @@ class AnalyzerEvolutionController:
                     }
                 state["rounds"].append(rec)
                 changed = True
-            if int(state["current_round"]) < next_round:
-                state["current_round"] = next_round
-                changed = True
-            prev_status = state["status"]
-            prev_stop = state["stop_reason"]
-            self._finalize_if_exhausted(plan, state)
-            if state["status"] != prev_status or state["stop_reason"] != prev_stop:
-                changed = True
+            if not frozen_covers_round:
+                if int(state["current_round"]) < next_round:
+                    state["current_round"] = next_round
+                    changed = True
+                prev_status = state["status"]
+                prev_stop = state["stop_reason"]
+                self._finalize_if_exhausted(plan, state)
+                if state["status"] != prev_status or state["stop_reason"] != prev_stop:
+                    changed = True
             if changed:
                 self._save_state(state)
             return
@@ -524,12 +530,101 @@ class AnalyzerEvolutionController:
         if not self._frozen_candidate_path.is_file():
             return
         frozen = json.loads(self._frozen_candidate_path.read_text(encoding="utf-8"))
-        if frozen.get("plan_digest") != state["plan_digest"]:
+        max_rounds = int(plan["config"]["max_rounds"])
+        if (
+            not isinstance(frozen, Mapping)
+            or frozen.get("plan_digest") != state["plan_digest"]
+            or type(frozen.get("round")) is not int
+            or not 1 <= frozen["round"] <= max_rounds
+            or not isinstance(frozen.get("candidate_receipt"), Mapping)
+            or not isinstance(frozen["candidate_receipt"].get("config_sha256"), str)
+        ):
             raise ValueError("Durable frozen_candidate.json disagrees with frozen plan")
-        if state["frozen_candidate"] != frozen or state["status"] == "running":
-            state["frozen_candidate"] = frozen
-            if state["status"] == "running":
-                state["status"] = "ready_for_holdout"
+
+        frozen_round = int(frozen["round"])
+        frozen_dict = dict(frozen)
+        changed = False
+        if state.get("frozen_candidate") is None:
+            state["frozen_candidate"] = frozen_dict
+            changed = True
+        elif state["frozen_candidate"] != frozen_dict:
+            raise ValueError("State frozen_candidate disagrees with durable frozen_candidate.json")
+
+        has_round = any(
+            isinstance(rec, Mapping) and rec.get("round") == frozen_round
+            for rec in state["rounds"]
+        )
+        if not has_round:
+            if frozen_round != int(state["current_round"]) + 1:
+                raise ValueError(
+                    f"Durable frozen_candidate.json round ({frozen_round}) cannot be reconciled "
+                    f"against current_round ({state['current_round']})"
+                )
+            saved_round = frozen_dict.get("round_record")
+            if (
+                not isinstance(saved_round, Mapping)
+                or saved_round.get("round") != frozen_round
+                or saved_round.get("outcome") != "frozen_for_holdout"
+                or saved_round.get("dev_evaluated") is not True
+            ):
+                raise ValueError(
+                    "Durable frozen_candidate.json is missing a valid round_record to "
+                    "reconcile the evolution round ledger"
+                )
+            restored_round = json.loads(json.dumps(saved_round))
+            restored_round["reconciled_from_frozen_candidate"] = True
+            state["rounds"].append(restored_round)
+            changed = True
+
+        if int(state["current_round"]) < frozen_round:
+            state["current_round"] = frozen_round
+            changed = True
+
+        wkey = frozen_dict.get("weight_key")
+        if isinstance(wkey, str) and wkey not in state["tried_weight_keys"]:
+            state["tried_weight_keys"].append(wkey)
+            changed = True
+
+        if plan.get("evolver_mode") == "deterministic":
+            expected_job_id = f"deterministic-r{frozen_round:04d}"
+            expected_units = float(plan["config"]["call_reservation_units"])
+            budget = state["budget"]
+            settled_ids = budget.setdefault("settled_job_ids", [])
+            if expected_job_id not in settled_ids:
+                det_charge = frozen_dict.get("deterministic_charge")
+                if (
+                    not isinstance(det_charge, Mapping)
+                    or det_charge.get("round") != frozen_round
+                    or det_charge.get("job_id") != expected_job_id
+                    or not _finite_nonneg(det_charge.get("charged_units"))
+                    or abs(float(det_charge["charged_units"]) - expected_units) > 1e-12
+                ):
+                    raise ValueError(
+                        "Durable frozen_candidate.json is missing valid deterministic_charge "
+                        "metadata to reconcile budget spend"
+                    )
+                charged_f = float(det_charge["charged_units"])
+                if float(budget["spent_units"]) + charged_f > float(budget["total_units"]) + 1e-12:
+                    raise ValueError(
+                        f"Reconciling deterministic charge ({charged_f}) would exceed frozen "
+                        f"total_budget_units ({budget['total_units']})"
+                    )
+                budget["evolver_calls_submitted"] += 1
+                budget["evolver_calls_reconciled"] += 1
+                budget["spent_units"] += charged_f
+                settled_ids.append(expected_job_id)
+                changed = True
+
+        if (
+            not state.get("holdout_claimed")
+            and state.get("holdout_decision") is None
+            and (state.get("status") != "ready_for_holdout" or state.get("stop_reason") is not None)
+        ):
+            state["status"] = "ready_for_holdout"
+            state["stop_reason"] = None
+            changed = True
+
+        if changed:
             self._save_state(state)
 
     def _reconcile_durable_holdout(self, plan: dict, state: dict) -> dict | None:
@@ -668,16 +763,16 @@ class AnalyzerEvolutionController:
         """Return the minimum equal-budget H0 control repeats required before holdout."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_provider_job(plan, state)
+            self._reconcile_durable_frozen_candidate(plan, state)
             return max(1, self._evaluated_dev_round_count(plan, state))
 
     def status(self) -> dict:
         """Read current durable controller state and remaining budget."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_provider_job(plan, state)
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
             return self._view(plan, state)
 
@@ -754,6 +849,8 @@ class AnalyzerEvolutionController:
         """Run equal-budget repeated H0-vs-H0 control comparisons on development suite."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_provider_job(plan, state)
+            self._reconcile_durable_frozen_candidate(plan, state)
             ctrl = state["h0_control"]
             target = int(ctrl["target_repeats"])
             if min_repeats is not None and int(min_repeats) > target:
@@ -889,7 +986,11 @@ class AnalyzerEvolutionController:
             self._save_state(state)
             return record
 
-        frozen_record = {
+        record.update({
+            "outcome": "frozen_for_holdout",
+            "reason": rerun_decision["reason"],
+        })
+        frozen_record: dict = {
             "schema_version": SCHEMA_VERSION,
             "plan_digest": state["plan_digest"],
             "round": round_index,
@@ -898,14 +999,18 @@ class AnalyzerEvolutionController:
             "dev_top_k_hit_rate": record["dev_top_k_hit_rate"],
             "dev_report_path": f"rounds/round-{round_index:04d}/dev_report.json",
             "rerun_report_path": f"rounds/round-{round_index:04d}/rerun_report.json",
+            "weight_key": wkey,
+            "round_record": dict(record),
         }
+        if plan.get("evolver_mode") == "deterministic":
+            frozen_record["deterministic_charge"] = {
+                "job_id": f"deterministic-r{round_index:04d}",
+                "round": round_index,
+                "charged_units": float(plan["config"]["call_reservation_units"]),
+            }
         durable_write_json(self._frozen_candidate_path, frozen_record, exclusive=True)
         state["frozen_candidate"] = frozen_record
         state["status"] = "ready_for_holdout"
-        record.update({
-            "outcome": "frozen_for_holdout",
-            "reason": rerun_decision["reason"],
-        })
         state["rounds"].append(record)
         state["current_round"] = round_index
         self._save_state(state)
@@ -930,8 +1035,8 @@ class AnalyzerEvolutionController:
         """Execute one bounded evolution round (deterministic control or LLM provider)."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_provider_job(plan, state)
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
             if state["holdout_claimed"]:
@@ -988,9 +1093,13 @@ class AnalyzerEvolutionController:
                         "outcome": "search_space_exhausted",
                         "reason": "search_space_exhausted",
                     }
-                budget["evolver_calls_submitted"] += 1
-                budget["evolver_calls_reconciled"] += 1
-                budget["spent_units"] += reserve_units
+                det_job_id = f"deterministic-r{round_index:04d}"
+                settled_ids = budget.setdefault("settled_job_ids", [])
+                if det_job_id not in settled_ids:
+                    budget["evolver_calls_submitted"] += 1
+                    budget["evolver_calls_reconciled"] += 1
+                    budget["spent_units"] += reserve_units
+                    settled_ids.append(det_job_id)
                 return self._evaluate_proposal_in_round(
                     plan=plan,
                     state=state,
@@ -1317,8 +1426,8 @@ class AnalyzerEvolutionController:
         """Consume the single-use held-out gate once for the frozen candidate."""
         with self._lock():
             plan, state = self._load()
-            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_provider_job(plan, state)
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
 
             if state["holdout_claimed"] or self._holdout_claim_path.exists():
