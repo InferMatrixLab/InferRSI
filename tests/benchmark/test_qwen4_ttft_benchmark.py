@@ -244,6 +244,25 @@ def _scale_trial_timings(trial_dir, *, ttft_scale=1.0, tpot_scale=1.0):
     qwen4.write(trial_dir / "result.json", doc)
 
 
+def _set_trial_timings(trial_dir, *, ttft_ms, tpot_ms):
+    doc = qwen4.read(trial_dir / "result.json")
+    for cohort in doc["cohorts"]:
+        for phase in ("warmups", "requests"):
+            for row in cohort[phase]:
+                comp = row["usage"]["completion_tokens"]
+                ttft_ns = int(round(ttft_ms * 1e6))
+                decode_ns = int(round(tpot_ms * max(0, comp - 1) * 1e6))
+                row["first_token_ns"] = row["dispatch_ns"] + ttft_ns
+                row["last_token_ns"] = row["first_token_ns"] + decode_ns
+                row["ttft_ms"] = ttft_ns / 1e6
+                row["tpot_ms"] = (decode_ns / 1e6) / (comp - 1) if comp > 1 else 0.0
+                row["chunk_itl_median_ms"] = tpot_ms * 3.0
+                row["e2e_ms"] = (ttft_ns + decode_ns) / 1e6 + 1.0
+                qwen4.write(trial_dir / (row["id"] + ".json"), row)
+        cohort["metrics"] = qwen4.summarize(cohort["requests"], cohort["wall_seconds"])
+    qwen4.write(trial_dir / "result.json", doc)
+
+
 @pytest.mark.parametrize("chunked", [False, True])
 @pytest.mark.parametrize("use_reasoning_first", [False, True])
 def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_reasoning_first):
@@ -506,8 +525,10 @@ def test_paired_abba_multi_trial_assessment_passes(tmp_path):
                 service_identity=ident,
                 trial_nonce=nonce,
             )
+    for path in (b1, b2):
+        _set_trial_timings(path, ttft_ms=20.0, tpot_ms=2.0)
     for path in (c1, c2):
-        _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
+        _set_trial_timings(path, ttft_ms=10.0, tpot_ms=2.0)
     report = qwen4.assess(
         plan,
         [b1, b2],
@@ -550,8 +571,10 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
                 service_identity=ident,
                 trial_nonce=nonce,
             )
+    for path in (b1, b2):
+        _set_trial_timings(path, ttft_ms=20.0, tpot_ms=2.0)
     for path in (c1, c2):
-        _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
+        _set_trial_timings(path, ttft_ms=10.0, tpot_ms=2.0)
     report = qwen4.assess(
         plan,
         [b1, b2],
@@ -588,7 +611,8 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path):
             service_identity=ci,
             trial_nonce="c",
         )
-    _scale_trial_timings(cand, ttft_scale=0.4, tpot_scale=1.0)
+    _set_trial_timings(base, ttft_ms=20.0, tpot_ms=2.0)
+    _set_trial_timings(cand, ttft_ms=8.0, tpot_ms=2.0)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
@@ -602,6 +626,26 @@ def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Decode TPOT" in r for r in report["reasons"])
+
+
+def test_zero_baseline_tpot_fails_closed_as_inconclusive(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4.read(base / "result.json")
+    for cohort in doc["cohorts"]:
+        for phase in ("warmups", "requests"):
+            for row in cohort[phase]:
+                row["usage"]["completion_tokens"] = 1
+                row["usage"]["total_tokens"] = row["usage"]["prompt_tokens"] + 1
+                row["last_token_ns"] = row["first_token_ns"]
+                row["tpot_ms"] = 0.0
+                qwen4.write(base / (row["id"] + ".json"), row)
+        cohort["metrics"] = qwen4.summarize(cohort["requests"], cohort["wall_seconds"])
+    qwen4.write(base / "result.json", doc)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("Baseline decode TPOT must be positive" in r for r in report["reasons"])
 
 
 def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
@@ -1062,7 +1106,8 @@ def test_assess_checks_identity_serve_args_and_env_parity(tmp_path):
                 service_identity=ident,
                 trial_nonce=nonce,
             )
-    _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
+    _set_trial_timings(base, ttft_ms=20.0, tpot_ms=2.0)
+    _set_trial_timings(cand, ttft_ms=10.0, tpot_ms=2.0)
     ok = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert ok["verdict"] == "PASS"
 

@@ -1306,6 +1306,11 @@ def assess(
                     f"Baseline failed Needle recall gate at concurrency {conc}: "
                     f"{base_agg[conc]['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
                 )
+            if not positive(base_agg[conc]["tpot_median_ms"]):
+                raise ValueError(
+                    f"Baseline decode TPOT must be positive at concurrency {conc} "
+                    "to evaluate the decode regression gate"
+                )
 
         failed: list[str] = []
         for conc in policy["concurrencies"]:
@@ -1332,12 +1337,13 @@ def assess(
                     f"TTFT gain gate failed at concurrency {conc}: "
                     f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
                 )
-            if bm["tpot_median_ms"] > 0 and cm["tpot_median_ms"] > bm["tpot_median_ms"] * (
-                1.0 + gates["max_tpot_regression_pct"] / 100.0
-            ):
-                tpot_limit = bm["tpot_median_ms"] * (
-                    1.0 + gates["max_tpot_regression_pct"] / 100.0
+            tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
+            if not positive(cm["tpot_median_ms"]):
+                failed.append(
+                    f"Candidate decode TPOT must be positive at concurrency {conc} "
+                    "to verify decode latency"
                 )
+            elif cm["tpot_median_ms"] > tpot_limit:
                 failed.append(
                     f"Decode TPOT regression gate failed at concurrency {conc}: "
                     f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"

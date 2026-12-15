@@ -129,8 +129,9 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    ```
 
    `collect` validates `--service-identity` against the frozen policy and records its
-   `service_identity_sha256` inside `result.json` to cryptographically bind each trial to
-   its exact service launch. It calibrates each of the six `workload.jsonl` cases (English
+   `service_identity_sha256` inside `result.json` to bind each trial record to its
+   submitted launch identity document (caller-supplied; `collect` validates the document
+   rather than probing the remote process's live runtime identity). It calibrates each of the six `workload.jsonl` cases (English
    and Chinese; early, middle, and late Needle depths) to ~131,072 tokens using the real
    `Qwen4Tokenizer`, prepends a unique high-entropy `PREFIX_NONCE` at token position 0 of
    every warmup and measured request so prefix caching cannot false-hit across requests,
