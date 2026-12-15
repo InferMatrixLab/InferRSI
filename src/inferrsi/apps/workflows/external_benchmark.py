@@ -88,8 +88,7 @@ def _logical_lines(text: str) -> list[str]:
 
 
 def _expand(value: str, env: dict[str, str]) -> str:
-    return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?",
-                  lambda m: env.get(m.group(1), ""), value)
+    return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: env.get(m.group(1), ""), value)
 
 
 def parse_dockerfile(path: Path) -> dict:
@@ -106,8 +105,11 @@ def parse_dockerfile(path: Path) -> dict:
             build_args[key] = " ".join(shlex.split(value))
         elif word == "ENV":
             tokens = shlex.split(rest)
-            pairs = ([tuple(t.split("=", 1)) for t in tokens] if "=" in tokens[0]
-                     else [(tokens[0], " ".join(tokens[1:]))])
+            pairs = (
+                [tuple(t.split("=", 1)) for t in tokens]
+                if "=" in tokens[0]
+                else [(tokens[0], " ".join(tokens[1:]))]
+            )
             for key, value in pairs:
                 env[key] = _expand(value, {**build_args, **env})
         elif word == "COPY":
@@ -120,15 +122,25 @@ def parse_dockerfile(path: Path) -> dict:
             workdir = _expand(rest.strip(), env)
         elif word == "RUN":
             found = re.findall(
-                r'\bcp\s+"?(/app/[^"\s]+)"?\s+"?(/opt/verifier-baseline/[^"\s]+)"?', rest)
+                r'\bcp\s+"?(/app/[^"\s]+)"?\s+"?(/opt/verifier-baseline/[^"\s]+)"?', rest
+            )
             baseline_copies.extend(found)
-            replayed = found or "git init" in rest or re.search(r"\bvenv\b", rest) \
+            replayed = (
+                found
+                or "git init" in rest
+                or re.search(r"\bvenv\b", rest)
                 or re.match(r"mkdir -p\s", rest)
+            )
             if not replayed:
                 unreplayed.append(line[:160])
     env.pop("DEBIAN_FRONTEND", None)
-    return {"env": env, "copies": copies, "baseline_copies": baseline_copies,
-            "workdir": workdir, "unreplayed": unreplayed}
+    return {
+        "env": env,
+        "copies": copies,
+        "baseline_copies": baseline_copies,
+        "workdir": workdir,
+        "unreplayed": unreplayed,
+    }
 
 
 # --------------------------------------------------------------------------- staging
@@ -147,14 +159,34 @@ def _copy(src: Path, dst: Path) -> None:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-c", "user.email=reviewer@fai-bench.local", "-c", "user.name=fai-bench",
-                    "-c", "init.defaultBranch=main", "-C", str(repo), *args],
-                   check=True, capture_output=True, text=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=reviewer@fai-bench.local",
+            "-c",
+            "user.name=fai-bench",
+            "-c",
+            "init.defaultBranch=main",
+            "-C",
+            str(repo),
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
-def stage_rootless(task: phibench.PhiTask, root: Path, *, python: str,
-                   python_env: Path | None = None, include_tests: bool = True,
-                   include_solution: bool = True) -> dict:
+def stage_rootless(
+    task: phibench.PhiTask,
+    root: Path,
+    *,
+    python: str,
+    python_env: Path | None = None,
+    include_tests: bool = True,
+    include_solution: bool = True,
+) -> dict:
     """Recreate the task image layout under ``root``; return the replay record.
 
     ``include_tests``/``include_solution`` exist for agent mode: the suite keeps
@@ -165,8 +197,17 @@ def stage_rootless(task: phibench.PhiTask, root: Path, *, python: str,
     plan = parse_dockerfile(package / "environment" / "Dockerfile")
     if root.exists():
         raise ValueError(f"Staging directory already exists: {root}")
-    for path in ("app/repo", "app/.timer", "app/workspace", "logs/verifier", "logs/agent",
-                 "logs/artifacts", "opt", "root", "tmp"):
+    for path in (
+        "app/repo",
+        "app/.timer",
+        "app/workspace",
+        "logs/verifier",
+        "logs/agent",
+        "logs/artifacts",
+        "opt",
+        "root",
+        "tmp",
+    ):
         (root / path).mkdir(parents=True, exist_ok=True)
     for src, dst in plan["copies"]:
         source = (package / src).resolve()
@@ -199,18 +240,30 @@ def stage_rootless(task: phibench.PhiTask, root: Path, *, python: str,
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(Path(python_env).resolve(), target_is_directory=True)
         else:
-            subprocess.run([python, "-m", "venv", str(target)], check=True,
-                           capture_output=True, text=True)
-    return {"executor": "rootless", "fidelity": "approximate",
-            "env": plan["env"], "workdir": plan["workdir"] or "/app/repo",
-            "replayed_copies": [list(c) for c in plan["copies"]],
-            "replayed_baseline_copies": [list(c) for c in plan["baseline_copies"]],
-            "unreplayed_dockerfile_steps": plan["unreplayed"],
-            "python_env": str(python_env) if python_env else f"fresh venv from {python}"}
+            subprocess.run(
+                [python, "-m", "venv", str(target)], check=True, capture_output=True, text=True
+            )
+    return {
+        "executor": "rootless",
+        "fidelity": "approximate",
+        "env": plan["env"],
+        "workdir": plan["workdir"] or "/app/repo",
+        "replayed_copies": [list(c) for c in plan["copies"]],
+        "replayed_baseline_copies": [list(c) for c in plan["baseline_copies"]],
+        "unreplayed_dockerfile_steps": plan["unreplayed"],
+        "python_env": str(python_env) if python_env else f"fresh venv from {python}",
+    }
 
 
-def proot_argv(proot: str, root: Path, command: str, *, env: dict[str, str], cwd: str,
-               extra_binds: list[tuple[Path, str]] = ()) -> list[str]:
+def proot_argv(
+    proot: str,
+    root: Path,
+    command: str,
+    *,
+    env: dict[str, str],
+    cwd: str,
+    extra_binds: list[tuple[Path, str]] = (),
+) -> list[str]:
     binds = [(root / name, "/" + name) for name in ("app", "opt", "logs", "tmp", "root")]
     binds.append((root / "tests", "/tests"))
     binds.extend(extra_binds)
@@ -226,26 +279,37 @@ def _run(argv: list[str], log: Path, timeout: float | None) -> dict:
     started = time.monotonic()
     if timeout is None:
         with log.open("w", encoding="utf-8") as handle:
-            code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT,
-                                  check=False).returncode
-        return {"exit_code": code, "timed_out": False,
-                "seconds": round(time.monotonic() - started, 1), "log": str(log)}
+            code = subprocess.run(
+                argv, stdout=handle, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        return {
+            "exit_code": code,
+            "timed_out": False,
+            "seconds": round(time.monotonic() - started, 1),
+            "log": str(log),
+        }
     stderr = log.with_suffix(".stderr.log")
-    run = _supervise(argv, Path.cwd(), dict(os.environ), log, stderr, started + timeout,
-                     step_limited=True)
+    run = _supervise(
+        argv, Path.cwd(), dict(os.environ), log, stderr, started + timeout, step_limited=True
+    )
     receipt = log.with_suffix(".process.json")
     receipt.write_text(json.dumps(run, indent=2), encoding="utf-8")
     if run["status"] in ("error", "cancelled") or (
-            run["pid"] is not None and run["domain_empty"] is not True):
+        run["pid"] is not None and run["domain_empty"] is not True
+    ):
         raise ValueError(f"Stage execution or process cleanup failed; inspect {receipt}")
     timed_out = run["status"] == "timeout"
-    return {"exit_code": None if timed_out else run["returncode"], "timed_out": timed_out,
-            "seconds": round(run["elapsed_seconds"], 1), "log": str(log),
-            "stderr_log": str(stderr), "process_record": str(receipt)}
+    return {
+        "exit_code": None if timed_out else run["returncode"],
+        "timed_out": timed_out,
+        "seconds": round(run["elapsed_seconds"], 1),
+        "log": str(log),
+        "stderr_log": str(stderr),
+        "process_record": str(receipt),
+    }
 
 
-def _toml_seconds(task: phibench.PhiTask, section: str, top_key: str,
-                  default: float) -> float:
+def _toml_seconds(task: phibench.PhiTask, section: str, top_key: str, default: float) -> float:
     """``[section] timeout_sec``, else top-level ``top_key``, else the runner default.
 
     The suite runner parses task.toml with tomllib/tomli, so this uses the same
@@ -293,8 +357,9 @@ def _landing(task, mode, candidate_patch, agent_command, root):
     if mode == "candidate":
         patch = Path(candidate_patch).resolve()
         binds.append((patch.parent, "/candidate"))
-        return ("git -C /app/repo apply --whitespace=nowarn "
-                f"/candidate/{shlex.quote(patch.name)}"), binds
+        return (
+            f"git -C /app/repo apply --whitespace=nowarn /candidate/{shlex.quote(patch.name)}"
+        ), binds
     return agent_command, binds
 
 
@@ -320,42 +385,72 @@ def stage_inferrsi_plugin(root: Path, plugin: Path) -> dict:
     plugin = Path(plugin).resolve()
     launcher = plugin / "skills" / "inferrsi" / "scripts" / "inferrsi.py"
     manifest = plugin / "runtime" / "manifest.json"
-    for required in (plugin / "plugin.json", plugin / "skills" / "inferrsi" / "SKILL.md",
-                     launcher, manifest):
+    for required in (
+        plugin / "plugin.json",
+        plugin / "skills" / "inferrsi" / "SKILL.md",
+        launcher,
+        manifest,
+    ):
         if not required.is_file():
-            raise ValueError(f"Not a built InferRSI Codex plugin (missing {required}); "
-                             "build from source with tools/plugins/build_codex_plugin.py")
+            raise ValueError(
+                f"Not a built InferRSI Codex plugin (missing {required}); "
+                "build from source with tools/plugins/build_codex_plugin.py"
+            )
     _copy(plugin, _host(root, _PLUGIN_MOUNT))
     instruction_path = root / "app" / "instruction.md"
     instruction = instruction_path.read_text(encoding="utf-8")
-    instruction_path.write_text(instruction + _PLUGIN_NOTE.format(mount=_PLUGIN_MOUNT),
-                                encoding="utf-8")
+    instruction_path.write_text(
+        instruction + _PLUGIN_NOTE.format(mount=_PLUGIN_MOUNT), encoding="utf-8"
+    )
     runtime = json.loads(manifest.read_text(encoding="utf-8"))
-    return {"usage": "plugin directory + prompt", "plugin": str(plugin),
-            "mount": _PLUGIN_MOUNT,
-            "plugin_version": json.loads((plugin / "plugin.json").read_text(
-                encoding="utf-8")).get("version"),
-            "runtime_version": runtime.get("runtime_version"),
-            "content_sha256": runtime.get("content_sha256"),
-            "note": _PLUGIN_NOTE.format(mount=_PLUGIN_MOUNT).strip(),
-            "original_instruction": instruction}
+    return {
+        "usage": "plugin directory + prompt",
+        "plugin": str(plugin),
+        "mount": _PLUGIN_MOUNT,
+        "plugin_version": json.loads((plugin / "plugin.json").read_text(encoding="utf-8")).get(
+            "version"
+        ),
+        "runtime_version": runtime.get("runtime_version"),
+        "content_sha256": runtime.get("content_sha256"),
+        "note": _PLUGIN_NOTE.format(mount=_PLUGIN_MOUNT).strip(),
+        "original_instruction": instruction,
+    }
 
 
-def run_rootless(task: phibench.PhiTask, mode: str, out: Path, *, proot: str, python: str,
-                 python_env: Path | None = None, candidate_patch: Path | None = None,
-                 agent_command: str | None = None,
-                 agent_env: dict[str, str] | None = None,
-                 inferrsi_plugin: Path | None = None) -> dict:
+def run_rootless(
+    task: phibench.PhiTask,
+    mode: str,
+    out: Path,
+    *,
+    proot: str,
+    python: str,
+    python_env: Path | None = None,
+    candidate_patch: Path | None = None,
+    agent_command: str | None = None,
+    agent_env: dict[str, str] | None = None,
+    inferrsi_plugin: Path | None = None,
+) -> dict:
     root = out / "root"
     # The suite does not put tests/ or solution/ in the agent's container: they are
     # mounted only for grading. Keep that split here, or an agent could read the
     # hidden cases and the reference patch before it edits anything.
     agent_step = mode == "agent"
     verifier_timeout = _verifier_timeout(task)
-    landing_timeout = (_agent_timeout(task) if agent_step else
-                       _CONTROL_LANDING_TIMEOUT if mode in phibench.CONTROLS else None)
-    record = stage_rootless(task, root, python=python, python_env=python_env,
-                            include_tests=not agent_step, include_solution=not agent_step)
+    landing_timeout = (
+        _agent_timeout(task)
+        if agent_step
+        else _CONTROL_LANDING_TIMEOUT
+        if mode in phibench.CONTROLS
+        else None
+    )
+    record = stage_rootless(
+        task,
+        root,
+        python=python,
+        python_env=python_env,
+        include_tests=not agent_step,
+        include_solution=not agent_step,
+    )
     record["grading_assets_exposed_to_agent"] = not agent_step
     original_instruction = None
     if inferrsi_plugin is not None:
@@ -386,15 +481,21 @@ def run_rootless(task: phibench.PhiTask, mode: str, out: Path, *, proot: str, py
     # remove it once the step is over.
     env_file = root / "root" / ".phi-agent-env"
     if agent_env:
-        env_file.write_text("".join(f"{name}={shlex.quote(value)}\n"
-                                    for name, value in sorted(agent_env.items())),
-                            encoding="utf-8")
+        env_file.write_text(
+            "".join(f"{name}={shlex.quote(value)}\n" for name, value in sorted(agent_env.items())),
+            encoding="utf-8",
+        )
         env_file.chmod(0o600)
         landing = "set -a; . /root/.phi-agent-env; set +a; " + landing
     try:
-        record["landing"] = {"command": landing, **_run(
-            proot_argv(proot, root, landing, env=stage_env, cwd=workdir, extra_binds=binds),
-            out / "landing.log", landing_timeout)}
+        record["landing"] = {
+            "command": landing,
+            **_run(
+                proot_argv(proot, root, landing, env=stage_env, cwd=workdir, extra_binds=binds),
+                out / "landing.log",
+                landing_timeout,
+            ),
+        }
     finally:
         if env_file.exists():
             env_file.unlink()
@@ -403,9 +504,17 @@ def run_rootless(task: phibench.PhiTask, mode: str, out: Path, *, proot: str, py
         (root / "app" / "instruction.md").write_text(original_instruction, encoding="utf-8")
     capture_binds = [(task.package_root / "pre_artifacts.sh", "/phi/pre_artifacts.sh")]
     record["capture"] = _run(
-        proot_argv(proot, root, "bash /phi/pre_artifacts.sh", env=env, cwd=workdir,
-                   extra_binds=capture_binds),
-        out / "capture.log", verifier_timeout)
+        proot_argv(
+            proot,
+            root,
+            "bash /phi/pre_artifacts.sh",
+            env=env,
+            cwd=workdir,
+            extra_binds=capture_binds,
+        ),
+        out / "capture.log",
+        verifier_timeout,
+    )
     verifier = root / "logs" / "verifier"
     if agent_step:
         # Grade from a clean slate: nothing the agent wrote under /tests or /logs/verifier
@@ -414,37 +523,63 @@ def run_rootless(task: phibench.PhiTask, mode: str, out: Path, *, proot: str, py
         _copy(task.package_root / "tests", root / "tests")
         shutil.rmtree(verifier, ignore_errors=True)
         verifier.mkdir()
-    record["grade"] = _run(proot_argv(proot, root, "bash /tests/test.sh", env=env, cwd=workdir),
-                           out / "verify.log", verifier_timeout)
+    record["grade"] = _run(
+        proot_argv(proot, root, "bash /tests/test.sh", env=env, cwd=workdir),
+        out / "verify.log",
+        verifier_timeout,
+    )
     record["artifacts"] = str(root / "logs" / "artifacts")
     record["verifier_dir"] = str(verifier)
     landed = record["landing"]["exit_code"] == 0
     if agent_step and not landed:
         # The suite runner grades whatever an agent left, timed out or failed alike.
-        record["warnings"] = ["agent_timed_out" if record["landing"]["timed_out"]
-                              else "agent_exited_nonzero"]
+        record["warnings"] = [
+            "agent_timed_out" if record["landing"]["timed_out"] else "agent_exited_nonzero"
+        ]
     record["status"] = "graded" if landed or agent_step else "landing_failed"
     if record["status"] == "graded" and record["capture"]["exit_code"] != 0:
         record["status"] = "capture_failed"
     return record
 
 
-def docker_argv(task: phibench.PhiTask, mode: str, out: Path, *, python: str,
-                runner_args: list[str] = ()) -> list[str]:
+def docker_argv(
+    task: phibench.PhiTask, mode: str, out: Path, *, python: str, runner_args: list[str] = ()
+) -> list[str]:
     if mode not in phibench.CONTROLS:
-        raise ValueError("The docker executor runs reference controls only; score candidates "
-                         "with the suite runner's own --agent options via runner arguments")
-    return [python, str(task.suite_root / "scripts" / "run_task.py"), "--task", task.task_id,
-            "--agent", "oracle", "--oracle-variant", mode, "--runs-dir", str(out),
-            "--run-name", f"{task.name}-{mode}", *runner_args]
+        raise ValueError(
+            "The docker executor runs reference controls only; score candidates "
+            "with the suite runner's own --agent options via runner arguments"
+        )
+    return [
+        python,
+        str(task.suite_root / "scripts" / "run_task.py"),
+        "--task",
+        task.task_id,
+        "--agent",
+        "oracle",
+        "--oracle-variant",
+        mode,
+        "--runs-dir",
+        str(out),
+        "--run-name",
+        f"{task.name}-{mode}",
+        *runner_args,
+    ]
 
 
-def run_docker(task: phibench.PhiTask, mode: str, out: Path, *, python: str,
-               runner_args: list[str] = ()) -> dict:
+def run_docker(
+    task: phibench.PhiTask, mode: str, out: Path, *, python: str, runner_args: list[str] = ()
+) -> dict:
     out.mkdir(parents=True, exist_ok=True)
-    record = {"executor": "docker", "fidelity": "suite-reference",
-              "grade": _run(docker_argv(task, mode, out, python=python, runner_args=runner_args),
-                            out / "runner.log", None)}
+    record = {
+        "executor": "docker",
+        "fidelity": "suite-reference",
+        "grade": _run(
+            docker_argv(task, mode, out, python=python, runner_args=runner_args),
+            out / "runner.log",
+            None,
+        ),
+    }
     run_dir = out / f"{task.name}-{mode}"
     record["verifier_dir"] = str(run_dir / "verifier")
     record["artifacts"] = str(run_dir / "artifacts")
@@ -454,8 +589,7 @@ def run_docker(task: phibench.PhiTask, mode: str, out: Path, *, python: str,
         record["runner_status"] = runner.get("status")
         # The runner keeps verifier_timed_out and its other stage failures in run.json, not in
         # the verifier directory; carry them into the score.
-        record["runner_hard_fail_reasons"] = [str(r) for r in runner.get("hard_fail_reasons")
-                                              or []]
+        record["runner_hard_fail_reasons"] = [str(r) for r in runner.get("hard_fail_reasons") or []]
         if runner.get("status") == "skipped":
             record.update(status="skipped", reason=runner.get("skip_reason"))
             return record
@@ -466,11 +600,21 @@ def run_docker(task: phibench.PhiTask, mode: str, out: Path, *, python: str,
 # --------------------------------------------------------------------------- entry points
 
 
-def run_mode(task: phibench.PhiTask, mode: str, out: Path, *, executor: str,
-             proot: str | None = None, python: str | None = None,
-             python_env: Path | None = None, candidate_patch: Path | None = None,
-             agent_command: str | None = None, agent_env: dict[str, str] | None = None,
-             inferrsi_plugin: Path | None = None, runner_args: list[str] = ()) -> dict:
+def run_mode(
+    task: phibench.PhiTask,
+    mode: str,
+    out: Path,
+    *,
+    executor: str,
+    proot: str | None = None,
+    python: str | None = None,
+    python_env: Path | None = None,
+    candidate_patch: Path | None = None,
+    agent_command: str | None = None,
+    agent_env: dict[str, str] | None = None,
+    inferrsi_plugin: Path | None = None,
+    runner_args: list[str] = (),
+) -> dict:
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
     if executor not in EXECUTORS:
@@ -493,9 +637,18 @@ def run_mode(task: phibench.PhiTask, mode: str, out: Path, *, executor: str,
     else:
         if not proot or not shutil.which(proot):
             raise ValueError("The rootless executor needs a proot binary (--proot)")
-        record = run_rootless(task, mode, out, proot=proot, python=python, python_env=python_env,
-                              candidate_patch=candidate_patch, agent_command=agent_command,
-                              agent_env=agent_env, inferrsi_plugin=inferrsi_plugin)
+        record = run_rootless(
+            task,
+            mode,
+            out,
+            proot=proot,
+            python=python,
+            python_env=python_env,
+            candidate_patch=candidate_patch,
+            agent_command=agent_command,
+            agent_env=agent_env,
+            inferrsi_plugin=inferrsi_plugin,
+        )
     record = {"suite": phibench.SUITE, "task": task.describe(), "mode": mode, **record}
     if record.get("status") == "graded":
         record["score"] = phibench.read_reward(Path(record["verifier_dir"]))
@@ -503,8 +656,9 @@ def run_mode(task: phibench.PhiTask, mode: str, out: Path, *, executor: str,
         grade = record["grade"]
         # As the suite runner does (rc in 124/137): a grader cut off at its timeout, by us or
         # by its own `timeout`/a kill, is a hard fail.
-        if ((grade.get("timed_out") or grade.get("exit_code") in (124, 137))
-                and "verifier_timed_out" not in reasons):
+        if (
+            grade.get("timed_out") or grade.get("exit_code") in (124, 137)
+        ) and "verifier_timed_out" not in reasons:
             reasons.append("verifier_timed_out")
         reasons.extend(r for r in record.get("runner_hard_fail_reasons", ()) if r not in reasons)
         if record["score"]["reward"] is None:
@@ -519,31 +673,41 @@ def run_mode(task: phibench.PhiTask, mode: str, out: Path, *, executor: str,
             record["status"] = "no_reward"
         patch = Path(record["artifacts"]) / "model.patch"
         record["model_patch_bytes"] = patch.stat().st_size if patch.is_file() else None
-    (out / "result.json").write_text(json.dumps(record, indent=2, ensure_ascii=False),
-                                     encoding="utf-8")
+    (out / "result.json").write_text(
+        json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     return record
 
 
-def selfcheck(task: phibench.PhiTask, out: Path, *, oracle_tolerance: float | None,
-              **options) -> dict:
+def selfcheck(
+    task: phibench.PhiTask, out: Path, *, oracle_tolerance: float | None, **options
+) -> dict:
     """Run noop, negative and oracle, then judge them with the suite's expectations."""
     phibench.validate_oracle_tolerance(oracle_tolerance)
-    results = {control: run_mode(task, control, out, **options)
-               for control in phibench.CONTROLS}
+    results = {control: run_mode(task, control, out, **options) for control in phibench.CONTROLS}
     assessment = phibench.assess_controls(
-        task, {control: result.get("score") for control, result in results.items()},
-        oracle_tolerance=oracle_tolerance)
+        task,
+        {control: result.get("score") for control, result in results.items()},
+        oracle_tolerance=oracle_tolerance,
+    )
     assessment["runs"] = {
-        control: {"status": result.get("status"), "score": result.get("score"),
-                  "result": str(Path(out) / control / "result.json")}
-        for control, result in results.items()}
+        control: {
+            "status": result.get("status"),
+            "score": result.get("score"),
+            "result": str(Path(out) / control / "result.json"),
+        }
+        for control, result in results.items()
+    }
     executor = options.get("executor")
     assessment["executor"] = executor
     if executor == "rootless":
-        assessment["fidelity_note"] = ("rootless replay of the task image; Dockerfile steps it "
-                                       "did not run are listed in each result.json")
-    Path(out, "selfcheck.json").write_text(json.dumps(assessment, indent=2, ensure_ascii=False),
-                                           encoding="utf-8")
+        assessment["fidelity_note"] = (
+            "rootless replay of the task image; Dockerfile steps it "
+            "did not run are listed in each result.json"
+        )
+    Path(out, "selfcheck.json").write_text(
+        json.dumps(assessment, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     return assessment
 
 
@@ -609,8 +773,14 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
         str(logs),
         *options,
     ]
-    result = {"suite": openrsi.SUITE, "task": args.task, "mode": mode, "agent": agent,
-              "gpus": args.gpus, "model": getattr(args, "model", None)}
+    result = {
+        "suite": openrsi.SUITE,
+        "task": args.task,
+        "mode": mode,
+        "agent": agent,
+        "gpus": args.gpus,
+        "model": getattr(args, "model", None),
+    }
     # Keep the harness's shared data root for GPU leases; only logs are per invocation.
     try:
         result["returncode"] = subprocess.run(argv, stdout=sys.stderr, check=False).returncode
@@ -621,8 +791,20 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
     else:
         try:
             result.update(openrsi.read_result(logs, args.task, agent))
-        except (OSError, ValueError, OverflowError):
-            result["status"] = "invalid_result"
+        except OSError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is missing or unreadable"
+            )
+        except UnicodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid UTF-8"
+            )
+        except json.JSONDecodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid JSON"
+            )
+        except (ValueError, OverflowError) as exc:
+            result.update(status="invalid_result", result_error=str(exc))
         else:
             result["status"] = "graded"
     if mode == "oracle":
@@ -646,22 +828,46 @@ def command(args) -> tuple[dict | list, int]:
     if args.external_action == "list":
         return list_command(root), 0
     task = phibench.get_task(root, args.task)
-    options = {"executor": args.executor, "proot": args.proot, "python": args.python,
-               "python_env": args.python_env, "runner_args": args.runner_arg or []}
+    options = {
+        "executor": args.executor,
+        "proot": args.proot,
+        "python": args.python,
+        "python_env": args.python_env,
+        "runner_args": args.runner_arg or [],
+    }
     agent_env = {}
     for name in getattr(args, "agent_env", None) or []:
         if name not in os.environ:
             raise ValueError(f"--agent-env {name}: not set in this process")
         agent_env[name] = os.environ[name]
     if args.external_action == "selfcheck":
-        result = selfcheck(task, Path(args.output), oracle_tolerance=args.oracle_tolerance,
-                           **options)
+        result = selfcheck(
+            task, Path(args.output), oracle_tolerance=args.oracle_tolerance, **options
+        )
         return result, 0 if result["verdict"] == "PASS" else 1
-    result = run_mode(task, args.mode, Path(args.output), candidate_patch=args.candidate_patch,
-                      agent_command=args.agent_command, agent_env=agent_env,
-                      inferrsi_plugin=getattr(args, "inferrsi_plugin", None), **options)
+    result = run_mode(
+        task,
+        args.mode,
+        Path(args.output),
+        candidate_patch=args.candidate_patch,
+        agent_command=args.agent_command,
+        agent_env=agent_env,
+        inferrsi_plugin=getattr(args, "inferrsi_plugin", None),
+        **options,
+    )
     return result, 0 if result.get("status") == "graded" else 1
 
 
-__all__ = ["EXECUTORS", "MODES", "command", "docker_argv", "list_command", "parse_dockerfile",
-           "proot_argv", "run_mode", "selfcheck", "stage_inferrsi_plugin", "stage_rootless"]
+__all__ = [
+    "EXECUTORS",
+    "MODES",
+    "command",
+    "docker_argv",
+    "list_command",
+    "parse_dockerfile",
+    "proot_argv",
+    "run_mode",
+    "selfcheck",
+    "stage_inferrsi_plugin",
+    "stage_rootless",
+]
