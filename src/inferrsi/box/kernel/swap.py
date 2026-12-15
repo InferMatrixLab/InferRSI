@@ -160,6 +160,30 @@ def _staged_class_mro(definition):
     return tuple(mro)
 
 
+def _mark_attribute_lines(tree):
+    """Give attribute loads distinct line numbers in the validation-only AST."""
+    nodes = tuple(ast.walk(tree))
+    line = 1 + max(
+        getattr(node, "end_lineno", None) or getattr(node, "lineno", 0) for node in nodes
+    )
+    # Code lookup uses the original first decorator line for decorated definitions.
+    decorators = {
+        id(decorator)
+        for node in nodes
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+    }
+    for node in nodes:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and id(node) not in decorators
+        ):
+            node.lineno = node.end_lineno = line
+            node.col_offset = node.end_col_offset = 0
+            line += 1
+
+
 def _call_shapes(tree):
     """Index full attribute spans, including reads that are not direct calls."""
     shapes = {}
@@ -479,6 +503,9 @@ def validate_method_removals(entries):
 
     for module, locations, namespace, tree in views:
         # Unchanged live functions can still have line positions from an earlier source layout.
+        if sys.version_info < (3, 11):
+            # CPython 3.10 reports lines for member loads but has no bytecode columns.
+            _mark_attribute_lines(tree)
         compiled = _compile(tree, str(module.path))
         calls = _call_shapes(tree)
         for target, (owner, name) in locations.items():
