@@ -173,9 +173,16 @@ def read_reward(verifier_dir: Path) -> dict:
         if result["reward"] is None:
             result["reward"] = _finite(data.get("reward"))
             result["source"] = name if result["reward"] is not None else None
-        for key in ("speedup", "ref_speedup"):
-            if result[key] is None:
-                result[key] = _finite(data.get(key))
+        if result["speedup"] is None:
+            result["speedup"] = _finite(data.get("speedup"))
+        # Only missing or null references may fall back to the frozen task anchor.
+        raw_ref = data.get("ref_speedup")
+        if raw_ref is not None:
+            ref = _finite(raw_ref)
+            if ref is None:
+                _merge_hard_fail_reasons(result["hard_fail_reasons"], ["invalid_ref_speedup"])
+            elif result["ref_speedup"] is None:
+                result["ref_speedup"] = ref
         if result["schema_version"] is None:
             result["schema_version"] = data.get("schema_version")
         _merge_hard_fail_reasons(result["hard_fail_reasons"], data.get("hard_fail_reasons"))
@@ -242,6 +249,9 @@ def judge_control(task: PhiTask, control: str, score: dict | None, *,
     if "invalid_hard_fail_reasons" in reasons:
         return {"control": control, "verdict": "INCONCLUSIVE",
                 "reason": "grader wrote malformed hard_fail_reasons"}
+    if "invalid_ref_speedup" in reasons:
+        return {"control": control, "verdict": "INCONCLUSIVE",
+                "reason": "grader wrote invalid ref_speedup"}
     if control in ("noop", "negative"):
         if reward == 0.0:
             return {"control": control, "verdict": "PASS", "reason": "reward is 0 as expected"}
