@@ -2,7 +2,7 @@
 
 The diagrams and counts record the layout migration in [#516](https://github.com/InferMatrixLab/InferRSI/pull/516). The library has one physical root, one source location per registered skill and one authored file per engineering finding. Search and the catalog are two views over those sources. The migration manifest maps historical checkout paths and revisions. The [skill coverage snapshot](../../skill-coverage.md#snapshot) reports the registry count for this checkout. [Migration manifest](../../skill-layout-migration.csv)
 
-To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
+To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/knowledge/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
 
 ## Atomic library for domain authors and Apps
 
@@ -51,7 +51,7 @@ Set the half-open byte range and slice SHA-256 in `metadata.atom.source_span`.
 For a full file use `[0, size]` in bytes and the same digest for the file and
 the slice. Update composition pins and the publication grant to use the new
 Bundle revision. In a clean worktree at a simulated squash onto the current `main`, run
-`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+`python tools/release/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
 Existing revisions resolve to their original bytes in sealed snapshots.
 
 For a Case backed by released files, `case_resources` maps each public resource
@@ -106,7 +106,7 @@ compare the candidate with decision cards captured from the released wheel.
   builds all seven entries and a supporting skill.
 - For the task-domain migration, read the [v0.3.4 owner and byte
   map](../../../tests/fixtures/atomic-reader/task-domain-v0.3.4.json). Run
-  `inferrsi skills --root <generation>/skills enter task-debug` against a
+  `inferrsi read --task task-debug --root <generation>/skills` against a
   built candidate to open the complete primary procedure. Use the same root
   with `resource inference-task-router references/routes/debug.json` for its
   original routing card. The card's candidate skill IDs identify owners to
@@ -130,13 +130,13 @@ compare the candidate with decision cards captured from the released wheel.
 
 Project-service reuse has a separate receipt format that excludes content
 fingerprints. The pinned-finding capture above covers ordinary managed
-optimization. For `evaluation_mode=service_reuse`, use the service's own
-receipt path. In the [#709 CLI](https://github.com/InferMatrixLab/InferRSI/pull/709),
-`find --session` retains the source at search time and its returned `read_args`
-open and page that retained version, including relative resources. The new
-pinned capture rejects this mode before reading or writing session state.
-Atomic finding selection for this mode needs a service-compatible receipt
-and belongs to the subsequent Reader adaptation.
+optimization. For `evaluation_mode=service_reuse` on a sealed release, use
+[service Find](../service-reuse-campaigns.md) with `--session`, an explicit
+Record `--purpose` and any known `--conditions`. Follow the returned `read_args`.
+The service retains the authorized sources by value and rechecks eligibility
+on Read. Without a purpose, Find refuses the request before opening any
+legacy catalog. The [#709 CLI](https://github.com/InferMatrixLab/InferRSI/pull/709)
+source paging path remains available for unsealed checkouts.
 
 ## 1. Task layers and evidence
 
@@ -181,7 +181,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    Q["Main agent receives inference task"] --> P["Choose primary by outcome; skills enter loads its full procedure"]
+    Q["Main agent receives inference task"] --> P["Choose primary by outcome; read --task loads its full procedure"]
     P --> R["Capture actual run, acceptance gates and search budget"]
     R --> D["Observation triggers a supporting question"]
     D -->|Known owner| I["Explicit read / resource / capture by ID and revision"]
@@ -261,13 +261,13 @@ LLM, Omni, TTS, Diffusion and RLT describe workload conditions. CUDA, ROCm, Asce
 ## Search and read examples
 
 ```bash
-inferrsi skills enter task-accuracy
+inferrsi read --task task-accuracy
 inferrsi find "TTS quality regression after engine upgrade"
 inferrsi knowledge list --tier peer --repo-type qwen3_tts_engine --backend ascend --json
 inferrsi knowledge show flashinfer.cuda.llm.paged_decode_dispatch
 ```
 
-For an inference task, run `inferrsi skills enter <task-id>` and read its returned `instructions` before choosing the first supporting query. Its decision points specify the observation that warrants opening a supporting skill, the evidence to retrieve and the next action. A direct evidence lookup outside the main agent workflow can still use an exact ID or free text. The compatibility router retains its historical resource paths.
+For an inference task, run `inferrsi read --task <task-id>` and read its returned `instructions` before choosing the first supporting query. Its decision points specify the observation that warrants opening a supporting skill, the evidence to retrieve and the next action. A direct evidence lookup outside the main agent workflow can still use an exact ID or free text. The compatibility router retains its historical resource paths.
 
 For an exact read of an authored finding, the reader validates the selected record and the inputs of its bundle. A stale metadata edit in an unrelated skill cannot block a standalone finding such as FlashInfer paged decode. A record that declares linked skill documents retains its library dependencies and bundle revision checks. Changes to those dependencies can invalidate a pinned read.
 
@@ -275,7 +275,12 @@ Find skips incidental system files such as `.DS_Store` beside the records and st
 
 ## Design choices and benefits
 
-Agent V describes Git-backed shared memory with human guidance, hard-to-rediscover facts, indexed workflows and session experience. InferRSI adopts the distinction between a procedure, a scoped finding and a run. Accepted findings enter through review. Frozen experiment materials stay in `evidence/`. [Agent V](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference)
+Agent V describes Git-backed shared memory with human guidance, hard-to-rediscover facts, indexed workflows and session experience. InferRSI distinguishes a procedure, a scoped finding and a run. [Agent V](https://inferact.ai/news/agent-v-connecting-people-and-agents-for-autonomous-inference)
+
+Ordinary findings enter through [Knowledge review](knowledge-contribution-workflow.md#choose-the-submission).
+Keep raw results in the source project and link the fixed comparison. Existing
+frozen materials stay in place. Only separately authorized feedback, attribution
+and formal archives follow their respective `evidence/` procedures.
 
 MindIE Agent separates agent capabilities, knowledge and execution plugins. KDA specializes in kernel development. Cannbot Skills packages Ascend procedures for reuse. InferRSI needs cross-engine, cross-model and cross-platform retrieval as well as evidence qualification. It combines a task front door, technical owners, stable IDs and scoped evidence. A claim that it retrieves better than any of these projects requires a common task benchmark. [MindIE Agent](https://github.com/mindie-agent/mindie-agent) · [KDA](https://github.com/NVlabs/kda) · [Cannbot Skills](https://github.com/hicann/cannbot-skills)
 

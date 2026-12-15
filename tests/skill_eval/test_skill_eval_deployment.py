@@ -8,9 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from inferrsi.apps.integrations.anthropic import anthropic_agent as agent
-from tools import skill_eval_auto as auto
-from tools import skill_eval_pr as pr
-from tools.skill_eval_budget import Binding, BudgetError, Genesis, Ledger, reserve
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import core as pr
+from tools.skill_eval.pr.budget import Binding, BudgetError, Genesis, Ledger, reserve
 
 # Freeze observation time: an expired deployment must not make CI depend on wall time.
 OBSERVED = 1793184828

@@ -10,7 +10,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, closed]
     paths:
       - src/inferrsi/knowledge/data/skill_library/**
-      - tools/skill_eval_*
+      - tools/skill_eval/pr/**
+      - tools/skill_eval/compare/**
+      - tools/skill_eval/historical/**
+      - tools/skill_eval/cloud/**
+      - tools/governance/github_errors.py
       - tests/fixtures/skill-comparison/**
       - .github/workflows/skill-eval-pr.yml
   workflow_dispatch:
@@ -81,7 +85,7 @@ jobs:
         id: prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m tools.skill_eval_pr prepare --output prepared
+        run: python -m tools.skill_eval.pr prepare --output prepared
       - uses: actions/upload-artifact@v4
         with:
           name: skill-eval-plan
@@ -115,10 +119,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SKILL_EVAL_YIBUAPI_KEY: ${{ secrets.SKILL_EVAL_YIBUAPI_KEY }}
-        run: python -m tools.skill_eval_pr control --output prepared
+        run: python -m tools.skill_eval.pr control --output prepared
       - name: Package retained results even after interruption
         if: always()
-        run: python -m tools.skill_eval_pr pack --output prepared
+        run: python -m tools.skill_eval.pr pack --output prepared
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -150,12 +154,12 @@ jobs:
       - name: Rebuild trusted inputs; never execute artifact code
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m tools.skill_eval_pr prepare --output prepared
+        run: python -m tools.skill_eval.pr prepare --output prepared
       - name: Update the single revision-bound summary from retained data
         env:
           SKILL_EVAL_AUTO_SOURCE: ${{ github.event_name == 'pull_request_target' && needs.plan.outputs.auto_candidate == 'true' }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m tools.skill_eval_pr publish --output prepared
+        run: python -m tools.skill_eval.pr publish --output prepared
       - uses: actions/upload-artifact@v4
         if: always()
         with:

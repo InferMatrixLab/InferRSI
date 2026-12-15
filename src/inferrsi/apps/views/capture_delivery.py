@@ -18,11 +18,14 @@ from inferrsi.harness.records.evidence import (
 from inferrsi.harness.records.knowledge_capture import (
     MAX_CONTEXT_CAPTURE_BYTES,
     collect_envelope,
+    decision_read_args,
+    delivered_resources,
     ranking_identity,
     scoped_response,
 )
 from inferrsi.harness.records.optimization_log import _unique
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.json import stable_json
 from inferrsi.knowledge.atomic.knowledge_operations import identifiable_source
 
 from .codex_knowledge import _REVISION, _ref, external_hit_refs
@@ -114,15 +117,44 @@ def _managed_envelope(doc, reference):
             "receipt_kind", "knowledge_search" if action == "find" else "delivered_context",
         )
         ref = {"path": reference["path"], "kind": kind, "sha256": reference["sha256"]}
-        return json.dumps(scoped_response(doc, ref, "."), ensure_ascii=False, indent=2)
+        response = scoped_response(doc, ref, ".")
+        if "decision" in doc["request"]:
+            return stable_json(response).decode()
+        return json.dumps(response, ensure_ascii=False, indent=2)
     envelope = {"reference": reference, "context": doc}
     if is_archived_collect(doc):
         envelope = collect_envelope(doc, reference["path"], reference["sha256"])
     return json.dumps(envelope, ensure_ascii=False, indent=2)
 
 
+def _relocate_decision_find(line):
+    """Normalize only the session path of an exact, canonical scoped Find return."""
+    if '"kind":"knowledge_search"' not in line:
+        return line
+    try:
+        result = json.loads(line)
+        if (result["reference"]["kind"] != "knowledge_search"
+                or stable_json(result).decode() != line):
+            return line
+        for hit in result["items"]:
+            args = hit["read_args"]
+            if ("decision_receipt" not in hit or not isinstance(args, list)
+                    or args.count("--session") != 1):
+                return line
+            pos = args.index("--session") + 1
+            if (pos >= len(args) or not all(isinstance(value, str) for value in args)
+                    or args != decision_read_args(hit, result["reference"], args[pos])):
+                return line
+            args[pos] = "."
+        return stable_json(result).decode()
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return line
+
+
 def portable_find_return(text):
     """Compare scoped read commands after relocating their local CLI argument paths."""
+    if '"kind":"knowledge_search"' in text:
+        text = "\n".join(_relocate_decision_find(line) for line in text.split("\n"))
     if ('"kind": "knowledge_search"' not in text
             and not ('"kind": "delivered_context"' in text and '"next_read_args"' in text)):
         return text
@@ -210,6 +242,10 @@ def managed_local_output(output):
 
 def _matched_envelope(chunk, body):
     chunk = "\n" + chunk.replace("\r\n", "\n") + "\n"
+    if "\n" not in body:
+        if '"kind":"knowledge_search"' in body:
+            chunk = portable_find_return(chunk)
+        return f"\n{body}\n" in chunk, None
     is_search = '"kind": "knowledge_search"' in body
     if is_search or '"next_read_args"' in body:
         chunk = portable_find_return(chunk)
@@ -265,7 +301,7 @@ def visible_capture_resources(doc, texts):
         return visible
     chunks = ["\n" + text + "\n" for text in texts]
     for context in doc["contexts"]:
-        for resource in context["resources"]:
+        for resource in delivered_resources(context):
             if not resource["content"]:
                 continue
             block = assemble_context_text([{
@@ -353,7 +389,7 @@ def _capture_passages(doc, selections, visible, excerpts):
         if line is None:
             raise ValueError("Indexer review needs a positive source line")
         resources = [resource for context in doc["contexts"] if context["ref"] == ref
-                     for resource in context["resources"] if resource["path"] == path]
+                     for resource in delivered_resources(context) if resource["path"] == path]
         if len(resources) != 1:
             raise ValueError("Indexer review must name one exact captured resource")
         lines = _output_lines(resources[0]["content"])
@@ -368,7 +404,7 @@ def _capture_passages(doc, selections, visible, excerpts):
         ref = context["ref"]
         if ref not in excerpts:
             continue
-        for resource in context["resources"]:
+        for resource in delivered_resources(context):
             path = resource["path"]
             if (ref, path) not in visible:
                 continue
@@ -389,9 +425,9 @@ def _capture_passages(doc, selections, visible, excerpts):
 def capture_event(context_id, captured, *, archive=False, return_chunks=None,
                   return_line=None, selected_passages=(), excerpts=None):
     doc, source, digest = captured
-    resources = {c["ref"]: [r["path"] for r in c["resources"]] for c in doc["contexts"]}
+    resources = {c["ref"]: [r["path"] for r in delivered_resources(c)] for c in doc["contexts"]}
     ranges = {c["ref"]: r["content_range"] for c in doc["contexts"]
-              for r in c["resources"] if "content_range" in r}
+              for r in delivered_resources(c) if "content_range" in r}
     materials = []
     scoped_find = (doc.get("retrieval") or {}).get("entrypoint") == "find"
     archived_collect = is_archived_collect(doc)

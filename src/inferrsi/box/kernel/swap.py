@@ -36,10 +36,11 @@ from weakref import ref
 
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
-from . import jit, syntax
-from .branches import ActiveBranch
+from . import context_managers, jit, syntax
+from .branches import ActiveBranch, ClassBranch, class_branch_changes, class_branches
 from .dataclass_repair import DataclassRepair
-from .journal import MISSING, Journal
+from .field_annotations import FieldAnnotations, annotation_binding_lines, check_immediate_bindings
+from .journal import MISSING, Journal, Slot
 from .repair import InstanceRepair, added_keyword_stub
 from .repair_subclasses import enrolled_classes
 from .thin_init import thin_constructor
@@ -76,7 +77,10 @@ def _compile(tree: ast.Module, filename: str, flags: int = 0) -> CodeType:
         raise BoxError("restart_required", "module cannot be compiled") from exc
 
 
-def _node(tree: ast.Module, name: str, branch=None) -> list[ast.ClassDef | ast.FunctionDef]:
+def _node(
+    tree: ast.Module, name: str, branch=None, class_branches=None,
+) -> list[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
+    class_branch = class_branches.get(name) if class_branches else None
     parts = name.split(".")
     path = []
     parent = tree
@@ -85,6 +89,10 @@ def _node(tree: ast.Module, name: str, branch=None) -> list[ast.ClassDef | ast.F
         matches = [node for node in parent.body if isinstance(node, kind) and node.name == part]
         if branch is not None and len(parts) == 1:
             matches.extend(node for node in branch.definitions(tree) if node.name == part)
+        if class_branch is not None and i == len(parts) - 1:
+            guarded = class_branch.definition(parent, part)
+            if guarded is not None:
+                matches.append(guarded)
         if len(matches) != 1:
             raise BoxError("restart_required", "target has no unique direct source definition")
         parent = matches[0]
@@ -158,6 +166,30 @@ def _staged_class_mro(definition):
         pending = [path[1:] if path[0] is head else path for path in pending]
         pending = [path for path in pending if path]
     return tuple(mro)
+
+
+def _mark_attribute_lines(tree):
+    """Give attribute loads distinct line numbers in the validation-only AST."""
+    nodes = tuple(ast.walk(tree))
+    line = 1 + max(
+        getattr(node, "end_lineno", None) or getattr(node, "lineno", 0) for node in nodes
+    )
+    # Code lookup uses the original first decorator line for decorated definitions.
+    decorators = {
+        id(decorator)
+        for node in nodes
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        for decorator in node.decorator_list
+    }
+    for node in nodes:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and id(node) not in decorators
+        ):
+            node.lineno = node.end_lineno = line
+            node.col_offset = node.end_col_offset = 0
+            line += 1
 
 
 def _call_shapes(tree):
@@ -452,7 +484,8 @@ def validate_method_removals(entries):
                 owner, name = _location(module.module, target, namespace=namespace)
                 if isinstance(owner, (type, ClassPlan)):
                     planned.setdefault(id(owner), {})[name] = _prospective_method_shape(
-                        module, plan, target, _node(tree, target, module.branch)[-1], namespace
+                        module, plan, target,
+                        _node(tree, target, module.branch, module.class_branches)[-1], namespace,
                     )
         classes.update(
             (id(value), value)
@@ -479,6 +512,9 @@ def validate_method_removals(entries):
 
     for module, locations, namespace, tree in views:
         # Unchanged live functions can still have line positions from an earlier source layout.
+        if sys.version_info < (3, 11):
+            # CPython 3.10 reports lines for member loads but has no bytecode columns.
+            _mark_attribute_lines(tree)
         compiled = _compile(tree, str(module.path))
         calls = _call_shapes(tree)
         for target, (owner, name) in locations.items():
@@ -486,7 +522,7 @@ def validate_method_removals(entries):
             if isinstance(owner, (type, ClassPlan)):
                 shape = planned.get(id(owner), {}).get(name)
                 descriptor = shape[1] if shape else type(syntax.raw_namespace(owner)[name])
-            code = _code(compiled, _node(tree, target, module.branch))
+            code = _code(compiled, _node(tree, target, module.branch, module.class_branches))
             if _reads_removed_method(
                 code,
                 owner,
@@ -598,12 +634,12 @@ def _unwrapped_member(value):
     return value
 
 
-def _resolve(owner: ModuleType | type | None, name: str):
+def _resolve(owner: ModuleType | type | None, name: str, *, unwrap=True):
     for part in name.split("."):
         if not isinstance(owner, (ModuleType, type)):
             return None
         owner = syntax.raw_namespace(owner).get(part)
-    return _unwrapped_member(owner)
+    return _unwrapped_member(owner) if unwrap else owner
 
 
 def _function(value):
@@ -635,28 +671,69 @@ def _module_origin(module: ModuleType, source_root: Path) -> Path:
     return path
 
 
-def _source_binding(module, name, path, parsed, *, constructor=False, branch=None):
-    value = _resolve(module, name)
-    function = _function(value)
+def _context_decorators_match(module, name, value, decorators):
+    descriptor = type(value)
+    if descriptor not in (FunctionType, staticmethod, classmethod):
+        return False
+    owner, _ = _location(module, name)
+    namespace = ChainMap(syntax.raw_namespace(owner), vars(module))
+    expected = (context_managers.DECORATOR,)
+    if descriptor in (staticmethod, classmethod):
+        expected = (descriptor, *expected)
+    return len(decorators) == len(expected) and all(
+        _static_reference(node, namespace) is target
+        for node, target in zip(decorators, expected, strict=True)
+    )
+
+
+def _source_binding(
+    module, name, path, parsed, *, constructor=False, branch=None, class_branches=None,
+):
+    value = _resolve(module, name, unwrap=False)
+    generator = context_managers.wrapped_generator(value)
+    if generator is None:
+        value = _unwrapped_member(value)
+    function = generator if generator is not None else _function(value)
     if (
         (not constructor and name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES)
         or not isinstance(function, FunctionType)
         or function.__globals__ is not vars(module)
-        or function.__code__.co_flags & _UNSUPPORTED_FLAGS
+        or generator is None and function.__code__.co_flags & _UNSUPPORTED_FLAGS
     ):
         syntax.reject("target is not a registered synchronous binding")
     code = function.__code__
     if Path(code.co_filename).resolve() != path:
         raise BoxError("binding_mismatch", "target code was loaded outside the source file")
     tree, compiled = parsed(code.co_filename)
-    ast_path = _node(tree, name, branch)
+    ast_path = _node(tree, name, branch, class_branches)
+    if class_branches and name in class_branches:
+        class_branches[name].verify(module, name)
+        if code.co_firstlineno != min(
+            [ast_path[-1].lineno, *(d.lineno for d in ast_path[-1].decorator_list)]
+        ):
+            raise BoxError("binding_mismatch", "loaded method is from a different class branch")
     if branch is not None and ast_path[0] not in tree.body:
         branch.verify(module)
     if _code(compiled, ast_path) != code:
         raise BoxError("binding_mismatch", "loaded code differs from source definition")
+    if generator is not None and not _context_decorators_match(
+        module, name, value, ast_path[-1].decorator_list
+    ):
+        syntax.reject("context manager does not have a verified standard decorator binding")
     if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
         syntax.reject("target references reserved witness hook")
     return value, function, ast_path
+
+
+def has_annotated_target(module, allow):
+    return any(
+        allow(f"{name}.{leaf}")
+        for name, cls in vars(module).items()
+        if type(cls) is type and syntax.raw_namespace(cls).get("__module__") == module.__name__
+        for annotations in (syntax.raw_namespace(cls).get("__annotations__"),)
+        if type(annotations) is dict
+        for leaf in annotations if isinstance(leaf, str)
+    )
 
 
 def discover_targets(
@@ -665,8 +742,9 @@ def discover_targets(
     *,
     allow_target: Callable[[str], bool] | None = None,
     branch=None,
+    read_class_guard=None,
 ) -> dict[str, tuple[Callable[[], object], ...]]:
-    """Discover all direct patchable synchronous functions and methods in a loaded module."""
+    """Discover patchable synchronous functions, methods, and context manager bodies."""
     resolved_root = source_root.resolve(strict=True)
     path = _module_origin(module, resolved_root)
     if HIT_HOOK in vars(module):
@@ -674,7 +752,10 @@ def discover_targets(
     source = _read_source(path)
     parsed = _source_parser(source)
     tree, _ = parsed(str(path))
-    candidates = [node.name for node in branch.definitions(tree)] if branch else []
+    guarded = class_branches(tree, module, read_class_guard, branch)
+    candidates = list(guarded)
+    if branch:
+        candidates.extend(node.name for node in branch.definitions(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
             candidates.append(node.name)
@@ -684,16 +765,24 @@ def discover_targets(
                     candidates.append(f"{node.name}.{child.name}")
     discovered: dict[str, tuple[Callable[[], object], ...]] = {}
     seen_codes: set[CodeType] = set()
+    context_heap_covered = None
     for name in candidates:
         if name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES:
             continue
         if allow_target is not None and not allow_target(name):
             continue
         try:
-            _, function, _ = _source_binding(module, name, path, parsed, branch=branch)
+            _, function, _ = _source_binding(
+                module, name, path, parsed, branch=branch, class_branches=guarded,
+            )
         except (OSError, RuntimeError, BoxError):
             continue
         code = function.__code__
+        if context_managers.generator_code(code):
+            if context_heap_covered is None:
+                context_heap_covered = context_managers.heap_covered()
+            if not context_heap_covered:
+                continue
         if code in seen_codes:
             continue
         seen_codes.add(code)
@@ -744,10 +833,31 @@ class SourcePlan:
     captures: dict = field(default_factory=dict)
     guarded: dict = field(default_factory=dict)
     branch: ActiveBranch | None = None
+    class_guards: dict[str, ClassBranch] = field(default_factory=dict)
+    field_annotations: dict[str, FieldAnnotations] = field(default_factory=dict)
+
+    @property
+    def global_writes(self):
+        writes = self.deleted | self.classes.keys() | self.imports.keys()
+        for key, _ in self.units:
+            if key[0] == "constant":
+                writes.update(key[1])
+            elif key[0] == "doc":
+                writes.add("__doc__")
+        writes.update(name for name in (*self.additions, *self.removals) if "." not in name)
+        return writes
 
     @property
     def runtime_targets(self):
         return self.codes.keys() | self.additions.keys()
+
+    @property
+    def contextmanager_codes(self):
+        return (
+            code for edit in self.codes.values()
+            if context_managers.generator_code(edit.canonical)
+            for code in (edit.canonical, edit.live)
+        )
 
 
 @dataclass(frozen=True)
@@ -977,11 +1087,34 @@ def _functions_with_code(code, namespace):
     ]
 
 
-def _live_nested(pairs, namespace):
+def _functions_by_code(codes):
+    unique = []
+    seen = set()
+    for code in codes:
+        key = id(code)
+        if key not in seen:
+            seen.add(key)
+            unique.append(code)
+    if not unique:
+        return {}
+    found: dict[int, list[FunctionType]] = {}
+    for value in gc.get_referrers(*unique):
+        if isinstance(value, FunctionType):
+            key = id(value.__code__)
+            if key in seen:
+                found.setdefault(key, []).append(value)
+    return found
+
+
+def _live_nested(pairs, namespace, by_code=None):
+    if by_code is None:
+        by_code = _functions_by_code(previous for previous, _, _ in pairs if previous is not None)
     for previous, candidate, compatible in pairs:
         if previous is None:
             continue
-        for function in _functions_with_code(previous, namespace):
+        for function in by_code.get(id(previous), ()):
+            if function.__code__ is not previous or function.__globals__ is not namespace:
+                continue
             if not compatible:
                 syntax.reject("a live nested function has an incompatible signature or closure")
             yield ref(function), candidate
@@ -993,39 +1126,71 @@ class LocalCapture:
     candidate: tuple
     retained: dict
     namespace: dict
+    armed_refcounts: dict[int, int] | None = None
 
     def verify(self, *, undo=False):
-        failure = "in_doubt" if undo else "restart_required"
-        if sys.implementation.name != "cpython" or gc.get_freeze_count():
-            raise BoxError(failure, "cannot enumerate nested objects on this heap")
-        codes = {id(code) for code in (self.candidate if undo else self.previous)}
-        if not undo and any(
-            (function := reference()) is not None and function.__code__ is not expected
-            for reference, expected in self.retained.items()
-        ):
-            raise BoxError(failure, "a prepared nested function changed")
-        if not codes:
-            return
-        # Suspended frames are absent from sys._current_frames(), including on Python 3.10.
-        for obj in gc.get_objects():
-            kind = type(obj)
-            if kind is FunctionType and id(obj.__code__) in codes:
-                if obj.__globals__ is not self.namespace or (
-                    not undo and ref(obj) not in self.retained
-                ):
-                    raise BoxError(failure, "cannot verify a live nested function")
-            elif (
-                kind is GeneratorType
-                and id(obj.gi_code) in codes
-                and obj.gi_frame is not None
-                or kind is CoroutineType
-                and id(obj.cr_code) in codes
-                and obj.cr_frame is not None
-                or kind is AsyncGeneratorType
-                and id(obj.ag_code) in codes
-                and obj.ag_frame is not None
+        verify_captures((self,), undo=undo)
+
+
+def verify_captures(captures, *, undo=False, changes=None):
+    if not captures:
+        return
+    failure = "in_doubt" if undo else "restart_required"
+    if sys.implementation.name != "cpython" or gc.get_freeze_count():
+        raise BoxError(failure, "cannot enumerate nested objects on this heap")
+    if not undo:
+        for capture in captures:
+            if any(
+                (function := reference()) is not None and function.__code__ is not expected
+                for reference, expected in capture.retained.items()
             ):
-                raise BoxError(failure, "a nested generator or coroutine has a suspended frame")
+                raise BoxError(failure, "a prepared nested function changed")
+    live_refs = _plan_code_refcounts(changes) if undo and changes is not None else None
+    owners_by_code: dict[int, list[LocalCapture]] = {}
+    suspect: list[CodeType] = []
+    for capture in captures:
+        codes = capture.candidate if undo else capture.previous
+        armed = capture.armed_refcounts if undo else None
+        for i in range(len(codes)):
+            cid = id(codes[i])
+            if armed is not None and live_refs is not None:
+                expected = armed.get(cid)
+                if (
+                    expected is not None
+                    and live_refs.get(cid) == expected
+                    and sys.getrefcount(codes[i]) - 1 == expected
+                ):
+                    continue
+            owners = owners_by_code.get(cid)
+            if owners is None:
+                owners_by_code[cid] = [capture]
+                suspect.append(codes[i])
+            else:
+                owners.append(capture)
+    if not suspect:
+        return
+    for obj in gc.get_referrers(*suspect):
+        kind = type(obj)
+        if kind is FunctionType:
+            targets = owners_by_code.get(id(obj.__code__))
+            if targets is not None:
+                for capture in targets:
+                    if obj.__globals__ is not capture.namespace or (
+                        not undo and ref(obj) not in capture.retained
+                    ):
+                        raise BoxError(failure, "cannot verify a live nested function")
+        elif (
+            kind is GeneratorType
+            and id(obj.gi_code) in owners_by_code
+            and obj.gi_frame is not None
+            or kind is CoroutineType
+            and id(obj.cr_code) in owners_by_code
+            and obj.cr_frame is not None
+            or kind is AsyncGeneratorType
+            and id(obj.ag_code) in owners_by_code
+            and obj.ag_frame is not None
+        ):
+            raise BoxError(failure, "a nested generator or coroutine has a suspended frame")
 
 
 @dataclass
@@ -1034,21 +1199,148 @@ class ClosureReversal:
     before: CodeType | None
     namespace: dict
     migrated: frozenset
-    scan_escaped: bool = False
-    baseline: int = 0
+    armed_refcount: int | None = None
 
     def arm(self):
-        self.baseline = sys.getrefcount(self.code)
+        self.armed_refcount = None
 
     def restore(self, journal, ownership):
-        if not self.scan_escaped and sys.getrefcount(self.code) <= self.baseline:
-            return
-        for function in _functions_with_code(self.code, self.namespace):
-            if ref(function) in self.migrated:
+        restore_closures((self,), journal, ownership)
+
+
+def _plans_code_refcounts(plans):
+    counts: Counter[int] = Counter()
+    seen: set[int] = set()
+    stack: list[CodeType] = []
+    for plan in plans:
+        if isinstance(plan.created_code, CodeType):
+            stack.append(plan.created_code)
+        for _, unit_code in plan.units:
+            if isinstance(unit_code, CodeType):
+                stack.append(unit_code)
+        for compiled in (*plan.codes.values(), *plan.additions.values()):
+            for root in (compiled.canonical, compiled.live, compiled.constructed, compiled.stub):
+                if isinstance(root, CodeType):
+                    stack.append(root)
+            for _, code in compiled.nested:
+                counts[id(code)] += 1
+            for first, second in compiled.construction_nested:
+                counts[id(first)] += 1
+                counts[id(second)] += 1
+        for capture in plan.captures.values():
+            for code in capture.candidate:
+                counts[id(code)] += 1
+        for reversal in plan.reversals:
+            counts[id(reversal.code)] += 1
+            if reversal.before is not None:
+                counts[id(reversal.before)] += 1
+    while stack:
+        node = stack.pop()
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        for item in node.co_consts:
+            if isinstance(item, CodeType):
+                counts[id(item)] += 1
+                if id(item) not in seen:
+                    stack.append(item)
+    return counts
+
+
+def _plan_code_refcounts(changes):
+    return _plans_code_refcounts(change.plan for change in changes)
+
+
+def _previous_and_migrated_code_ids(changes):
+    previous_ids: set[int] = set()
+    migrated_ids: set[int] = set()
+    for change in changes:
+        for binding in change.module.bindings.values():
+            for root in (binding.canonical_code, binding.live_code, binding.function.__code__):
+                previous_ids.add(id(root))
+                previous_ids.update(map(id, _nested_codes(root)))
+        plan = change.plan
+        for capture in plan.captures.values():
+            previous_ids.update(map(id, capture.previous))
+        for reversal in plan.reversals:
+            if reversal.before is not None:
+                previous_ids.add(id(reversal.before))
+            if reversal.migrated:
+                migrated_ids.add(id(reversal.code))
+        for compiled in (*plan.codes.values(), *plan.additions.values()):
+            for _, code in compiled.nested:
+                migrated_ids.add(id(code))
+    return previous_ids, migrated_ids
+
+
+def arm_closures(changes):
+    can_arm = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+    if not can_arm:
+        for change in changes:
+            for capture in change.plan.captures.values():
+                capture.armed_refcounts = None
+            for closure in change.plan.reversals:
+                closure.armed_refcount = None
+        return
+    previous_ids, migrated_ids = _previous_and_migrated_code_ids(changes)
+    internal_refs = _plan_code_refcounts(changes)
+    for change in changes:
+        plan = change.plan
+        for capture in plan.captures.values():
+            armed: dict[int, int] = {}
+            candidates = capture.candidate
+            for i in range(len(candidates)):
+                cid = id(candidates[i])
+                if cid in previous_ids or cid in migrated_ids:
+                    continue
+                expected = internal_refs.get(cid)
+                if expected is not None and sys.getrefcount(candidates[i]) - 1 == expected:
+                    armed[cid] = expected
+            capture.armed_refcounts = armed
+        for closure in plan.reversals:
+            cid = id(closure.code)
+            if not closure.migrated and cid not in previous_ids and cid not in migrated_ids:
+                expected = internal_refs.get(cid)
+                if expected is not None and sys.getrefcount(closure.code) - 1 == expected:
+                    closure.armed_refcount = expected
+                    continue
+            closure.armed_refcount = None
+
+
+def restore_closures(closures, journal, ownership, *, changes=None):
+    if not closures:
+        return
+    can_skip = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+    live_refs = _plan_code_refcounts(changes) if can_skip and changes is not None else None
+    suspect = []
+    for closure in closures:
+        if (
+            can_skip
+            and live_refs is not None
+            and closure.armed_refcount is not None
+            and live_refs.get(id(closure.code)) == closure.armed_refcount
+            and sys.getrefcount(closure.code) - 1 == closure.armed_refcount
+        ):
+            continue
+        suspect.append(closure)
+    if not suspect:
+        return
+    by_code = _functions_by_code(closure.code for closure in suspect)
+    for closure in suspect:
+        functions = by_code.get(id(closure.code))
+        if not functions:
+            continue
+        for function in functions:
+            if (
+                function.__code__ is not closure.code
+                or function.__globals__ is not closure.namespace
+            ):
                 continue
-            if self.before is not None:
-                journal.attr(function, "__code__", self.before)
-            # Exclude the function list, loop variable and getrefcount argument.
+            if ref(function) in closure.migrated:
+                continue
+            if closure.before is not None:
+                journal.attr(function, "__code__", closure.before)
             elif ownership().escaped(id(function), sys.getrefcount(function) - 3):
                 raise BoxError("in_doubt", "an escaped nested function has no old code")
 
@@ -1092,6 +1384,7 @@ class _Binding:
     jit_scope: jit.JitScope | None = None
     origin: str = "base"
     capture_checked: bool = False
+    context_decorators: tuple[ast.expr, ...] = ()
 
     @classmethod
     def from_function(cls, name, function, canonical, value, kernel, *, aliases=(), origin="base"):
@@ -1129,7 +1422,26 @@ class _Binding:
                 and kernel._src == self.kernel_text
             )
         expected = self.live_code if instrumented else self.canonical_code
-        return value is self.value and self.function.__code__ is expected
+        return (
+            value is self.value and self.function.__code__ is expected
+            and (
+                not self.context_decorators
+                or context_managers.wrapped_generator(value) is self.function
+            )
+        )
+
+    def alias_matches(self, value):
+        if self.context_decorators:
+            return (
+                value is self.function or context_managers.wrapped_generator(value) is self.function
+            )
+        return _function(value) is self.function
+
+    def journal_code(self, journal, code):
+        if self.context_decorators:
+            journal.set(Slot(self.function, "__code__", getattr, context_managers.write_code), code)
+        else:
+            journal.attr(self.function, "__code__", code)
 
     def source_identity(self):
         return self.function, self.canonical_code.co_firstlineno, _code_hash(self.canonical_code)
@@ -1139,12 +1451,16 @@ class _Binding:
             "binding_id": self.binding_id,
             "code_hash": _code_hash(self.canonical_code),
             "verified_aliases": len(self.aliases),
-            **({"kind": "triton_jit"} if self.kernel is not None else {}),
+            **({"kind": "triton_jit"} if self.kernel is not None else
+               {"kind": "contextmanager"} if self.context_decorators else {}),
         }
 
 
 class ManagedModule:
-    """A fixed source module and explicit direct bindings and retained aliases."""
+    """A source module with enrolled bindings, aliases, and optional field reader caches.
+
+    Each annotation cache accessor returns the stable dict whose class-keyed entry it owns.
+    """
 
     def __init__(
         self,
@@ -1155,9 +1471,12 @@ class ManagedModule:
         instrument: bool = True,
         allow_target=None,
         branch=None,
+        read_class_guard=None,
+        annotation_caches=None,
         class_witnesses: Mapping[str, type] | None = None,
     ):
         self._init_bindings(module, allow_target, class_witnesses)
+        self.annotation_caches = annotation_caches or {}
         self.branch = branch
         self.ephemeral = False
         self.source_root = source_root.resolve(strict=True)
@@ -1168,9 +1487,28 @@ class ManagedModule:
         by_filename: dict[str, list[str]] = {}
         seen_codes: list[CodeType] = []
         parsed = _source_parser(self.source)
+        tree, _ = parsed(str(self.path))
+        guarded = class_branches(tree, module, read_class_guard, branch)
+        self.class_branches = {name: guarded[name] for name in targets if name in guarded}
+        self.class_guard_inputs = {
+            item for name, witness in self.class_branches.items()
+            for item in witness.inputs(module, name)
+        }
+        if self.class_guard_inputs:
+            declarations = syntax.declarations(tree.body)
+            for node in tree.body:
+                for binding in syntax._ordinary_imports(node):
+                    if (
+                        binding.member is not None
+                        and (module.__name__, binding.local) in self.class_guard_inputs
+                        and declarations[binding.local] == 1
+                        and (origin := _import_identity(binding, vars(module), module.__package__))
+                        is not None
+                    ):
+                        self.class_guard_inputs.add((origin[0].__name__, binding.member))
         for name, aliases in targets.items():
             value, function, ast_path = _source_binding(
-                module, name, self.path, parsed, branch=branch
+                module, name, self.path, parsed, branch=branch, class_branches=self.class_branches,
             )
             kernel, _ = jit.unwrap(value)
             code = function.__code__
@@ -1180,23 +1518,26 @@ class ManagedModule:
                 if _body(expression.body) != _body(ast_path[-1].body):
                     raise BoxError("binding_mismatch", "native JIT body differs from source")
             retained = tuple((alias, alias()) for alias in aliases)
-            if any(_function(value) is not function for _, value in retained):
-                raise BoxError("binding_mismatch", "retained alias points at different code")
             if any(code is prior for prior in seen_codes):
                 raise BoxError(
                     "restart_required", "registered binding shares code with another target"
                 )
             seen_codes.append(code)
-            self.bindings[name] = _Binding.from_function(
+            binding = _Binding.from_function(
                 name, function, code, value, kernel, aliases=retained
             )
-            if kernel is None:
+            if context_managers.generator_code(code):
+                binding.context_decorators = tuple(ast_path[-1].decorator_list)
+            if any(not binding.alias_matches(alias_value) for _, alias_value in retained):
+                raise BoxError("binding_mismatch", "retained alias points at different code")
+            self.bindings[name] = binding
+            if kernel is None and not binding.context_decorators:
                 by_filename.setdefault(code.co_filename, []).append(name)
 
         # Compile in memory and attach to functions only on activation.
         for filename, names in by_filename.items():
             tree, _ = parsed(filename)
-            paths = {name: _node(tree, name, branch) for name in names}
+            paths = {name: _node(tree, name, branch, self.class_branches) for name in names}
             for name, code in _compile_witnesses(tree, filename, module.__name__, paths).items():
                 self.bindings[name].live_code = code
         if instrument:
@@ -1206,6 +1547,9 @@ class ManagedModule:
         self.module = module
         self.repair_classes = enrolled_classes(module, class_witnesses or {})
         self.branch = None
+        self.class_branches = {}
+        self.class_guard_inputs = set()
+        self.annotation_caches = {}
         self.allow_target = allow_target or (lambda _: True)
         self.bindings: dict[str, _Binding] = {}
         self._declarations = {}
@@ -1213,6 +1557,7 @@ class ManagedModule:
         self._removed = set()
         self._instrumented = False
         self._witness_targets: frozenset[str] | None = None
+        self._enrolled_additions: list[str] | None = None
 
     @classmethod
     def inspect(
@@ -1262,21 +1607,26 @@ class ManagedModule:
 
     @property
     def registered_bindings(self):
-        if self._witness_targets is None:
-            return self.bindings
-        return {name: binding for name, binding in self.bindings.items()
-                if name in self._witness_targets}
+        return {
+            name: binding for name, binding in self.bindings.items()
+            if (self._witness_targets is None or name in self._witness_targets)
+            and (not binding.context_decorators or binding.live_code is not binding.canonical_code)
+        }
 
     def activate(self) -> None:
         """Install AST-instrumented live code onto registered target functions."""
         if self._instrumented:
             return
+        context_managers.verify_generators(
+            binding.function.__code__ for binding in self.registered_bindings.values()
+            if binding.context_decorators and binding.function.__code__ is not binding.live_code
+        )
         ensure_hook()
         journal = Journal()
         try:
             for binding in self.registered_bindings.values():
                 if binding.kernel is None:
-                    journal.attr(binding.function, "__code__", binding.live_code)
+                    binding.journal_code(journal, binding.live_code)
         except BaseException:
             journal.undo_to(0)
             raise
@@ -1284,8 +1634,15 @@ class ManagedModule:
 
     def deactivate(self) -> None:
         """Restore uninstrumented canonical code onto registered targets."""
+        context_managers.verify_generators(
+            binding.function.__code__ for binding in self.registered_bindings.values()
+            if binding.context_decorators
+            and binding.function.__code__ is not binding.canonical_code
+        )
         for binding in reversed(self.registered_bindings.values()):
-            if binding.kernel is None:
+            if binding.context_decorators:
+                context_managers.write_code(binding.function, "__code__", binding.canonical_code)
+            elif binding.kernel is None:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
                 jit.disarm(binding.jit_scope, binding.witness_key)
@@ -1323,9 +1680,16 @@ class ManagedModule:
             instrumented = self._instrumented and (
                 self._witness_targets is None or name in self._witness_targets
             )
+            value = _resolve(self.module, name, unwrap=not binding.context_decorators)
             if (
-                not binding.live_matches(_resolve(self.module, name), instrumented)
+                not binding.live_matches(value, instrumented)
                 or any(getter() is not value for getter, value in binding.aliases)
+                or binding.context_decorators and (
+                    not _context_decorators_match(
+                        self.module, name, value, binding.context_decorators
+                    )
+                    or any(not binding.alias_matches(value) for _, value in binding.aliases)
+                )
                 or any(
                     _global_value(binding.function, key) is not value
                     for key, value in binding.globals.items()
@@ -1347,6 +1711,10 @@ class ManagedModule:
                     if id(frame.f_code) in codes:
                         raise BoxError("unsafe_point", "old target code has an active frame")
                     frame = frame.f_back
+            context_managers.verify_generators(
+                code for name in targets if self.bindings[name].context_decorators
+                for code in (self.bindings[name].live_code, self.bindings[name].canonical_code)
+            )
 
     def fingerprint(self):
         def normalize(value, path=frozenset()):
@@ -1434,6 +1802,10 @@ class ManagedModule:
         old, new = (_parse(source, filename) for source in (self.source, patch.source))
         compiled = _compile(new, filename)
         flags = compiled.co_flags & _FUTURES
+
+        @cache
+        def module_binding_lines():
+            return annotation_binding_lines(compiled)
 
         def differences(before, after):
             if self.branch:
@@ -1563,7 +1935,38 @@ class ManagedModule:
                         and after.body[0].name == "__init__"
                     ):
                         body = []
-                    added_fields, members = syntax.class_changes(before, after, old_body=body)
+                    new_body, guarded_members = class_branch_changes(
+                        before, after, self.class_branches, self.bindings,
+                    )
+                    added_fields, annotations, members = syntax.class_changes(
+                        before, after, old_body=body, new_body=new_body,
+                    )
+                    members = list(members)
+                    if annotations:
+                        if patch.targets:
+                            syntax.reject("class annotation edits require structural discovery")
+                        if any(
+                            not self.allow_target(f"{after.name}.{name}") for name in annotations
+                        ):
+                            syntax.reject("class annotation is outside the enrolled target policy")
+                        deferred = bool(flags & __future__.annotations.compiler_flag)
+                        if not deferred:
+                            check_immediate_bindings(
+                                after, annotations, module_binding_lines(),
+                                _code(compiled, [after]),
+                                syntax.raw_namespace(owner),
+                            )
+                        plan.field_annotations[after.name] = FieldAnnotations(
+                            self.module, owner, before, annotations, deferred=deferred,
+                            caches=self.annotation_caches.get(after.name, ()),
+                        )
+                    for (_, leaf), _, _ in guarded_members:
+                        target = f"{after.name}.{leaf}"
+                        witness = self.class_branches[target]
+                        witness.verify(self.module, target)
+                        plan.class_guards[target] = witness
+                        plan.guarded[target] = self.bindings[target].source_identity()
+                    members = chain(members, guarded_members)
                     if added_fields:
                         target = f"{after.name}.__init__"
                         enrolled_class = self.repair_classes.get(after.name)
@@ -1605,6 +2008,16 @@ class ManagedModule:
                 if after is not None:
                     plan.units.append((key, _definition_unit(after, flags, filename)))
                     plan.imports.update(_import_bindings((after,), self.module.__package__))
+
+        redeclared = plan.deleted | plan.imports.keys()
+        redeclared.update(name for key, _ in plan.units if key[0] == "constant" for name in key[1])
+        if redeclared and any(
+            node.id in redeclared
+            for binding in self.bindings.values()
+            for decorator in binding.context_decorators
+            for node in ast.walk(decorator) if isinstance(node, ast.Name)
+        ):
+            syntax.reject("context manager decorator binding would change")
 
         for target, (owner, before, after, fields) in dataclass_changes.items():
             repair = DataclassRepair(
@@ -1690,6 +2103,8 @@ class ManagedModule:
             if after is None:
                 if binding is None:
                     syntax.reject("removed definition is outside managed synchronous bindings")
+                if binding.context_decorators:
+                    syntax.reject("context manager edits require an existing function body")
                 owner, leaf = _location(self.module, target)
                 extra = (binding.kernel, binding.function) if binding.kernel is not None else ()
                 identities = {id(item) for item in (binding.value, *extra)}
@@ -1707,7 +2122,7 @@ class ManagedModule:
                 removals.append(target)
                 continue
 
-            path = _node(new, target, self.branch)
+            path = _node(new, target, self.branch, self.class_branches)
             canonical = _code(compiled, path)
             _check_body(after, canonical, binding.canonical_code if binding else None)
             if before is None:
@@ -1720,7 +2135,9 @@ class ManagedModule:
                     continue
                 python[target] = path, canonical, None, None
                 continue
-            if binding is None or canonical.co_flags & _UNSUPPORTED_FLAGS:
+            if binding is None or (
+                not binding.context_decorators and canonical.co_flags & _UNSUPPORTED_FLAGS
+            ):
                 syntax.reject("changed definition is outside managed synchronous bindings")
             if _body(before.decorator_list) != _body(after.decorator_list):
                 syntax.reject("existing decorators are fixed")
@@ -1728,6 +2145,17 @@ class ManagedModule:
                 syntax.shape(getattr(before, key)) != syntax.shape(getattr(after, key))
                 for key in ("args", "returns")
             )
+            if binding.context_decorators:
+                context_managers.verify_code(binding.canonical_code, canonical)
+                if changed_signature or (
+                    syntax.docstring(before.body) != syntax.docstring(after.body)
+                ):
+                    syntax.reject("context manager signature and wrapper metadata are fixed")
+                if (
+                    context_managers.suspension_sites(before)
+                    != context_managers.suspension_sites(after)
+                ):
+                    syntax.reject("context manager changes a yield or its cleanup boundary")
             if patch.targets and (
                 changed_signature
                 or syntax.docstring(before.body) != syntax.docstring(after.body)
@@ -1791,6 +2219,8 @@ class ManagedModule:
                 repair.instrument()
             paths = {target: entry[0] for target, entry in python.items()}
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
+            staged = []
+            all_old_codes = []
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
                 if self._witness_targets is not None and any(
@@ -1804,6 +2234,8 @@ class ManagedModule:
                         for value in replacement.co_consts
                     ))
                 previous = self.bindings.get(target)
+                if previous is not None and previous.context_decorators:
+                    context_managers.verify_code(canonical, replacement)
                 if target in plan.repairs:
                     repair, previous = plan.repairs[target]
                     if repair.numeric_literals:
@@ -1850,7 +2282,17 @@ class ManagedModule:
                         for pair in pairs_from(previous.canonical_code)
                         if pair[0] is not None and id(pair[0]) not in live_ids
                     )
-                nested = tuple(_live_nested(old_pairs, namespace))
+                all_old_codes.extend(a for a, _, _ in old_pairs if a is not None)
+                staged.append((
+                    target, path, canonical, stub, before, replacement,
+                    old_signatures, new_signatures, capture_edit, pairs, old_pairs,
+                ))
+            live_by_code = _functions_by_code(all_old_codes)
+            for (
+                target, path, canonical, stub, before, replacement,
+                old_signatures, new_signatures, capture_edit, pairs, old_pairs,
+            ) in staged:
+                nested = tuple(_live_nested(old_pairs, namespace, by_code=live_by_code))
                 if capture_edit:
                     plan.captures[target] = LocalCapture(
                         tuple(a for a, _, _ in old_pairs if a is not None),
@@ -1860,7 +2302,7 @@ class ManagedModule:
                     )
                 migrated = frozenset(reference for reference, _ in nested)
                 plan.reversals.extend(
-                    ClosureReversal(b, a if compatible else None, namespace, migrated, capture_edit)
+                    ClosureReversal(b, a if compatible else None, namespace, migrated)
                     for a, b, compatible in pairs
                     if b is not None
                 )
@@ -1946,9 +2388,14 @@ class ManagedModule:
             if function is None:
                 raise BoxError("restart_required", "decorator did not retain its source function")
             journal.attr(function, "__code__", compiled.live)
-            for previous, replacement in compiled.construction_nested:
-                for nested in _functions_with_code(previous, namespace):
-                    journal.attr(nested, "__code__", replacement)
+            batch = getattr(self, "_enrolled_additions", None)
+            if batch is not None:
+                if compiled.construction_nested:
+                    batch.append(name)
+            else:
+                for previous, replacement in compiled.construction_nested:
+                    for nested in _functions_with_code(previous, namespace):
+                        journal.attr(nested, "__code__", replacement)
         else:
             function = kernel.fn
         binding = _Binding.from_function(
@@ -1971,7 +2418,15 @@ class ManagedModule:
         else:
             function = binding.function
             defaults = self._run_definition(name, compiled.stub, run) if compiled.stub else None
-            journal.attr(function, "__code__", compiled.live)
+            if binding.context_decorators and (
+                _resolve(self.module, name, unwrap=False) is not binding.value
+                or context_managers.wrapped_generator(binding.value) is not function
+                or not _context_decorators_match(
+                    self.module, name, binding.value, binding.context_decorators
+                )
+            ):
+                raise BoxError("binding_mismatch", "context manager binding changed before write")
+            binding.journal_code(journal, compiled.live)
             for reference, code in compiled.nested:
                 if (nested := reference()) is not None:
                     journal.attr(nested, "__code__", code)
@@ -1988,7 +2443,8 @@ class ManagedModule:
             elif defaults is not None:
                 for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
                     journal.attr(function, attr, getattr(defaults, attr))
-            journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
+            if not binding.context_decorators:
+                journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
         journal.attr(binding, "canonical_code", compiled.canonical)
         journal.attr(binding, "live_code", compiled.live)
 
@@ -2059,8 +2515,46 @@ class ManagedModule:
                         journal.mapping(namespace, "__annotations__", {})
                     journal.mapping(namespace["__annotations__"], name, annotations[name])
                 del scratch, annotations
-        for name, compiled in plan.additions.items():
-            self._enroll(name, compiled, journal)
+        enrolled_additions: list[str] = []
+        self._enrolled_additions = enrolled_additions
+        try:
+            for name, compiled in plan.additions.items():
+                self._enroll(name, compiled, journal)
+        finally:
+            self._enrolled_additions = None
+        if enrolled_additions:
+            can_skip = sys.implementation.name == "cpython" and not gc.get_freeze_count()
+            live_refs = _plans_code_refcounts((plan,)) if can_skip else None
+            armed_by_code = {
+                id(rev.code): rev.armed_refcount
+                for rev in plan.reversals
+                if rev.armed_refcount is not None
+            }
+            suspect_slots: list[tuple[str, int]] = []
+            for name in enrolled_additions:
+                pairs = plan.additions[name].construction_nested
+                for i in range(len(pairs)):
+                    cid = id(pairs[i][0])
+                    expected = armed_by_code.get(cid)
+                    if (
+                        can_skip
+                        and live_refs is not None
+                        and expected is not None
+                        and live_refs.get(cid) == expected
+                        and sys.getrefcount(pairs[i][0]) - 1 == expected
+                    ):
+                        continue
+                    suspect_slots.append((name, i))
+            if suspect_slots:
+                by_code = _functions_by_code(
+                    plan.additions[name].construction_nested[i][0]
+                    for name, i in suspect_slots
+                )
+                for name, i in suspect_slots:
+                    previous, replacement = plan.additions[name].construction_nested[i]
+                    for nested in by_code.get(id(previous), ()):
+                        if nested.__code__ is previous and nested.__globals__ is namespace:
+                            journal.attr(nested, "__code__", replacement)
         for repair, _ in plan.repairs.values():
             if isinstance(repair, DataclassRepair):
                 repair.verify_imports()

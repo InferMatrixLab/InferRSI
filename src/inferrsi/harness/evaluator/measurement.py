@@ -26,42 +26,56 @@ METHOD = "paired_median_speedup_sign_test_interval"
 CONFIDENCE = 0.95
 
 
+def _interval_bounds(pairs: int, confidence: float) -> tuple[int | None, int]:
+    """Return the largest admissible rank and its binomial tail numerator over 2**pairs."""
+    if type(pairs) is not int or pairs < 1 or not 0 < confidence < 1:
+        return None, 0
+    allowed = int((1 - Fraction(confidence)) * (1 << (pairs - 1)))
+    rank = tail = 0
+    term = 1
+    while tail + term <= allowed:
+        tail += term
+        term = term * (pairs - rank) // (rank + 1)
+        rank += 1
+    return rank or None, tail
+
+
 def interval_rank(pairs: int, confidence: float = CONFIDENCE) -> int | None:
     """Largest order-statistic rank whose one-sided binomial tail fits the confidence."""
-    if type(pairs) is not int or pairs < 1 or not 0 < confidence < 1:
-        return None
-    # Exact rational comparison: a float 2 ** pairs overflows near a thousand pairs.
-    allowed = (1 - Fraction(confidence)) / 2 * 2 ** pairs
-    rank, tail = None, 0
-    for k in range(pairs):
-        tail += math.comb(pairs, k)
-        if tail > allowed:
-            break
-        rank = k + 1
-    return rank
+    return _interval_bounds(pairs, confidence)[0]
 
 
 def min_pairs(confidence: float = CONFIDENCE) -> int:
-    """Fewest independent pairs for which an exact interval exists at this confidence."""
-    pairs = 1
-    while interval_rank(pairs, confidence) is None:
-        pairs += 1
-    return pairs
+    """Smallest n with 2**n * numerator >= denominator for the allowed one-sided tail."""
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float, Fraction))
+        or (isinstance(confidence, float) and not math.isfinite(confidence))
+        or not 0 < confidence < 1
+    ):
+        raise ValueError("confidence must lie strictly between 0 and 1")
+    allowed = (1 - Fraction(confidence)) / 2
+    return ((allowed.denominator - 1) // allowed.numerator).bit_length()
 
 
 MIN_PAIRS = min_pairs()
 
 
-def median_interval(values: list, confidence: float = CONFIDENCE) -> dict | None:
-    """Exact order-statistic interval for the median, or None when too few values."""
-    pairs = len(values)
-    rank = interval_rank(pairs, confidence)
+def _interval(values: list, rank: int | None) -> list | None:
     if rank is None:
         return None
     ordered = sorted(values)
-    tail = Fraction(sum(math.comb(pairs, k) for k in range(rank)), 2 ** pairs)
-    return {"interval": [ordered[rank - 1], ordered[pairs - rank]], "rank": rank,
-            "achieved_confidence": float(1 - 2 * tail)}
+    return [ordered[rank - 1], ordered[-rank]]
+
+
+def median_interval(values: list, confidence: float = CONFIDENCE) -> dict | None:
+    """Exact order-statistic interval for the median, or None when too few values."""
+    pairs = len(values)
+    rank, tail = _interval_bounds(pairs, confidence)
+    if rank is None:
+        return None
+    return {"interval": _interval(values, rank), "rank": rank,
+            "achieved_confidence": float(1 - 2 * Fraction(tail, 1 << pairs))}
 
 
 def gate_speedup(min_improvement_pct: float, direction: str) -> float:
@@ -191,16 +205,16 @@ def _numeric_map(value) -> dict | None:
     return value
 
 
-def _paired_change(baseline: list, candidate: list, *, confidence: float) -> dict:
+def _paired_change(baseline: list, candidate: list, *, rank: int | None, pairs_needed: int) -> dict:
     """Paired ratio direction; a zero baseline makes the ratio undefined, never decisive."""
-    if interval_rank(len(baseline), confidence) is None:
+    if rank is None:
         return {"ratio_median": None, "interval": None, "observed": "insufficient_pairs",
-                "note": f"At least {min_pairs(confidence)} pairs are needed at this confidence"}
+                "note": f"At least {pairs_needed} pairs are needed at this confidence"}
     if any(b <= 0 for b in baseline):
         return {"ratio_median": None, "interval": None, "observed": "undefined",
                 "note": "A zero baseline value has no paired ratio"}
     ratios = [c / b for b, c in zip(baseline, candidate)]
-    low, high = median_interval(ratios, confidence)["interval"]
+    low, high = _interval(ratios, rank)
     # no_clear_change means only that no change was detected; it is not evidence that
     # the value stayed the same, because no equivalence margin is defined.
     observed = "decrease" if high < 1 else "increase" if low > 1 else "no_clear_change"
@@ -232,17 +246,30 @@ def profile_evidence(baseline_profiles: list, candidate_profiles: list, *,
     sides = (baseline_profiles, candidate_profiles)
     if type(family_size) is not int or family_size < 1:
         return {"status": "unavailable", "reason": "family_size must be a positive integer"}
-    confidence = 1 - (1 - CONFIDENCE) / family_size
-    result = {"status": "available", "pairs": len(baseline_profiles), "regions": {},
+    try:
+        confidence = 1 - (1 - CONFIDENCE) / family_size
+    except OverflowError:
+        confidence = 1.0
+    if not 0 < confidence < 1:
+        return {
+            "status": "unavailable",
+            "reason": "family_size exceeds supported confidence precision",
+        }
+    pairs = len(baseline_profiles)
+    pairs_needed = min_pairs(confidence)
+    rank = None
+    result = {"status": "available", "pairs": pairs, "regions": {},
               "counters": {}, "reference_regions": [], "share_based_speedup": None,
               "method": METHOD, "family_size": family_size, "confidence": confidence,
               "adjustment": "bonferroni_over_declared_expectations",
-              "pairs_needed": min_pairs(confidence)}
+              "pairs_needed": pairs_needed}
     for kind in ("breakdown", "counters"):
         maps = [[_numeric_map((p or {}).get(kind)) for p in side] for side in sides]
         if not all(m is not None for side in maps for m in side):
             continue
         shared = sorted(set.intersection(*(set(m) for side in maps for m in side)))
+        if shared and rank is None and pairs >= pairs_needed:
+            rank = interval_rank(pairs, confidence)
         target = result["regions" if kind == "breakdown" else "counters"]
         reference = [r for r in dict.fromkeys(reference_regions) if r in shared] if (
             kind == "breakdown") else []
@@ -252,13 +279,13 @@ def profile_evidence(baseline_profiles: list, candidate_profiles: list, *,
         for name in shared:
             b = [m[name] for m in maps[0]]
             c = [m[name] for m in maps[1]]
-            raw = _paired_change(b, c, confidence=confidence)
+            raw = _paired_change(b, c, rank=rank, pairs_needed=pairs_needed)
             entry = {"baseline_median": median(b), "candidate_median": median(c),
                      "raw": raw, "observed": raw["observed"], "basis": "raw"}
             if usable_clock and name not in reference:
                 normalized = _paired_change([v / k for v, k in zip(b, clock[0])],
                                             [v / k for v, k in zip(c, clock[1])],
-                                            confidence=confidence)
+                                            rank=rank, pairs_needed=pairs_needed)
                 observed = normalized["observed"]
                 if {observed, raw["observed"]} == {"decrease", "increase"}:
                     # Opposite definite directions: the absolute and the relative-to-
@@ -276,10 +303,10 @@ def profile_evidence(baseline_profiles: list, candidate_profiles: list, *,
             if usable_clock and min(min(side) for side in totals) > 0:
                 ratios = [(kc / tc) / (kb / tb) for kb, tb, kc, tc in zip(
                     clock[0], totals[0], clock[1], totals[1])]
-                exact = median_interval(ratios)  # report-only, never judged: CONFIDENCE
-                report = {"median": median(ratios),
-                          "interval": exact["interval"] if exact else None}
-                result["share_based_speedup"] = report
+                share_rank = rank if confidence == CONFIDENCE else interval_rank(pairs)
+                result["share_based_speedup"] = {
+                    "median": median(ratios), "interval": _interval(ratios, share_rank)
+                }
     if not result["regions"] and not result["counters"]:
         return {**result, "status": "absent",
                 "reason": "No breakdown or counters were present in every measured step"}

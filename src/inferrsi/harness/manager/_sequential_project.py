@@ -943,12 +943,18 @@ def run_command(root, request, *, ranking_policy_for=None):
         result = inspect_session_status(root, records=(plan, state))
         if not result.get("read_only"):
             indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+            from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+            resolve_frozen_analysis_policy(plan, service_mode=False)
         return result
     if plan["runtime_identity"] != session_runtime_identity():
         raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
     with _state._locked(root):
         plan, state = _state._control(root)
         indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+        resolve_frozen_analysis_policy(plan, service_mode=False)
         if action == "recover":
             if request.cleanup_receipt is not None:
                 raise ValueError("One-shot cleanup uses --confirm-domain-empty")

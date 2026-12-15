@@ -27,12 +27,15 @@ Addresses the Ascend Zygote campaign ownership and crash-recovery contract:
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import importlib.machinery
 import json
 import math
 import os
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -84,6 +87,38 @@ _VISIBLE_DEVICE_ENV_VARS = (
     "ASCEND_VISIBLE_DEVICES",
 )
 _TRAILING_DEVICE_INDEX_RE = re.compile(r"(\d+)$")
+_DAVINCI_DEVICE_RE = re.compile(r"^davinci(\d+)$")
+
+
+def discover_ascend_container_devices(
+    dev_dir: Path | str = Path("/dev"),
+) -> tuple[int, ...] | None:
+    """Return sorted physical NPU IDs mapped as ``/dev/davinci<N>`` char devices.
+
+    Returns ``None`` on non-Linux hosts (when inspecting default ``/dev``), when
+    ``dev_dir`` cannot be scanned, or when no ``davinci<N>`` character devices exist.
+    Non-character entries (regular files, directories, symlinks) and control nodes
+    such as ``davinci_manager`` are ignored.
+    """
+    dev_path = Path(dev_dir)
+    if dev_path == Path("/dev") and sys.platform != "linux":
+        return None
+    found: set[int] = set()
+    try:
+        with os.scandir(dev_path) as entries:
+            for entry in entries:
+                match = _DAVINCI_DEVICE_RE.match(entry.name)
+                if match is None:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISCHR(st.st_mode):
+                    found.add(int(match.group(1)))
+    except OSError:
+        return None
+    return tuple(sorted(found)) if found else None
 
 
 def parse_npu_smi_hbm_mb(output: str) -> dict[int, float]:
@@ -167,15 +202,38 @@ def probe_ascend_hbm_mb(
     return result
 
 
+def _normalize_container_devices(
+    container_devices: Sequence[int] | None,
+) -> tuple[int, ...] | None:
+    if container_devices is None:
+        return None
+    if any(type(item) is not int or item < 0 for item in container_devices):
+        raise ValueError(
+            f"container_devices must contain non-negative ints, got {container_devices!r}"
+        )
+    deduped = tuple(sorted(set(container_devices)))
+    return deduped if deduped else None
+
+
 def parse_visible_device_env(
     env: Mapping[str, str] | None = None,
+    *,
+    container_devices: Sequence[int] | None = None,
 ) -> tuple[tuple[int, ...] | None, str | None]:
     """Parse and cross-check Ascend visible-device environment variables.
 
     Returns ``(devices, error_reason)``. Fails closed with an error reason if any
     set variable in ``_VISIBLE_DEVICE_ENV_VARS`` is malformed, contains duplicate
     device IDs, or disagrees with another set visible-device variable.
+
+    When ``container_devices`` is a non-zero-based ``/dev/davinci<N>`` subset
+    (for example ``(4, 5)``), ``ASCEND_RT_VISIBLE_DEVICES`` values in
+    ``0..len(container_devices)-1`` are normalized from container-local logical
+    indices to mapped physical IDs before cross-checking, while
+    ``ASCEND_VISIBLE_DEVICES`` and ``NPU_VISIBLE_DEVICES`` remain strictly physical.
     """
+    mapped = _normalize_container_devices(container_devices)
+    non_zero_based = mapped is not None and mapped != tuple(range(len(mapped)))
     source_env: Mapping[str, str] = os.environ if env is None else env
     found: tuple[int, ...] | None = None
     for var in _VISIBLE_DEVICE_ENV_VARS:
@@ -188,6 +246,13 @@ def parse_visible_device_env(
         parsed = tuple(int(tok) for tok in tokens)
         if len(set(parsed)) != len(parsed):
             return None, "duplicate_visible_device_env"
+        if (
+            var == "ASCEND_RT_VISIBLE_DEVICES"
+            and non_zero_based
+            and mapped is not None
+            and all(0 <= idx < len(mapped) for idx in parsed)
+        ):
+            parsed = tuple(mapped[idx] for idx in parsed)
         if found is not None and found != parsed:
             return None, "conflicting_visible_device_env"
         found = parsed
@@ -200,6 +265,7 @@ def resolve_ascend_physical_devices(
     *,
     explicit_devices: Sequence[int] | None = None,
     observed_devices: Mapping[int, float] | None = None,
+    container_devices: Sequence[int] | None = None,
     tensor_parallel_size: int = 1,
     required_devices: int | None = None,
 ) -> tuple[int, ...]:
@@ -209,18 +275,33 @@ def resolve_ascend_physical_devices(
     1. Cross-checks ``_VISIBLE_DEVICE_ENV_VARS`` (``ASCEND_RT_VISIBLE_DEVICES``,
        ``NPU_VISIBLE_DEVICES``, ``ASCEND_VISIBLE_DEVICES``); raises ``ValueError``
        on malformed, duplicate, or mutually conflicting visible-device variables.
+       When ``container_devices`` is a non-zero-based ``/dev/davinci<N>`` subset,
+       ``ASCEND_RT_VISIBLE_DEVICES`` is treated as container-local logical indices
+       (normalized to mapped physical IDs), whereas ``ASCEND_VISIBLE_DEVICES`` and
+       ``NPU_VISIBLE_DEVICES`` stay strictly physical (no silent logical fallback).
     2. If ``explicit_devices`` is supplied, validates non-empty non-negative ints
        and raises ``ValueError`` if a visible-device env var is also set with a
-       different device sequence (including same-length disjoint or reordered sets).
-    3. For single-device topologies (``target_count == 1``): trailing integer in
-       ``device_id`` (or ``(0,)``); inside a single-mapped container exposing only
-       one card in ``observed_devices``, remaps an unresolved single index to that
-       sole observed device.
-    4. For multi-device topologies (``target_count > 1``) without explicit or env
-       devices: uses up to ``target_count`` sorted IDs from ``observed_devices``
-       (returning a short tuple if fewer cards are observed so callers fail closed),
-       or ``tuple(range(target_count))`` when ``observed_devices`` is ``None``
-       (rejected downstream by HBM probing when cards are absent).
+       different physical device sequence (including same-length disjoint or
+       reordered sets).
+    3. If ``container_devices`` (mapped ``/dev/davinci<N>`` physical IDs) is
+       supplied, constrains auto-discovery to mapped cards so host-wide
+       ``/usr/local/dcmi`` ``npu-smi`` snapshots never silently bind unmapped
+       host card 0. Note: single-card non-zero ``/dev/davinci<N>`` containers are
+       verified on live Ascend Docker runs; multi-card non-zero subset translation
+       is CPU unit-tested against mocked DCMI snapshots and not yet live-verified.
+    4. For single-device topologies (``target_count == 1``) without explicit or
+       env devices: trailing integer in ``device_id`` (or ``(0,)``); inside a
+       single-mapped container exposing only one card in ``container_devices``,
+       or during auto-discovery with a single ``observed_devices`` entry when
+       ``container_devices`` is absent, remaps an unresolved single index to
+       that sole mapped/observed device. Explicitly named devices are never
+       substituted by a partial single-card ``observed_devices`` snapshot.
+    5. For multi-device topologies (``target_count > 1``) without explicit or env
+       devices: uses up to ``target_count`` sorted IDs from ``container_devices``
+       (when present) or ``observed_devices`` (returning a short tuple if fewer
+       cards exist so callers fail closed, while leaving missing HBM readings to
+       the downstream HBM-probe check), or ``tuple(range(target_count))`` when
+       neither is supplied.
     """
     if type(tensor_parallel_size) is not int or tensor_parallel_size < 1:
         raise ValueError(
@@ -230,7 +311,8 @@ def resolve_ascend_physical_devices(
     if type(target_count) is not int or target_count < 1:
         raise ValueError(f"required_devices must be a positive int, got {required_devices!r}")
 
-    env_devices, env_err = parse_visible_device_env(env)
+    mapped = _normalize_container_devices(container_devices)
+    env_devices, env_err = parse_visible_device_env(env, container_devices=mapped)
     if env_err is not None:
         raise ValueError(f"Invalid visible-device environment: {env_err}")
 
@@ -252,19 +334,27 @@ def resolve_ascend_physical_devices(
     candidate = env_devices
     if candidate is None:
         if target_count > 1:
+            if mapped is not None:
+                return mapped[:target_count]
             if observed_devices is not None:
                 return tuple(sorted(observed_devices)[:target_count])
             return tuple(range(target_count))
         match = _TRAILING_DEVICE_INDEX_RE.search(device_id) if isinstance(device_id, str) else None
         candidate = (int(match.group(1)),) if match else (0,)
-
-    if (
-        observed_devices is not None
-        and len(candidate) == 1
-        and len(observed_devices) == 1
-        and candidate[0] not in observed_devices
-    ):
-        return (next(iter(observed_devices)),)
+        if mapped is not None:
+            if candidate[0] in mapped:
+                return candidate
+            if len(mapped) == 1:
+                return mapped
+            if 0 <= candidate[0] < len(mapped):
+                return (mapped[candidate[0]],)
+            return candidate
+        if (
+            observed_devices is not None
+            and len(observed_devices) == 1
+            and candidate[0] not in observed_devices
+        ):
+            return (next(iter(observed_devices)),)
     return candidate
 
 
@@ -623,6 +713,7 @@ class ZygoteCampaignConfig:
     max_spawn_history: int | None = None
     idle_timeout_seconds: float | None = None
     lease_dir: str | None = None
+    container_devices: tuple[int, ...] | None = None
 
     def validate(self) -> None:
         _validate_single_segment(self.device_id, "device_id")
@@ -660,8 +751,11 @@ class ZygoteCampaignConfig:
                 f"TP={self.tensor_parallel_size}, PP={self.pipeline_parallel_size}, "
                 f"DP={self.data_parallel_size}, world_size={world_size})"
             )
+        mapped_container = _normalize_container_devices(self.container_devices)
         if self.env is not None:
-            env_devs, env_err = parse_visible_device_env(self.env)
+            env_devs, env_err = parse_visible_device_env(
+                self.env, container_devices=mapped_container
+            )
             if env_err is not None:
                 raise ValueError(f"Invalid visible-device env: {env_err}")
             if (
@@ -1674,14 +1768,148 @@ class ZygoteCampaign:
         """Return True iff any live preloaded file resolves inside ``root``."""
         if root is None:
             return False
-        resolved_root = Path(root).resolve()
+        raw_root = Path(root)
+        try:
+            resolved_root = raw_root.resolve()
+        except (OSError, RuntimeError):
+            return bool(self._preloaded_files)
         for raw_file in self._preloaded_files:
+            raw_path = Path(raw_file)
             try:
-                if Path(raw_file).resolve().is_relative_to(resolved_root):
+                if raw_path.resolve().is_relative_to(resolved_root):
                     return True
-            except OSError:
+            except (OSError, RuntimeError):
+                if raw_path.is_relative_to(resolved_root) or raw_path.is_relative_to(raw_root):
+                    return True
                 continue
         return False
+
+    def preloaded_under_matches(self, desired_parent_root: Path | None) -> bool:
+        """Return True iff ``desired_parent_root`` matches every file preloaded under parent_root.
+
+        Fails closed (returns ``False``, triggering ``promote()``) whenever the prior
+        ``parent_root`` no longer exists, preload-time hashes are absent or incomplete,
+        any preloaded parent file differs in bytes or escapes ``desired_parent_root``,
+        or ``desired_parent_root`` introduces a file shadowing another preloaded module.
+        """
+        if desired_parent_root is None or self._parent_root is None:
+            return False
+        try:
+            resolved_old = self._parent_root.resolve()
+            resolved_new = Path(desired_parent_root).resolve()
+        except (OSError, RuntimeError):
+            return False
+        if not resolved_old.is_dir() or not resolved_new.is_dir():
+            return False
+
+        recorded = self._preload_summary.get("preloaded_parent_hashes")
+        if (
+            not isinstance(recorded, dict)
+            or not recorded
+            or any(
+                not isinstance(rel, str) or not rel or not isinstance(digest, str) or not digest
+                for rel, digest in recorded.items()
+            )
+        ):
+            return False
+
+        live_under_old: set[str] = set()
+        for raw_file in self._preloaded_files:
+            try:
+                resolved_file = Path(raw_file).resolve()
+            except (OSError, RuntimeError):
+                return False
+            if resolved_file.is_relative_to(resolved_old):
+                live_under_old.add(resolved_file.relative_to(resolved_old).as_posix())
+        if not live_under_old or set(recorded.keys()) != live_under_old:
+            return False
+
+        for rel, expected_digest in recorded.items():
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or ".." in rel_path.parts:
+                return False
+            cand = resolved_new / rel_path
+            try:
+                resolved_cand = cand.resolve()
+            except (OSError, RuntimeError):
+                return False
+            if not resolved_cand.is_relative_to(resolved_new) or not resolved_cand.is_file():
+                return False
+            try:
+                actual_digest = hashlib.sha256(resolved_cand.read_bytes()).hexdigest()
+            except OSError:
+                return False
+            if actual_digest != expected_digest:
+                return False
+
+        search_roots: list[Path] = [resolved_new]
+        src_entry = resolved_new / "src"
+        if src_entry.exists() or src_entry.is_symlink():
+            try:
+                resolved_src = src_entry.resolve()
+            except (OSError, RuntimeError):
+                return False
+            if resolved_src.is_dir():
+                if not resolved_src.is_relative_to(resolved_new):
+                    return False
+                search_roots.append(resolved_src)
+
+        suffixes = tuple(importlib.machinery.all_suffixes())
+        for import_root in search_roots:
+            top_stems: set[str] = set()
+            try:
+                with os.scandir(import_root) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        top_stems.add(name)
+                        for suf in suffixes:
+                            if name.endswith(suf) and len(name) > len(suf):
+                                top_stems.add(name[: -len(suf)])
+            except OSError:
+                return False
+
+            for mod_name in self._preloaded_modules:
+                parts = mod_name.split(".")
+                if not parts or parts[0] not in top_stems:
+                    continue
+                pkg_dir = import_root.joinpath(*parts)
+                parent_dir = (
+                    import_root.joinpath(*parts[:-1]) if len(parts) > 1 else import_root
+                )
+                leaf = parts[-1]
+                candidates = [pkg_dir / f"__init__{suf}" for suf in suffixes]
+                candidates.extend(parent_dir / f"{leaf}{suf}" for suf in suffixes)
+                for cand in candidates:
+                    if not cand.exists() and not cand.is_symlink():
+                        continue
+                    logical_rel = cand.relative_to(resolved_new).as_posix()
+                    if logical_rel not in recorded:
+                        return False
+                    try:
+                        resolved_cand = cand.resolve()
+                    except (OSError, RuntimeError):
+                        return False
+                    if (
+                        not resolved_cand.is_relative_to(resolved_new)
+                        or not resolved_cand.is_file()
+                    ):
+                        return False
+        return True
+
+    def needs_promote_for(self, desired_parent_root: Path | None) -> bool:
+        """Return True iff switching to ``desired_parent_root`` requires ``promote()``."""
+        if desired_parent_root is None or self._parent_root is None:
+            return False
+        try:
+            resolved_old = self._parent_root.resolve()
+            resolved_desired = Path(desired_parent_root).resolve()
+        except (OSError, RuntimeError):
+            return True
+        return (
+            resolved_desired != resolved_old
+            and self.has_preloaded_under(resolved_old)
+            and not self.preloaded_under_matches(resolved_desired)
+        )
 
     def verify_post_consumer_hbm(self) -> tuple[dict[str, float] | None, bool, str | None]:
         """Verify reserved physical devices returned to resident-ready HBM baseline.
@@ -1819,12 +2047,7 @@ class ZygoteCampaign:
                     )
 
         if attached is not None:
-            if (
-                desired_parent_root is not None
-                and attached._parent_root is not None
-                and desired_parent_root != attached._parent_root
-                and attached.has_preloaded_under(attached._parent_root)
-            ):
+            if attached.needs_promote_for(desired_parent_root):
                 attached.promote(desired_parent_root, env=config.env)
             return attached, True
 

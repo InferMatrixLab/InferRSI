@@ -4,7 +4,7 @@ import hashlib
 import re
 from typing import NamedTuple
 
-from ..records import atomic_capture, knowledge_capture
+from ..records import atomic_capture, decision_capture, knowledge_capture
 from .ranking import check_context_ranking
 
 
@@ -69,11 +69,64 @@ class PreparedRead(NamedTuple):
     delivery: dict
 
 
+def _retained_source(search, hit, retained_source_for):
+    if retained_source_for is None:
+        return None
+    snapshot = f"knowledge/sources/{search['context_id']}"
+    if search.get("source_snapshot") != snapshot:
+        raise ValueError("This Find has no retained source bytes; run Find again before reading")
+    return retained_source_for(snapshot, hit["id"])
+
+
+def _decision_read(search, selection, plan, prepare_delivery, sealed_source_for,
+                   retained_source_for):
+    request = search["request"]
+    hit = next((item for item in search["items"] if item["ref"] == selection["ref"]), None)
+    if (not hit or hit["revision"] != selection["revision"] or selection["source_flags"]
+            or selection.get("material") or selection.get("omit_resources")
+            or any(selection.get(k) is not None
+                   for k in ("layer", "finding", "resource", "byte_range"))):
+        raise ValueError("Use the registered Record decision and optional --max-bytes")
+    budget = selection.get("max_bytes")
+    if budget is None:
+        budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
+    if type(budget) is not int or not 0 <= budget <= knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES:
+        raise ValueError("Invalid decision budget")
+    sealed = sealed_source_for() if sealed_source_for else None
+    if sealed is None or sealed.generation != request["knowledge_generation"]:
+        raise ValueError("Use the original Find generation for this session Read")
+    check_context_ranking(plan, search)
+    service = retained_source_for is not None
+    reader, query = sealed.session_decisions(
+        request["decision"], backend=request["backend"], service=service,
+    )
+    registered = hit["decision_receipt"]
+    view, context = reader.verified_decision_hit(
+        hit, decision=query, registered=registered, max_bytes=budget,
+        retained_source=_retained_source(search, hit, retained_source_for),
+    )
+    request = {**request, "search_ref": selection["search_ref"], "mode": "decision_view",
+               "max_bytes": budget}
+    item = {key: hit[key] for key in ("ref", "revision", "kind")}
+    display = {k: v for k, v in view.items() if k != "decision_view"}
+    body = context if context["content"] else None
+    expected = decision_capture.check_read(request, item, display, body, service=service)
+    if (view["decision_view"] != expected
+            or view["decision_receipt"]["binding"] != registered["binding"]):
+        raise ValueError("Read differs from the registered Record decision")
+    return PreparedRead(prepare_delivery(
+        request=request, items=[item], display=display, contexts=[body] if body else [],
+    ))
+
+
 def prepare_read(
     ticket, registered_find, selection, *, reader, plan, prepare_delivery, prepare_pinned,
     retained_source_for=None, sealed_source_for=None,
 ) -> PreparedRead:
     """Read one pinned hit from a registered Find and prepare its delivery."""
+    if "decision" in registered_find["request"]:
+        return _decision_read(registered_find, selection, plan, prepare_delivery,
+                              sealed_source_for, retained_source_for)
     location = selection["search_ref"]
     hit = next(
         (row for row in registered_find["items"] if row.get("material_ref") == selection["ref"]),
@@ -109,13 +162,7 @@ def prepare_read(
         return PreparedRead(delivery)
     if any(selection.get(key) is not None for key in ("layer", "finding", "max_bytes")):
         raise ValueError("Session Find supports a pinned body or --resource read")
-    retained_source = None
-    if retained_source_for is not None:
-        snapshot = f"knowledge/sources/{registered_find['context_id']}"
-        if registered_find.get("source_snapshot") != snapshot:
-            raise ValueError("This Find has no retained source bytes; run Find again "
-                             "before reading")
-        retained_source = retained_source_for(snapshot, hit["id"])
+    retained_source = _retained_source(registered_find, hit, retained_source_for)
     resource = selection.get("resource")
     byte_range = selection.get("byte_range")
     view, context = reader.read_hit(

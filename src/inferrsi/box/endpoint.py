@@ -101,6 +101,8 @@ class Endpoint:
 
     def settle_reversal(self, command: Command, details: dict) -> bytes:
         with self._lock:
+            if self._isolated:
+                raise BoxError("in_doubt", "endpoint is isolated")
             self.identity = replace(
                 command.expected,
                 generation=command.expected.generation + 1,
@@ -116,7 +118,6 @@ class Endpoint:
                 )
             )
             self._journal[command.operation_id] = (command.wire(), result)
-            self._isolated = False
             return result
 
     def _require_admission(self, command: Command, started: float) -> None:

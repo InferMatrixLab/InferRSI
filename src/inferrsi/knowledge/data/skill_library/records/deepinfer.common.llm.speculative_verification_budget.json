@@ -1,87 +1,20 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "deepinfer.common.llm.speculative_verification_budget",
+  "title": "DeepInfer verification budget: spend verification rows by marginal acceptance, not by fixed draft width",
   "tier": "peer",
   "repo": "deepinfer",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "DeepInfer verification budget: spend verification rows by marginal acceptance, not by fixed draft width",
-  "status": "imported",
+  "tags": ["speculative_decoding", "mtp", "verification", "cost_model", "acceptance_rate", "transfer_hypothesis"],
   "summary": "A confidence head predicts per-position acceptance; a cumulative non-increasing rate vector plus a fitted step-cost model selects how many draft rows to verify per step. The objective is expected accepted tokens per unit time, so fewer verified drafts may accept fewer tokens while still raising throughput. Draft compute is unchanged.",
-  "tags": [
-    "speculative_decoding",
-    "mtp",
-    "verification",
-    "cost_model",
-    "acceptance_rate",
-    "transfer_hypothesis"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/worker.py#L118-L219",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "ad32e595d9ab289dff1a7709136431ac60dae709e9e5123ae42eb0ebf7c30cbb"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/mtp_varlen.hpp",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "164f45db4cccd6d6909dd2846e7dfffb57754b108af679443bf4bd71ec33785a"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/sampling_params.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "f800034efdebe1b21620660a51fa9122d3d7f138d8e60cd738f33d643c3116f8"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/mtp/dflash.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "12ebfb9c793062844d40e0fab17164d5365d965c318f8b9f0f4adf51b3afb684"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/layers/tilelang_ops/fused_sample.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-20",
-      "content_sha256": "f43ac934284d15f708a0aa07aaa8fff7daa257984e311ca554bd9dbea89e5e1d"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/layers/sampler.py",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "81205a12e860041ffa904321b852db2d048bc038bb07d494dbb78b44b522d9a9"
-    },
-    {
-      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/scheduler.hpp",
-      "type": "source_code",
-      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
-      "accessed_at": "2026-10-22",
-      "content_sha256": "c14de4d5341170227b82ddf2d146d9c6a337937885a6886237aab5a7238da5db"
-    }
-  ],
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "source_observed"},
+  "when": {},
   "applicability": {
-    "hardware": [
-      "Backend-independent procedure; the reference implementation targets NVIDIA SM100 and Ascend 950 only"
-    ],
-    "software": [
-      "deepseek-ai/DeepInfer at 8b16149741a4935e1dec8cea27853f273b374c5b; requires a model with a trained confidence head"
-    ],
+    "hardware": ["Backend-independent procedure; the reference implementation targets NVIDIA SM100 and Ascend 950 only"],
+    "software": ["deepseek-ai/DeepInfer at 8b16149741a4935e1dec8cea27853f273b374c5b; requires a model with a trained confidence head"],
     "conditions": [
       "Multi-token speculative decoding with a draft head",
       "Verification cost grows with query rows",
@@ -90,38 +23,168 @@
       "The per-position confidence feeding a verification decision at position i is independent of confidence at positions greater than i"
     ]
   },
+  "limitations": [
+    "No gain was reproduced; nothing here is a measured speedup.",
+    "The source's own efficiency figures are deployment documentation, not a controlled experiment.",
+    "Requires a trained confidence head; a substitute estimate needs its own calibration.",
+    "Budgeting can lower accepted length, so equal accepted length is not an available correctness criterion.",
+    "Cross-backend equality of the rejection comparison has no assertion in the source.",
+    "Numeric acceptance rates and warmup curves are deployment-specific and are not carried in this record."
+  ],
+  "sources": [
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/worker/worker.py#L118-L219",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "ad32e595d9ab289dff1a7709136431ac60dae709e9e5123ae42eb0ebf7c30cbb",
+      "id": "overlap",
+      "locator": "Lines 118–154, 191–219. Overlap correction before forward and sampling."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/mtp_varlen.hpp#L139-L267",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "164f45db4cccd6d6909dd2846e7dfffb57754b108af679443bf4bd71ec33785a",
+      "id": "allocation",
+      "locator": "Lines 139–168, 173–267. Full-width fallback, two rate queues and time model."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/environ.py#L70-L141",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "fe2c531989c419f0b51b169a07f5ed826dcec7f95c0c5bc3a351805923c4f218",
+      "id": "switch",
+      "locator": "Lines 70–71, 129–131, 135–141. Speculation defaults and head temperature setting."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/sampling_params.py#L10-L77",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "f800034efdebe1b21620660a51fa9122d3d7f138d8e60cd738f33d643c3116f8",
+      "id": "request",
+      "locator": "Lines 10, 65–77. Request temperature floor."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/models/mtp/dflash.py#L62-L338",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "12ebfb9c793062844d40e0fab17164d5365d965c318f8b9f0f4adf51b3afb684",
+      "id": "producer",
+      "locator": "Lines 62–76, 103, 276–338. DFlash confidence scaling and draft sampling loop."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/layers/tilelang_ops/fused_sample.py#L76-L246",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-20",
+      "content_sha256": "f43ac934284d15f708a0aa07aaa8fff7daa257984e311ca554bd9dbea89e5e1d",
+      "id": "reject",
+      "locator": "Lines 76–97, 200–246. Verification inputs and rejection gate."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/deepinfer/model_executor/layers/sampler.py#L71-L455",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "81205a12e860041ffa904321b852db2d048bc038bb07d494dbb78b44b522d9a9",
+      "id": "sampler",
+      "locator": "Lines 71–82, 427–455. Proposal width and verification inputs."
+    },
+    {
+      "url": "https://github.com/deepseek-ai/DeepInfer/blob/8b16149741a4935e1dec8cea27853f273b374c5b/csrc/engine/scheduler.hpp#L652-L1250",
+      "type": "source_code",
+      "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+      "accessed_at": "2026-10-22",
+      "content_sha256": "c14de4d5341170227b82ddf2d146d9c6a337937885a6886237aab5a7238da5db",
+      "id": "runtime",
+      "locator": "Lines 652–664, 1239–1250. Timing updates and cumulative rates."
+    }
+  ],
   "claims": [
     {
+      "id": "prefix",
       "kind": "source_observed",
-      "description": "Two queues of (accept_rate, request) pairs are sorted descending by rate with index tie-breaking, and rows are granted one at a time, so every grant is a prefix over draft positions."
+      "use": "mechanism",
+      "description": "Two queues sort estimated acceptance rates in descending order, breaking ties by sequence index. One sets total rows and the other assigns prefix lengths.",
+      "when": {},
+      "evidence_refs": ["allocation", "runtime"],
+      "limitations": ["Applies to the curve-based allocator. Missing rates take a fallback value."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The scheduler multiplies successive confidences. The allocator increments a per-sequence length for each extra row.", "revisit_when": ["Confidence calibration, fallback values or tie breaking changes."]}
     },
     {
+      "id": "objective",
       "kind": "source_observed",
-      "description": "The selection maximizes expected accepted tokens over estimated step time, where step time is a graph-size baseline plus a non-negative fitted slope times graph size plus a sampler term estimated per request count. Because the numerator is an expectation over accepted prefixes, reducing verified rows can reduce accepted tokens while still raising the ratio."
+      "use": "mechanism",
+      "description": "The allocator maximizes expected accepted tokens divided by estimated step time. Time includes baseline, slope times graph size and sampler cost.",
+      "when": {},
+      "evidence_refs": ["allocation", "runtime"],
+      "limitations": ["This is a cost estimate. A higher ratio can include fewer accepted drafts."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The scheduler adds a nonnegative fitted slope term to baseline graph time and estimates sampler time by batch size with fallback.", "revisit_when": ["Context lengths, graph sizes or timing samples change."]}
     },
     {
+      "id": "minimum",
       "kind": "source_observed",
-      "description": "The search starts with one row per scheduled request and asserts best_bsz >= num_seqs. This is a row-allocation contract, not a measured speed comparison with plain decode."
+      "use": "mechanism",
+      "description": "The curve-based search reserves one row per scheduled request. With an empty curve the scheduler assigns one plus the available drafts per request.",
+      "when": {},
+      "evidence_refs": ["allocation"],
+      "limitations": ["The bound assumes the graph curve covers the batch. It gives no performance guarantee."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The initial candidate has num_seqs rows. Every assigned length starts at one.", "revisit_when": ["The graph range or minimum allocation changes."]}
     },
     {
+      "id": "draft-width",
       "kind": "source_observed",
-      "description": "The inspected DFlash decode producer samples its configured full width in both paths; variable-length scheduling budgets verification rows. This conclusion comes from sampler.py and DFlash's fixed-width metadata/forward/sample chain, not the non-budgeted verification-length branch."
+      "use": "mechanism",
+      "description": "DFlash samples the configured width on each draft step. The scheduler budgets subsequent verification rows.",
+      "when": {},
+      "evidence_refs": ["producer", "sampler"],
+      "limitations": ["This applies to the inspected DFlash decode producer."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "sample_drafts iterates over max_MTP_value. Verification can consume a shorter prefix later.", "revisit_when": ["The draft producer or point of truncation changes."]}
     },
     {
+      "id": "opt-in",
       "kind": "source_observed",
-      "description": "The budgeted path is opt-in. DEEPINFER_ENABLE_MTP_VARLEN defaults false while DEEPINFER_USE_NEXTN_DECODE defaults 5, so fixed-width speculation is the default and the budget must be enabled."
+      "use": "mechanism",
+      "description": "DEEPINFER_ENABLE_MTP_VARLEN defaults to false. DEEPINFER_USE_NEXTN_DECODE defaults to five. Enabling a draft width alone does not enable adaptive verification.",
+      "when": {},
+      "evidence_refs": ["allocation", "switch"],
+      "limitations": ["Deployment overrides and availability of a timing curve matter."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The flag uses the false boolean default and the width has a separate default.", "revisit_when": ["Engine initialization or speculation defaults change."]}
     },
     {
+      "id": "rate-age",
       "kind": "source_observed",
-      "description": "The source requires later-position confidence not to affect earlier verification decisions. CPU scheduling takes the total budget from N-2 and reads the latest CPU accept_rates for per-request lengths; when a forward is in flight those rates lag. The overlapping ZOS worker redistributes fixed total_q using the previous sampler's GPU confidence before the main forward, then synchronizes corrected metadata before sampling. This source design is not a runtime sampling-correctness proof."
+      "use": "mechanism",
+      "description": "In step N the scheduler targets N−2 rates for total rows. Per-request CPU rates can lag at N−2 during overlap. With variable lengths the worker redistributes the fixed total using the previous GPU confidences.",
+      "when": {},
+      "evidence_refs": ["overlap", "allocation", "runtime"],
+      "limitations": ["The design requires later confidence values to leave earlier verification decisions unchanged. Runtime correctness needs an independent check."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The CPU chooses the older rates for total rows. The worker can correct per-request lengths before sampling.", "revisit_when": ["Overlap, rate history or the remap kernel changes."]}
     },
     {
+      "id": "temperatures",
       "kind": "source_observed",
-      "description": "The confidence-head temperature and the request sampling temperature are separate values with separate clamps. The former scales the confidence head's output; the latter is a SamplingParams field. Neither implies the other."
+      "use": "mechanism",
+      "description": "DFlash scales its confidence head with a per-step temperature. SamplingParams independently clamps the request temperature.",
+      "when": {},
+      "evidence_refs": ["switch", "request", "producer"],
+      "limitations": ["The confidence head can use a separate value for each position."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The two paths read different inputs and apply their own epsilon floor.", "revisit_when": ["Either temperature source or floor changes."]}
     },
     {
+      "id": "rejection",
       "kind": "source_observed",
-      "description": "The reject path is gated on draft logprobs being supplied rather than on request temperature, so a request configured as greedy still goes through rejection. This reading is from the gating logic; no run confirmed it end to end."
+      "use": "mechanism",
+      "description": "Passing draft logprobs enables the rejection path in fused sampling. A low request temperature alone does not bypass this gate.",
+      "when": {},
+      "evidence_refs": ["request", "reject", "sampler"],
+      "limitations": ["Check which proposal inputs reach this call for the actual request."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The fused path tests whether last_nextn_token_logprobs is supplied.", "revisit_when": ["Proposal storage, sampling dispatch or greedy handling changes."]}
     }
   ],
   "downstream_impact": [
@@ -131,11 +194,46 @@
     "Ascend: no separate arithmetic is established; cross-backend rejection parity is unproven in the source itself."
   ],
   "recommendations": [
-    "Report verification rows and accepted tokens as separate measurements. A lower accepted length is an expected outcome of budgeting, not a defect.",
-    "Validate sampling correctness against an independently specified rejection rule rather than by comparing budget-on and budget-off token streams, which do not have to agree.",
-    "Include the draft forward in any throughput number, or the reported gain overstates the effect.",
-    "Do not apply this to a separate draft model whose forward cost scales with the number of drafts; the budget would need to throttle drafting too.",
-    "Do not use acceptance uniformity alone as a stop condition. Near-zero acceptance can still favour a one-row budget by avoiding wasted verification; decide from the measured cost model."
+    {
+      "id": "measure-rows",
+      "text": "Measure verification rows, accepted tokens and step time separately.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "prefix"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "objective"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "minimum"}],
+      "limitations": ["Use a fixed workload and report end-to-end time."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The scheduler trades expected tokens against estimated cost.", "revisit_when": ["Concurrency or the timing curve changes."]}
+    },
+    {
+      "id": "validate-sampling",
+      "text": "Check sampling against an independent rejection rule. Perturb later confidences and verify each earlier decision is unchanged.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "rate-age"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "temperatures"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "rejection"}],
+      "limitations": ["Use known distributions, including the low-temperature case."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "A matching token stream alone cannot establish the intended acceptance probabilities.", "revisit_when": ["Sampling kernels, confidence history or overlap changes."]}
+    },
+    {
+      "id": "time-drafts",
+      "text": "Include draft generation in end-to-end throughput measurements.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "objective"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "draft-width"}],
+      "limitations": ["Keep proposal width and verification width explicit."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The draft loop still produces its configured width.", "revisit_when": ["The producer changes."]}
+    },
+    {
+      "id": "check-producer",
+      "text": "Before transferring the controller, determine whether to budget the draft forward as well.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "draft-width"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "opt-in"}],
+      "limitations": ["A separate model may incur a different cost per draft."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "The observed controller acts on verification rows after proposal generation.", "revisit_when": ["Draft model or sampling strategy changes."]}
+    },
+    {
+      "id": "sweep-cost",
+      "text": "Compare measured costs at one row per request and at wider budgets before using acceptance uniformity as a stopping rule.",
+      "when": {},
+      "requires": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "prefix"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "objective"}, {"ref": "package:deepinfer.common.llm.speculative_verification_budget", "id": "minimum"}],
+      "limitations": ["Measure with a populated curve and include the all-low case."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:27:53Z", "reason": "Even identical rates can change the preferred graph size as cost varies.", "revisit_when": ["Graph availability or acceptance rates change."]}
+    }
   ],
   "validation_plan": [
     "Allocation invariants: every grant is a prefix over draft positions and at least one row per request.",
@@ -144,17 +242,5 @@
     "Verification rows per step, accepted tokens per step, total step time and end-to-end throughput, each reported separately.",
     "Acceptance-uniformity sweep including all-low, to test the cost model rather than to exclude the case.",
     "Peak memory at fixed concurrency, because wide top-k verification pools can dominate memory."
-  ],
-  "limitations": [
-    "No gain was reproduced; nothing here is a measured speedup.",
-    "The source's own efficiency figures are deployment documentation, not a controlled experiment.",
-    "Requires a trained confidence head; a substitute estimate needs its own calibration.",
-    "Budgeting can lower accepted length, so equal accepted length is not an available correctness criterion.",
-    "Cross-backend equality of the rejection comparison has no assertion in the source.",
-    "Numeric acceptance rates and warmup curves are deployment-specific and are not carried in this record."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "source_observed"
-  }
+  ]
 }

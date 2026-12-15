@@ -4,13 +4,15 @@ import hashlib
 import json
 import posixpath
 import re
-import shutil
 import sqlite3
 from collections.abc import Container, Iterable
+from copy import copy, deepcopy
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from time import sleep
 from typing import TYPE_CHECKING
 
 from ._skill_selection import (
@@ -27,7 +29,7 @@ from ._skill_selection import (
 )
 from .json import stable_json as _json
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
-from .read_contract import MissingSkillsExtra
+from .read_contract import DecisionQuery, MissingSkillsExtra
 from .source_catalog import (
     KNOWLEDGE_SCOPES,
     SCENARIO_ALIASES,
@@ -37,10 +39,15 @@ from .source_catalog import (
 )
 
 if TYPE_CHECKING:
+    from .decision_view import DecisionReader
     from .knowledge_find import Document, FindSource
 
 AUTHORITIES = ("package", "checkout", "store")
 IDENTITY = r"[a-z0-9][a-z0-9._-]*"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class RevisionConflict(ValueError):
@@ -404,6 +411,8 @@ def _checkout_skill_resources(
 
 
 def _service_scope(record):
+    if record.get("schema_version") == 2 and record.get("index_type") != "packaged-skill":
+        raise ValueError("Record v2 requires a decision view")
     editions = record.get("skill_documents", {})
     primary = editions.get("original") or "record.json"
     owner = posixpath.dirname(primary)
@@ -518,11 +527,18 @@ def read_page(view, requested, *, source_hash=None, source_ranges=None):
     view["content"] = text
 
 
-def _retain_service_sources(destination, selections):
+def _retain_service_sources(destination, selections, decisions, required, complete):
     """Publish only complete, byte-consistent source sets before their search receipt."""
-    temporary = destination.with_name("." + destination.name)
-    temporary.mkdir(parents=True)
-    try:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # A failed dependency check can leave earlier sources read-only on
+    # Windows. TemporaryDirectory handles them without masking that error.
+    with TemporaryDirectory(dir=destination.parent) as staging:
+        temporary = Path(staging) / "sources"
+        temporary.mkdir()
+        if required:
+            from .retained_decisions import retain
+
+            retain(temporary, decisions, required)
         for record, document in selections:
             resources = service_resources(record)
             primary = record.get("skill_documents", {}).get("original") or "record.json"
@@ -543,20 +559,37 @@ def _retain_service_sources(destination, selections):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
                 target.chmod(target.stat().st_mode & ~0o222)
-        temporary.rename(destination)
-    finally:
-        if temporary.exists():
-            shutil.rmtree(temporary)
+        # A Windows file scanner can briefly hold a just-written source.
+        # Retry the same atomic rename, never replace a competing snapshot.
+        for delay in (0.02, 0.08, 0.2, None):
+            # Include warning-only hits in the final grant check. A deadline
+            # can also be crossed while waiting for a temporary lock.
+            result = complete()
+            try:
+                temporary.rename(destination)
+                return result
+            except PermissionError as exc:
+                if (delay is None or getattr(exc, "winerror", None) not in (5, 32)
+                        or destination.exists()):
+                    raise
+                sleep(delay)
 
 
 def _service_find_source(query, destination, *, kinds, backend, repo, tier, scenario,
-                         limit, explain, policy) -> FindSource:
-    from .knowledge_find import FindSource, rank, require_find_limit
+                         limit, explain, policy, decisions, reviewed, replaced,
+                         decisions_only) -> FindSource:
+    from .knowledge_find import (
+        Corpus,
+        _complete_find,
+        _PendingDecision,
+        _ranked_find_source,
+        require_find_limit,
+    )
 
     if not query:
         raise ValueError("Service-reuse Find requires a question")
     require_find_limit(limit)
-    records = knowledge_records(file_fingerprints=False)
+    records = () if decisions_only else knowledge_records(file_fingerprints=False)
     scenario = SCENARIO_ALIASES.get(scenario, scenario)
 
     def matches(record):
@@ -571,15 +604,25 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
                 and (not repo or record["repo"] == repo)
                 and applicable)
 
-    records = [record for record in records if matches(record)]
+    records = [record for record in records
+               if "package:" + record["id"] not in replaced and matches(record)]
     corpus, records = _catalog_corpus(records, file_fingerprints=False)
+    if reviewed:
+        corpus = Corpus([*corpus.documents, *reviewed])
 
-    def project(_tokens, _expanded, matched, selected):
+    def project(_tokens, _expanded, matched, selected, warnings):
         items = []
         selections = []
+        required = {}
         for score, _, index, components in selected:
+            document = corpus.documents[index]
+            if document.requires_decision:
+                items.append(_PendingDecision(document, score))
+                for source in document.decision.receipt["sources"]:
+                    required[source["ref"]] = source
+                continue
             record = records[index]
-            selections.append((record, corpus.documents[index]))
+            selections.append((record, document))
             ref = "package:" + record["id"]
             revision = record["sources"][0]["commit"]
             path = record.get("skill_documents", {}).get("original") or "record.json"
@@ -592,11 +635,13 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
                 "body_resource": path, "material_read_args": ["read", ref, "--revision", revision],
                 **({"matched": components} if explain else {}),
             })
-        _retain_service_sources(destination, selections)
-        return {"query": query, "matched": matched, "no_match": not matched, "items": items,
-                "ranking_policy": policy.configuration(), "sources": ["package"]}
+        result = {"query": query, "matched": matched, "no_match": not matched, "items": items,
+                  "ranking_policy": policy.configuration(), "sources": ["package"]}
+        return _retain_service_sources(
+            destination, selections, decisions, required, lambda: _complete_find(result, warnings),
+        )
 
-    return FindSource(lambda: rank(query, corpus, policy), project)
+    return _ranked_find_source(query, corpus, limit, policy, project)
 
 
 def _read_service_hit(source_root, hit, resource):
@@ -650,20 +695,42 @@ def _read_local_hit(source, hit, resource):
 
 
 class KnowledgeReader:
-    def __init__(self, *, skill_root: Path | None = None, store=None, include_package: bool = True):
+    def __init__(self, *, skill_root: Path | None = None, store=None, include_package: bool = True,
+                 decisions: DecisionReader | None = None):
         self.skill_root = skill_root.resolve() if skill_root is not None else None
         if store is not None and store.skill_root != self.skill_root:
             raise ValueError("Store must reserve identities from the same checkout")
         self.store = store
         self._include_package = include_package
+        self._decisions = decisions if include_package else None
+        self._decision_clock = lambda: _now()
+        self._decisions_only = False
+        pins = self._decisions.pins if self._decisions else ()
+        self._replaced = frozenset(pin.ref for pin in pins)
         self._records: dict[str, dict] | None = None if include_package else {}
         self._opened_records: dict[str, dict | None] = {}
         self._library: tuple[dict[str, bytes], str] | None = None
 
+    @classmethod
+    def for_decisions(cls, decisions: DecisionReader) -> KnowledgeReader:
+        """An isolated package reader. Never enumerate the ambient legacy catalog."""
+        reader = cls(decisions=decisions)
+        reader._records = {}
+        reader._decisions_only = True
+        return reader
+
+    def _reviewed_documents(self, query, kinds, backend, repo, tier, scenario):
+        if self._decisions is None or query is None or "record" not in kinds:
+            return []
+        return self._decisions.documents(
+            target=query.target, purpose=query.purpose, as_of=_now(), clock=_now,
+            repo=repo, backend=backend, tier=tier, scenario=scenario,
+        )
+
     def find(
         self, query: str, *, kinds=("case", "skill", "record"), backend=None, repo=None,
         tier=None, scenario=None, revisions=None,
-        retained_source=None, include_package: bool = True,
+        retained_source=None, include_package: bool = True, decision: DecisionQuery | None = None,
         limit=5, explain=False, ranking_policy=DEFAULT_RANKING_POLICY, searchspace_index=None,
         **options,
     ) -> dict:
@@ -675,6 +742,7 @@ class KnowledgeReader:
                 query, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
                 revisions=revisions, limit=limit, explain=explain, ranking_policy=ranking_policy,
                 retained_source=retained_source, include_package=include_package,
+                decision=decision,
             )
             tokens, expanded, ranked = source.rank()
             return source.project(tokens, expanded, len(ranked), ranked[:limit])
@@ -682,7 +750,7 @@ class KnowledgeReader:
         corpus = self._find_corpus(
             kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
             revisions=revisions, include_package=include_package,
-            searchspace_index=searchspace_index,
+            searchspace_index=searchspace_index, decision=decision,
         )
         return find(query, corpus, limit=limit, explain=explain, backend=backend,
                     ranking_policy=ranking_policy, **options)
@@ -690,37 +758,94 @@ class KnowledgeReader:
     def find_source(
         self, query: str, *, kinds, backend, repo, tier, scenario, revisions, limit, explain,
         ranking_policy, retained_source=None, include_package=True,
+        decision: DecisionQuery | None = None,
     ) -> FindSource:
         """Prepare the installed or service corpus and its pinned source projection."""
         from .knowledge_find import pinned_find_source, require_find_kinds
 
         require_find_kinds(kinds)
         if retained_source is not None:
+            if self._decisions_only and (decision is None or "record" not in kinds or revisions):
+                raise ValueError("Scoped Find requires installed Record decisions")
             if not (self._include_package and include_package):
                 raise ValueError("A retained service source requires the installed package catalog")
             return _service_find_source(
                 query, retained_source, kinds=kinds, backend=backend, repo=repo, tier=tier,
                 scenario=scenario, limit=limit, explain=explain, policy=ranking_policy,
+                decisions=self._decisions, replaced=self._replaced,
+                decisions_only=self._decisions_only,
+                reviewed=self._reviewed_documents(decision, kinds, backend, repo, tier, scenario),
             )
         corpus = self._find_corpus(kinds=kinds, backend=backend, repo=repo, tier=tier,
                                    scenario=scenario, revisions=revisions,
-                                   include_package=include_package)
+                                   include_package=include_package, decision=decision)
         return pinned_find_source(query, corpus, limit=limit, explain=explain,
                                   ranking_policy=ranking_policy)
 
     def _find_corpus(self, *, kinds, backend, repo, tier, scenario, revisions, include_package,
-                     searchspace_index=None):
-        from .knowledge_find import load_corpus
+                     searchspace_index=None, decision=None):
+        from .knowledge_find import Corpus, load_corpus
+
+        if self._decisions_only:
+            if not include_package or decision is None or "record" not in kinds or revisions:
+                raise ValueError("Scoped Find requires installed Record decisions")
+            return Corpus(
+                self._reviewed_documents(decision, kinds, backend, repo, tier, scenario),
+                sources=("installed",),
+            )
 
         return load_corpus(
             self.skill_root, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
             searchspace_index=searchspace_index, store=self.store, revisions=revisions,
             include_package=self._include_package and include_package,
+            reviewed=(self._reviewed_documents(decision, kinds, backend, repo, tier, scenario)
+                      if include_package else ()), replaced=self._replaced,
         )
 
+    def verified_decision_hit(self, hit, *, decision, registered, max_bytes, retained_source=None):
+        """Reconstruct a managed delivery independently at the same trusted instant."""
+        from .retained_decisions import _prepare_decision_hit
+
+        # Open the independent witness first. The live read samples the clock
+        # only after reopening its own grants, including the last dependency.
+        witness = _prepare_decision_hit(
+            self._decisions, hit, registered, decision, max_bytes, retained_source,
+        )
+        instant = None
+
+        def clock():
+            nonlocal instant
+            instant = _now()
+            return instant
+
+        operation = copy(self)
+        operation._decision_clock = clock
+        actual = operation.read_hit(
+            deepcopy(hit), registered=deepcopy(registered), decision=deepcopy(decision),
+            max_bytes=max_bytes, retained_source=retained_source,
+        )
+        if instant is None:
+            raise ValueError("Read did not sample its decision time")
+        expected = witness(instant)
+        if _json(actual) != _json(expected):
+            raise ValueError("Read differs from the authorized Record projection")
+        return expected
+
     def read_hit(self, hit: dict, *, resource=None, byte_range=None,
-                 retained_source=None) -> tuple[dict, dict]:
+                 retained_source=None, decision: DecisionQuery | None = None,
+                 registered: dict | None = None, max_bytes: int | None = None) -> tuple[dict, dict]:
         """Read one selected body or linked resource and report the exact returned page."""
+        if (registered is not None or "decision_receipt" in hit or "decision_view" in hit
+                or hit.get("material_ref") in self._replaced
+                or retained_source is not None and "package:" + hit["id"] in self._replaced):
+            from .retained_decisions import read_decision_hit
+
+            if resource is not None or byte_range is not None:
+                raise ValueError("A Record decision cannot read a raw resource or byte range")
+            return read_decision_hit(
+                self._decisions, hit, registered, decision, self._decision_clock,
+                max_bytes, retained_source,
+            )
         if retained_source is not None:
             if not self._include_package:
                 raise ValueError("A retained service source requires the installed package catalog")
@@ -728,7 +853,7 @@ class KnowledgeReader:
         else:
             from .knowledge_find import installed_skill_root
 
-            source = (KnowledgeReader(skill_root=installed_skill_root())
+            source = (KnowledgeReader(skill_root=installed_skill_root(), decisions=self._decisions)
                       if "--installed-library" in hit["material_read_args"]
                       and self._include_package and self.skill_root is None else self)
             view, context = _read_local_hit(source, hit, resource)
@@ -746,11 +871,14 @@ class KnowledgeReader:
     def records(self) -> dict[str, dict]:
         """Installed catalog records, read once per reader (one package snapshot)."""
         if self._records is None:
-            self._records = {record["id"]: record for record in knowledge_records()}
+            self._records = {record["id"]: record for record in knowledge_records()
+                             if "package:" + record["id"] not in self._replaced}
         return self._records
 
     def record(self, identity: str) -> dict | None:
         """Read one validated owner, honoring an already-loaded or supplied catalog."""
+        if "package:" + identity in self._replaced:
+            return None
         if self._records is not None:
             return self._records.get(identity)
         if identity not in self._opened_records:
@@ -858,6 +986,19 @@ class KnowledgeReader:
     def read(self, reference: str, *, revision: str | None = None) -> Bundle:
         _, bundle = self.read_resolved(reference, revision=revision)
         return bundle
+
+    def read_decision(
+        self, ref: str, *, revision: str, decision: DecisionQuery, max_bytes: int | None = None,
+    ) -> dict:
+        """An explicit direct read cannot fall back to a Bundle or a retained Find."""
+        if self._decisions is not None and ref in self._replaced and decision is not None:
+            view = self._decisions.read(
+                ref, target=decision.target, purpose=decision.purpose,
+                as_of=_now, max_bytes=max_bytes,
+            )
+            if view is not None and view.receipt["binding"]["revision"] == revision:
+                return view.payload()
+        raise ValueError("Record decision unavailable")
 
     def read_resolved(self, reference: str, *, revision: str | None = None) -> tuple[str, Bundle]:
         """Read a bundle and return the qualified reference used for that read."""
@@ -1022,17 +1163,34 @@ class KnowledgeReader:
         return bundle.content[path]
 
     def pack_find_hits(self, hits, *, cue, limit, context_bytes, max_bytes=None, revisions=None,
-                       ranking_policy=DEFAULT_RANKING_POLICY):
-        """Pack the complete bodies of already ranked pins, then their relevant attachments."""
+                       ranking_policy=DEFAULT_RANKING_POLICY, decision: DecisionQuery | None = None,
+                       registered: dict[str, dict] | None = None):
+        """Recheck decisions and reserve ranked bodies before any attachments."""
+        from .retained_decisions import registered_binding
+
         fixed = revisions or {}
-        pins = {hit["material_ref"]: fixed.get(hit["material_ref"], hit["revision"])
-                for hit in hits}
+        pins, bodies, bindings = {}, {}, {}
+        for hit in hits:
+            if "decision_receipt" in hit or "decision_view" in hit:
+                ref = f"package:{hit.get('id', '')}"
+                binding = registered_binding(hit, (registered or {}).get(ref))
+                if (decision is None or ref not in self._replaced
+                        or fixed.get(ref, binding["revision"]) != binding["revision"]):
+                    raise ValueError("Record decision request changed. Repeat Find")
+                bindings[ref] = binding
+                pins[ref] = binding["revision"]
+            else:
+                ref = hit["material_ref"]
+                if ref in self._replaced:
+                    raise ValueError("Read requires a registered Record decision")
+                pins[ref] = fixed.get(ref, hit["revision"])
+                bodies[ref] = hit["body_resource"]
         if type(context_bytes) is not int or context_bytes < 0:
             raise ValueError("A candidate context requires a nonnegative byte limit")
         return self.collect(
             ids=list(pins), revisions=pins, limit=limit, relevance=cue if pins else None,
             max_bytes=max_bytes, context_bytes=context_bytes, ranking_policy=ranking_policy,
-            _found_bodies={hit["material_ref"]: hit["body_resource"] for hit in hits},
+            _found_bodies=bodies, decision=decision, _registered=bindings,
         )
 
     def collect(
@@ -1056,7 +1214,11 @@ class KnowledgeReader:
         decision_cards: dict[str, str | None] | None = None,
         include_package: bool = True,
         _found_bodies: dict[str, str] | None = None,
+        decision: DecisionQuery | None = None,
+        _registered: dict[str, dict] | None = None,
     ) -> dict:
+        from .decision_view import DecisionCandidate
+
         if type(limit) is not int or limit < 1:
             raise ValueError("limit must be a positive integer")
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
@@ -1103,6 +1265,17 @@ class KnowledgeReader:
                     raise ValueError("A finding must be a nonempty selector")
         include_package = self._include_package and include_package
         owners = self.owners() if include_package else self._owners(())
+        reviewed = {}
+        if include_package and decision is not None and kind in (None, "knowledge"):
+            docs = self._reviewed_documents(decision, ("record",), backend, repo, tier, scenario)
+            for doc in docs:
+                if doc.decision is None:
+                    continue
+                reviewed[doc.qualified] = doc
+                owners.setdefault(doc.identity, []).append("package")
+        for ref, binding in (_registered or {}).items():
+            if ref not in reviewed or reviewed[ref].decision.receipt["binding"] != binding:
+                raise ValueError("Record decision request changed. Repeat Find")
         requested = ids if ids is not None else sorted(
             f"{authority}:{identity}" for identity, values in owners.items() for authority in values
         )
@@ -1156,12 +1329,12 @@ class KnowledgeReader:
         cases = self._cases() if kind else {}
         selected, seen = [], set()
         used = 0
-        contexts, context_omissions, found_entries = [], [], []
+        contexts, context_omissions, found_entries, notices = [], [], [], []
         delivered_bundles: dict[str, tuple[str, Bundle]] = {}
         context_used = 0
         matched_count = 0
 
-        def select(reference: str, bundle: Bundle, view: dict) -> None:
+        def select(reference: str, bundle: Bundle | DecisionCandidate, view: dict) -> None:
             nonlocal used, context_used, matched_count
             packaged = view["authority"] == "package"
             record = (
@@ -1184,6 +1357,17 @@ class KnowledgeReader:
             selected.append(view)
             used += size
             if context_bytes is None:
+                return
+            if isinstance(bundle, DecisionCandidate):
+                if _found_bodies is not None:
+                    found_entries.append(bundle)
+                    return
+                context, omission = bundle.context(context_bytes - context_used)
+                if omission:
+                    context_omissions.append(omission)
+                else:
+                    contexts.append(context)
+                    context_used += context["content_bytes"]
                 return
             if _found_bodies is not None:
                 found_entries.append((view, record, bundle.content, _found_bodies[view["ref"]]))
@@ -1224,7 +1408,33 @@ class KnowledgeReader:
                 if qualified in seen:
                     raise IdentityError("duplicate_identity", f"Already selected: {qualified}")
                 seen.add(qualified)
-                authority, _, identity = qualified.partition(":")
+            except IdentityError as exc:
+                omitted.append({"id": reference, "reason": exc.code, "detail": str(exc)})
+                continue
+            authority, _, identity = qualified.partition(":")
+            if qualified in reviewed:
+                doc = reviewed[qualified]
+                current = doc.current_decision()
+                binding = current.receipt["binding"]
+                revision = binding["revision"]
+                if pinned.get(qualified, revision) != revision:
+                    omitted.append({"id": reference, "reason": "unavailable_revision"})
+                    continue
+                if _found_bodies is not None and qualified not in (_registered or {}):
+                    raise ValueError("Read requires a registered Record decision")
+                if material or (decision_cards and qualified in decision_cards):
+                    raise ValueError("A Record decision cannot expand raw layers")
+                if not current.receipt["delivered"]:
+                    notices.append(current)
+                    continue
+                candidate = DecisionCandidate(self._decisions, decision, binding, _now)
+                select(reference, candidate, {
+                    "id": identity, "ref": qualified, "authority": "package",
+                    "kind": "knowledge", "title": identity, "backend": doc.backend,
+                    "revision": revision, "decision_binding": binding,
+                })
+                continue
+            try:
                 # Cheap metadata checks first, before loading bundle resources.
                 if authority == "package":
                     early = {**self.records()[identity], "kind": "knowledge"}
@@ -1327,6 +1537,12 @@ class KnowledgeReader:
                     accounting="utf8-resource-content-and-canonical-l1",
                     excludes="provenance and control metadata outside resource and card payloads",
                 )
+        if self._decisions is not None and decision is not None:
+            self._decisions.refresh_contexts(decision, _now, contexts, notices)
+        if notices:
+            result["warnings"] = [
+                warning for view in notices for warning in json.loads(view.body)["warnings"]
+            ]
         from .delivery import observation
 
         selection = result.get("selection", {})

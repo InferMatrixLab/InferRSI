@@ -1,5 +1,6 @@
 """Unpaid notifications retain exact-plan evidence using authenticated provenance."""
 import copy
+import runpy
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,9 +10,10 @@ from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, dispatch_event, setup
 from tests.skill_eval import test_skill_eval_auto as auto_tests
-from tools import skill_eval_auto as auto
-from tools import skill_eval_pr as pr
-from tools.skill_eval_budget import Binding, BudgetError, Entry
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import core as pr
+from tools.skill_eval.pr import retained as publisher_tools
+from tools.skill_eval.pr.budget import Binding, BudgetError, Entry
 
 
 @pytest.fixture
@@ -51,13 +53,13 @@ def test_unpaid_event_reuses_original_run_and_does_not_erase_results(
         tmp_path, monkeypatch, config, event):
     plan, output, api, entries, store = prepared_evidence(tmp_path, monkeypatch, config)
     before = copy.deepcopy(entries)
-    pr.publish_retained(api, output, 10, 10, 1)
+    publisher_tools.publish_retained(api, output, 10, 10, 1)
     assert '"unchanged_correct":1' in api.comments[0]["body"]
     dispatch_event(monkeypatch, tmp_path, output, {}, "publish", run_id=11)
     write_json(tmp_path / "event.json", {"action": event, "pull_request": {"number": 7}})
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_target")
     monkeypatch.setenv("SKILL_EVAL_AUTO_SOURCE", "true" if event == "duplicate" else "false")
-    pr.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     body = api.comments[0]["body"]
     assert '"unchanged_correct":1' in body
     assert "/actions/runs/10" in body and "skill-eval-writer:11" in body
@@ -80,7 +82,7 @@ def test_changed_frozen_plan_never_reuses_old_evidence(tmp_path, monkeypatch, co
     dispatch_event(monkeypatch, tmp_path, output, {}, "publish")
     write_json(tmp_path / "event.json", {"pull_request": {"number": 7}})
     monkeypatch.setenv("SKILL_EVAL_AUTO_SOURCE", "false")
-    pr.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert '"unchanged_correct":1' not in api.comments[0]["body"]
     assert not any("/artifacts" in path for path in api.reads)
 
@@ -90,7 +92,7 @@ def test_changed_frozen_plan_never_reuses_old_evidence(tmp_path, monkeypatch, co
 def test_untrusted_retained_source_cannot_replace_available_evidence(
         tmp_path, monkeypatch, config, damage):
     plan, output, api, entries, store = prepared_evidence(tmp_path, monkeypatch, config)
-    pr.publish_retained(api, output, 10, 10, 1)
+    publisher_tools.publish_retained(api, output, 10, 10, 1)
     before = copy.deepcopy(api.comments)
     if damage == "pending":
         api.run["status"] = "in_progress"
@@ -115,12 +117,12 @@ def test_untrusted_retained_source_cannot_replace_available_evidence(
     write_json(tmp_path / "event.json", {"pull_request": {"number": 7}})
     monkeypatch.setenv("SKILL_EVAL_AUTO_SOURCE", "false")
     if damage == "original_plan":
-        pr.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
         assert "artifacts are invalid" in api.comments[0]["body"]
         assert '"unchanged_correct":1' not in api.comments[0]["body"]
     else:
         with pytest.raises(ValueError):
-            pr.main()
+            runpy.run_module("tools.skill_eval.pr", run_name="__main__")
         assert api.comments == before
     auto.controlled_execute.assert_not_called()
     pr.execute.assert_not_called()

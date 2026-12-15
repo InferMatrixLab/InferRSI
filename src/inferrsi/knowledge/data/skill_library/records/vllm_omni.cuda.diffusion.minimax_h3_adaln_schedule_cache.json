@@ -1,84 +1,196 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
-  "title": "MiniMax-H3 exact AdaLN schedule cache: capacity benefit can exceed latency benefit",
+  "title": "MiniMax-H3 AdaLN schedule cache capacity and latency",
+  "repo": "vllm_omni",
   "backend": "cuda",
+  "component": "diffusion",
   "scenario": "diffusion.video_generation",
-  "summary": "A schedule-cache candidate precomputes finite-schedule AdaLN tables and can release projection weights; production-shape compiled measurements show capacity savings without a distinguishable speed gain.",
-  "tags": [
-    "minimax_h3",
-    "adaln",
-    "schedule_cache",
-    "memory",
-    "offload",
-    "counterexample"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
-      "merge_commit": null,
-      "status": "open",
-      "accessed_at": "2026-10-09"
-    }
-  ],
+  "tags": ["minimax_h3", "adaln", "schedule_cache", "memory", "offload", "counterexample"],
+  "summary": "This proposal precomputes finite-schedule AdaLN tables and optionally releases projection weights. Compare first-build peak, steady residency and latency separately.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "MiniMax-H3"},
   "applicability": {
-    "hardware": [
-      "2× NVIDIA H20 98 GB for TP2; one H20 for the separately reported layerwise run"
-    ],
+    "hardware": ["2× NVIDIA H20 98 GB for TP2; one H20 for the separately reported layerwise run"],
     "software": [
       "Source/hardware revision 635215a96d3eaf6b5bac66020feae51b34daa5c9",
       "Python 3.12, PyTorch 2.11.0+cu128, vLLM 0.26.0, FlashAttention"
     ],
-    "models": [
-      "MiniMax-H3 FL2VA / T2VA"
-    ],
+    "models": ["MiniMax-H3 FL2VA / T2VA"],
     "conditions": [
       "Small eager row: 448×256, 29 requested/39 aligned frames, 50 sigma points/49 forwards, seed 42, TP2/text-encoder TP2, flow shifts 12/3",
       "Production regional-compile row: 1248×768, 209 frames, 50 steps, seed 2101, TP2",
       "Single request in flight; schedule hits and cold misses measured separately"
     ]
   },
+  "limitations": [
+    "Source candidate unmerged at import; target main support is not implied.",
+    "Production-shape deltas are one-sample observations and sub-1% values do not establish statistically meaningful speed changes.",
+    "H20 and specific versions/schedules only; H200/B200 or another backend needs new validation."
+  ],
+  "sources": [
+    {
+      "id": "report",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5783",
+      "type": "upstream_report",
+      "authors": ["Sy0307"],
+      "content_sha256": "2d3d5790bba108b2badf0eb10a41b6673e576ede774aa911e1e00e273162228f",
+      "locator": "UTF-8 body, Design and safety, Validation environment, Performance, Correctness and Schedule lifecycle. Reviewed head 635215a96d3eaf6b5bac66020feae51b34daa5c9.",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "compiled",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5192067994",
+      "type": "upstream_report",
+      "authors": ["Sy0307"],
+      "content_sha256": "ddf34c5d254ea59ebb26fb28f4db25959270c70a8b2f47ae94bb1a0e7cb86452",
+      "locator": "UTF-8 body, Additional production-shape validation at 635215a9, TP2 regional compile, layerwise offload and correctness artifacts",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "key",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/adaln_schedule_cache.py",
+      "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+      "type": "source_code",
+      "locator": "Lines 47–68, float32 bits and host schedule metadata",
+      "content_sha256": "379b40f6ba0b9a37dbdac8be9c1098b05f3d1b6a4d30271b10e1f5df83e0cc9a",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "cache",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/635215a96d3eaf6b5bac66020feae51b34daa5c9/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+      "commit": "635215a96d3eaf6b5bac66020feae51b34daa5c9",
+      "type": "source_code",
+      "locator": "Lines 1079–1158, reuse, restore, table installation, capacity guard and rollback",
+      "content_sha256": "1b7e77fb1b111a5c465535d31e0ec6256354874953f04738526f50b32f2cf306",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "eager-wall",
       "kind": "upstream_reported",
-      "description": "Small eager row: five steady requests after warmup; wall mean 15285.8 ms disabled, 14987.9 ms cache retained, 15029.4 ms cache+weight-offload. These are roughly 1.95% and 1.68% reductions for that row."
+      "use": "observation",
+      "description": "Mean wall 15285.8 ms disabled, 14987.9 ms retained and 15029.4 ms offloaded. Reported reductions 1.95% and 1.68%.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "eager-tp2-448x256"},
+      "evidence_refs": ["report"],
+      "limitations": ["635215a9, 2× H20, vLLM 0.26.0, FlashAttention, T2VA eager TP2, 448×256, 39 aligned frames, 50 sigma points, seed 42. Five steady requests per arm after warmup."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Confirmed wall means separately from server inference.", "revisit_when": ["Revisit corrections to timing, schedule or paired outputs."]}
     },
     {
+      "id": "table-bytes",
       "kind": "upstream_reported",
-      "description": "Per TP rank, 12.144 GiB projection weights replaced by 0.885 GiB tables yields 11.259 GiB net device-memory reduction by accounting. First-build peak still includes coexisting weights and tables."
+      "use": "observation",
+      "description": "Replacing 12.144 GiB of projections with 0.885 GiB of tables saved 11.259 GiB by accounting. Both coexisted during the first build.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "eager-tp2-448x256"},
+      "evidence_refs": ["report"],
+      "limitations": ["635215a9, 2× H20, vLLM 0.26.0, FlashAttention, T2VA eager TP2, 448×256, 39 aligned frames, 50 sigma points, seed 42. Code accounting per TP rank. Allocator and NVML peaks are different quantities."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Subtracted installed table size from released bytes.", "revisit_when": ["Review changed table geometry, precision or projection size."]}
     },
     {
+      "id": "compiled-wall",
       "kind": "counterexample",
-      "description": "Production compiled row: one measured steady sample per mode; retained cache changed client wall 1298497→1298456 ms, effectively no distinguishable speed benefit. Weight offload increased client wall to 1305133 ms (~0.51% slower) while lowering residency ~11.256 GiB/device."
+      "use": "observation",
+      "description": "Client wall 1298497→1298456 ms with tables retained, no clear gain. Offloading took 1305133 ms (0.51% slower) and reduced post-request residency by about 11.256 GiB/device.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "compile-tp2-1248x768"},
+      "evidence_refs": ["compiled"],
+      "limitations": ["635215a9, 2× H20, vLLM 0.26.0, TP2 regional compile, 1248×768, 209 frames, 50 steps, seed 2101. One steady sample per mode. Sub-percent timing differences are directional only."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Matched the steady client rows and post-hit NVML readings.", "revisit_when": ["Revisit corrections to timing, schedule or paired outputs."]}
     },
     {
+      "id": "eager-media",
       "kind": "upstream_reported",
-      "description": "Fixed steady outputs were reported byte-identical across the three modes. Schedule changes require restore/build/atomic replace/re-offload and can add substantial miss latency; cold-to-steady audio differences also exist in the disabled control."
+      "use": "observation",
+      "description": "All 18 eager outputs across disabled, retained and offloaded modes shared one MP4 SHA256.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "eager-tp2-448x256"},
+      "evidence_refs": ["report"],
+      "limitations": ["635215a9, 2× H20, vLLM 0.26.0, FlashAttention, T2VA eager TP2, 448×256, 39 aligned frames, 50 sigma points, seed 42. One input and seed."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Matched the report’s 18 primary MP4s to the same hash.", "revisit_when": ["Revisit corrections to timing, schedule or paired outputs."]}
+    },
+    {
+      "id": "compiled-media",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "The three steady TP2 production-shape outputs shared one MP4 SHA256.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "compile-tp2-1248x768"},
+      "evidence_refs": ["compiled"],
+      "limitations": ["635215a9, 2× H20, vLLM 0.26.0, TP2 regional compile, 1248×768, 209 frames, 50 steps, seed 2101. One steady sample per mode. No broader equivalence conclusion."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Checked the reported TP2 steady hash.", "revisit_when": ["Revisit corrections to timing, schedule or paired outputs."]}
+    },
+    {
+      "id": "cold-audio",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Steady MP4s matched. Cold versus steady audio differed even in the disabled control.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "layerwise-2-step"},
+      "evidence_refs": ["compiled"],
+      "limitations": ["One H20, layerwise eager offload, two steps, 1248×768. No 50-step parity inference."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "The report compares steady pairs and includes a cache-disabled cold control.", "revisit_when": ["Revisit corrections to timing, schedule or paired outputs."]}
+    },
+    {
+      "id": "replacement-cost",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Switching from 10 back to 50 steps took 24.948 s on the miss versus 15.001 s on the following hit.",
+      "when": {"hardware": "H20", "engine_version": "0.26.0", "workload": "eager-tp2-schedule-change"},
+      "evidence_refs": ["report"],
+      "limitations": ["H20, TP2, same live service. A single transition cannot predict a general miss penalty."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "The lifecycle table separates replacement latency and subsequent hits.", "revisit_when": ["Revisit changed tables, miss handling or paired measurements."]}
+    },
+    {
+      "id": "schedule-key",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The cache compares an exact schedule key built from float32 timestep bits and holds a single schedule.",
+      "when": {"engine_version": "0.26.0"},
+      "evidence_refs": ["key", "cache", "report"],
+      "limitations": ["635215a9 under the reported vLLM 0.26.0 environment. Verify target support. The key alone does not track changes to model weights or adapters."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Checked the host bits and equality check on the one installed schedule.", "revisit_when": ["Check changes to key composition or parameter ownership."]}
+    },
+    {
+      "id": "replace-tables",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "On a miss the model restores projections, builds all tables before installation and optionally offloads weights. Supported offload with tables at least as large as the weights falls back. Offload exceptions restore weights.",
+      "when": {"engine_version": "0.26.0"},
+      "evidence_refs": ["cache"],
+      "limitations": ["635215a9 under the reported vLLM 0.26.0 environment. Verify target support. Per-projection installation gives no general concurrency guarantee."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Verified build order, size guard and exception handler.", "revisit_when": ["Review changes to replacement ordering or offload ownership."]}
     }
   ],
   "recommendations": [
-    "Treat weight release as a capacity optimization with a latency/memory frontier, not an additional automatic speedup.",
-    "Key exact schedules and all dependent configuration/adapter/device/dtype identities; bound cache size and preserve distributed ownership.",
-    "Reserve memory for cold build and schedule replacement; a lower steady footprint cannot solve an unfit first-build phase."
+    {
+      "id": "measure-tradeoff",
+      "text": "Evaluate weight release as a capacity tradeoff. Compare disabled, retained and offloaded latency and residency independently.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["compiled", "report"],
+      "limitations": ["Hold compile state, schedule and input fixed."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Retained weights and offloaded weights have different residency and latency costs.", "revisit_when": ["Recheck changes in offload strategy or representative shape."]}
+    },
+    {
+      "id": "scope-schedule",
+      "text": "Use exact schedule keys. Invalidate on relevant configuration, adapter, device or dtype changes. Bound cache size and respect distributed ownership.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache", "id": "schedule-key"}],
+      "evidence_refs": ["report"],
+      "limitations": ["Audit ownership under layerwise offload, adapters and sharding."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "Schedule identity is valid only while projection inputs and owners are stable.", "revisit_when": ["Review changed adapters, parameters, device or distributed ownership."]}
+    },
+    {
+      "id": "budget-rebuild",
+      "text": "Reserve headroom for first build and replacement. Measure cold misses and schedule changes separately from steady hits.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache", "id": "replace-tables"}],
+      "limitations": ["Measure allocator and NVML peaks separately."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:44Z", "reason": "The build can retain weights and tables together.", "revisit_when": ["Revisit allocation or replacement changes."]}
+    }
   ],
   "validation_plan": [
     "Use the pinned source implementation or first verify an equivalent path exists in target source; it was open at import.",
     "A/B cache off, cache retained and cache+offload with fixed workload and compile state, at least three warm repeats.",
     "Measure cold miss, same-schedule hit and changed-schedule rebuild independently; capture NVML/device and allocator peaks.",
     "Compare steady output hashes plus decoded video/audio and test layerwise/HSDP/quantized ownership separately."
-  ],
-  "limitations": [
-    "Source candidate unmerged at import; target main support is not implied.",
-    "Production-shape deltas are one-sample observations and sub-1% values do not establish statistically meaningful speed changes.",
-    "H20 and specific versions/schedules only; H200/B200 or another backend needs new validation."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

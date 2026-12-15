@@ -31,6 +31,7 @@ from ._requests import (
     SessionStatus,
     StartBenchmarkSession,
     StartProjectSession,
+    WaitSession,
 )
 from ._runner import run_experiment
 from ._runtime import session_runtime_identity
@@ -50,7 +51,7 @@ __all__ = [
     "ReadSessionKnowledge", "RecoverSession", "RefreshSessionReferences",
     "ResumeSession", "ScreenServiceCandidates", "SelectSessionKnowledge", "SessionRequest",
     "SessionStatus",
-    "StartBenchmarkSession", "StartProjectSession",
+    "StartBenchmarkSession", "StartProjectSession", "WaitSession",
     "inspect_session_status", "knowledge_operation", "observe_service_records",
     "MissingManagedReferenceGuard", "read_session_records", "resolve_project_start", "run_session",
     "AGENT_TERMINAL_STATES", "agent_session_status", "bind_agent_session",

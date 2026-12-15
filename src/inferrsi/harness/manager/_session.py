@@ -172,6 +172,15 @@ def run_session(
         comparison, lifetime, guard = resolve_project_start(request) if project else (
             "task_protocol", "task_protocol", None,
         )
+        if project and request.exploratory_target and (
+            lifetime != "task_protocol" or comparison != "reference_then_candidate"
+            or request.decision != "point" or request.min_improvement_pct != 0
+            or request.target_review is not None
+        ):
+            raise ValueError(
+                "--exploratory-target requires sequential one-shot point evaluation, "
+                "a zero minimum improvement, and no --target-review"
+            )
         if root.exists():
             raise ValueError("Session directory must be new")
         if not isinstance(request.ranking_policy, (str, Mapping)):
@@ -181,6 +190,15 @@ def run_session(
         ranking_source = (
             {} if isinstance(request.ranking_policy, str)
             else {"ranking_policy_source": "configuration"}
+        )
+        from ..analyzer.analysis_policy import managed_analysis_policy
+
+        if not isinstance(request.analysis_policy, (str, Mapping)):
+            raise ValueError("Choose an analysis policy name or a candidate configuration")
+        analysis_policy = managed_analysis_policy(request.analysis_policy)
+        analysis_source = (
+            {} if isinstance(request.analysis_policy, str)
+            else {"analysis_policy_source": "configuration"}
         )
         reserve = (request.final_reserve_seconds if request.final_reserve_seconds is not None
                    else request.evaluation_timeout_seconds)
@@ -224,6 +242,8 @@ def run_session(
                     "knowledge_allowed": request.knowledge == "on",
                     "ranking_policy": ranking_policy.configuration(),
                     **ranking_source,
+                    "analysis_policy": analysis_policy.configuration(),
+                    **analysis_source,
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
@@ -271,11 +291,17 @@ def run_session(
                 settings = prepare_project(frozen, request.protocol.resolve(),
                                            request.instructions.resolve(), specification,
                                            reference_guard=guard)
-                settings["target_review"] = review_one_shot_targets(
-                    request.target_review, settings, baseline=baseline,
-                    device_scope=request.device_scope, comparison=comparison,
-                    python=request.python, evaluation_prefix=evaluation_prefix,
-                )
+                if request.exploratory_target:
+                    settings["target_review"] = {
+                        "status": "exploratory", "device_scope": request.device_scope,
+                        "baseline_snapshot": baseline,
+                    }
+                else:
+                    settings["target_review"] = review_one_shot_targets(
+                        request.target_review, settings, baseline=baseline,
+                        device_scope=request.device_scope, comparison=comparison,
+                        python=request.python, evaluation_prefix=evaluation_prefix,
+                    )
                 if retain(repo, frozen / "baseline", request.include) != baseline:
                     raise ValueError("Reviewed baseline changed during campaign freeze")
                 settings["frozen_files"].update({
@@ -312,6 +338,7 @@ def run_session(
                 "round_mode": request.round_mode, "final_reserve_seconds": reserve,
                 "knowledge_allowed": request.knowledge == "on",
                 "ranking_policy": ranking_policy.receipt(), **ranking_source,
+                "analysis_policy": analysis_policy.receipt(), **analysis_source,
                 "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
@@ -393,7 +420,7 @@ def run_session(
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
-        if request.action in ("round", "recover"):
+        if request.action in ("round", "recover") and not getattr(request, "async_round", False):
             return state.continue_static_round(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
@@ -413,6 +440,9 @@ def run_session(
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+        resolve_frozen_analysis_policy(plan, service_mode=False)
         if request.action == "diagnose":
             return state.record_diagnosis(
                 root, request.bottleneck, request.evidence, request.step_results,
@@ -423,7 +453,8 @@ def run_session(
         )
     if (
         isinstance(request, ScreenServiceCandidates)
-        or request.action in ("baseline", "refresh-references", "resume", "profile")
+        or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
+        or getattr(request, "async_round", False)
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)
@@ -438,6 +469,9 @@ def run_session(
     indexer_ranking.resolve_frozen_ranking(
         plan, ranking_policy_for, read_only=request.action == "status",
     )
+    from ..analyzer.analysis_policy import resolve_frozen_analysis_policy
+
+    resolve_frozen_analysis_policy(plan, service_mode=False)
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":

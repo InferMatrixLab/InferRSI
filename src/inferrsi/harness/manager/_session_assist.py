@@ -115,7 +115,7 @@ def _research(root, question, provider, find, read, check_scope):
         raise ValueError("Read did not belong to this search")
     sources = []
     for context in delivery["contexts"]:
-        for resource in context["resources"]:
+        for resource in knowledge_capture.delivered_resources(context):
             if resource.get("content_encoding", "utf-8") == "utf-8":
                 sources.append(({"receipt": reference, "ref": context["ref"],
                                  "revision": context["revision"],

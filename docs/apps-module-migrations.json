@@ -48,7 +48,7 @@
       "tests/harness/test_harness_generation_lineage.py",
       "tests/apps/test_result_delivery.py",
       "src/inferrsi/apps/legacy/records.py",
-      "tools/optimization_records.py"
+      "tools/evidence/optimization_records.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -247,7 +247,8 @@
       "tests/apps/test_round_citations.py",
       "tests/apps/test_search_archive.py",
       "tests/apps/test_search_attribution.py",
-      "tests/apps/test_search_capture_delivery.py"
+      "tests/apps/test_search_capture_delivery.py",
+      "tests/apps/test_session_scoped_records.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -292,7 +293,7 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/harness/test_harness_improvement.py",
-      "tools/skill_eval_improve.py"
+      "tools/skill_eval/compare/improve.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -316,8 +317,8 @@
       "tests/skill_eval/test_skill_eval_generation.py",
       "tests/skill_eval/test_skill_eval_pipeline.py",
       "tests/skill_eval/test_skill_evaluation.py",
-      "tools/skill_eval_compare.py",
-      "tools/skill_eval_pilot.py"
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/compare/pilot.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -340,10 +341,10 @@
       "tests/skill_eval/test_skill_eval_engineering.py",
       "tests/skill_eval/test_skill_eval_generation.py",
       "tests/skill_eval/test_skill_eval_local.py",
-      "tools/skill_eval_cloud_replay.py",
-      "tools/skill_eval_compare.py",
-      "tools/skill_eval_local.py",
-      "tools/skill_eval_qualify.py"
+      "tools/skill_eval/cloud/replay.py",
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/compare/local.py",
+      "tools/skill_eval/cloud/qualify.py"
     ],
     "script_entry": "main",
     "status": "retired",
@@ -370,8 +371,10 @@
       "src/inferrsi/apps/cli/__init__.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_session_scoped_records.py",
       "tests/benchmark/test_benchmark_compare.py",
-      "tests/benchmark/test_benchmark_compare_indexer.py"
+      "tests/benchmark/test_benchmark_compare_indexer.py",
+      "tests/harness/test_analyzer_manager_wiring.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -576,7 +579,7 @@
       "tests/knowledge/test_atomic_casebooks.py",
       "tests/knowledge/test_atomic_mlc_llm_directory.py",
       "tests/knowledge/test_atomic_records.py",
-      "tools/evaluate_indexer.py"
+      "tools/knowledge/evaluate_indexer.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -593,7 +596,7 @@
       "tests/apps/test_ascend_qualification.py",
       "tests/apps/test_ascend_topology_groups.py",
       "tests/harness/test_parallel_round.py",
-      "tools/parallel_round.py"
+      "tools/experiments/parallel_round.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -630,6 +633,7 @@
       "tests/apps/test_inspection.py",
       "tests/apps/test_legacy_run_split.py",
       "tests/apps/test_result_delivery.py",
+      "tests/apps/test_service_scoped_records.py",
       "tests/apps/test_yibuapi_runtime.py",
       "tests/benchmark/test_image_modules.py",
       "tests/campaigns/test_qwen21_task.py",
@@ -656,15 +660,17 @@
       "tests/skill_eval/test_skill_eval_retention.py",
       "tests/skill_eval/test_skill_eval_review_guidance.py",
       "tests/skill_eval/test_skill_evaluation.py",
-      "tools/goal_checkpoint.py",
-      "tools/skill_eval_auto.py",
-      "tools/skill_eval_cloud_export.py",
-      "tools/skill_eval_compare.py",
-      "tools/skill_eval_historical_job.py",
-      "tools/skill_eval_improve.py",
-      "tools/skill_eval_local.py",
-      "tools/skill_eval_pilot.py",
-      "tools/skill_eval_pr.py"
+      "tools/skill_eval/goal_checkpoint.py",
+      "tools/skill_eval/pr/auto.py",
+      "tools/skill_eval/cloud/export.py",
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/historical/job.py",
+      "tools/skill_eval/compare/improve.py",
+      "tools/skill_eval/compare/local.py",
+      "tools/skill_eval/compare/pilot.py",
+      "tools/skill_eval/pr/__main__.py",
+      "tools/skill_eval/pr/core.py",
+      "tools/skill_eval/pr/retained.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"

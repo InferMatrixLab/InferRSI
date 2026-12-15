@@ -167,8 +167,9 @@ attempt time then stays unknown, with a reason.
 ## Isolation and evidence
 
 Every trial has a separate workspace and frozen runtime. Shared code and task
-bytes match; on receives the pinned package corpus, off omits `knowledge/data`
-and disables managed session retrieval. Both prompts exclude other skill
+bytes match. The on runtime receives the pinned package corpus. The off runtime
+omits `knowledge/data`, authored atoms and compositions, the installed `_atomic`
+generation and its pin. Managed session retrieval is disabled there. Both prompts exclude other skill
 libraries, external knowledge tools, web research and prior trial solutions.
 Public task/CLI instructions and ordinary target APIs remain available to both.
 This is runtime-corpus isolation plus an instruction boundary; it is **not an OS
@@ -185,20 +186,29 @@ implementation and version, framework and runtime versions, device model and
 allocator profile. `python` selects the executable in the launch command.
 Report generation verifies the campaign again to detect changes after collection.
 
-Tasks can require delivery of a package knowledge card in the on arm. The
-task manifest's `knowledge_delivery` declares a `query`, `scenario`, and
-package `ref`. Its optional `context_bytes` sets the experiment allowance
-(default 65,536 bytes). Preparation freezes those fields, the card revision,
-and its body hash. The on dispatch prompt supplies the query and scenario to
-`find` in the trial session. Follow the required
-card's returned `read` command before submitting the first candidate. The report
-verifies the revision and body against that round's retained inputs. It sums the
-UTF-8 resource bytes delivered through each matching search, including repeated
-reads and attachments. An over-budget read stays visible as delivered. The pair
-is excluded if the card was missing, arrived late, or the actual delivery
-exceeded the plan’s allowance. A later retry cannot qualify it. Historical
-plans and receipts retain their original requested-budget checks.
-Plans without a required card keep their original comparison rules.
+A task can require a Record in each arm with Knowledge enabled. Its
+`knowledge_delivery` declares a `query`, `scenario`, package `ref`, and
+`decision` with a `purpose` and `target`. The
+[Qwen task](../../src/inferrsi/benchmark/tasks/qwen21-denoise-npu/task.json)
+asks only about a mechanism in the reference implementation. Those conditions
+do not establish the trial's actual software, hardware or performance.
+
+Preparation requires an installed generation that permits retention of the
+selected items. It freezes the revision, decision receipt and content digest.
+It also writes the target to a checked file in each enabled workspace.
+Follow the prompt's session `find` command, select the required `ref`, then
+execute its `read_args` before submitting the first candidate. Read rechecks
+eligibility at delivery. The report verifies both receipts, including the
+generation, purpose, target, sources and item identities. The evaluation time
+can change. A change to the selected content disqualifies the delivery.
+
+`context_bytes` sets the allowance per matching search (default 65,536).
+The report counts the actual UTF-8 bytes of every delivered view, including
+repeated reads. Missing or late delivery and an exceeded allowance exclude the
+pair. A later retry cannot erase an overrun. Historical plans keep their
+original whole-card, page and requested-budget checks. A new scoped request
+cannot fall back to a whole card. Tasks without a required Record keep their
+original comparison rules.
 
 Each round can supply `--strategy <description>` and repeated
 `--knowledge-ref <delivered-context-path>` in addition to `--hypothesis`.

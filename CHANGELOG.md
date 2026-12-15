@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **Breaking change targeted for v0.5.0** (Refs #1244). Replace
+  `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
+  [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
+  The retired command exits 2 with migration guidance. Update the CLI and
+  navigation together and use `task_read_args` in place of `enter_args`.
+
+- **Breaking for source checkouts** (Refs #1402). Repository commands moved
+  into task directories. Update scripts and checkouts together using the
+  [command map](tools/README.md). Run `python -m tools.skill_eval.compare`
+  and `python -m tools.skill_eval.pr` for comparisons and PR automation.
+  Frozen reports use their original trusted revision. Installed `inferrsi`
+  commands and published evidence keep their existing contracts.
+
+- The Qwen Nightly relay rejects unchanged optimization submissions. General
+  project sessions continue to accept intentional A/A controls.
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace
   `cannbot read <locator>` with `read --locator <locator>` and
   `mindie explain --input FILE` with `read --input FILE`. Search results

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,6 +15,7 @@ from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGenerati
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.knowledge_operations import UnavailableRevision
 from inferrsi.knowledge.skill_catalog import primary_task_instructions, skill_resource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/atomic-reader"
@@ -23,6 +25,15 @@ LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
 INTAKE_SOURCES = {
     "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
     "task-performance": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+}
+NATIVE_SOURCE = "80d0a33f24517e0cf4ab725786d380592b758a70"
+RETRIEVAL_POLICY_SOURCE = "85baa5263b92ff871ddec4e87638bd3f77381b08"
+PERFORMANCE_ATOM_SOURCES = {
+    "package:task-performance-navigation": NATIVE_SOURCE,
+    "package:task-performance-intake-prelude": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-release-procedure": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-support": RETRIEVAL_POLICY_SOURCE,
+    "package:task-performance-acceptance": NATIVE_SOURCE,
 }
 INTAKE_RESOURCE = "references/intake.json"
 
@@ -62,9 +73,15 @@ def generation(tmp_path_factory):
     for task in OLD["entries"]:
         spec = copy_descriptor("compositions", task)
         atoms.update(node["ref"].split(":", 1)[1] for node in spec["composition"]["nodes"].values())
+    source_roots = {
+        OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT,
+    }
     for atom in sorted(atoms):
-        copy_descriptor("atoms", atom)
-    source_roots = {OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT}
+        if commit := PERFORMANCE_ATOM_SOURCES.get(f"package:{atom}"):
+            pinned = source_roots.setdefault(commit, stage / commit)
+            stage_library_atom(library / "atoms" / f"{atom}.json", source, pinned)
+        else:
+            copy_descriptor("atoms", atom)
     performance_commit = INTAKE_SOURCES["task-performance"]
     source_roots[performance_commit] = stage / performance_commit
     snapshot = source_roots[performance_commit] / LIBRARY / "tasks/task-performance"
@@ -97,13 +114,13 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     assert original.startswith(header)
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
-    guide_commit = INTAKE_SOURCES.get(name, OLD["commit"])
+    guide_commit = (
+        RETRIEVAL_POLICY_SOURCE
+        if name == "task-performance"
+        else INTAKE_SOURCES.get(name, OLD["commit"])
+    )
     guide_root = source_roots[guide_commit] / LIBRARY
     expected_guide = (guide_root / before["source"]).read_bytes()
-    if name == "task-performance":
-        assert hashlib.sha256(expected_guide).hexdigest() == (
-            "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
-        )
     # The installed guide follows its sealed source revision even after authoring advances.
     assert host_guide == expected_guide
     for old_ref, old_revision in before["original_refs"].items():
@@ -124,6 +141,75 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     data = skill_resource(skills, ROUTER, card["public_relative_path"]).read_bytes()
     assert len(data) == card["bytes"] and hashlib.sha256(data).hexdigest() == card["sha256"]
     assert set(json.loads(data)["candidate_skill_ids"]) == card["seed_owners"].keys()
+
+
+@pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
+def test_read_task_delivers_primary_program(generation, monkeypatch, capsys, name):
+    skills, installed, _ = generation
+    monkeypatch.setattr(atomic_generation, "__file__",
+                        str(skills.parents[1] / "knowledge/atomic/generation.py"))
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", installed.generation)
+
+    checkout = ROOT / LIBRARY
+    for root, options in ((skills, []), (checkout, ["--root", str(checkout)])):
+        assert main(["read", "--task", name, *options]) == 0
+        assert json.loads(capsys.readouterr().out) == {
+            "name": name, "instructions": primary_task_instructions(root, name),
+        }
+
+
+@pytest.mark.parametrize("name", [ROUTER, "nonexistent-task"])
+def test_read_task_rejects_non_primary(capsys, name):
+    root = str(ROOT / LIBRARY)
+    with pytest.raises(SystemExit) as rejection:
+        main(["read", "--task", name, "--root", root])
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert name in output.err
+
+
+@pytest.mark.parametrize("argv", [
+    ["skills", "enter", "task-debug"],
+    ["skills", "--root", "missing", "enter", "task-debug"],
+    ["skills", "--root=missing", "enter", "task-debug"],
+    ["skills", "enter", "task-performance", "--native"],
+    ["skills", "--root", "missing", "enter", "task-performance", "--native", "cann"],
+    [
+        "skills", "enter", "task-performance", "--native", "vllm-ascend",
+        "--target-revision", "v1.0", "--target-checkout", "checkout", "--target-context", "test",
+    ],
+])
+def test_retired_entry_only_reports_migration(argv, capsys):
+    with pytest.raises(SystemExit) as rejection:
+        main(argv)
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "skills enter has retired. Use inferrsi read --task NAME" in output.err
+    for arg in argv:
+        if arg.startswith("--"):
+            assert arg.partition("=")[0] in output.err
+
+
+def test_live_task_guidance_does_not_recommend_retired_entry():
+    # Frozen revisions and past rollout reports intentionally retain their original commands.
+    docs = ROOT / "docs"
+    library = ROOT / LIBRARY
+    guidance = [
+        ROOT / "README.md",
+        library / "README.md",
+        *(ROOT / "plugins").rglob("SKILL.md"),
+        *(library / "tasks").rglob("*.md"),
+        *(path for path in docs.rglob("*.md") if docs / "field-notes" not in path.parents),
+    ]
+    retired = re.compile(r"\bskills\s+(?:--root(?:=|\s+)\S+\s+)?enter\b")
+    stale = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(guidance)
+        if retired.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not stale, "Retired Task command in current guidance: " + ", ".join(stale)
 
 
 @pytest.mark.parametrize("name", sorted(PUBLIC_TASKS))
@@ -151,16 +237,23 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
         for data, record in zip(full.bodies, full.receipt["delivered"], strict=True):
             path = record["source_path"].split("/data/skill_library/", 1)[1]
             expected_commit = OLD["commit"]
-            if record["ref"] in {"package:task-performance-release-procedure",
-                                 "package:task-performance-support"}:
-                expected_commit = INTAKE_SOURCES["task-performance"]
-                assert name == "task-performance" and layer in {"L1", "L2"}
-                if record["ref"] == "package:task-performance-release-procedure":
-                    assert layer == "L2" and record["source_byte_range"] == [5261, 7280]
-                    assert b"If the user chose profiling" in data
-                    assert b"If they declined, use existing traces and benchmark evidence" in data
-                else:
-                    assert record["source_byte_range"] == [7280, 8933]
+            if record["ref"] in PERFORMANCE_ATOM_SOURCES:
+                expected_commit = PERFORMANCE_ATOM_SOURCES[record["ref"]]
+                assert name == "task-performance" and layer in {"L0", "L1", "L2"}
+                if record["ref"].endswith("intake-prelude"):
+                    assert layer == "L2"
+                    assert data.index(b"## Start with the frozen knowledge condition") < data.index(
+                        b"### Run the native operator preflight"
+                    )
+                    assert b"knowledge_allowed: false" in data
+                    assert data.index(b"### Run the native operator preflight") < data.index(
+                        b"## Collect the measured task inputs"
+                    )
+            if record["ref"] == "package:task-performance-release-procedure":
+                assert name == "task-performance" and layer == "L2"
+                assert b"If the user chose profiling" in data
+                assert b"If they declined, use existing traces and benchmark evidence" in data
+                assert b"constraint pitfall" in data and b"post-stagnation retrieval" in data
             if path.endswith("/SKILL.md"):
                 raw = (source_roots[expected_commit] / LIBRARY / path).read_bytes()
             else:
@@ -183,6 +276,8 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
             procedure = "release-procedure" if name == "task-performance" else "procedure"
             roles = (procedure, "condition", "support", "acceptance")
             expected = {f"package:{name}-{role}" for role in roles} | {"package:task-capture-run"}
+            if name == "task-performance":
+                expected.add("package:task-performance-intake-prelude")
             assert {r["ref"] for r in full.receipt["delivered"]} == expected
         if layer == "L3":
             via_router = read(ROUTER, layer, name, size)
@@ -271,3 +366,17 @@ def test_public_intake_uses_the_selected_schema(generation, monkeypatch, tmp_pat
     with pytest.raises(IntakeError) as refusal:
         task_intake.load_spec("task-debug")
     assert refusal.value.code == "unavailable_spec"
+
+
+@pytest.mark.parametrize("argv", [
+    ["read", "--native", "cann"],
+    ["read", "--target-revision", "v1"],
+    ["read", "--task", "task-debug", "--revision", "v1"],
+])
+def test_read_task_and_knowledge_options_are_exclusive(argv, capsys):
+    with pytest.raises(SystemExit) as rejection:
+        main(argv)
+    assert rejection.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "--task" in output.err

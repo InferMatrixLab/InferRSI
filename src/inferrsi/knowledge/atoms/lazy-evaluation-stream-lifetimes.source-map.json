@@ -52,7 +52,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/source-map.md",
         "sha256": "798b9cb89ed6b885eb47464ca9f137d2802a54571b9327e631d7742d3e5abd5d"
       },
