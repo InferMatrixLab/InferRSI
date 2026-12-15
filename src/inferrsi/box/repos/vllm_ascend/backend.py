@@ -1,14 +1,19 @@
 """Ascend device validation and synchronization for the shared vLLM worker."""
 
 import ast
+import os
+import re
 import sys
 from contextlib import contextmanager
+from inspect import unwrap
 from types import FunctionType, ModuleType
 
 from ...kernel.branches import ActiveBranch
 from ...protocol import BoxError
 from .config import DEFAULT_DISTRIBUTIONS, DEFAULT_MODULE_PREFIXES
 from .graphs import _is_none_mode, validate_eager_worker
+
+_RELEASE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 class AscendDeviceBackend:
@@ -82,6 +87,49 @@ class AscendDeviceBackend:
             (("vllm.triton_utils.HAS_TRITON", has_triton), ("vllm.envs." + flag, batch_invariant)),
             verify,
         )
+
+    @staticmethod
+    def snapshot_class_guard():
+        utils = sys.modules.get("vllm_ascend.utils")
+        vllm = sys.modules.get("vllm")
+        if type(utils) is not ModuleType or type(vllm) is not ModuleType:
+            return None
+        reader = vars(utils).get("vllm_version_is")
+        if reader is None:
+            return None
+        function = unwrap(reader)
+        if type(function) is not FunctionType:
+            return None
+        code = function.__code__
+
+        def read(node, names):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and len(node.args) == 1
+                and not node.keywords
+                and isinstance(node.args[0], ast.Constant)
+                and type(node.args[0].value) is str
+                and names.get(node.func.id) is reader
+                and vars(utils).get("vllm_version_is") is reader
+                and sys.modules.get("vllm_ascend.utils") is utils
+                and sys.modules.get("vllm") is vllm
+                and unwrap(reader) is function
+                and function.__code__ is code
+            ):
+                return None
+            version = os.environ.get("VLLM_VERSION", vars(vllm).get("__version__"))
+            target = node.args[0].value
+            # Ascend releases differ on whether to strip local version suffixes.
+            if (
+                type(version) is not str
+                or _RELEASE.fullmatch(version) is None
+                or _RELEASE.fullmatch(target) is None
+            ):
+                return None
+            return version == target, version
+
+        return read
 
     @property
     def npu(self):

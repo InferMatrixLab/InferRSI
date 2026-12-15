@@ -12,9 +12,11 @@ from pathlib import Path
 from inferrsi.apps.host.commands import probe_command
 from inferrsi.apps.host.platforms import (
     _NPU_HEALTH_VALUES,
+    PLATFORM_CONFINEMENT_VIEWS,
     PLATFORM_QUALIFIERS,
     PLATFORM_RESERVATION_ENV,
     derive_topology_device_groups,
+    get_platform_confinement_view,
     get_platform_qualifier,
     inspect_device,
 )
@@ -29,6 +31,47 @@ from inferrsi.contracts import RunSpec
 
 _JOINT_COMPOSITION = "joint-replica-pairs"
 _TOPOLOGY_MODES = ("off", "ascend_hccs")
+
+
+def _is_empty_confinement_field(
+    plan: Mapping[str, object], key: str, expected_type: type
+) -> bool:
+    if key not in plan:
+        return True
+    value = plan[key]
+    return type(value) is expected_type and len(value) == 0
+
+
+def _has_confinement_fields(plan: Mapping[str, object]) -> bool:
+    return not (
+        _is_empty_confinement_field(plan, "device_paths", dict)
+        and _is_empty_confinement_field(plan, "shared_device_paths", list)
+        and _is_empty_confinement_field(plan, "runtime_paths", list)
+    )
+
+
+def _validate_backend_confinement(backend: str, plan: Mapping[str, object]) -> str | None:
+    if backend not in PLATFORM_CONFINEMENT_VIEWS or not _has_confinement_fields(plan):
+        return None
+    _builder, validator = get_platform_confinement_view(backend)
+    try:
+        validator(plan)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _validate_spec_confinement(spec: object) -> None:
+    if not isinstance(spec, Mapping):
+        return
+    raw_backend = spec.get("backend")
+    if type(raw_backend) is not str:
+        return
+    backend = raw_backend.strip()
+    if backend not in PLATFORM_CONFINEMENT_VIEWS or not _has_confinement_fields(spec):
+        return
+    _builder, validator = get_platform_confinement_view(backend)
+    validator(spec)
 
 
 def _resolve_qualification(round_dir: Path) -> tuple[Callable | None, str | None, str | None]:
@@ -71,6 +114,9 @@ def _resolve_qualification(round_dir: Path) -> tuple[Callable | None, str | None
             None,
             f"{plan_backend} parallel-round plan must set env[{device_env_var!r}] = '{{device}}'",
         )
+    confinement_error = _validate_backend_confinement(plan_backend, plan)
+    if confinement_error is not None:
+        return None, None, confinement_error
     return qualifier, device_env_var, None
 
 
@@ -176,6 +222,7 @@ def prepare_round(
             f"Unsupported topology_mode: {topology_mode!r}; expected one of {_TOPOLOGY_MODES}"
         )
     if topology_mode == "off":
+        _validate_spec_confinement(spec)
         return prepare_parallel_round(spec, incumbent, round_dir, device_groups=device_groups)
 
     _validate_link_tiers(link_tiers)
@@ -200,6 +247,7 @@ def prepare_round(
         raise ValueError(
             f"ascend_hccs topology_mode requires spec['env'][{device_env_var!r}] == '{{device}}'"
         )
+    _validate_spec_confinement(spec)
 
     device = inspect_device(
         "ascend",

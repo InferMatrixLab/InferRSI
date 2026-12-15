@@ -1805,7 +1805,9 @@ def test_participants_mutation_receipt_checks_managed_graphs_agreement():
         base_details = {
             "patch_stack": ["p1"],
             "source_hashes": {"m": "h1"},
-            "bindings": {"m": {"f": {"code_hash": "c1", "kind": "function"}}},
+            "bindings": {"m": {"f": {
+                "code_hash": "c" * 64, "binding_id": "f", "verified_aliases": 0,
+            }}},
         }
         replies = {
             "workers/rank0": {

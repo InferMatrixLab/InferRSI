@@ -532,7 +532,9 @@ def test_rollback_preserves_bounded_exception_reason_and_participant_commit_erro
                 "restored_request_state": True,
                 "patch_stack": [],
                 "reset_items": ["kv"],
-                "bindings": {"mod": {"fn": {"binding_id": "b1", "code_hash": "a" * 64}}},
+                "bindings": {"mod": {"fn": {
+                    "binding_id": "b1", "code_hash": "a" * 64, "verified_aliases": 0,
+                }}},
                 "source_hashes": {"mod": "b" * 64},
             },
         )

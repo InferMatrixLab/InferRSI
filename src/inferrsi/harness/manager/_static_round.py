@@ -606,6 +606,8 @@ def sanitize_record(record: dict) -> dict:
 def public(record):
     if not record:
         return record
+    if "box_recovery" in record:
+        record = {key: item for key, item in record.items() if key != "box_recovery"}
     if "static_check" in record:
         check = record["static_check"]
         return {

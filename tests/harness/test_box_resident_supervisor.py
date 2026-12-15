@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from inferrsi.apps.workflows.session import run
+from inferrsi.box.protocol import SCHEMA_VERSION, Command, decode, encode
+from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.serving.box_resident import (
     ROUND_PROFILE_PATH,
@@ -52,6 +54,64 @@ pytestmark = pytest.mark.skipif(
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+_DIAGNOSED_INSTALL = """
+from dataclasses import asdict
+
+from inferrsi.box.protocol import receipt as box_receipt
+
+_original_handle = ServingAdmission.handle
+
+
+def _diagnosed_install(admission, wire):
+    reply = _original_handle(admission, wire)
+    response = decode(reply)
+    if "error" in response:
+        return reply
+    message = decode(wire)
+    if message.get("action") != "transaction" or response["result"]["code"] != "ok":
+        return reply
+    command = Command.parse(encode(message["command"]))
+    if command.operation != "install" or ", 75" not in command.payload.get("source", ""):
+        return reply
+    diagnostic = {
+        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+        "reason": "field_mismatch", "mismatched_fields": ["identity"],
+        "operation_id": command.operation_id, "transaction_id": command.transaction_id,
+        "identity": asdict(command.expected),
+    }
+    response["result"] = box_receipt(
+        command, command.expected, "in_doubt", phase="in_doubt",
+        details={"failure_diagnostics": {"omitted_count": 0, "entries": [diagnostic]}},
+    )
+    return encode(response)
+
+
+ServingAdmission.handle = _diagnosed_install
+"""
+
+
+@pytest.mark.parametrize(
+    ("wire", "error"), [
+        (b"{", "malformed"),
+        (encode({"schema_version": SCHEMA_VERSION}), "invalid_request"),
+        (encode({"schema_version": SCHEMA_VERSION, "action": "transaction", "command": {}}),
+         "unsupported_version"),
+    ],
+)
+def test_diagnosed_install_preserves_invalid_requests(wire, error):
+    class Admission(ServingAdmission):
+        pass
+
+    admission = Admission.__new__(Admission)
+    expected = admission.handle(wire)
+    assert decode(expected)["error"] == error
+
+    exec(_DIAGNOSED_INSTALL, {
+        "ServingAdmission": Admission, "Command": Command, "decode": decode, "encode": encode,
+    })
+    assert admission.handle(wire) == expected
 
 
 def _git(repo, *argv):
@@ -141,7 +201,16 @@ def _resident_campaign(
         )
     if box_zygote is not None:
         configuration["box_zygote"] = box_zygote
-    shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
+    source = REPO_ROOT / "tests/fixtures/box_serving_protocol.py"
+    target = protocol / "protocol.py"
+    if formal == "diagnosed":
+        content = source.read_text(encoding="utf-8")
+        entry = 'if __name__ == "__main__":'
+        assert content.count(entry) == 1
+        program = content.replace(entry, _DIAGNOSED_INSTALL + "\n" + entry)
+        target.write_text(program, encoding="utf-8")
+    else:
+        shutil.copyfile(source, target)
     profile = BoxSearchProfile(
         id="cpu-resident-fixture", qualification="synthetic-cpu-conformance",
         device="cpu-resident-device",
@@ -239,7 +308,7 @@ def _run_cli_round(root, candidate):
 
 @pytest.mark.parametrize(
     "second", [
-        "reject", "preflight", "runtime", "static", "ambiguous", "cleanup",
+        "reject", "preflight", "runtime", "static", "ambiguous", "diagnosed", "cleanup",
         "missing_profile", "invalid_profile",
     ],
 )
@@ -272,13 +341,36 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
         second_path = next((root / "rounds/round-02").glob("attempt-*"))
         rejection = service_io.read(second_path / "observation.json")
         execution = rejection["execution"]
-        if second in ("ambiguous", "cleanup"):
+        if second in ("ambiguous", "diagnosed", "cleanup"):
             assert completed.returncode == 2, (rejection["assessment"], completed.stderr)
             assert view["state"] == "blocked"
             assert read_owner_record(root)["state"] == "unverified_terminal"
             assert execution["cleanup_verified"] is False
             assert "box_fallback" not in execution
             assert not (second_path / "service/owner.json").exists()
+            if second == "diagnosed":
+                assert rejection["assessment"]["verdict"] == "INCONCLUSIVE"
+                assert view["completed_rounds"] == 1
+                assert "box_recovery" not in view["latest_observation"]
+                install = execution["box"]["install"]
+                assert install["details"]["failure_diagnostics"] == {
+                    "state": "in_doubt", "omitted_count": 0, "entries": [{
+                        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+                        "mismatched_fields": ["identity"],
+                    }],
+                }
+                from inferrsi.harness.manager._attempt_recovery import retained_box
+
+                retained = retained_box(
+                    root, rejection["box_recovery"], rejection["path"], rejection["attempt_id"],
+                )
+                dispatch, settled = retained["box_transactions"]
+                assert dispatch["event"] == "dispatch" and settled["event"] == "settled"
+                assert settled["transaction_id"] == install["transaction_id"]
+                assert settled["operation_id"] == install["operation_id"]
+                private = json.loads((root / settled["path"]).read_text(encoding="utf-8"))
+                [entry] = private["failure_diagnostics"]["entries"]
+                assert entry["identity"] == install["identity"]
             return
         assert completed.returncode == 0, (rejection["assessment"], completed.stderr)
         if second != "static":
