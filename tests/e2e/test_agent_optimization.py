@@ -14,6 +14,7 @@ from threading import Event, Thread
 
 import pytest
 from agent_measurement import run_agent
+from omni_bench_trial import performance_gate
 from omni_profile import kernel_summary
 from upstream_omni import freeze_runner, run_upstream
 
@@ -276,7 +277,12 @@ def test_agent_optimization(tmp_path):
     assert type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
     omni_config = config["omni_bench"]
     assert omni_config["dataset_id"], "Set omni_bench.dataset_id to the approved dataset ID"
-    tolerance = omni_config["performance_gate"]["max_regression_pct"]
+    gate_config = omni_config["performance_gate"]
+    tolerance = gate_config["max_regression_pct"]
+    primary_metric = gate_config["primary_metric"]
+    minimum_gain = gate_config.get("min_improvement_pct", 0)
+    assert primary_metric in omni_config["metrics"]
+    assert type(minimum_gain) in (int, float) and math.isfinite(minimum_gain) and minimum_gain >= 0
     assert type(tolerance) in (float, int) and math.isfinite(tolerance) and tolerance >= 0
     assert omni_config["metrics"] and set(omni_config["metrics"].values()) <= {
         "minimize", "maximize",
@@ -291,11 +297,14 @@ def test_agent_optimization(tmp_path):
     task_prompt = (
         f"Optimize {config['model']['repo_id']} on {device_scope}. "
         f"Run {options['--scope']}. {objective}. "
+        f"Every scenario must improve {primary_metric}, with a minimum gain of {minimum_gain:g}%. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
     )
     profiling = config.get("profiling")
     if profiling is not None:
-        assert type(profiling["requests"]) is int and profiling["requests"] > 0
+        assert isinstance(profiling, dict), "Set profiling to an object"
+        requests = profiling.get("requests")
+        assert type(requests) is int and requests > 0, "profiling.requests must be positive"
     guard = tmp_path / "reference-guard.json"
     guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
     staged.mkdir(exist_ok=True)
@@ -548,7 +557,11 @@ def test_agent_optimization(tmp_path):
         assert hashlib.sha256(raw).hexdigest() == digest
         measurement = json.loads(raw)
         gate = measurement["performance_gate"]
-        assert gate["max_regression_pct"] == tolerance and gate["passed"], gate
+        checked_gate = performance_gate(
+            measurement["comparison"], tolerance,
+            primary_metric=primary_metric, min_improvement_pct=minimum_gain,
+        )
+        assert gate == checked_gate and checked_gate["passed"], checked_gate
         final_measurements.append({
             "receipt_sha256": digest,
             "comparison": measurement["comparison"],

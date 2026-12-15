@@ -15,8 +15,11 @@ def pytest_runtest_call(item):
     original = module.run_benchmark
 
     def capture(*, args, **kwargs):
-        host = args[args.index("--host") + 1]
-        port = int(args[args.index("--port") + 1])
+        try:
+            host = args[args.index("--host") + 1]
+            port = int(args[args.index("--port") + 1])
+        except (IndexError, ValueError) as error:
+            raise ValueError("The profiler requires --host and a valid --port") from error
         if host not in {"127.0.0.1", "localhost"} or not 0 < port < 65536:
             raise ValueError("The profiler requires a local benchmark service")
 
@@ -29,9 +32,15 @@ def pytest_runtest_call(item):
 
         control("start", 60)
         try:
-            return original(args=args, **kwargs)
-        finally:
-            control("stop", 900)
+            result = original(args=args, **kwargs)
+        except BaseException as benchmark_error:
+            try:
+                control("stop", 900)
+            except Exception as stop_error:
+                raise benchmark_error from stop_error
+            raise
+        control("stop", 900)
+        return result
 
     module.run_benchmark = capture
     item.addfinalizer(lambda: setattr(module, "run_benchmark", original))

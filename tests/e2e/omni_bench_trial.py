@@ -34,25 +34,39 @@ def compare_metrics(current, baseline, directions):
     return comparison
 
 
-def performance_gate(comparisons, max_regression_pct):
-    gains = []
+def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_improvement_pct=0):
+    if not comparisons:
+        raise ValueError("No scenario measurements for the performance gate")
+    primary_gains = {}
     regressions = []
     for load, metrics in comparisons.items():
+        if primary_metric not in metrics:
+            raise ValueError(f"Missing primary metric {primary_metric} for {load}")
         for metric, row in metrics.items():
             direction = 1 if row["direction"] == "maximize" else -1
             change = row["change_pct"]
             if change is not None:
                 gain = change * direction
-                gains.append(gain)
+                if metric == primary_metric:
+                    primary_gains[load] = gain
                 if gain < -max_regression_pct:
                     regressions.append(f"{load}.{metric}")
             elif (row["candidate"] - row["baseline"]) * direction < 0:
                 regressions.append(f"{load}.{metric}")
-    best = max([0.0, *gains])
+    unmet = [
+        load for load in comparisons
+        if load not in primary_gains
+        or primary_gains[load] <= 0
+        or primary_gains[load] < min_improvement_pct
+    ]
+    passed = not regressions and not unmet
     return {
-        "score": 1.0 if regressions else 1.0 + best / 100,
-        "passed": not regressions and best > 0,
-        "best_improvement_pct": best,
+        "score": 1.0 + min(primary_gains.values()) / 100 if passed else 1.0,
+        "passed": passed,
+        "primary_metric": primary_metric,
+        "primary_improvement_pct": primary_gains,
+        "min_improvement_pct": min_improvement_pct,
+        "unmet_scenarios": unmet,
         "regressions": regressions,
         "max_regression_pct": max_regression_pct,
     }
@@ -111,8 +125,11 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
                 load: compare_metrics(report, baseline[load], metrics)
                 for load, report in reports.items()
             }
+            gate = config["performance_gate"]
             document["performance_gate"] = performance_gate(
-                document["comparison"], config["performance_gate"]["max_regression_pct"],
+                document["comparison"], gate["max_regression_pct"],
+                primary_metric=gate["primary_metric"],
+                min_improvement_pct=gate.get("min_improvement_pct", 0),
             )
     result.write_text(json.dumps(document), encoding="utf-8")
 

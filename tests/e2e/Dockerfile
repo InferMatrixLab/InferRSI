@@ -34,6 +34,7 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
 WORKDIR /workspace/inferrsi
 ARG PIP_INDEX_URL
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
+# The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
 RUN python3 -m pip install --no-cache-dir \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \

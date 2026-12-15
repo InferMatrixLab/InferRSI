@@ -218,7 +218,8 @@ same host cache path.
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
 
 A task's optional `profiling` section enables a separate baseline diagnostic run.
-Its `requests` field caps diagnostic requests per load point. Profile summaries
+Its `requests` field caps diagnostic requests per load point. The diagnostic
+runner sets warmups to zero so these are the only captured requests. Profile summaries
 are passed to the agent before the first candidate. Changing this section changes
 the frozen launch inputs, so prepare and review the launch digest again.
 

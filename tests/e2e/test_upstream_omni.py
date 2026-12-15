@@ -62,7 +62,8 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())
 
 
-def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch):
+@pytest.mark.parametrize("stop_fails", [False, True])
+def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails):
     events = []
     finalizers = []
 
@@ -72,15 +73,20 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch):
 
     def control(request, *, timeout):
         assert request.get_method() == "POST"
-        events.append(request.full_url.rsplit("/", 1)[-1])
+        action = request.full_url.rsplit("/", 1)[-1]
+        events.append(action)
+        if stop_fails and action == "stop_profile":
+            raise OSError("stop failed")
         return nullcontext(SimpleNamespace(status=200))
 
     monkeypatch.setattr(omni_profile, "urlopen", control)
     module = SimpleNamespace(run_benchmark=measure)
     item = SimpleNamespace(module=module, addfinalizer=finalizers.append)
     omni_profile.pytest_runtest_call(item)
-    with pytest.raises(ValueError, match="request failed"):
+    with pytest.raises(ValueError, match="request failed") as error:
         module.run_benchmark(args=["--host", "127.0.0.1", "--port", "8091"])
+    if stop_fails:
+        assert isinstance(error.value.__cause__, OSError)
     assert events == ["start_profile", "benchmark", "stop_profile"]
     finalizers[0]()
     assert module.run_benchmark is measure

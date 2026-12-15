@@ -38,7 +38,7 @@
     "max_age_seconds": 43200
   },
   "intake": {
-    "optimization.objective": "Improve end-to-end latency or request throughput",
+    "optimization.objective": "Reduce mean HTTP end-to-end latency in every configured scenario",
     "optimization.framework": "vllm",
     "optimization.plane": "model",
     "environment.backend": "ascend"
@@ -54,6 +54,7 @@
       "request_throughput": "maximize"
     },
     "performance_gate": {
+      "primary_metric": "mean_e2el_ms",
       "max_regression_pct": 5
     },
     "upstream_cases": [

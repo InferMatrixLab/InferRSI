@@ -126,6 +126,7 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None):
                 params["num_prompts"] = [
                     min(count, profile["requests"]) for count in params["num_prompts"]
                 ]
+                params["num_warmups"] = 0
                 params.pop("baseline", None)
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
