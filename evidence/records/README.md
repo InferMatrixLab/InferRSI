@@ -40,6 +40,38 @@ evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
   matching public acceptance issue and permission under the repository's
   [claim rules](../../docs/contributing.md#evidence-and-claims).
 
+### Reconstructed multi-session `campaign-trace` v1
+
+When a campaign ran across multiple agent sessions or external runners outside a
+single native Harness export, `evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/`
+also accepts a redacted `source_format: "inferrsi.campaign-trace"` v1 bundle:
+
+```text
+evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
+  record.json
+  model-config.json
+  trace/
+    01-execution.json
+    02-result.json
+    03-optimization-log.json
+```
+
+- `record.json` declares `bundle_kind: "campaign-trace"`,
+  `provenance_mode: "reconstructed_multi_session"`, SHA-256 digests and exact
+  byte counts for all four artifacts, and explicit `omissions` for withheld raw
+  transcripts, profiler binaries, and unrecorded prompt files.
+- `model-config.json` leaves `agent_model.id` null when multiple models
+  participated, attributing turns per model across `execution` and
+  `control_plane` sessions.
+- `trace/01-execution.json` separates baseline/control runs from optimization
+  attempts and rolls up redacted session telemetry per provider.
+- `trace/02-result.json` keeps `verification: "unverified"` and
+  `delivery_accepted: false`, recomputes metric statistics from raw sample
+  arrays, and separates structured quality sub-gates from lossy caveats.
+- `trace/03-optimization-log.json` conforms to InferRSI's native
+  `optimization_log` v2 schema, synced 1-to-1 with execution attempts with
+  distinct pre-run `rationale` and post-run `decision.reason` entries.
+
 The UTC prefix uses the source's timezone-qualified run start truncated to a
 second. The fallback is first preparation time. The manifest records the
 timestamp basis. Keep the generated ID and prepared directory for retries.

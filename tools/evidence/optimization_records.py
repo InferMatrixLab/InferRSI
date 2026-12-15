@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import re
 import stat
+import statistics
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 from uuid import uuid4
 
 if __package__:
@@ -20,6 +24,7 @@ else:
 REPOSITORY = "InferMatrixLab/InferRSI"
 RECORD_ID = r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}"
 SOURCE_SCHEMA = "inferrsi.campaign-delivery"
+CAMPAIGN_TRACE_SCHEMA = "inferrsi.campaign-trace"
 SOURCE_NAMESPACE = "inferrsi.harness.optimization"
 ARTIFACTS = {
     "model_config": "model-config.json",
@@ -27,6 +32,49 @@ ARTIFACTS = {
     "result": "trace/02-result.json",
     "prompt": "prompt.md",
 }
+CAMPAIGN_TRACE_ARTIFACTS = {
+    "model_config": "model-config.json",
+    "execution": "trace/01-execution.json",
+    "result": "trace/02-result.json",
+    "optimization_log": "trace/03-optimization-log.json",
+}
+ALL_ARTIFACT_PATHS = tuple(
+    dict.fromkeys((*ARTIFACTS.values(), *CAMPAIGN_TRACE_ARTIFACTS.values()))
+)
+CAMPAIGN_TRACE_MAX_BYTES = 2 * 1024 * 1024
+CAMPAIGN_TRACE_OUTCOME_TO_ATTEMPT = {
+    "adopted": "retained",
+    "rejected": "rejected",
+    "rolled_back": "rolled_back",
+    "no_gain": "not_retained",
+    "noise": "not_retained",
+}
+FAILING_QUALITY_SUBGATES = {"FAIL", "BELOW_GUARDRAIL", "UNVERIFIED_CARRIED_OVER"}
+ALLOWED_PUBLIC_HOSTS = {"github.com", "huggingface.co", "arxiv.org", "docs.vllm.ai"}
+IPV4_CANDIDATE = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])")
+IPV6_CANDIDATE = re.compile(
+    r"(?<![A-Fa-f0-9:])([A-Fa-f0-9]{0,4}(?::[A-Fa-f0-9]{0,4}){2,7})(?![A-Fa-f0-9:])"
+)
+URL_RE = re.compile(r"https?://[^\s\"'<>\]]+")
+UUID_RE = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+CAMPAIGN_TRACE_FORBIDDEN = (
+    ("secret_token", re.compile(
+        r"(?i)\b(?:gh[oprsu]_[A-Za-z0-9_]{8,}|github_pat_\w+|sk-[A-Za-z0-9_-]{12,}|"
+        r"hf_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16})\b"
+    )),
+    ("bearer_or_apikey", re.compile(
+        r"(?i)(?:\bBearer\s+[A-Za-z0-9._~+/=-]{12,}|"
+        r"\bapi[_-]?key\s*[:=]\s*['\"]?[A-Za-z0-9._-]{8,})"
+    )),
+    ("private_key", re.compile(r"-----BEGIN [^\r\n-]*PRIVATE KEY-----")),
+    ("windows_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:\\[^\s\"']+")),
+    ("windows_unc_path", re.compile(r"\\\\[A-Za-z0-9._-]+\\[^\s\"']+")),
+    ("unix_local_path", re.compile(
+        r"(?<![A-Za-z0-9_])(?:/data/|/home/|/Users/|/root/|/mnt/|/opt/|/workspace/|/tmp/|~/)[^\s\"']*"
+    )),
+    ("email_address", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("local_uuid", UUID_RE),
+)
 OMISSIONS = {"unavailable", "withheld", "redacted"}
 VERDICTS = {"PASS", "FAIL", "INCONCLUSIVE"}
 EXECUTION_STATES = {
@@ -436,6 +484,271 @@ PROJECTION_VALIDATORS = {
 }
 
 
+def _reject_nonfinite(token):
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _load_json_strict(raw):
+    data = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=unique_fields,
+        parse_constant=_reject_nonfinite,
+    )
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    return data
+
+
+def _is_ip(candidate, *, version):
+    try:
+        return ipaddress.ip_address(candidate).version == version
+    except ValueError:
+        return False
+
+
+def _parse_optimization_log_bytes(raw):
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    from inferrsi.harness.records.optimization_log import parse_optimization_log
+
+    return parse_optimization_log(raw)
+
+
+def _scan_campaign_trace_privacy(files):
+    for rel, raw in sorted(files.items()):
+        text = raw.decode("utf-8")
+        for label, pattern in CAMPAIGN_TRACE_FORBIDDEN:
+            if pattern.search(text):
+                raise ValueError(f"Privacy check failed ({label}) in {rel}")
+        if any(_is_ip(ip, version=4) for ip in IPV4_CANDIDATE.findall(text)):
+            raise ValueError(f"Privacy check failed (ipv4) in {rel}")
+        for ip in IPV6_CANDIDATE.findall(text):
+            if ("::" in ip or ip.count(":") >= 3) and _is_ip(ip, version=6):
+                raise ValueError(f"Privacy check failed (ipv6) in {rel}")
+        for url in URL_RE.findall(text):
+            host = (urlparse(url).hostname or "").lower()
+            if host not in ALLOWED_PUBLIC_HOSTS:
+                raise ValueError(f"Privacy check failed (url host) in {rel}")
+
+
+def _validate_campaign_trace_metrics(res_doc, known_cids):
+    for metric in res_doc.get("metrics") or []:
+        if not isinstance(metric, dict):
+            raise ValueError("Invalid campaign-trace metric entry")
+        cid = metric.get("candidate_id")
+        if cid not in known_cids:
+            raise ValueError("Metric candidate_id is not declared in execution trace")
+        samples = metric.get("samples_s")
+        if (not isinstance(samples, list) or not samples
+                or any(number(x) is None for x in samples)
+                or metric.get("sample_count") != len(samples)):
+            raise ValueError("Invalid campaign-trace metric samples")
+        exp_mean = round(sum(samples) / len(samples), 4)
+        exp_med = round(statistics.median(samples), 4)
+        if (number(metric.get("mean_s")) is None or abs(metric["mean_s"] - exp_mean) > 0.0002
+                or number(metric.get("median_s")) is None
+                or abs(metric["median_s"] - exp_med) > 0.0002):
+            raise ValueError("Campaign-trace metric mean or median mismatch")
+        s0 = number(metric.get("same_lease_s0_s"))
+        if s0 is None or s0 <= 0:
+            raise ValueError("Invalid campaign-trace reference latency")
+        exp_target = round(s0 * 0.95, 4)
+        exp_delta = round((metric["mean_s"] - s0) / s0 * 100.0, 2)
+        exp_margin = round((metric["mean_s"] - exp_target) * 1000.0, 1)
+        if (number(metric.get("target_minus_5pct_s")) is None
+                or abs(metric["target_minus_5pct_s"] - exp_target) > 0.0002
+                or number(metric.get("delta_pct_vs_s0")) is None
+                or abs(metric["delta_pct_vs_s0"] - exp_delta) > 0.01
+                or number(metric.get("margin_to_gate_ms")) is None
+                or abs(metric["margin_to_gate_ms"] - exp_margin) > 0.2
+                or metric.get("clears_minus_5pct_gate") != (metric["mean_s"] <= exp_target)):
+            raise ValueError("Campaign-trace metric derived gate values mismatch")
+        quality = metric.get("quality") or {}
+        if quality.get("verdict") == "PASS":
+            for sub in ("determinism", "t2va_parity_vs_b0", "t2va_parity_vs_bf16", "ref2va_gate"):
+                if (quality.get(sub) or {}).get("verdict") in FAILING_QUALITY_SUBGATES:
+                    raise ValueError("Failing quality sub-gate cannot be masked as PASS")
+
+
+def _validate_campaign_trace_sessions(model_cfg, exec_doc):
+    sessions = exec_doc.get("sessions") or []
+    totals = exec_doc.get("session_totals") or {}
+    if not isinstance(sessions, list) or not isinstance(totals, dict):
+        raise ValueError("Invalid campaign-trace sessions")
+    if (totals.get("session_count") != len(sessions)
+            or totals.get("execution_sessions") != sum(
+                1 for s in sessions if s.get("plane") == "execution"
+            )
+            or totals.get("control_plane_sessions") != sum(
+                1 for s in sessions if s.get("plane") == "control_plane"
+            )
+            or totals.get("user_turns") != sum(int(s.get("user_turns", 0)) for s in sessions)
+            or totals.get("assistant_turns") != sum(
+                int(s.get("assistant_turns", 0)) for s in sessions
+            )
+            or totals.get("unattributed_assistant_turns") != sum(
+                int(s.get("unattributed_assistant_turns", 0)) for s in sessions
+            )
+            or totals.get("tool_calls_total") != sum(
+                int(s.get("tool_calls_total", 0)) for s in sessions
+            )):
+        raise ValueError("Campaign-trace session_totals mismatch")
+    provider_totals = {}
+    for sess in sessions:
+        for prov, tok in (sess.get("tokens_by_provider") or {}).items():
+            bucket = provider_totals.setdefault(
+                prov,
+                {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                },
+            )
+            for key in bucket:
+                bucket[key] += int(tok.get(key, 0))
+    if (totals.get("tokens_by_provider") or {}) != provider_totals:
+        raise ValueError("Campaign-trace tokens_by_provider rollup mismatch")
+    relay_models = model_cfg.get("relay_agent_models") or []
+    if len(relay_models) > 1 and (model_cfg.get("agent_model") or {}).get("id") is not None:
+        raise ValueError("Multi-model campaign-trace must leave agent_model.id as null")
+    relay_sum = 0
+    for item in relay_models:
+        if public_id(item.get("id")) is None:
+            raise ValueError("Invalid relay model public identifier")
+        expected = int(item.get("execution_turns", 0)) + int(item.get("control_plane_turns", 0))
+        if item.get("total_turns") != expected:
+            raise ValueError("Relay model total_turns mismatch")
+        relay_sum += expected
+    unattr = int(model_cfg.get("unattributed_assistant_turns", 0))
+    if relay_sum + unattr != totals.get("assistant_turns"):
+        raise ValueError("Model turn totals do not reconcile with session_totals.assistant_turns")
+
+
+def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
+    required_manifest = IDENTITY_FIELDS | {
+        "schema_version", "bundle_kind", "source_format", "source_version", "record_id",
+        "campaign_id", "provenance_mode", "captured_at", "run_started_at", "run_ended_at",
+        "timestamp_basis", "agent_versions", "run_facts_provenance", "execution_status",
+        "assessment_verdict", "acceptance_issue", "related_issue", "archive", "artifacts",
+        "omissions", "privacy_audit",
+    }
+    require_fields(manifest, required_manifest, "campaign-trace manifest")
+    if (type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
+            or manifest["bundle_kind"] != "campaign-trace"
+            or manifest["source_format"] != CAMPAIGN_TRACE_SCHEMA
+            or type(manifest["source_version"]) is not int or manifest["source_version"] != 1
+            or manifest["record_id"] != record_id
+            or public_id(manifest["campaign_id"]) is None
+            or manifest["run_facts_provenance"] != "user_reported"):
+        raise ValueError("Invalid campaign-trace manifest identity or version")
+    captured = utc(manifest["captured_at"])
+    started = utc(manifest["run_started_at"])
+    ended = utc(manifest["run_ended_at"])
+    if (captured is None or started is None or ended is None or ended < started
+            or manifest["timestamp_basis"] != "run_start"
+            or not record_id.startswith(started.strftime("%Y%m%dT%H%M%SZ") + "-")):
+        raise ValueError("Invalid campaign-trace timestamps")
+    omissions = manifest["omissions"]
+    if not isinstance(omissions, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in omissions.items()
+    ):
+        raise ValueError("Invalid campaign-trace omissions")
+    for key in IDENTITY_FIELDS:
+        value = manifest[key]
+        if value is None:
+            if key not in omissions:
+                raise ValueError("Undocumented null identity field in campaign-trace")
+        elif key == "inferrsi_commit":
+            if not isinstance(value, str) or not COMMIT.fullmatch(value):
+                raise ValueError("Invalid InferRSI commit")
+        elif public_id(value) is None:
+            raise ValueError("Invalid public identifier in campaign-trace manifest")
+    for opt_issue in ("acceptance_issue", "related_issue"):
+        if manifest[opt_issue] is not None and positive_int(manifest[opt_issue]) is None:
+            raise ValueError(f"Invalid {opt_issue} reference")
+    if not valid_choice(manifest["execution_status"], EXECUTION_STATES):
+        raise ValueError("Invalid execution status")
+    if not valid_choice(manifest["assessment_verdict"], VERDICTS):
+        raise ValueError("Invalid recorded verdict")
+    entries = manifest["artifacts"]
+    if not isinstance(entries, list):
+        raise ValueError("Invalid campaign-trace artifacts")
+    for row in entries:
+        require_fields(row, {"role", "path", "sha256", "bytes", "availability"}, "artifact")
+    if [row["role"] for row in entries] != list(CAMPAIGN_TRACE_ARTIFACTS):
+        raise ValueError("Campaign-trace artifact roles are missing, out of order, or duplicated")
+    regular(directory / "trace", directory=True)
+    files = {"record.json": manifest_bytes}
+    docs = {}
+    for row in entries:
+        role, relative = row["role"], row["path"]
+        if relative != CAMPAIGN_TRACE_ARTIFACTS[role] or row["availability"] != "included":
+            raise ValueError("Unexpected campaign-trace artifact path or availability")
+        raw = regular(directory / relative).read_bytes()
+        if sha256(raw) != row["sha256"] or row["bytes"] != len(raw):
+            raise ValueError("Campaign-trace artifact SHA-256 or byte count mismatch")
+        files[relative] = raw
+        docs[role] = _load_json_strict(raw)
+    if sum(len(raw) for raw in files.values()) > CAMPAIGN_TRACE_MAX_BYTES:
+        raise ValueError("Campaign-trace record exceeds 2 MiB budget")
+    children = {child.name for child in directory.iterdir()}
+    trace_files = {f"trace/{child.name}" for child in (directory / "trace").iterdir()}
+    if (children - {"trace"}) | trace_files != set(files):
+        raise ValueError("The record contains unlisted files or directories")
+    _parse_optimization_log_bytes(files[CAMPAIGN_TRACE_ARTIFACTS["optimization_log"]])
+    model_cfg, exec_doc = docs["model_config"], docs["execution"]
+    res_doc, opt_log = docs["result"], docs["optimization_log"]
+    for group in ("agent_model", "optimized_model"):
+        grp = model_cfg.get(group)
+        if not isinstance(grp, dict):
+            raise ValueError(f"Invalid campaign-trace {group}")
+        for key, value in grp.items():
+            if value is None and f"{group}.{key}" not in omissions:
+                raise ValueError(f"Undocumented null {group}.{key}")
+            if isinstance(value, str) and key in ("id", "revision", "dtype", "quantization",
+                                                  "backend") and public_id(value) is None:
+                raise ValueError(f"Invalid public_id for {group}.{key}")
+    if (manifest["execution_status"] != exec_doc.get("status")
+            or manifest["assessment_verdict"] != res_doc.get("verdict")):
+        raise ValueError("Manifest status or verdict disagrees with trace files")
+    _validate_campaign_trace_sessions(model_cfg, exec_doc)
+    attempts = exec_doc.get("attempts") or []
+    controls = exec_doc.get("baseline_and_control_runs") or []
+    iterations = opt_log.get("iterations") or []
+    if len(controls) + len(attempts) != exec_doc.get("total_candidates"):
+        raise ValueError("baseline_and_control_runs + attempts != total_candidates")
+    if len(attempts) != len(iterations):
+        raise ValueError("Execution attempts count differs from optimization_log iterations")
+    for ordinal, (att, it) in enumerate(zip(attempts, iterations), 1):
+        dec = it.get("decision") or {}
+        if (att.get("ordinal") != ordinal
+                or att.get("campaign_round") != it.get("round")
+                or att.get("candidate_id") != dec.get("candidate_id")
+                or att.get("round_decision") != dec.get("outcome")
+                or CAMPAIGN_TRACE_OUTCOME_TO_ATTEMPT.get(dec.get("outcome")) != att.get("outcome")):
+            raise ValueError("Execution attempt disagrees with optimization_log iteration")
+        if (it.get("rationale") or "").strip() == (dec.get("reason") or "").strip():
+            raise ValueError("Duplicate pre-run rationale and post-run decision.reason")
+    known_cids = {a.get("candidate_id") for a in attempts} | {
+        c.get("candidate_id") for c in controls
+    }
+    _validate_campaign_trace_metrics(res_doc, known_cids)
+    if manifest["provenance_mode"] == "reconstructed_multi_session":
+        if (res_doc.get("verification") != "unverified"
+                or res_doc.get("delivery_accepted") is not False
+                or "EVIDENCE_UNVERIFIED" not in (res_doc.get("gap_codes") or [])):
+            raise ValueError("Reconstructed multi-session record must remain unverified")
+    for track in (res_doc.get("track_verdicts") or {}).values():
+        if track.get("lossy") is True and track.get("quality_verdict") == "PASS":
+            raise ValueError("Lossy track cannot claim quality_verdict='PASS'")
+        if track.get("goal_cleared") is False and track.get("verdict") == "PASS":
+            raise ValueError("Track with goal_cleared=False cannot claim verdict='PASS'")
+    _scan_campaign_trace_privacy(files)
+    return manifest, files
+
+
 def load_record(directory):
     """Return the exact validated public bytes for staging, or fail without copying anything."""
     regular(directory, directory=True)
@@ -443,7 +756,9 @@ def load_record(directory):
     if not re.fullmatch(RECORD_ID, record_id):
         raise ValueError("Invalid record directory name")
     manifest_bytes = regular(directory / "record.json").read_bytes()
-    manifest = json.loads(manifest_bytes, object_pairs_hook=unique_fields)
+    manifest = _load_json_strict(manifest_bytes)
+    if manifest.get("source_format") == CAMPAIGN_TRACE_SCHEMA:
+        return _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest)
     require_fields(manifest, IDENTITY_FIELDS | {
         "schema_version", "record_id", "captured_at", "run_started_at", "timestamp_basis",
         "run_facts_provenance", "execution_status", "assessment_verdict", "source_format",
