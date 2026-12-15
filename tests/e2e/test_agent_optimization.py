@@ -14,7 +14,8 @@ from threading import Event, Thread
 
 import pytest
 from agent_measurement import run_agent
-from upstream_omni import freeze_runner
+from omni_profile import kernel_summary
+from upstream_omni import freeze_runner, run_upstream
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
@@ -237,6 +238,8 @@ def test_agent_optimization(tmp_path):
     if platform := config.get("platform"):
         assert sys.platform == platform, f"this task requires platform {platform}"
     prepare = os.environ.get("INFERRSI_E2E_PREPARE_INTAKE") == "1"
+    if config.get("draft_only") and not prepare:
+        pytest.fail("Draft task requires audio quality and profiler evidence before execution")
     ci_policy = None if prepare else os.environ.get("INFERRSI_E2E_CI_POLICY_JSON")
     ci_rule = None if prepare else os.environ.get("INFERRSI_E2E_CI_RULE")
     assert bool(ci_policy) == bool(ci_rule), "Set both the CI policy and rule ID"
@@ -292,9 +295,14 @@ def test_agent_optimization(tmp_path):
         f"Run {options['--scope']}. {objective}. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
     )
+    profiling = config.get("profiling")
+    if profiling is not None:
+        assert type(profiling["requests"]) is int and profiling["requests"] > 0
     guard = tmp_path / "reference-guard.json"
     guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
     staged.mkdir(exist_ok=True)
+    if profiling is not None:
+        (staged / "diagnostic-profiling.json").write_text(json.dumps(profiling), encoding="utf-8")
     if contributor_intent:
         (staged / "contributor-intent.md").write_text(
             contributor_intent.strip() + "\n", encoding="utf-8",
@@ -310,7 +318,8 @@ def test_agent_optimization(tmp_path):
     freeze_runner(
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
-        concurrency=omni_config.get("concurrency"),
+        concurrency=omni_config.get("concurrency"), phase=omni_config.get("phase"),
+        stage_overrides=omni_config.get("stage_overrides"),
     )
 
     campaign = tmp_path / "campaign"
@@ -400,6 +409,26 @@ def test_agent_optimization(tmp_path):
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
         )
+    profile_prompt = ""
+    if profiling is not None:
+        output = tmp_path / "baseline-profiling"
+        output.mkdir()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", environment["INFERRSI_E2E_MODEL_SNAPSHOT"])
+            run_upstream(project, output, staged / "upstream-omni",
+                         collect_only=False, profile=profiling)
+        summary = kernel_summary(output)
+        summary["baseline_revision"] = source_revision
+        summary_text = json.dumps(summary, indent=2) + "\n"
+        if artifacts:
+            (Path(artifacts) / "baseline-profile-summary.json").write_text(
+                summary_text, encoding="utf-8",
+            )
+        profile_prompt = (
+            "\nUse this diagnostic baseline trace before the first candidate. In the diagnosis "
+            "and hypothesis, name at least one measured hotspot and explain the expected effect. "
+            "The trace is separate from benchmark timing.\n" + summary_text
+        )
     prompt = (
         f"{task_prompt.strip()}\n\n"
         f"Campaign directory: {campaign}\n"
@@ -409,6 +438,7 @@ def test_agent_optimization(tmp_path):
         "Request independent final retesting. Keep the frozen "
         "protocol, request inputs and gates intact. Report evidence even if the goal is missed.\n"
     )
+    prompt += profile_prompt
     if contributor_intent:
         prompt += (
             "\nHuman contributor intent for the upstream gate (frozen for this campaign):\n"

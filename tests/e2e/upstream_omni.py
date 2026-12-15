@@ -34,7 +34,10 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
 '''
 
 
-def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None):
+def freeze_runner(
+    project, destination, names, model_id, *, serve_args=None, concurrency=None,
+    phase=None, stage_overrides=None,
+):
     if not names or len(set(names)) != len(names) or any(
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
@@ -71,11 +74,24 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     for case in cases.values():
         if serve_args:
             case["server_params"].setdefault("serve_args", {}).update(serve_args)
+        if stage_overrides:
+            stages = case["server_params"].setdefault("stage_overrides", {})
+            for stage, override in stage_overrides.items():
+                stages.setdefault(stage, {}).update(override)
+        if phase is not None:
+            selected = [
+                params for params in case["benchmark_params"]
+                if params.get("enabled", True) and params.get("eval_phase") == phase
+            ]
+            if len(selected) != 1:
+                raise ValueError(f"Expected one enabled {phase} phase in {case['test_name']}")
+            case["benchmark_params"] = selected
         if concurrency is not None:
             for params in case["benchmark_params"]:
                 loads = params["max_concurrency"]
                 if concurrency not in loads:
-                    raise ValueError(f"Upstream workload {params['name']} has no C{concurrency}")
+                    workload = params.get("name", case["test_name"])
+                    raise ValueError(f"Upstream workload {workload} has no C{concurrency}")
                 index = loads.index(concurrency)
                 params["max_concurrency"] = [concurrency]
                 params["num_prompts"] = [params["num_prompts"][index]]
@@ -87,7 +103,7 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only):
+def run_upstream(snapshot, output, frozen, *, collect_only, profile=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
     runner = output / "upstream-runner"
     shutil.copytree(frozen / "tests", runner / "tests")
@@ -113,6 +129,22 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
         directory.mkdir()
         model = os.environ["INFERRSI_E2E_MODEL_SNAPSHOT"]
         case["server_params"]["model"] = model
+        profile_args = []
+        if profile is not None:
+            traces = directory / "traces"
+            server = case["server_params"]
+            server.setdefault("extra_cli_args", []).extend([
+                "--profiler-config",
+                json.dumps({"profiler": "torch", "torch_profiler_dir": str(traces),
+                            "torch_profiler_record_shapes": True}),
+            ])
+            for params in case["benchmark_params"]:
+                params["num_prompts"] = [
+                    min(count, profile["requests"]) for count in params["num_prompts"]
+                ]
+                params.pop("baseline", None)
+            shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
+            profile_args = ["-p", "omni_profile"]
         config = directory / "case.json"
         config.write_text(json.dumps([case]), encoding="utf-8")
         environment = {
@@ -130,7 +162,8 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
         with (directory / "pytest.log").open("wb") as log:
             subprocess.run(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
-                 "-sv", RUNNER, "--test-config-file", str(config), "--run-level", "full_model",
+                 "-sv", *profile_args, RUNNER, "--test-config-file", str(config),
+                 "--run-level", "full_model",
                  "--junitxml", str(junit),
                  *(["--collect-only"] if collect_only else [])],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
