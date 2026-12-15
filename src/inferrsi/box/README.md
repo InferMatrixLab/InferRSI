@@ -218,10 +218,8 @@ inherited dispatch, and removes the new fields on both preexisting and newly
 constructed instances.
 A retained reference to the added constructor makes reversal indeterminate on
 uninstall, failed installation and multi-rank rollback.
-Unverified classes, ambiguous forwarding, overlapping constructor edits, custom
-field accessors and parameter/buffer/submodule registration require restart.
-Tensor storage, graph capture and distributed communication need their own
-device validation.
+Unverified classes, ambiguous forwarding, overlapping constructor edits and custom
+field accessors require restart.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
 quiescence. During native construction and journal reversal, Box checks existing containers
@@ -257,6 +255,41 @@ Managed service attempts retain Box transaction dispatches and outcomes under
 `box-transactions/`. Recovery records reference the attempt's transaction
 evidence by checksum. Late results are archived with their original transaction.
 Public diagnostics expose phase, role, rank, error code, field names, and state.
+
+### Non-persistent CPU buffer attachment
+
+A trusted eager CPU profile can allow a fixed set of
+`(module, class, target_buffer, source_buffer)` tuples through
+`Endpoint(allowed_buffer_attachments=...)`. An empty set disables the operation.
+The profile owns the step gap and the full inventory of the target modules under
+its repair root, and controls their creation, destruction and storage lifetimes
+through the installed transaction.
+
+An opted-in edit specifies the exact attachment in `PatchSpec.attach_buffers`.
+For example:
+
+```python
+attach_buffers={"Layer": {
+    "derived": {"derive": "clone_buffer", "source": "loaded", "persistent": False},
+}}
+```
+
+The existing direct constructor appends
+`self.register_buffer("derived", self.loaded.clone(), persistent=False)`.
+Box verifies this against the declaration, clones the registered CPU input and
+journals the new slot and non-persistent flag alongside the source edit.
+It rechecks the live instance identities, input versions, registry slots and
+registration hooks at the drained vote before group commit. Each participant's
+install receipt reports its instances and writes in `buffer_attachments`.
+
+Uninstall checks tensor identity, storage, metadata, write version and content.
+After collective settlement releases the rollback checkpoint, the worker
+verifies that both the Python tensor and its underlying storage have expired.
+A retained tensor or storage view keeps the group isolated as `in_doubt`.
+This profile covers fresh, ordinary CPU tensors. Parameter and submodule
+registration, graph recapture and device resources require separate contracts.
+
+Run the two-participant regression with PyTorch installed using `python -m pytest tests/box/vllm_common/test_attach_buffer.py`.
 
 Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process

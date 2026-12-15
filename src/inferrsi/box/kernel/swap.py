@@ -38,6 +38,7 @@ from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import context_managers, jit, syntax
 from .branches import ActiveBranch, ClassBranch, class_branch_changes, class_branches
+from .buffer_repair import BufferRepair, verify_buffer_constructor
 from .dataclass_repair import DataclassRepair
 from .field_annotations import FieldAnnotations, annotation_binding_lines, check_immediate_bindings
 from .journal import MISSING, Journal, Slot
@@ -828,6 +829,7 @@ class SourcePlan:
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
     repairs: dict = field(default_factory=dict)
+    buffer_repairs: dict[str, tuple[BufferRepair, _Binding]] = field(default_factory=dict)
     created_code: CodeType | None = None
     reversals: list = field(default_factory=list)
     captures: dict = field(default_factory=dict)
@@ -2042,7 +2044,20 @@ class ManagedModule:
             if not self.allow_target(target):
                 syntax.reject("target is outside the enrolled target policy")
             binding = self.bindings.get(target)
-            if (
+            if member == "__init__" and top in patch.attach_buffers and top not in plan.classes:
+                if binding is not None:
+                    syntax.reject("buffer attachment requires an unmodified direct constructor")
+                rules = verify_buffer_constructor(before, after, patch.attach_buffers[top])
+                value, function, _ = _source_binding(
+                    self.module, target, self.path, _source_parser(self.source), constructor=True,
+                )
+                owner = _resolve(self.module, top)
+                if syntax.raw_namespace(owner).get(member) is not function:
+                    syntax.reject("buffer attachment requires an enrolled direct method")
+                binding = _Binding.from_function(target, function, function.__code__, value, None)
+                repair = BufferRepair(owner, namespace, top, rules, repair_root)
+                plan.buffer_repairs[target] = repair, binding
+            elif (
                 member == "__init__"
                 and top in patch.repairs
                 and top not in plan.classes
@@ -2193,6 +2208,10 @@ class ManagedModule:
             for name, (repair, _) in plan.repairs.items() if isinstance(repair, InstanceRepair)
         }:
             syntax.reject("repair needs a changed constructor of a live source class")
+        if patch.attach_buffers.keys() != {
+            name.partition(".")[0] for name in plan.buffer_repairs
+        }:
+            syntax.reject("buffer attachment needs a changed constructor of a live source class")
         plan.removals = tuple(removals)
         missing = plan.deleted | {target for target in removals if "." not in target}
         if missing:
@@ -2234,6 +2253,8 @@ class ManagedModule:
                         for value in replacement.co_consts
                     ))
                 previous = self.bindings.get(target)
+                if target in plan.buffer_repairs:
+                    previous = plan.buffer_repairs[target][1]
                 if previous is not None and previous.context_decorators:
                     context_managers.verify_code(canonical, replacement)
                 if target in plan.repairs:
@@ -2452,6 +2473,13 @@ class ManagedModule:
         namespace = vars(self.module)
         for target in plan.captures:
             journal.attr(self.bindings[target], "capture_checked", True)
+        for target, (repair, binding) in plan.buffer_repairs.items():
+            mark = journal.mark()
+            repair.apply(journal)
+            # The committed repair keeps weak ownership proof. Journal entries retain
+            # strong references only until this transaction settles.
+            journal.checkpoint_only(mark)
+            journal.mapping(self.bindings, target, binding)
         for target, (repair, binding) in plan.repairs.items():
             fields_mark = journal.mark()
             for obj, name, value in repair.resolve(applying=True):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -89,6 +90,7 @@ class WorkerService:
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
         create_root: str | None = None,
+        allowed_buffer_attachments: Iterable[tuple[str, str, str, str]] = (),
     ):
         self.worker, self.backend, self.config = worker, backend, config
         self.native_http, self.role, self.graphs = native_http, role, graphs
@@ -123,6 +125,7 @@ class WorkerService:
             },
             observe_check=self._observed,
             auto_bind_modules=config.auto_bind_modules,
+            allowed_buffer_attachments=allowed_buffer_attachments,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
@@ -790,6 +793,9 @@ class WorkerService:
         retired: list[object] = []
         had_discarded = False
         torn_down = self._graphs_torn_down
+        retired_buffers = (
+            self.pending_reversal[1].retired_buffers if self.pending_reversal is not None else ()
+        )
         if self.graph_checkpoint is not None:
             prior_states = self._graph_states(self.pending_reversal[1].stack)
             discarded = (self.graph_checkpoint, *prior_states)
@@ -803,6 +809,12 @@ class WorkerService:
             )
             del prior_states, discarded, retained, retained_ids
         self._clear_mutation_state()
+        try:
+            for repair in retired_buffers:
+                repair.verify_released()
+        except BoxError:
+            self.endpoint._isolated = True
+            raise
         if retired or (had_discarded and not torn_down):
             self.graphs.engine.release(retired)
         return True
