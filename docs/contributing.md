@@ -7,6 +7,10 @@ InferRSI connects optimization conditions, measurements and verdicts. Start with
 
 ## Development
 
+Find source-checkout commands and their offline checks in the
+[repository tool index](../tools/README.md). Follow its admission rules
+when changing an entry point or adding a tool.
+
 Use a task branch and keep each change reviewable. Sign commits with DCO:
 
 ```bash
@@ -51,11 +55,11 @@ implementing module under `apps/host/platforms/`. That
 module owns the command name and the discovery boundary. Reuse the common AB/BA loop,
 cleanup and adjudication. See [extension contracts](architecture.md#where-to-extend).
 
-For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
+For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/knowledge/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
 
 Regenerate the checkout [SearchSpace coordinate index](searchspace-index.json)
 after changing the SearchSpace Matrix, Skill registry or Skill metadata source
-files with `python tools/build_skill_coverage.py --searchspace-index`. Add
+files with `python tools/knowledge/build_skill_coverage.py --searchspace-index`. Add
 `--check` to verify without writing. The index records resource and lifecycle
 stage pairs from the numbered matrix's Candidate Skills column. Supplementary,
 unknown, explicitly excluded and conflicting Skills have no matchable pairs.
@@ -93,7 +97,7 @@ procedures, metadata, references and cases. The seven primary inference skills l
 supports explicit reads. Categorize supporting knowledge by its primary purpose as
 system-specific implementation, engineering playbook, cross-stage workflow or casebook. Follow the library navigation for its subcategory. Maintain
 the registered stable IDs and their categorized paths in `skill-index.json`, then refresh
-the compiled build inputs with `tools/build_skill_index.py`. Keep all skill
+the compiled build inputs with `tools/knowledge/build_skill_index.py`. Keep all skill
 content in the canonical library. Preserve source state and
 `UNKNOWN` license declarations; moving content does not resolve licensing.
 
@@ -118,7 +122,7 @@ When a command, module or workflow changes owners, search the old name and path
 across the checkout. Include module READMEs, CLI help, plugin builders, workflow
 files, tests and generated indexes. Use each match in context. For example,
 `SkillEval` names GitHub workflows, while local skill evaluation runs through
-[`python -m tools.skill_eval_compare`](guides/skill-evaluation/local-skill-evaluation.md). Verify the
+[`python -m tools.skill_eval.compare`](guides/skill-evaluation/local-skill-evaluation.md). Verify the
 actual entry point before renaming it in a guide.
 
 Update the owning module README or task guide in the same PR as the code.
@@ -135,6 +139,33 @@ page there linking to both revisions. In the PR, record the old and new entry
 points, regenerate affected indexes, check incoming links and anchors, and
 try the documented entry point.
 Record any hardware, external service or historical run that was not verified.
+
+### Checking documentation navigation
+
+Run the offline check from the repository root with Python 3.10+ and Git 2.45+.
+Authors use the first command after committing changes. Maintainers can use
+the second to audit all findings at one revision.
+
+```bash
+python -B -E -S -m tools.doc_navigation --base origin/main --head HEAD
+python -B -E -S -m tools.doc_navigation --head origin/main --report json
+```
+
+The first command compares the merge base with the committed head. It cannot
+tell whether the remote has advanced. Pass `--expected-base <full-sha>` to
+check the local base tip against a known commit. Fix new findings in the PR.
+Existing and fixed findings have separate counts. Reviewers can reuse the
+reported commits and tree IDs. For a CLI change, check the named section even
+when it says `section touched`. An edit alone cannot confirm the example works.
+An `unchecked` result (exit 2) gives the reason, such as a missing Git object.
+
+When adding a navigation page, register its path, dependencies, coverage and
+owner in the [entry list](../tools/doc_navigation/navigation.py) in the same PR.
+Add a regression test and ask the module maintainer to check that scope. Only
+the [Cases section](guides/prompt-cases/README.md#cases) must list every sibling
+case. The report flags new unregistered READMEs as outside the pilot. Checks
+cover local links, headings, tables and selected registry and CLI facts.
+Review prose and external links separately.
 
 ## Acceptance checklist
 
@@ -224,8 +255,8 @@ a retained warmup image cannot substitute for the measured workload.
 
 ## Validation levels
 
-Run `python tools/validate_evidence.py` for a read-only check of every committed
-evidence bundle. [The inventory](../tools/evidence_inventory.json) declares
+Run `python tools/evidence/validate_evidence.py` for a read-only check of every committed
+evidence bundle. [The inventory](../tools/evidence/evidence_inventory.json) declares
 campaign, template, source-import, review-summary and external-archive layouts;
 new directories and recognizable manifests require an explicit classification.
 The nightly lane runs this CPU-only check. It verifies available bytes using
@@ -242,6 +273,10 @@ not committed here remain explicitly unavailable. Successful inventory checks
 do not verify those external bytes, replay validators, qualify hardware, or
 change any campaign verdict. This inventory is editable validation policy;
 the evidence it describes remains frozen.
+
+Campaign acceptance evidence is classified `kind: campaign` in the inventory. A
+`review` bundle records review summaries only and never satisfies a campaign
+gate.
 
 | Level | Evidence | Scope |
 | --- | --- | --- |
@@ -323,6 +358,34 @@ including a standalone closing line or a negated sentence. Use `Refs #N` and
 follow the [closure rules](agent-collaboration.md#closure-authorization) for the
 separate Issue closure. This advisory job reads the body at the triggering
 event. The integrator rechecks the live body and GitHub closing links at merge.
+
+The same job runs the [navigation check](#checking-documentation-navigation)
+once per Ready PR event, including code-only changes. Body edits alone and
+merge groups do not trigger it. With a successful checkout, the check runs
+even if the reference step fails. Its result is advisory. Closing syntax
+still fails the job and A9 contract scope still produces a warning.
+
+Ready checks the effect of the PR on the simulated merge. At the merge checkout
+the job sets `PR_BASE_SHA` and `PR_HEAD_SHA` from the event and runs
+`python3 -B -E -S -m tools.doc_navigation --ready --base HEAD^1 --head HEAD`.
+In Actions the checkout must match `GITHUB_SHA`. The job summary names the
+comparison mode and the exact revisions checked.
+
+- `ready` compares the event base with the merge. Both parents match the event
+  base and PR head, in order. You can repeat this locally with the same inputs.
+- `ready-merge` compares the actual first parent with the merge when only the
+  event base differs. The event base remains unchecked. This requires a GitHub
+  Actions `pull_request` targeting `main`, the exact PR head as second parent
+  and a checkout matching both `GITHUB_SHA` and the fetched PR merge ref.
+  To inspect the same trees locally, use the reported first parent and merge
+  SHAs as `--base` and `--head` without `--ready`. This reproduces the diff
+  without verifying the original run's identity.
+
+Neither mode verifies the latest remote tip. Missing objects, an unexpected
+PR head or an unverifiable base change leave the check incomplete. The summary
+also reports an incomplete check on timeout (one minute) or a missing completion marker.
+Cancelling the job or reaching its five-minute limit can prevent the summary.
+
 The nightly `safety-net` job compares the repository labels with
 [`labels.json`](../.github/labels.json) and fails on drift
 ([labels](agent-collaboration.md#labels)). It reads labels with `issues: read` and never

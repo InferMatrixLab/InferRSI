@@ -287,6 +287,35 @@ Stop local tuning and switch strategy when any of the following is true:
    escalate the abstraction level (e.g., change parallelism strategy rather
    than tuning an individual op).
 
+### Post-stagnation retrieval
+
+Under frozen `knowledge-off` or `knowledge_allowed: false`, skip the retrieval
+steps below. Use the current run's failed candidates and measurements to
+revisit the diagnosis or propose the next local experiment. Keep external
+lookup out of the handoff.
+
+When a stopping criterion above triggers and retrieval is enabled, adapt
+the search:
+
+1. **Skip exhausted conventional playbooks and inspect negative cases:** query
+   `inferrsi find "<stage> <bottleneck_symptom>" --session <dir> --kinds case --no-external`
+   and open relevant hits via their emitted `read_args` to check prior failure
+   modes and `revisit_when` conditions.
+2. **Escalate query vocabulary with the abstraction level:** replace narrow
+   operator or config keywords (such as `tiling` or `batch_size`) with
+   higher-level mechanism terms (`fusion`, `work elimination`, `ownership`,
+   `residency`, `overlap`, `parallelism`, or `PD disaggregation`).
+3. **Consult an authorized external channel when previously skipped:** if
+   earlier rounds passed `--no-external` and the session froze an external
+   source, run one external-enabled managed `find` to check underlying hardware
+   or framework constraints. Open selected hits via emitted `read_args` /
+   `next_read_args` and cross-check every external claim against the local
+   target checkout before editing.
+4. **Break conversational anchoring if still blocked:** package the current
+   incumbent, verified bottleneck evidence and negative constraints into a
+   fresh context (e.g. via `agents dispatch`) rather than continuing to sample
+   from a long trail of failed edits.
+
 ## Budget allocation and final-artifact integrity
 
 Freeze the useful work, quality contract, allowed approximations, timing boundary

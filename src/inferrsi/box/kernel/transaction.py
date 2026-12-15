@@ -19,15 +19,40 @@ from uuid import uuid4, uuid5
 
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
-from . import jit, syntax
+from . import context_managers, jit, syntax
 from .dataclass_repair import DataclassRepair
 from .journal import MISSING, Journal, walk_containers
-from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
+from .swap import (
+    ManagedModule,
+    SourcePlan,
+    _has_alias,
+    _resolve,
+    arm_closures,
+    restore_closures,
+    validate_method_removals,
+    verify_captures,
+)
 
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
 _IMPORT_AUDIT_STATUS: str | None = None
 _AUDIT_HANDSHAKE_EVENT = "inferrsi.box.import_audit_ready"
+_MAX_ROLLBACK_REASON_CHARS = 256
+
+
+def _rollback_reason(exc: BaseException) -> str:
+    try:
+        msg = " ".join(str(exc).split())
+    except Exception:
+        msg = ""
+    if isinstance(exc, BoxError):
+        detail = f"{exc.code}: {msg}" if msg and msg != exc.code else exc.code
+    else:
+        name = type(exc).__name__
+        detail = f"{name}: {msg}" if msg else name
+    if len(detail) <= _MAX_ROLLBACK_REASON_CHARS:
+        return detail
+    return f"{detail[: _MAX_ROLLBACK_REASON_CHARS - 3]}..."
 
 
 def _ensure_import_audit_hook() -> None:
@@ -219,7 +244,9 @@ class TransactionLog:
         allowed_import=None,
         repair_root=None,
         pristine_field=None,
+        auto_bind_modules: bool = False,
     ):
+        self.auto_bind_modules = auto_bind_modules
         self.repair_root = repair_root
         self.pristine_field = pristine_field
         self.modules = modules
@@ -254,6 +281,8 @@ class TransactionLog:
                 )
             if self.allowed_target is not None:
                 resolved.allow_target = lambda target: self.allowed_target(name, target)
+            if self.auto_bind_modules:
+                resolved._witness_targets = frozenset()
             return self._assign_binding_ids(resolved)
         raise BoxError("restart_required", "module is outside the registered profile")
 
@@ -310,6 +339,8 @@ class TransactionLog:
                     else lambda target, name=name: self.allowed_created_target(name, target)
                 ),
             )
+            if self.auto_bind_modules:
+                created[name]._witness_targets = frozenset()
         return created
 
     def _order_changes(self, changes, created):
@@ -443,6 +474,24 @@ class TransactionLog:
                         own = plan.repairs.get(target, (None,))[0]
                         if any(r is not own and r.protects(cls, member) for r in repairs):
                             syntax.reject("overlapping edits to a repaired constructor path")
+        if self.auto_bind_modules:
+            if any(binding.jit_scope is not None for module in enrolled
+                   for binding in module.bindings.values()) or any(
+                code.native is not None for change in changes
+                for code in chain(change.plan.codes.values(), change.plan.additions.values())
+            ):
+                raise BoxError("restart_required", "native JIT instrumentation cannot be paired")
+            targets = {
+                change.module.module.__name__: sorted(change.plan.runtime_targets)
+                for change in changes
+            }
+            if not all(targets.values()):
+                raise BoxError("restart_required", "the edit has no provable execution target")
+            details = {
+                **details,
+                "runtime_targets": targets,
+                "first_bindings": sorted(modules.keys() - self.modules.keys() - created.keys()),
+            }
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
 
@@ -466,11 +515,38 @@ class TransactionLog:
         *,
         quiescent: bool = False,
         extra: Iterable[ManagedModule] = (),
+        quiescent_targets=None,
     ) -> None:
         modules = {id(module): module for module in (*self.modules.values(), *extra)}
         for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
-                module.verify(quiescent=quiescent)
+                module.verify(
+                    quiescent=quiescent,
+                    quiescent_targets=(None if quiescent_targets is None
+                                       else quiescent_targets.get(module, frozenset())),
+                )
+
+    def _verify_transaction(self, changes):
+        targets = {}
+        if not self.auto_bind_modules:
+            modules = chain(self.modules.values(), (change.module for change in changes))
+            targets = {module: set(module.registered_bindings) for module in modules}
+        for change in changes:
+            plan = change.plan
+            changed_globals = plan.deleted | plan.classes.keys() | plan.imports.keys()
+            changed_globals.update(
+                name for key, _ in plan.units if key[0] in ("constant", "import") for name in key[1]
+            )
+            changed_globals.update(
+                name for name in (*plan.additions, *plan.removals) if "." not in name
+            )
+            names = targets.setdefault(change.module, set())
+            names.update(plan.runtime_targets, plan.removals, plan.repairs)
+            names.update(
+                name for name, binding in change.module.bindings.items()
+                if changed_globals & binding.globals.keys()
+            )
+        self.verify(quiescent=True, extra=targets, quiescent_targets=targets)
 
     def _verify_branches(self, changes):
         for change in changes:
@@ -482,18 +558,32 @@ class TransactionLog:
 
     def verify_plan(self, changes, stack):
         try:
-            self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_transaction(changes)
             self._verify_branches(changes)
             undo = len(stack) < len(self.stack)
+            if undo:
+                context_managers.verify_generators(
+                    code for change in changes for code in change.plan.contextmanager_codes
+                )
             for change in changes:
                 for repair, _ in change.plan.repairs.values():
                     if undo:
                         repair.verify_uninstall()
                     else:
                         repair.resolve()
-                for capture in change.plan.captures.values():
-                    capture.verify(undo=undo)
-                if not undo:
+            verify_captures(
+                tuple(
+                    capture
+                    for change in changes
+                    for capture in change.plan.captures.values()
+                ),
+                undo=undo,
+                changes=changes,
+            )
+            if not undo:
+                for change in changes:
+                    if change.plan.retained_imports:
+                        change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
                         binding = change.module.bindings[target]
                         if binding.source_identity() != expected:
@@ -506,6 +596,7 @@ class TransactionLog:
                 and len(stack) < len(self.stack)
                 and any(
                     change.structural or change.plan.guarded or change.plan.captures
+                    or any(change.plan.contextmanager_codes)
                     for change in changes
                 )
             ):
@@ -577,24 +668,36 @@ class TransactionLog:
             if owners.escaped(id(function), sys.getrefcount(function) - internal):
                 raise BoxError("in_doubt", "added constructor escaped")
 
-    def _restore_closures(self, closures, checkpoint, journal):
+    def _restore_closures(self, closures, checkpoint, journal, *, changes=None):
         owners = cache(lambda: self._owned_references(checkpoint))
-        for closure in closures:
-            closure.restore(journal, owners)
+        restore_closures(closures, journal, owners, changes=changes)
 
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
         try:
+            if mutated:
+                context_managers.verify_generators(
+                    code for change in checkpoint.changes
+                    for code in change.plan.contextmanager_codes
+                )
             if checkpoint.installed_repairs:
                 for change in checkpoint.changes:
                     self._verify_constructor_ownership(change, checkpoint)
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
             if mutated and checkpoint.closures:
-                for change in checkpoint.changes:
-                    for capture in change.plan.captures.values():
-                        capture.verify(undo=True)
-            self._restore_closures(checkpoint.closures, checkpoint, Journal())
+                verify_captures(
+                    tuple(
+                        capture
+                        for change in checkpoint.changes
+                        for capture in change.plan.captures.values()
+                    ),
+                    undo=True,
+                    changes=checkpoint.changes,
+                )
+            self._restore_closures(
+                checkpoint.closures, checkpoint, Journal(), changes=checkpoint.changes
+            )
         finally:
             checkpoint.journal.undo_to(0)
         if checkpoint.unverified_cold_imports:
@@ -606,7 +709,7 @@ class TransactionLog:
             self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
-        self.verify(quiescent=True)
+        self._verify_transaction(checkpoint.changes)
         checkpoint.journal.verify_mappings(checkpoint.mappings)
         checkpoint.journal.verify_mappings(checkpoint.container_mappings, ordered=True)
         if (
@@ -622,7 +725,9 @@ class TransactionLog:
         modules = {**{module.module.__name__: module for module in extra}, **self.modules}
         return {
             "bindings": {
-                name: {target: item.describe() for target, item in module.bindings.items()}
+                name: {
+                    target: item.describe() for target, item in module.registered_bindings.items()
+                }
                 for name, module in modules.items()
             },
             "source_hashes": {name: source_hash(module.source) for name, module in modules.items()},
@@ -633,7 +738,7 @@ class TransactionLog:
     def _reverse_proof(self, checkpoint, reason):
         # Older clients expect the base proof of dynamically resolved edits after rejection.
         extra = [change.module for change in checkpoint.changes if not change.creates]
-        self.verify(quiescent=True, extra=extra)
+        self._verify_transaction(checkpoint.changes)
         return {**self._proof(extra), "reason": reason, "restored_request_state": True}
 
     def reverse(self, checkpoint) -> dict:
@@ -740,6 +845,7 @@ class TransactionLog:
                 checkpoint.installed_repairs = tuple(
                     repair for change in changes for repair, _ in change.plan.repairs.values()
                 )
+                mark = journal.mark()
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -749,9 +855,10 @@ class TransactionLog:
                 stack[-1].closures = checkpoint.closures = tuple(
                     chain.from_iterable(change.plan.reversals for change in changes)
                 )
-                for closure in checkpoint.closures:
-                    closure.arm()
-                mark = journal.mark()
+                arm_closures(changes)
+                if not self.auto_bind_modules:
+                    # Legacy lazy registrations outlive the installed patch.
+                    mark = journal.mark()
                 for change in changes:
                     module = change.module
                     if change.creates:
@@ -775,6 +882,16 @@ class TransactionLog:
                             checkpoint=checkpoint,
                         ),
                     )
+                    if module._witness_targets is not None:
+                        targets = (module._witness_targets | change.plan.runtime_targets) - set(
+                            change.plan.removals
+                        )
+                        journal.attr(module, "_witness_targets", frozenset(targets))
+                        if any(binding.kernel is not None
+                               for binding in module.registered_bindings.values()):
+                            raise BoxError(
+                                "restart_required", "native JIT instrumentation cannot be paired"
+                            )
                     journal.attr(module, "source", change.source)
                 counts = {
                     f"{change.module.module.__name__}:{target}": repair.counts
@@ -804,7 +921,9 @@ class TransactionLog:
                                 if name not in change.plan.imports
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
-                    self._restore_closures(entry.closures, checkpoint, journal)
+                    self._restore_closures(
+                        entry.closures, checkpoint, journal, changes=entry.changes
+                    )
                     for change in reversed(entry.changes):
                         for repair, _ in change.plan.repairs.values():
                             repair.revert(journal, existing=True)
@@ -820,7 +939,7 @@ class TransactionLog:
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
-            self.verify(quiescent=True)
+            self._verify_transaction(changes)
             self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)
@@ -835,9 +954,7 @@ class TransactionLog:
                 self._restore(checkpoint)
                 if isinstance(exc, BoxError) and exc.code == "in_doubt":
                     raise exc
-                proof = self._reverse_proof(
-                    checkpoint, exc.code if isinstance(exc, BoxError) else "mutation failed"
-                )
+                proof = self._reverse_proof(checkpoint, _rollback_reason(exc))
             except BaseException as restore_exc:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc
             if not isinstance(exc, Exception):

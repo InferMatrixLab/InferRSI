@@ -32,23 +32,27 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.cuda.llm.hierarchical_prefix_cache.json",
-        "sha256": "b50ca58df28d4343545d07adf0da23f8f181297b30aba7870e5690630e7d7315"
+        "sha256": "b46085edc3abfaa61ad3e967974315324110777bf4d933f8c148b265ccbc85c6"
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_design.mdx",
         "type": "technical_document",
         "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
         "accessed_at": "2026-10-15",
-        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5"
+        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5",
+        "id": "hierarchy",
+        "locator": "hicache_design.mdx lines 25–65 and 95–136. Tier ownership, prefetch termination, selective write-through and minimum reductions across ranks."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_best_practices.mdx",
         "type": "technical_document",
         "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
         "accessed_at": "2026-10-15",
-        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b"
+        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b",
+        "id": "io-layout",
+        "locator": "hicache_best_practices.mdx lines 38–47 and 66–74. Memory layout compatibility and storage prefetch policies."
       }
     ],
     "attribution": [
@@ -57,14 +61,18 @@
         "type": "technical_document",
         "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
         "accessed_at": "2026-10-15",
-        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5"
+        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5",
+        "id": "hierarchy",
+        "locator": "hicache_design.mdx lines 25–65 and 95–136. Tier ownership, prefetch termination, selective write-through and minimum reductions across ranks."
       },
       {
         "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_best_practices.mdx",
         "type": "technical_document",
         "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
         "accessed_at": "2026-10-15",
-        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b"
+        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b",
+        "id": "io-layout",
+        "locator": "hicache_best_practices.mdx lines 38–47 and 66–74. Memory layout compatibility and storage prefetch policies."
       }
     ],
     "id": "sglang.cuda.llm.hierarchical_prefix_cache.original",
@@ -86,9 +94,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.cuda.llm.hierarchical_prefix_cache.json",
         "byte_range": [
           0,
-          3641
+          6294
         ],
-        "sha256": "b50ca58df28d4343545d07adf0da23f8f181297b30aba7870e5690630e7d7315"
+        "sha256": "b46085edc3abfaa61ad3e967974315324110777bf4d933f8c148b265ccbc85c6"
       }
     }
   },
@@ -103,29 +111,31 @@
       "pointers": [
         "/schema_version",
         "/id",
+        "/title",
         "/tier",
         "/repo",
         "/backend",
         "/component",
         "/scenario",
-        "/title"
+        "/tags"
       ],
       "byte_range": [
         4,
-        264
+        361
       ],
-      "sha256": "a719ed3c586294a07e0260e183a7ea518b9cd6d35064a5f63b3d0bd1a0eb0d21"
+      "sha256": "d6f8ef53e09e7b7d5d6f5cd2057b6937f2c5769e1d5a2c57c0be67947419aa69"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
+        "/status",
+        "/verification"
       ],
       "byte_range": [
-        268,
-        288
+        518,
+        615
       ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
     },
     "summary": {
       "layer": "L1",
@@ -133,67 +143,32 @@
         "/summary"
       ],
       "byte_range": [
-        292,
-        441
+        365,
+        514
       ],
       "sha256": "2f2077045e3ebac97c9a213f24cfa7d9c49d8bbbd120e76cd7eea91f4f4bd1a5"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        445,
-        566
-      ],
-      "sha256": "ad298b78e3ee316f9512cb1c8c013a60c6927847b0ab4fa8c8a3ea87164500ae"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        570,
-        1357
-      ],
-      "sha256": "6c764cd2865f289bace27efbad5f97d3dba6cd8463017df059d4056467468bf2"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        1361,
-        1826
-      ],
-      "sha256": "f887a62ca04dd025ba487d2624e13b3ced43088dcf65dd965c26240f76607005"
-    },
-    "claim-0": {
-      "summary": "HiCache keeps L1 device and L2 host caches private to an inference instance; only appropriately configured L3 storage enables cross-instance reuse.",
+    "claim-tier-ownership": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1846,
-        2059
+        2584,
+        3398
       ],
-      "sha256": "70fca8d33f68551cc536a2be8e0066a0b99b38692b90340e3acd29865b81182d"
+      "sha256": "82e271612ee196ed5e2815b47c306e5212deb969cd5b31526d5c63a21487eb5d"
     },
-    "claim-1": {
-      "summary": "Page-oriented layouts, selective write-through and prefetch termination policies trade I/O overhead against useful cache hits. Multi-rank consensus constrains usable prefix lengths.",
+    "claim-prefetch-consensus": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        2065,
-        2312
+        3404,
+        4480
       ],
-      "sha256": "ed8a8025668074cbec4d74d78516e3ae395b55ce8306f3f28b1f96b47b246e31"
+      "sha256": "76f902ecc03a5072e61ec55ace4b44d094d9a6603e7673c61ff3735c3295cc97"
     },
     "transfer": {
       "layer": "L1",
@@ -201,8 +176,8 @@
         "/downstream_impact"
       ],
       "byte_range": [
-        2320,
-        2754
+        4488,
+        4922
       ],
       "sha256": "176d9dd683f649248f00a37041cbcf6600297e7c057fe24740bbf73c2587d070"
     },
@@ -212,10 +187,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2758,
-        2901
+        4926,
+        5993
       ],
-      "sha256": "f5dd942de7d7a136931d94515fd80ce0e339d6408fcbd4e428d1a6d078f32aa2"
+      "sha256": "e0a034a5b611c5a62ab2105b167a03b69e61e8d0f5733dae9d7ca6d1a617ba53"
     },
     "validation": {
       "layer": "L2",
@@ -223,32 +198,24 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2905,
-        3199
+        5997,
+        6291
       ],
       "sha256": "3fb3c22d16ecba89de97d06ade8deb20287722e95e11ceb625b7aa19b76c0ca9"
     },
-    "limits": {
+    "when": {
       "layer": "L1",
       "pointers": [
-        "/limitations"
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
       ],
       "byte_range": [
-        3203,
-        3549
+        619,
+        2564
       ],
-      "sha256": "a101e3be99134a297b45db0f19e38d8b566d8eab54b700a8c34a0ca8b99d9b47"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
-        "/verification"
-      ],
-      "byte_range": [
-        3553,
-        3638
-      ],
-      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+      "sha256": "fc9fa3e7eb959304a3e2d0087d0a9331e3765aa8db7ebb923d02b20c5360e69d"
     }
   }
 }

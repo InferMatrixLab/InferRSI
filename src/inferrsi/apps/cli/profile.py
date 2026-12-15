@@ -21,6 +21,11 @@ def add_parser(commands):
         action="store_true",
         help="Print a compact evidence draft for session diagnose --evidence",
     )
+    summarize.add_argument(
+        "--cross-rank",
+        action="store_true",
+        help="Include clock-safe cross-rank summary for multi-trace archive captures",
+    )
     compare = actions.add_parser("compare", help="Compare two planned sets of retained repeats")
     compare.add_argument("--directory", type=Path, required=True)
     compare.add_argument("--manifest", type=Path, required=True)
@@ -58,6 +63,61 @@ def _resolve_cli_analysis_policy(args):
     return None
 
 
+def _frozen_plan_analysis_policy(root: Path):
+    from ...harness.analyzer.analysis_policy import resolve_frozen_analysis_policy
+    from ...harness.analyzer.attribution import bounded_json
+    from ...harness.records import service_io
+
+    plan_path = Path(root) / "plan.json"
+    campaign_path = Path(root) / "campaign.json"
+
+    campaign_doc = None
+    if campaign_path.is_symlink() or campaign_path.exists():
+        loaded_campaign, _ = bounded_json(campaign_path, service_io.JSON_SIZE_LIMIT)
+        if not isinstance(loaded_campaign, dict):
+            raise ValueError("Campaign record must be a JSON object")
+        campaign_doc = loaded_campaign
+
+    if not plan_path.is_symlink() and not plan_path.exists():
+        if (
+            campaign_doc is not None
+            and service_io.is_service_record(campaign_doc)
+            and any(
+                key in campaign_doc for key in ("analysis_policy", "analysis_policy_source")
+            )
+        ):
+            raise ValueError(
+                "Managed service campaign declares a frozen analysis policy in campaign.json "
+                "but plan.json is missing"
+            )
+        return None
+
+    plan_doc, _ = bounded_json(plan_path, service_io.JSON_SIZE_LIMIT)
+    if not isinstance(plan_doc, dict):
+        raise ValueError("Plan record must be a JSON object")
+
+    service_mode = service_io.is_service_record(plan_doc) or (
+        campaign_doc is not None and service_io.is_service_record(campaign_doc)
+    )
+    if service_mode and campaign_doc is not None:
+        if any(
+            key in campaign_doc or key in plan_doc
+            for key in ("analysis_policy", "analysis_policy_source")
+        ):
+            if (
+                campaign_doc.get("analysis_policy") != plan_doc.get("analysis_policy")
+                or campaign_doc.get("analysis_policy_source")
+                != plan_doc.get("analysis_policy_source")
+            ):
+                raise ValueError("Frozen analysis policy differs between campaign records")
+            return resolve_frozen_analysis_policy(plan_doc, service_mode=True)
+        return None
+
+    if "analysis_policy" not in plan_doc and "analysis_policy_source" not in plan_doc:
+        return None
+    return resolve_frozen_analysis_policy(plan_doc, service_mode=service_mode)
+
+
 def comparison(
     root, manifest, *, bindings_sha256=None, include_analysis=False, analysis_policy=None
 ):
@@ -65,12 +125,15 @@ def comparison(
     from ...harness.analyzer.profile_diagnostics import compare_manifest
 
     doc, _ = bounded_json(manifest, 65536)
+    effective_policy = analysis_policy
+    if include_analysis and effective_policy is None:
+        effective_policy = _frozen_plan_analysis_policy(Path(root))
     return compare_manifest(
         root,
         doc,
         bindings_sha256=bindings_sha256,
         include_analysis=include_analysis,
-        analysis_policy=analysis_policy,
+        analysis_policy=effective_policy,
     )
 
 
@@ -86,6 +149,10 @@ def report(args):
     from ...harness.analyzer.attribution import bounded_json, suggestions
     from ...harness.analyzer.profile import replay_profile
     from ...harness.records import load_profile_receipt
+
+    cross_rank = bool(getattr(args, "cross_rank", False))
+    if cross_rank and args.diagnosis_draft:
+        raise ValueError("--cross-rank cannot be combined with --diagnosis-draft")
 
     if args.source:
         import hashlib
@@ -105,6 +172,11 @@ def report(args):
         summary = replay_profile(args.directory, receipt)
         digest = receipt.raw_sha256
         version = receipt.decoder_version
+    cross_rank_summary = None
+    if cross_rank:
+        from ...harness.profiler.summary import summarize_archive
+
+        cross_rank_summary = summarize_archive(summary)
     ledger = bounded_json(args.ledger, 16 << 20) if args.ledger else None
     candidates = suggestions(summary, args.capture_id, digest, ledger, args.session_id)
     report = {
@@ -131,4 +203,6 @@ def report(args):
                         facts = {"unavailable": str(error)}
                     projections.append({"member": trace["member"], **facts})
                 report["projection"] = projections
+        if cross_rank_summary is not None:
+            report["cross_rank_summary"] = cross_rank_summary
     return report

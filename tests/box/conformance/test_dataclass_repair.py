@@ -1,5 +1,6 @@
 """CPU conformance for dataclass tail fields and their transaction lifetime."""
 
+import gc
 import importlib
 import inspect
 import sys
@@ -14,7 +15,7 @@ from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.protocol import Identity
-from tests.box.conformance.test_structural_transactions import LocalLab, State, patch
+from tests.box.conformance.test_structural_transactions import LocalLab, State, command, patch
 
 BASE = """\
 from dataclasses import dataclass, field
@@ -123,6 +124,24 @@ def test_dataclass_accepts_a_new_standard_library_factory_binding(participant):
     assert live[0].cache is not live[1].cache
     assert box.uninstall()["code"] == "ok"
     assert "field" not in vars(mod) and vars(live[0]) == {"tokens": 3}
+
+
+def test_discarded_dataclass_plans_release_generated_methods(participant):
+    mod, _, state, endpoint, box = participant()
+    spec = patch(box, mod.__name__, CANDIDATE)
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        endpoint.preflight_mutation(command(box, "install", spec.payload()))
+        state.fail = True
+        rolled_back = box.install(spec)
+        assert rolled_back["code"] == "rolled_back", rolled_back
+        installed = box.install(patch(box, mod.__name__, CANDIDATE, name="retry"))
+        assert installed["code"] == "ok", installed
+    finally:
+        if was_enabled:
+            gc.enable()
+    assert box.uninstall()["code"] == "ok"
 
 
 @pytest.mark.parametrize("kind", ["missing-root-member", "subclass", "shadow", "non-tail"])

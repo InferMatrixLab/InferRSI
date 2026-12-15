@@ -82,40 +82,29 @@ comparison can require a named card in round one. Follow its supplied Find
 request and read that hit before submitting the first candidate. The plan
 sets the experiment allowance. The report checks the bytes the round received.
 
-### Include CANNBot in the round
+### Include external knowledge in a session
 
-Add `--cannbot-platform <platform>` at `session start benchmark` or AB/BA
-`session start project` to freeze the external source and an explicit Ascend platform.
-Start a benchmark session from the Git project with the
-[CANNBot grant](../guides/knowledge/external-channels.md). An AB/BA campaign uses the Git project of
-its `--repo` target. The session records the checkout identity, including the
-Git administration directory of linked worktrees. Each search and read checks
-that identity and the current grant, even when invoked from a different
-working directory. Omit the option for a local-only session. The paired
-`benchmarks compare` conditions keep their existing behavior.
-
-A session without a verifiable project binding returns `not_enabled` for
-CANNBot and still delivers local knowledge. Start a new benchmark session from
-the approved Git project if your session has no binding. Use the original
+At `session start benchmark` or AB/BA `session start project`, select one
+external source with `--external-source cannbot-knowledge --cannbot-platform <platform>`
+or `--external-source mindie-agent`. Start a benchmark session from an
+[approved Git project](../guides/knowledge/external-channels.md). A project
+session uses the Git project of its `--repo` target. The session freezes the
+checkout identity and current grant. Each search and read verifies both,
+including when invoked from a different working directory. Use the original
 frozen InferRSI release to resume sessions created with an earlier runtime.
 
-`find QUERY --session DIR` queries both sources for the next round. It returns
-local hits and a separate `external` result, with its own ranking, channel state
-and `reference.path`. A CANNBot timeout still returns the local result. The
-external request and worker cleanup use the remaining search budget before the
-final reserve. Use task keywords and keep private details out.
-InferRSI applies its standard evidence redaction to the combined query before
-searching and retaining it. Use a locator from this round's external result:
+`find QUERY --session DIR` returns local hits and a separate `external` result
+for the selected source. The external result has its own channel state and
+`reference.path`. A timeout or unverifiable binding still allows local
+retrieval. Find and Read can run after the candidate-round limit while the
+session is active. External calls fit within the time available before the
+final reserve. InferRSI redacts the query before searching and retaining it.
 
-```bash
-inferrsi read --session <session-dir> \
-  --search-ref <external.reference.path> --locator <card-locator> --page 1
-```
-
-The read verifies the revision and digest recorded by the search. Card text
-returns to the authorized CLI caller. The session retains only the source,
-locator, revision, digest, page and search reference. Read additional pages
-with `--page`. Use the same command for AB/BA projects.
+Execute the chosen hit's `read_args` with `inferrsi`. The source checks the
+revision and digest in the search record before delivering the native card
+page. The authorized CLI caller receives the card text. The session records
+the source, locator, revision, digest, page and search reference. If the
+response includes `next_read_args`, execute them to read the next page.
 
 At candidate submission, repeat `--knowledge-ref` for each delivery you used.
 Pass the read's `reference.path` for an external card page, or
@@ -123,10 +112,11 @@ Pass the read's `reference.path` for an external card page, or
 A local capture path alone cites the whole delivery. You can cite an earlier
 delivery from the same session. Search result paths are ineligible for citation.
 
-Open [Dashboard](../dashboard.md) → **Round decisions** to see the queries and
-channel states before submitting a candidate. Completed attempts show the
+Open **Round decisions** to see the queries and channel states before
+submitting a candidate. Completed attempts show the
 agent's explicit citations alongside the candidate ID, verdict and measured
 score. A search hit or read receipt alone does not record a citation.
+[Dashboard](../dashboard.md)
 
 ## Submit a round and use its feedback
 

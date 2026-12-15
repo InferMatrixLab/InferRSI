@@ -1,8 +1,8 @@
 # Cumulative PR budget and Git ledger
 
 Refs [#215](https://github.com/InferMatrixLab/InferRSI/issues/215).
-`tools/skill_eval_budget.py` implements pure accounting transitions.
-`tools/skill_eval_budget_git.py` implements the GitHub Git-data adapter using the
+`tools/skill_eval/pr/budget.py` implements pure accounting transitions.
+`tools/skill_eval/pr/budget_git.py` implements the GitHub Git-data adapter using the
 existing authenticated `GitHub.request` client and injected `GITHUB_TOKEN`.
 The adapter never loads credentials or executes PR code. Tests use mocks only.
 

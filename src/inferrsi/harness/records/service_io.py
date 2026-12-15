@@ -242,3 +242,46 @@ def read(path) -> dict:
 
 def read_profile_artifact_ready(path) -> dict:
     return _read(path, allow_raw_sha256=True)
+
+
+ROUND_PROFILE_PATH = "frozen/box-round-profile.json"
+
+
+def box_profile_registration(payload: dict) -> str:
+    import hashlib
+
+    data = dict(payload)
+    if data.get("worker_check_evidence") is False:
+        del data["worker_check_evidence"]
+    if data.get("round_qualification") is None:
+        data.pop("round_qualification", None)
+    encoded = json.dumps(
+        data,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("ascii")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def read_verified_round_profile_data(root, registration: str) -> dict:
+    if not isinstance(registration, str) or not registration:
+        raise ValueError("Invalid Box round profile registration")
+    path = safe_path(root, ROUND_PROFILE_PATH)
+    if not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("Invalid frozen Box round profile")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid frozen Box round profile")
+    payload = dict(data)
+    if payload.get("native_serve") is None:
+        payload.pop("native_serve", None)
+    qualification = payload.get("round_qualification")
+    if (
+        not isinstance(qualification, str)
+        or not qualification
+        or box_profile_registration(payload) != registration
+    ):
+        raise ValueError("Frozen Box round profile differs from the approved registration")
+    return data

@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from ..project_binding import matches_checkout
+from ..project_binding import grant_digest, matches_checkout
 from .read_worker import _SCRIPT, OutputLimitError, _finite, capture
 
 _SCHEMA = "inferrsi-cannbot-project/1"
@@ -145,12 +145,17 @@ def load_grant(root: Path | None = None) -> dict:
     return grant
 
 
-def _checked_grant(root: Path | None, expected_checkout: dict | None) -> dict:
+def _checked_grant(
+    root: Path | None, expected_checkout: dict | None = None,
+    expected_grant_sha256: str | None = None,
+) -> dict:
     grant = load_grant(root)
     if expected_checkout is not None and (
         root is None or not matches_checkout(root, expected_checkout)
     ):
         raise ChannelFailure("The checkout no longer matches the external knowledge session")
+    if expected_grant_sha256 is not None and grant_digest(grant) != expected_grant_sha256:
+        raise ChannelFailure("The grant no longer matches the external knowledge session")
     upstream = Path(grant["upstream"])
     if not (upstream / "knowledge").is_dir() or not (upstream / _SCRIPT).is_file():
         raise ChannelFailure(
@@ -206,9 +211,10 @@ def _run(grant: dict, action: str, arguments: dict, *, timeout: float, request=N
 
 
 def describe(root: Path | None = None, *, timeout: float = 15.0, request=None,
-             expected_checkout: dict | None = None) -> dict:
+             expected_checkout: dict | None = None,
+             expected_grant_sha256: str | None = None) -> dict:
     try:
-        grant = _checked_grant(root, expected_checkout)
+        grant = _checked_grant(root, expected_checkout, expected_grant_sha256)
     except ChannelFailure as exc:
         return {"state": exc.state, "detail": str(exc), "fix": exc.fix}
     try:
@@ -228,12 +234,13 @@ def search(
     query: str, *, platform: str | None = None, limit: int = 100,
     root: Path | None = None, timeout: float = 8.0, request=None,
     expected_checkout: dict | None = None,
+    expected_grant_sha256: str | None = None,
 ) -> dict:
     if not isinstance(query, str) or not query.strip():
         raise ChannelFailure("cannbot search needs a non-empty query")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ChannelFailure("cannbot limit must be an integer from 1 through 200")
-    grant = _checked_grant(root, expected_checkout)
+    grant = _checked_grant(root, expected_checkout, expected_grant_sha256)
     platforms = list(grant.get("platforms", []))
     if platform is None:
         if not platforms:
@@ -244,15 +251,19 @@ def search(
         platform = platforms[0]
     if platform not in PLATFORMS:
         raise ChannelFailure(f"cannbot does not know platform {platform!r}", state="rejected")
-    return _run(grant, "search", {
+    result = _run(grant, "search", {
         "query": query, "platform": platform, "limit": limit,
     }, timeout=timeout, request=request)
+    if expected_grant_sha256 is not None:
+        _checked_grant(root, expected_checkout, expected_grant_sha256)
+    return result
 
 
 def read(locator: str, *, page: int = 1, expected_sha256: str | None = None,
          expected_revision: str | None = None,
          root: Path | None = None, timeout: float = 15.0,
-         expected_checkout: dict | None = None) -> dict:
+         expected_checkout: dict | None = None,
+         expected_grant_sha256: str | None = None) -> dict:
     if not isinstance(locator, str) or not locator.strip():
         raise ChannelFailure("cannbot read needs a locator from a search result")
     if type(page) is not int or page < 1:
@@ -271,7 +282,11 @@ def read(locator: str, *, page: int = 1, expected_sha256: str | None = None,
         arguments["expected_sha256"] = expected_sha256
     if expected_revision:
         arguments["expected_revision"] = expected_revision
-    return _run(_checked_grant(root, expected_checkout), "read", arguments, timeout=timeout)
+    grant = _checked_grant(root, expected_checkout, expected_grant_sha256)
+    result = _run(grant, "read", arguments, timeout=timeout)
+    if expected_grant_sha256 is not None:
+        _checked_grant(root, expected_checkout, expected_grant_sha256)
+    return result
 
 
 def enable(*, upstream: Path, python: Path, backend: str = "ascend",

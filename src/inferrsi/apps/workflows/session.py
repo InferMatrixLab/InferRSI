@@ -35,6 +35,7 @@ def _aligned_box_search_lease(box_search_profiles, box_search_lease):
 def run(
     request: SessionRequest, *, project: bool | None,
     round_receipt: int | None = None, cannbot_platform: str | None = None,
+    external_source: str | None = None,
     complete_project=None,
     box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
@@ -64,13 +65,20 @@ def run(
 
     settings = None
     external_project = None
-    if cannbot_platform:
+    if external_source or cannbot_platform:
         from ..integrations.cannbot import CHANNEL_NAME
         from ..integrations.external_channels import freeze_project
 
-        settings = {"channel": CHANNEL_NAME, "backend": "ascend", "platform": cannbot_platform}
-        external_project = freeze_project(request.repo if isinstance(request, StartProjectSession)
-                                          else None)
+        source = external_source or CHANNEL_NAME
+        if (source == CHANNEL_NAME) != (cannbot_platform is not None):
+            raise ValueError(
+                "--cannbot-platform is required for CANNBot and only applies to CANNBot"
+            )
+        settings = {"channel": source, "backend": "ascend", "platform": cannbot_platform}
+        start = request.repo if isinstance(request, StartProjectSession) else None
+        external_project = freeze_project(start, source=source)
+        if external_source and external_project is None:
+            raise ValueError(f"Approve {source} for this checkout before starting the session")
 
     aligned_lease = _aligned_box_search_lease(box_search_profiles, box_search_lease)
 

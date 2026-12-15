@@ -967,6 +967,132 @@ def test_preparation_invalidates_only_changed_brief(project, capsys):  # noqa: F
     assert not project[3].exists()
 
 
+@pytest.mark.parametrize("exploratory", [False, True])
+def test_ci_policy_approves_only_the_reviewed_launch(
+    project, tmp_path, capsys, exploratory,  # noqa: F811
+):
+    def start_with_review(arguments):
+        return arguments if exploratory else calibrated_start(arguments)
+
+    if exploratory:
+        guard = tmp_path / "guard.json"
+        guard.write_text('{"max_age_seconds": 600}')
+        start = start_arguments(project, comparison=None, extra=(
+            "--reference-guard", str(guard), "--device-scope", "single CPU",
+            "--min-improvement-pct", "0", "--exploratory-target",
+        ))
+        review_index = start.index("--target-review")
+        del start[review_index:review_index + 2]
+    else:
+        start = start_arguments(project)
+    record = write_start_record(start)
+    command = [*start, "--intake", str(record)]
+    assert cli.main([*command, "--prepare-intake"]) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    policy = tmp_path / "ci-policy.json"
+    rule = {
+        "enabled": True, "expires_at": None if exploratory else "2099-01-01T00:00:00Z",
+        "launch_sha256": prepared["ci_launch_sha256"],
+    }
+    policy_data = {"schema_version": 1, "rules": {
+        "cpu": rule, "revoked": {**rule, "enabled": False},
+        "expired": {**rule, "expires_at": "2000-01-01T00:00:00Z"},
+        "no-expiry-field": {key: value for key, value in rule.items() if key != "expires_at"},
+    }}
+    policy.write_text(json.dumps(policy_data))
+    ci_args = ["--ci-policy", str(policy), "--ci-rule", "cpu"]
+
+    for denied_rule in ("revoked", "expired", "missing", "no-expiry-field"):
+        assert cli.main([*command, *ci_args[:-1], denied_rule]) == 2
+        assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+        assert not project[3].exists()
+
+    assert cli.main(start_with_review([*command, *ci_args, "--quality-key", "different"])) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+    assert not project[3].exists()
+    command = start_with_review(command)
+    assert cli.main(command) == 2
+    capsys.readouterr()
+
+    assert cli.main([*command, *ci_args]) == 0
+    saved = task_intake.read_record(project[3] / "intake.json")
+    assert saved["ci_authorization"]["rule"] == "cpu"
+    assert saved["ci_authorization"]["launch_sha256"] == rule["launch_sha256"]
+    assert saved["ci_authorization"]["expires_at"] == rule["expires_at"]
+    assert "brief_decision" not in task_intake.read_record(record)
+
+
+def test_rolling_ci_policy_freezes_two_upstream_main_revisions(project, tmp_path, capsys):  # noqa: F811
+    repo, protocol, _, campaign_dir = project
+    repository = "https://example.invalid/upstream/omni.git"
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "remote", "add", "origin", repository)
+    runner = protocol / "upstream-omni"
+    runner.mkdir()
+    cases = runner / "cases.json"
+    cases.write_text('{"scenario": "fixed"}', encoding="utf-8")
+    guard = tmp_path / "guard.json"
+    guard.write_text('{"max_age_seconds": 600}', encoding="utf-8")
+    policy = tmp_path / "ci-policy.json"
+    authorization = ["--ci-policy", str(policy), "--ci-rule", "rolling"]
+    receipts = []
+
+    for version in (1, 2):
+        (repo / "config.json").write_text(json.dumps({"metric": version}), encoding="utf-8")
+        (repo / "runner.py").write_text(f"version = {version}\n", encoding="utf-8")
+        _git_fixture(repo, "add", ".")
+        _git_fixture(repo, "commit", "-qm", f"Upstream version {version}")
+        revision = _git_fixture(repo, "rev-parse", "HEAD")
+        _git_fixture(repo, "update-ref", "refs/remotes/origin/main", revision)
+        shutil.copyfile(repo / "runner.py", runner / "runner.py")
+        command = start_arguments(project, comparison=None, extra=(
+            "--reference-guard", str(guard), "--device-scope", "single CPU",
+            "--min-improvement-pct", "0", "--exploratory-target",
+        ))
+        index = command.index("--target-review")
+        del command[index:index + 2]
+        record = write_start_record(command, overrides={"acceptance.baseline_revision": revision})
+        command.extend(["--intake", str(record)])
+        assert cli.main([*command, "--prepare-intake"]) == 0
+        prepared = json.loads(capsys.readouterr().out)
+        if not policy.exists():
+            policy.write_text(json.dumps({"schema_version": 1, "rules": {"rolling": {
+                "enabled": True, "expires_at": None, "upstream_repository": repository,
+                "launch_scope_sha256": prepared["ci_launch_scope_sha256"],
+            }}}), encoding="utf-8")
+        assert cli.main([*command, *authorization]) == 0
+        saved = task_intake.read_record(campaign_dir / "intake.json")
+        receipts.append(saved["ci_authorization"])
+        assert receipts[-1]["upstream_revision"] == revision
+        campaign_dir.rename(tmp_path / f"campaign-{version}")
+        capsys.readouterr()
+
+    assert receipts[0]["launch_scope_sha256"] == receipts[1]["launch_scope_sha256"]
+    assert receipts[0]["launch_sha256"] != receipts[1]["launch_sha256"]
+    _git_fixture(repo, "update-ref", "refs/remotes/origin/main", "HEAD^")
+    assert cli.main([*command, *authorization]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+    _git_fixture(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (runner / "runner.py").write_text("modified outside upstream checkout", encoding="utf-8")
+    assert cli.main([*command, *authorization]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+    shutil.copyfile(repo / "runner.py", runner / "runner.py")
+    cases.write_text('{"scenario": "changed"}', encoding="utf-8")
+    assert cli.main([*command, *authorization]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+    assert not campaign_dir.exists()
+
+    pinned = receipts[0]["upstream_revision"]
+    _git_fixture(repo, "checkout", "--quiet", "--detach", pinned)
+    assert _git_fixture(repo, "rev-parse", "refs/remotes/origin/main") != pinned
+    shutil.copyfile(repo / "runner.py", runner / "runner.py")
+    cases.write_text('{"scenario": "fixed"}', encoding="utf-8")
+    write_start_record(command, overrides={"acceptance.baseline_revision": pinned})
+    assert cli.main([*command, *authorization]) == 0
+    saved = task_intake.read_record(campaign_dir / "intake.json")
+    assert saved["ci_authorization"] == receipts[0]
+
+
 @pytest.mark.parametrize("guard", [
     {"max_rounds_without_refresh": 2}, {"disabled": True, "reason": "Isolated CPU fixture"},
 ])

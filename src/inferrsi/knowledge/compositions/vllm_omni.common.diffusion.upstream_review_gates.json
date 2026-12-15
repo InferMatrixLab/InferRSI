@@ -17,8 +17,8 @@
       ]
     },
     "limitations": [
-      "This record imports review guidance; it is not a benchmark or an accelerator support claim.",
-      "Local regression and E2E results belong to the review-response report and its pinned evidence, not this portable record."
+      "These are review procedures distilled from a diffusion change. They establish neither hardware support nor measured quality or speed.",
+      "The source project owns experiment payloads. Historical measurements apply only to the cited revision pair."
     ],
     "state": "imported",
     "verification": {
@@ -32,71 +32,285 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.upstream_review_gates.json",
-        "sha256": "5127709bb85ce31008d19468e1b4fcb5454a71776f69f991841cd9ef7558f9c4"
+        "sha256": "62848cff3fc6db3caa290ccde016293d989068636f5e47e58d450f421c3f58b0"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "init",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4239738690",
         "type": "review_guidance",
-        "commit": "443b3e97c09af3f5bd9399ef3b3ec8e7b0215852",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "Dong1017"
+        ],
+        "content_sha256": "bea82cae51bf091b640246b4fed4347686190a2e077150d16463ed05effd1c81",
+        "locator": "UTF-8 body, factory.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, symmetric memory prerequisites and rank agreement",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "owner",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245313393",
         "type": "review_guidance",
-        "commit": "d57480f5054e6c377a04225840b24e6355244dd9",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "d0067a594bea692019427f315a71af7249e0d4c6c48b1daf9703ba4277624f52",
+        "locator": "UTF-8 body, qwen_image_21_transformer.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, weak ownership, finalization and step mode",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "reuse",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312666",
         "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "ba03065abff494a45d54470273ad4737322b6fad19e56457dc116168ed1d2f30",
+        "locator": "UTF-8 body, autoencoder_kl_qwenimage21.py at 443b3e97c, Qwen and Wan normalization split",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operators",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312877",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "2f287a4d734a54b4f0855f702ef18992aab25f4ae3b0b24534e2d580f2411d1a",
+        "locator": "UTF-8 body, exact_bf16_pointwise.py at 443b3e97c, BF16 operator guards",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "consumer",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6120179446",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "bdd6bd804f14fc6b8951ab8a9a063a89df014d4fcc77c769b3f29abb812be7aa",
+        "locator": "UTF-8 body, framework dispatch, other consumers and coverage gaps",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "trial",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119846759",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "32c3e640a6d7cf0657e1539c9fbccc01b778399fdbfaa648fb9f85f33c57a217",
+        "locator": "UTF-8 body, measured d57480f5054e6c377a04225840b24e6355244dd9, source identity, workers and output ownership under Exact image validation. Cross-check InferMatrixLab/InferRSI@4c8e1285b15f6305eb62e41d133661e6c87620b5, src/omnirsi/infra/targets/git.py L31–43, examples/qwen21_turbo_quality.py L24–74 and examples/qwen21_turbo_b300.py L207–247.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "reproduce",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119754582",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "8ad2d439a32142c9edfe84c25ec76db87038a4df61c21a0141079b72cb69fb2c",
+        "locator": "UTF-8 body, A/B test plan and revision scope",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "separation",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246509872",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "d066e48cbedc4e15b3e1470b940e6b8efa92ef859a398e3272cb71465f99de3e",
+        "locator": "UTF-8 body, image_e2e.py at e1449ffbe, independent benchmark review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "coverage",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246440583",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "272bdd87d79f4337f40d88f5d9bbdef0ed084731f85f6d63119361f4cd0a1ab7",
+        "locator": "UTF-8 body, test_pointwise.py at e1449ffbe, test duplication",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "focused",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6139960486",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "dcbdd9e6639f6d51c7ad977d6cd829fc89418b8f1420aa4ad996b556f2e821af",
+        "locator": "UTF-8 body, retained boundary tests and removed evaluator",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "helpers",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6144861780",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "49641a2091336b4673c22c7c96fd0430d24749b375c8848de81900434b1da961",
+        "locator": "UTF-8 body, review of e36d48ba47eef4b4954b6c4d97fd42471525fd30, import, BF16, eligibility and request ownership review replies",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6550e3f626e5c38fb7bf8a487f397797447fde33",
+        "type": "source_code",
         "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "pipeline_qwen_image_21.py and test_prompt_embedding_cache.py, resolved offload policy",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
-        "type": "review_guidance",
+        "id": "scope",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+        "type": "source_code",
         "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "image_e2e.py and test_image_e2e_benchmark.py removal",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "init",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4239738690",
         "type": "review_guidance",
-        "commit": "443b3e97c09af3f5bd9399ef3b3ec8e7b0215852",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "Dong1017"
+        ],
+        "content_sha256": "bea82cae51bf091b640246b4fed4347686190a2e077150d16463ed05effd1c81",
+        "locator": "UTF-8 body, factory.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, symmetric memory prerequisites and rank agreement",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "owner",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245313393",
         "type": "review_guidance",
-        "commit": "d57480f5054e6c377a04225840b24e6355244dd9",
-        "accessed_at": "2026-10-12"
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "d0067a594bea692019427f315a71af7249e0d4c6c48b1daf9703ba4277624f52",
+        "locator": "UTF-8 body, qwen_image_21_transformer.py at 443b3e97c09af3f5bd9399ef3b3ec8e7b0215852, weak ownership, finalization and step mode",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "reuse",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312666",
         "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "ba03065abff494a45d54470273ad4737322b6fad19e56457dc116168ed1d2f30",
+        "locator": "UTF-8 body, autoencoder_kl_qwenimage21.py at 443b3e97c, Qwen and Wan normalization split",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operators",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4245312877",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "2f287a4d734a54b4f0855f702ef18992aab25f4ae3b0b24534e2d580f2411d1a",
+        "locator": "UTF-8 body, exact_bf16_pointwise.py at 443b3e97c, BF16 operator guards",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "consumer",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6120179446",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "bdd6bd804f14fc6b8951ab8a9a063a89df014d4fcc77c769b3f29abb812be7aa",
+        "locator": "UTF-8 body, framework dispatch, other consumers and coverage gaps",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "trial",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119846759",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "32c3e640a6d7cf0657e1539c9fbccc01b778399fdbfaa648fb9f85f33c57a217",
+        "locator": "UTF-8 body, measured d57480f5054e6c377a04225840b24e6355244dd9, source identity, workers and output ownership under Exact image validation. Cross-check InferMatrixLab/InferRSI@4c8e1285b15f6305eb62e41d133661e6c87620b5, src/omnirsi/infra/targets/git.py L31–43, examples/qwen21_turbo_quality.py L24–74 and examples/qwen21_turbo_b300.py L207–247.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "reproduce",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6119754582",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "8ad2d439a32142c9edfe84c25ec76db87038a4df61c21a0141079b72cb69fb2c",
+        "locator": "UTF-8 body, A/B test plan and revision scope",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "separation",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246509872",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "d066e48cbedc4e15b3e1470b940e6b8efa92ef859a398e3272cb71465f99de3e",
+        "locator": "UTF-8 body, image_e2e.py at e1449ffbe, independent benchmark review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "coverage",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/4246440583",
+        "type": "review_guidance",
+        "authors": [
+          "timzsu"
+        ],
+        "content_sha256": "272bdd87d79f4337f40d88f5d9bbdef0ed084731f85f6d63119361f4cd0a1ab7",
+        "locator": "UTF-8 body, test_pointwise.py at e1449ffbe, test duplication",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "focused",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6139960486",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "dcbdd9e6639f6d51c7ad977d6cd829fc89418b8f1420aa4ad996b556f2e821af",
+        "locator": "UTF-8 body, retained boundary tests and removed evaluator",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "helpers",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/6144861780",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "49641a2091336b4673c22c7c96fd0430d24749b375c8848de81900434b1da961",
+        "locator": "UTF-8 body, review of e36d48ba47eef4b4954b6c4d97fd42471525fd30, import, BF16, eligibility and request ownership review replies",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6550e3f626e5c38fb7bf8a487f397797447fde33",
+        "type": "source_code",
         "commit": "6550e3f626e5c38fb7bf8a487f397797447fde33",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "pipeline_qwen_image_21.py and test_prompt_embedding_cache.py, resolved offload policy",
+        "rechecked_at": "2026-12-12"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
-        "type": "review_guidance",
+        "id": "scope",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/e36d48ba47eef4b4954b6c4d97fd42471525fd30",
+        "type": "source_code",
         "commit": "e36d48ba47eef4b4954b6c4d97fd42471525fd30",
-        "authors": [
-          "timzsu"
-        ],
-        "accessed_at": "2026-10-13"
+        "locator": "image_e2e.py and test_image_e2e_benchmark.py removal",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.common.diffusion.upstream_review_gates",
@@ -115,186 +329,155 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original",
-          "revision": "sha256:82fecab8acf09af62f4f14c57aba3e6a7bf8e7683b05c3584286964798b3e968"
+          "revision": "sha256:981a329a110fe0a4165465aaa1144b06237b01b83be48b1e500370c0dbef97b5"
         },
         "identity": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.identity",
-          "revision": "sha256:7aca7ff004e5a373ed3a993cdf761751f94824a99240ac2e393f9b564c1944d8"
+          "revision": "sha256:d19894528211a3c7938983d9842b0ce355f2fdaced2ab5bca595d9d118a63b73"
         },
         "status": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.status",
-          "revision": "sha256:11c70598d65216484435c39b883c3c85a0ddc372c22e5b2c32486a8b3e1e2680"
+          "revision": "sha256:4857e9d7e096e523272da2f5c2c7942221b92cf97ab1a3686287ef09489ff8e9"
         },
         "summary": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.summary",
-          "revision": "sha256:0af191cf744e14ddce07bb7f9b597870a8fab5fe711f1505c110d2b395753271"
+          "revision": "sha256:b052a2dbe1cfe0b3e45af4042d6a9db19e53c2897b1b1f6e0ef10b6a5e05a754"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.identity-2",
-          "revision": "sha256:a58e22e71bbe99960f21952853ff3a176578eef499acdbbae97c1fb090250e2f"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.sources",
-          "revision": "sha256:591d119ab769ad0d14bbb34915e0692b605d2f522ad67192e10f167841085dfd"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.scope",
-          "revision": "sha256:7d62ce63dc7239a5b5f551007ce45f428a6ca05363848a72425d6ac9e30659fd"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-0",
-          "revision": "sha256:01cc1cd36e758d0bf59fa2ae1bab965102338fb4872d98b7fb3041f960ca8be2",
+        "claim-rank-agreement": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-rank-agreement",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:798d003a622037e3b5a72a835214a750255e4e677a4bc40bc8ac10baa97416c9"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-1",
-          "revision": "sha256:5272ffd5f3944df4b1416c9b7cd80f97f1ed720d809ffe7db9bd31ace89b2659",
+        "claim-cache-owner": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-cache-owner",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:b20204d159b96589e8087c86c49c2fb6f2c418567d0cd70153a995fbaaafaeaf"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-2",
-          "revision": "sha256:9a60e39fb0ff859ace41485cfdc7fddb2f3c2a069155d42ed9359e824ea99426",
+        "claim-shared-math": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-shared-math",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:cf02242163974d6f7d47406be69a7976c752f499daf98845b88fd5eac5d3da6e"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-3",
-          "revision": "sha256:ef673a83e1541177791e9f7a78a5b11a701c3a663c0e28a3d3f88abcf48e5dbc",
+        "claim-source-identity": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-source-identity",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:a2a3a073e54b76840a5df0b15f79e4dc70eb5f51a1c112815a33b0e648e9c448"
         },
-        "claim-4": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-4",
-          "revision": "sha256:d1a98461510d340aa644f4193b28b2de6f3a01667f86c4f9cc3deb54befb2869",
+        "claim-output-ownership": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-output-ownership",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:f796ab2e8fa60797e0bfbb3a66d4c1dc3aa45284ed74684b5859124a30282183"
         },
-        "claim-5": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-5",
-          "revision": "sha256:d130eaf095ef340b5817c165ce0da1309c0cbc10e49530c99e408e00c04d4b13",
+        "claim-final-checks": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-final-checks",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:0c512249b3d9b47d5a2f99030c6e6111a560a944eb48fc5f09e59a80d42b22c6"
         },
-        "claim-6": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-6",
-          "revision": "sha256:d0d0145230ab89e58606405f00497d0cdc2f8347d24b554de14a031ead5385bb",
+        "claim-revision-pair": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-revision-pair",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:33e98e0c3b690c1aa423d95e0f9aec1caaa25af9444088e7d5fc8d53a682ed5e"
         },
-        "claim-7": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-7",
-          "revision": "sha256:7e2b8d822e70cac538d37278533454b6debc967b0ff0753e0e91349ee4fa6609",
+        "claim-dispatch-policy": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-dispatch-policy",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:2564d45056f1838867e722ff2980661e4ad4c0da1e8ad96370849646f5c099ff"
         },
-        "claim-8": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-8",
-          "revision": "sha256:660f0e5ba431c0fd00541f4ff263b9c9a2e7e280da9244f95093d39997d5ce3a",
+        "claim-consumer-map": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-consumer-map",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:5fed38d560afd654c763e7776249c1bea188ff21e9dbf31b421a0dde381f7b5c"
         },
-        "claim-9": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-9",
-          "revision": "sha256:7cb7ae3567e39d9eacb7427834e88702e9b4aa456b03f17d4bcb17cc25b98d67",
+        "claim-independent-evaluator": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-independent-evaluator",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:bccacc2fec8d5cf21f7247e67f1d1cedd27fe0e3557ca18b64d4cefaa600d5dc"
         },
-        "claim-10": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-10",
-          "revision": "sha256:40fb47e8ab5aac076bcd12aebf516e744ce1af5b22b81faa5dc7abd123f78530",
+        "claim-coverage-gap": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-coverage-gap",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:9b503888a4ea0b578997c4b95852df6d67903549212d5045d3eba6ab019751fb"
         },
-        "claim-11": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-11",
-          "revision": "sha256:b1753197dd99d7e374d97e758613494324a8de331477d2ec7b88b968b515bc1e",
+        "claim-optional-imports": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-optional-imports",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:9ffd222e081c31eca7521cbe30faa98a6df17224a921f4acc6928a8e3a2f9b15"
+        },
+        "claim-eligibility": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-eligibility",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:010300b9a6d1b61bd59a4839036a43989119003d100d9baa876d27bb0dd65508"
+        },
+        "claim-local-owner": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-local-owner",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:79d956e47d3b4bb163399c7f82c53d6c243139c1bf0c75b0f60f1ca1ef552cfe"
+        },
+        "claim-rounding": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.claim-rounding",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:495c662f51131f93210c7203ec9a7b6c27c9328cf9506ae06d3d583250451c92"
         },
         "actions": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.actions",
-          "revision": "sha256:85bd8131991505434d032811ddfe17eef2121db2f3bf96609fc52f9185c0254c",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:4ccfbac480e9c652231854613c8534cb78a26d06c6445adb3035f8fde8873ce2"
         },
         "validation": {
           "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.validation",
-          "revision": "sha256:4f4bdcce21f6e033991a20046a9e460a68207a962ce85d6aa083bb309243f9b0"
+          "revision": "sha256:51e340d012a20863e0b83098af12750a95b01f312c280b9a8234e2bb84108243"
         },
-        "limits": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.limits",
-          "revision": "sha256:8d5b6d481341326c7e466fc0d637d7db656c97d0797c3c4422421e1d66ab4fb4"
-        },
-        "verification": {
-          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.verification",
-          "revision": "sha256:c5d8ad6362f80138c4e464ab3b416525188e356612884fc41b7f8ac1edb5ae1e"
+        "when": {
+          "ref": "package:vllm_omni.common.diffusion.upstream_review_gates.original.when",
+          "revision": "sha256:baeb96299b0df73a24856ed53b0ad181cfa55b0afa6f358990ff764bffa80233"
         }
       },
       "routes": {
@@ -303,27 +486,28 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
-            "claim-4",
-            "claim-5",
-            "claim-6",
-            "claim-7",
-            "claim-8",
-            "claim-9",
-            "claim-10",
-            "claim-11",
+            "claim-rank-agreement",
+            "claim-cache-owner",
+            "claim-shared-math",
+            "claim-source-identity",
+            "claim-output-ownership",
+            "claim-final-checks",
+            "claim-revision-pair",
+            "claim-dispatch-policy",
+            "claim-consumer-map",
+            "claim-independent-evaluator",
+            "claim-coverage-gap",
+            "claim-optional-imports",
+            "claim-eligibility",
+            "claim-local-owner",
+            "claim-rounding",
             "actions",
             "validation"
           ]

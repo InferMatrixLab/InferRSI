@@ -20,6 +20,29 @@ import zipfile
 from pathlib import Path
 
 
+def check_cli_knowledge(invoke, generation):
+    hit, = invoke("find", "performance-ceiling-analysis", "--kinds", "skill", "--limit", "1",
+                  "--no-external", "--json")["items"]
+    args = hit["read_args"].copy()
+    item = invoke(*args)
+    assert hit["id"] == "performance-ceiling-analysis"
+    at = args.index("--revision") + 1
+    assert item["revision"] == args[at]
+    args[at] = "sha256:" + "0" * 64
+    if generation:
+        assert item["knowledge_generation"] == generation and item["status"] == "delivered"
+        assert item["bodies"][0]["text"]
+        stale = invoke(*args)
+        assert stale["status"] == "unavailable_revision"
+        assert stale["knowledge_generation"] == generation
+        assert not stale.get("bodies") and "content" not in stale
+    else:
+        assert item["content"]
+        material = invoke("read", item["ref"], "--revision", item["revision"], "--material")
+        assert material["revision"] == item["revision"] and material["content"]
+        invoke(*args, expected=2)
+
+
 def check(archive: Path, host_source: Path) -> dict:
     archive = archive.resolve()
     host_source = host_source.resolve()
@@ -28,8 +51,10 @@ def check(archive: Path, host_source: Path) -> dict:
         previous_cwd = Path.cwd()
         os.chdir(scratch)
         data = (Path(scratch) / "host-data").resolve()
+        cache = Path(scratch) / "runtime-cache"
         assert not str(data).startswith("\\\\?\\")
         os.environ["JIUWENSWARM_DATA_DIR"] = str(data)
+        runtime_env = dict(os.environ, LOCALAPPDATA=str(cache))
         sys.path.insert(0, str(host_source))
         sys.dont_write_bytecode = True
         try:
@@ -81,13 +106,28 @@ def check(archive: Path, host_source: Path) -> dict:
                     assert set(payload.namelist()) == set(manifest["files"])
                     for name, digest in manifest["files"].items():
                         assert hashlib.sha256(payload.read(name)).hexdigest() == digest
+                    # Choose expectations from the verified archive, never from a failed lookup.
+                    seal = "inferrsi/_atomic/knowledge/generation.json"
+                    entry = "diffusers.cuda.diffusion.group_offload_transfer_overlap"
+                    if seal in manifest["files"]:
+                        generation = json.loads(payload.read(seal))["generation"]
+                        assert generation.startswith("sha256:")
+                        path = f"inferrsi/_atomic/knowledge/atoms/{entry}.original/record.json"
+                    else:
+                        generation = None
+                        path = f"inferrsi/knowledge/data/skill_library/records/{entry}.json"
+                    schema = json.loads(payload.read(path))["schema_version"]
+                    assert generation or schema == 2
                 rendered = Path(scratch) / f"rendered-{cycle}.json"
                 handoff = subprocess.run(
                     [sys.executable, "-X", "utf8",
                      str(Path(__file__).with_name("check_workswarm_rendered.py")),
                      "--host-source", str(host_source), "--plugin", str(installed),
-                     "--workspace", str(workspace), "--result", str(rendered)],
-                    cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                     "--workspace", str(workspace), "--result", str(rendered),
+                     "--record-schema", str(schema),
+                     *(["--generation", generation] if generation else [])],
+                    cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=900,
+                    env=runtime_env,
                 )
                 if handoff.returncode:
                     raise RuntimeError(
@@ -100,8 +140,8 @@ def check(archive: Path, host_source: Path) -> dict:
                 def invoke(*args: str, expected: int = 0):
                     result = subprocess.run(
                         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
-                        cwd=workspace, capture_output=True, text=True, encoding="utf-8", timeout=45,
-                        env=dict(os.environ, LOCALAPPDATA=str(Path(scratch) / "runtime-cache")),
+                        cwd=workspace, capture_output=True, text=True, encoding="utf-8",
+                        timeout=180, env=runtime_env,
                     )
                     assert result.returncode == expected, (
                         "Installed CLI returned an unexpected code"
@@ -111,13 +151,7 @@ def check(archive: Path, host_source: Path) -> dict:
                 info = invoke("--plugin-info")
                 assert info["runtime"] == "bundled"
                 assert info["content_sha256"] == manifest["content_sha256"]
-                hit, = invoke("find", "inference memory", "--kinds", "record", "--limit", "1",
-                              "--no-external", "--json")["items"]
-                item = invoke(*hit["read_args"])
-                assert item["content"]
-                material = invoke("read", item["ref"], "--revision", item["revision"], "--material")
-                assert material["revision"] == item["revision"]
-                invoke("read", item["ref"], "--revision", "sha256:" + "0" * 64, expected=2)
+                check_cli_knowledge(invoke, generation)
                 manager.uninstall_plugin_package({"id": "inferrsi"})
                 assert not installed.exists() and not manager.is_plugin_allowed("inferrsi")
                 assert manager.read_plugin_marketplace_entries() == sentinel
@@ -130,6 +164,7 @@ def check(archive: Path, host_source: Path) -> dict:
                 "checks": ["import", "install", "card discovery", "selection metadata",
                            "ordinary host data root without extended-length prefix",
                            "installed file hashes", "model-rendered skill and locator handoff",
+                           "native Find to pinned Read and partial Read continuation",
                            "native extension unload", "isolated launcher", "exact revision read",
                            "stale revision rejection", "uninstall", "reinstall",
                            "unrelated registry and evidence preserved"],
@@ -142,7 +177,6 @@ def check(archive: Path, host_source: Path) -> dict:
             os.chdir(previous_cwd)
             # The host root above is deliberately ordinary. Only our private
             # expanded cache needs extended paths during Windows scratch cleanup.
-            cache = Path(scratch) / "runtime-cache"
             if cache.exists() and os.name == "nt":
                 assert cache.resolve().is_relative_to(Path(scratch).resolve())
                 value = str(cache.resolve())

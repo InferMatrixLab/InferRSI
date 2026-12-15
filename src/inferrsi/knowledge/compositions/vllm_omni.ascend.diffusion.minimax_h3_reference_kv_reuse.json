@@ -1,14 +1,14 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 reference KV reuse must balance ownership after Ulysses",
-    "summary": "A reference-KV reuse candidate fixes a slower pre-Ulysses prototype by caching full reference sequences per local head shard after All-to-All; reuse remains quality-sensitive and evidence is one-shot.",
+    "title": "MiniMax-H3 reference KV placement across Ulysses ranks",
+    "summary": "The upstream experiment compared reference cache layouts. Its hardware revision and the rebased implementation have separate evidence.",
     "applicability": {
       "hardware": [
         "4× Ascend 910B3, 64 GiB HBM/device"
       ],
       "software": [
-        "Hardware environment vLLM 0.28.0, vllm-omni abbreviated validation commit 85d63868",
+        "Hardware report on vLLM 0.28.0, vllm-omni 85d63868 (resolved in tested source)",
         "Rebased source revision at import 6de9a18572ba3211fc33f47c8e5beaea8d895e98 targets vLLM 0.30 APIs; local rebase environment was incompatible"
       ],
       "models": [
@@ -21,7 +21,7 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; hardware validation source differs from rebased Source revision.",
+      "Reported open at the 2026-10-09 import. Hardware validation and port refer to different revisions.",
       "One-shot measurements after warmup cannot establish variance or production tail latency.",
       "Objective quality, host quantization E2E, remote reliability and cross-backend portability remain unverified."
     ],
@@ -37,27 +37,79 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.json",
-        "sha256": "80b853fc594d387ab48bed04dca245e0a22b8cdaf7c9b853551ab3bafa302e84"
+        "sha256": "278204ae03569a4a448b62f4db57065faaad86159f76c8d561e4a20c26796ff9"
       },
       {
+        "id": "experiment",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "46bbdfb8b5d43588848819c10d249d383d9c5b619c1569cf4b3c41384a26360e",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABSuZEXc8AAAABAroOKQ at 2026-09-23T09:41:19Z, UTF-8 diff, Purpose, test environment, disabled/pre/post rows and quality notes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/85d6386828c03bd25c0c40439f9212406901a173",
+        "type": "source_code",
+        "commit": "85d6386828c03bd25c0c40439f9212406901a173",
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:678-745, post-Ulysses staging. Upstream names 85d63868 as the hardware revision.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "port",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "source_code",
         "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:622-687, rank ownership, ring size and events",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "quant-tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "test_code",
+        "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "locator": "tests/diffusion/models/minimax_h3/test_reference_kv_tier1.py:418-491, INT8 and FP8 cases",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
+        "id": "experiment",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "46bbdfb8b5d43588848819c10d249d383d9c5b619c1569cf4b3c41384a26360e",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABSuZEXc8AAAABAroOKQ at 2026-09-23T09:41:19Z, UTF-8 diff, Purpose, test environment, disabled/pre/post rows and quality notes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/85d6386828c03bd25c0c40439f9212406901a173",
+        "type": "source_code",
+        "commit": "85d6386828c03bd25c0c40439f9212406901a173",
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:678-745, post-Ulysses staging. Upstream names 85d63868 as the hardware revision.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "port",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "source_code",
         "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_tier1.py:622-687, rank ownership, ring size and events",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "quant-tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "type": "test_code",
+        "commit": "6de9a18572ba3211fc33f47c8e5beaea8d895e98",
+        "locator": "tests/diffusion/models/minimax_h3/test_reference_kv_tier1.py:418-491, INT8 and FP8 cases",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse",
@@ -76,102 +128,91 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original",
-          "revision": "sha256:71b12258906d927face55e4d77c24c9646c4978b9c35e07e23dce212bad194d3"
+          "revision": "sha256:6398da67db43b95941c77e5f544db2c8c10c9e488c8904ecf4d8e8a2e8163c9a"
         },
         "identity": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.identity",
-          "revision": "sha256:674de1e0c10adf70cde88a3b52fc73804415e68b1f5e809160bd9380b50ac117"
+          "revision": "sha256:e2436c305013a0c40200c8519ba0e43f589b208eacb8096b949dd5d9904e3033"
         },
         "summary": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.summary",
-          "revision": "sha256:3509e1c2140f9da197f53d51d8bee38002c80ab8f5c6fa237541c4fc008a9c00"
+          "revision": "sha256:8937fc37370882941101f584f4e5a271c74569f1a0907500edea7bbaf517ff04"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.identity-2",
-          "revision": "sha256:97d702f3635bae688dae5a6d5f715e122c8d9e99356b3b3604c377d41cee5f84"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.sources",
-          "revision": "sha256:8f278f0d4431548994337fba4aebaa86a2c6c31417877d31d3ccd985f1e86ddd"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.scope",
-          "revision": "sha256:532db1ce7a62e177eb1d95eff039a6c316aa82ffc12497efa553a64fb9687fac"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-0",
-          "revision": "sha256:7f85aa00e40198920eef133bbf82f2045d88c8285694e63bd12185c9b85a4400",
+        "claim-pre-shard-imbalance": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-pre-shard-imbalance",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:9788a5399c7b157c2fad844bf40a3a5984f038c0c78ad07a2a55f33c8fcbaa40"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-1",
-          "revision": "sha256:efa2fd2a640513143c6d4b82ca7af4f98beb28fdaeccd42d44c1ae2c95c3d5f0",
+        "claim-kv-028-4img": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-kv-028-4img",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:02d0e3ee7e8bc0ed201880395bde0d4a7618343e22014cccb0da8e8df9c967fd"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-2",
-          "revision": "sha256:712015696c2d2dc0e7f0411a239fdfb28e40994b8d59ee1ec6dcbba55f8048ac",
+        "claim-kv-028-2s": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-kv-028-2s",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:c89860028d2d73f4526491b4b8e077ee3803ff8b067afc4d66326ec1294ee973"
         },
-        "claim-3": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-3",
-          "revision": "sha256:66f2a4e02050bf36231ca1aa8544f5bee66bfcca14695bd5f887825e4591099d",
+        "claim-kv-028-5s": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-kv-028-5s",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:15636b4c5cadec8db51abf1ba7737af0c513b7746ee6986f3218e7ba0a98f034"
+        },
+        "claim-kv-layout": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-kv-layout",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:9a369de9f79896eb8d9909bb3590319772357c7b1e8383dc83dc200065b8230e"
+        },
+        "claim-quality-inspection": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-quality-inspection",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6aaba82e325bfa2f5e362e4ec0062ffb6cb373249539ad36f2d65dced7628857"
+        },
+        "claim-quantization-coverage": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.claim-quantization-coverage",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:adae54e28cfd22af5b54b15f51c14894432033bea864d7b2b693a3f9b3dcee90"
         },
         "actions": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.actions",
-          "revision": "sha256:155f63d13989867a0bd3e67603d97e2610e5be185eddae89bb37eab0942064f2",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:3775405531a451c3a34afc9b6caa123e36df4c8b51c4fe0ce01abe2b11ec4f59"
         },
         "validation": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.validation",
-          "revision": "sha256:28aaf29291bb25bfea72104ccca39c6a7a68668b1c6218386342bc62448bd796"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.limits",
-          "revision": "sha256:daf9d53ff4803137987fe4fcc532cc7a3935a8da59a54466ac84c7deda2a6256"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.identity-3",
-          "revision": "sha256:cb135f4de03de58fdcef348754fe0ae038da723b7e46a55a9d36dd6033f0884a"
+          "revision": "sha256:020294d1af8b36d482c176f48187bd0211856fe264dd459f008c0908a5b7d99b"
         },
         "status": {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.status",
-          "revision": "sha256:30a15998cdc89ef6f56d597b67eb3f42456ee68f7856f60208e305be1260d745"
+          "revision": "sha256:475f4edebc8a347d2eb2ef7a77c3d569ed5cf2cc46f13a6ef934f946192b0bd0"
         },
-        "verification": {
-          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.verification",
-          "revision": "sha256:bab63a249a7d5a33bdbcd3788d7b4f64465101198c2e9ee44e8c7710d56ef168"
+        "when": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse.original.when",
+          "revision": "sha256:c9072d538d0792fd9eda5a129eef0ac4e23d0b986fe6205673d7d12fab19e3d0"
         }
       },
       "routes": {
@@ -180,20 +221,20 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
-            "claim-3",
+            "claim-pre-shard-imbalance",
+            "claim-kv-028-4img",
+            "claim-kv-028-2s",
+            "claim-kv-028-5s",
+            "claim-kv-layout",
+            "claim-quality-inspection",
+            "claim-quantization-coverage",
             "actions",
             "validation"
           ]

@@ -1,0 +1,190 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget",
+  "title": "MiniMax-H3 adaLN projection cache budget: a 256 MiB default holds 14 of 50 steps and restages the rest",
+  "repo": "vllm_omni",
+  "backend": "ascend",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "adaln",
+    "cache_budget",
+    "host_offload",
+    "50step",
+    "npu"
+  ],
+  "summary": "At its 256 MiB default, the adaLN projection cache is estimated to hold about 14 of 50 schedule steps for this MiniMax-H3 recipe, implying that later steps stage the offloaded weights again. Two same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget measured 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base. An earlier comparison of 261.03 s to 215.38 s is not conclusive because its baseline moved to 290.5 s in a later session.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "upstream_reported"
+  },
+  "when": {
+    "model": "MiniMax-H3"
+  },
+  "applicability": {
+    "hardware": [
+      "4x Ascend 910B1, 50-step T2VA resident recipe with AdaLN host offload and a 2048 MiB projection cache"
+    ],
+    "software": [
+      "vLLM-Omni base 01f5a2e29",
+      "The 261.03 s / 215.38 s row was measured at 239562dd1; the two later sessions ran the stack of base plus #11898",
+      "Two commits after that measurement (48388e924 stager hoist, 905f90ae9 LoRA guard) were not re-benchmarked"
+    ],
+    "models": [
+      "MiniMax-H3 T2VA"
+    ],
+    "conditions": [
+      "1344x768, 50 steps, seed 1101, t2va, audio_flow_shift 3.0, USP4, AdaLN host offload",
+      "cache-config minimax_h3_adaln_cache true, minimax_h3_adaln_offload true; the only varied key is minimax_h3_adaln_cache_mb at 256 (default) versus 2048",
+      "First row: one session, 1 warmup + 3 measured per arm",
+      "Later rows: two sessions, base against base plus the 2048 MiB budget, video and audio bit-identical to base in both"
+    ]
+  },
+  "limitations": [
+    "Ascend 910B1 only. Another NPU needs its own measurement, and the H200 HSDP observation is carried by case.h3-rejected-directions because a backend: ascend record does not appear in a --backend cuda search.",
+    "The 261.03 s figure belongs to one session whose baseline did not reproduce; do not quote it as the gain. The supported deltas are the two later same-session sessions.",
+    "The two later sessions compared base against the stack of base plus the 2048 MiB budget on NPU, where the other slices in the campaign are SM90-only and do not run.",
+    "The cache budget is a different mechanism from the CUDA schedule-cache record: that entry precomputes finite-schedule tables and can release projection weights, this one sizes the resident projection cache."
+  ],
+  "sources": [
+    {
+      "id": "pr-11898",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11898",
+      "type": "upstream_report",
+      "authors": ["Dong1017"],
+      "locator": "UTF-8 body, Performance evidence: the 4x Ascend 910B1 table and the paragraph after it",
+      "content_sha256": "2b2a8cc01a5e89ffadf7284d88a04f2f1fffc105ff92cca8b5834355372c92be"
+    },
+    {
+      "id": "pr-11902",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11902",
+      "type": "upstream_report",
+      "authors": ["Dong1017"],
+      "locator": "UTF-8 body, Known issue: the two later NPU sessions without this pull request",
+      "content_sha256": "3c348aba1a7ae403963700013dd426812e5992f472717a0ff2dc7394d812ff56"
+    }
+  ],
+  "claims": [
+    {
+      "id": "same-session",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "Same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget: 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base in both sessions.",
+      "when": {
+        "hardware": "Ascend 910B1",
+        "engine_version": "vLLM-Omni base 01f5a2e29",
+        "workload": "50step-t2va"
+      },
+      "evidence_refs": ["pr-11902"],
+      "limitations": [
+        "Reported by the campaign, not reproduced here. The two sessions ran the stack of base plus the 2048 MiB budget; the other slices are SM90-only and do not run on NPU.",
+        "One measured request per arm per session."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The cited body records both sessions, the arms and the bit-identical output.",
+        "revisit_when": ["A matched run with different repetitions, host state or recipe revision appears."]
+      }
+    },
+    {
+      "id": "budget-coverage",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "At the 256 MiB default, the cited MiniMax-H3 50-step recipe is estimated to hold about 14 of 50 steps in cache, implying that later steps stage the offloaded AdaLN weights again.",
+      "when": {
+        "hardware": "Ascend 910B1",
+        "workload": "50step-t2va"
+      },
+      "evidence_refs": ["pr-11898"],
+      "limitations": [
+        "The observed hit sequence is not recorded, only the step coverage the parameter implies.",
+        "Configuration is not proof of the observed hit set."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The cited body states the default budget and the restaging behaviour per later step.",
+        "revisit_when": ["The cache sizing, schedule length or stager changes."]
+      }
+    },
+    {
+      "id": "first-comparison",
+      "kind": "counterexample",
+      "use": "observation",
+      "description": "The first comparison, 261.03 s at the default budget against 215.38 s at 2048 MiB, is not conclusive: the same baseline moved from 261.0 s to 290.5 s between two sessions on the same host with no code change, because 36 of 50 steps stage weights from a contended host.",
+      "when": {
+        "hardware": "Ascend 910B1",
+        "workload": "50step-t2va"
+      },
+      "evidence_refs": ["pr-11898"],
+      "limitations": [
+        "One session per arm; the baseline did not reproduce.",
+        "The direction rests on the two later same-session sessions, not on this pair."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The cited body records the baseline drift and marks the comparison inconclusive.",
+        "revisit_when": ["A same-session default-versus-2048 comparison on an uncontended host appears."]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "size-to-schedule",
+      "text": "Size minimax_h3_adaln_cache_mb in MiB against the measured cache footprint for the target schedule, and verify actual per-step hits and misses. Treat the 14-of-50-step coverage at 256 MiB as a recipe-specific estimate for the cited MiniMax-H3 configuration rather than an unconditional rule.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["pr-11898"],
+      "limitations": ["Holds for recipes that stage offloaded AdaLN weights per step; the cited report estimates 14-of-50-step coverage for one MiniMax-H3 recipe and does not record the observed hit sequence."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The cited report estimates 14-of-50-step coverage at 256 MiB for one MiniMax-H3 recipe without recording per-step hits or misses.",
+        "revisit_when": ["The cache sizing or the stager changes."]
+      }
+    },
+    {
+      "id": "read-observed-hits",
+      "text": "Read scheduling and residency from the budget and the observed hit sequence, not from the parameter name: a configured limit is not necessarily the observed hit set.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["pr-11898"],
+      "limitations": ["Requires recording the hit sequence, which the cited report does not include."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The report separates the configured budget from the coverage it implies.",
+        "revisit_when": ["A recorded hit sequence changes the coverage picture."]
+      }
+    },
+    {
+      "id": "skip-resident-recipes",
+      "text": "Do not credit this budget on recipes that already keep the AdaLN weights resident. The CUDA-side counterexample is recorded in case.h3-rejected-directions rather than here, because that case is visible to both backends.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["pr-11898"],
+      "limitations": ["The CUDA observation is a separate case, not a claim in this record."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-14T01:08:26Z",
+        "reason": "The H200 HSDP row shows no measurable effect because those weights stay resident.",
+        "revisit_when": ["A resident-weights recipe shows a measurable cache-budget effect."]
+      }
+    }
+  ],
+  "validation_plan": [
+    "In one session, A/B only minimax_h3_adaln_cache_mb with the same seeds, three measured runs per arm, and record the observed hit and miss sequence.",
+    "Compare output hashes plus decoded audio and video; the reported arms were bit-identical.",
+    "Repeat the baseline in a second session as well. If the baseline moves by as much as the delta under test, report that comparison as inconclusive even when the same-session arms separate."
+  ]
+}

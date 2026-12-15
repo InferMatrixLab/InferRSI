@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import math
 import os
-import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -41,6 +39,8 @@ from inferrsi.knowledge.atomic.ranking_policy import (
 from inferrsi.knowledge.atomic.ranking_replay import corpus_digest
 from inferrsi.knowledge.atomic.source_catalog import SCENARIO_ALIASES
 
+from ..integrations.provider_http import chat_endpoint
+from ..integrations.provider_http import open_provider_request as _open_provider_request
 from ..storage.artifacts import atomic_write_json
 from .indexer_comparison import (
     MAX_POLICY_BYTES,
@@ -213,45 +213,6 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
-def _is_loopback_host(host: str) -> bool:
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse HTTP redirects so provider credentials and prompts stay on the configured origin."""
-
-    def _reject(self, fp, code: int) -> None:
-        if fp is not None:
-            fp.close()
-        raise ValueError(
-            f"Provider HTTP redirects are not permitted (status {code}); "
-            "credentials and evidence stay bound to the configured origin"
-        )
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._reject(fp, code)
-
-    def http_error_302(self, req, fp, code, msg, headers):
-        self._reject(fp, code)
-
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
-
-
-def _open_provider_request(
-    request: urllib.request.Request, *, timeout: float, direct_only: bool = False,
-):
-    handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
-    if direct_only:
-        handlers.append(urllib.request.ProxyHandler({}))
-    opener = urllib.request.build_opener(*handlers)
-    return opener.open(request, timeout=timeout)
-
-
 def make_openai_compatible_provider(
     *,
     base_url: str,
@@ -267,35 +228,7 @@ def make_openai_compatible_provider(
     explicit no-credential boundary (no ``api_key_env`` / ``Authorization`` header).
     Credentials are never persisted into prompts, receipts or state files.
     """
-    if not isinstance(base_url, str) or not base_url.strip():
-        raise ValueError("base_url must be a nonempty https:// or loopback http:// URL")
-    parsed = urllib.parse.urlsplit(base_url.strip())
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise ValueError("base_url must be a valid https:// or loopback http:// URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("base_url must not embed credentials in userinfo")
-    if parsed.query or parsed.fragment:
-        raise ValueError("base_url must not contain query parameters or fragments")
-    # Accessing parsed.port validates the port syntax at construction time.
-    _ = parsed.port
-    if parsed.scheme == "http":
-        if not _is_loopback_host(parsed.hostname):
-            raise ValueError(
-                "Remote provider base_url must use https://; plaintext http:// is only "
-                "permitted for unauthenticated loopback endpoints (localhost, 127.0.0.1, ::1)"
-            )
-        if api_key_env is not None:
-            raise ValueError(
-                "Plaintext loopback http:// endpoints cannot send Bearer credentials; "
-                "omit --api-key-env / api_key_env for an unauthenticated local endpoint "
-                "or use https://"
-            )
-        env_var: str | None = None
-    else:
-        resolved_env = "OPENAI_API_KEY" if api_key_env is None else api_key_env
-        if not isinstance(resolved_env, str) or not resolved_env.strip():
-            raise ValueError("api_key_env must be a nonempty environment variable name")
-        env_var = resolved_env.strip()
+    endpoint, env_var = chat_endpoint(base_url, api_key_env)
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a nonempty string")
     if (
@@ -306,8 +239,7 @@ def make_openai_compatible_provider(
         raise ValueError("call_budget_units must be finite and positive")
     fixed_units = float(call_budget_units)
 
-    endpoint = base_url.strip().rstrip("/") + "/chat/completions"
-    direct_only = parsed.scheme == "http"
+    direct_only = env_var is None
 
     def _preflight() -> None:
         if env_var is not None and not os.environ.get(env_var, ""):

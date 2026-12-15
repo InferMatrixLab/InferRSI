@@ -43,5 +43,21 @@
       "en": "Read the installed launcher's absolute path without executing it.",
       "zh": "只读获取已安装启动器的绝对路径，不执行命令。"
     }
+  }, {
+    "file": "tools/knowledge_tool.py",
+    "class": "InferRSIFindTool",
+    "display_name": {"en": "Find InferRSI knowledge", "zh": "查找 InferRSI 知识"},
+    "display_description": {
+      "en": "Find relevant entries and return their pinned Read targets.",
+      "zh": "查找相关条目并返回固定版本的读取目标。"
+    }
+  }, {
+    "file": "tools/knowledge_tool.py",
+    "class": "InferRSIReadTool",
+    "display_name": {"en": "Read InferRSI knowledge", "zh": "读取 InferRSI 知识"},
+    "display_description": {
+      "en": "Read the exact revision returned by Find.",
+      "zh": "读取查找结果指定的版本。"
+    }
   }]
 }

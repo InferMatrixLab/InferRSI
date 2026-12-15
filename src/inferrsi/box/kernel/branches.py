@@ -35,14 +35,14 @@ class ActiveBranch:
             else []
         )
 
-    def differences(self, old, new, bindings):
+    def differences(self, old, new, bindings, old_body, new_body):
         """Leave both branches protected except for bodies of enrolled active functions."""
         index, before = self.block(old)
         new_index, after = self.block(new)
         if before is not None and after is None:
             syntax.reject("candidate changes the enrolled guard predicate or its identity")
         if before is None or syntax.shape(before) == syntax.shape(after):
-            return list(syntax.differences(old.body, new.body)), ()
+            return list(syntax.differences(old_body, new_body)), ()
         if index != new_index or before.lineno != after.lineno:
             syntax.reject("guarded definition moved from its source position")
         original, candidate = self.statements(before), self.statements(after)
@@ -71,6 +71,5 @@ class ActiveBranch:
                 changes.append((("function", a.name), a, b))
         shadow = copy(after)
         setattr(shadow, "body" if self.active else "orelse", masked)
-        body = list(new.body)
-        body[index] = shadow
-        return [*syntax.differences(old.body, body), *changes], tuple(c[0][1] for c in changes)
+        body = [shadow if node is after else node for node in new_body]
+        return [*syntax.differences(old_body, body), *changes], tuple(c[0][1] for c in changes)

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from inferrsi.harness import executor, indexer, manager
+from inferrsi.harness import executor, manager
+from inferrsi.harness.indexer import ranking as indexer_ranking
 from inferrsi.harness.records import atomic_capture, campaign_records, knowledge_capture
 from inferrsi.knowledge.atomic._skill_selection import validate_relevance_method
 from inferrsi.knowledge.atomic.delivery import (
@@ -104,7 +105,7 @@ def prepare_context(root: Path, *, context_id: str, reader, query: str = "",
     }
     if ranking_policy is not None:
         effective = ranking_policy.receipt()
-        indexer.check_returned_ranking(observation, effective)
+        indexer_ranking.check_returned_ranking(observation, effective)
         request["ranking_policy"] = effective
     if _supplies_no_observation(result):
         # Such a reader gets the record this entry wrote before observations

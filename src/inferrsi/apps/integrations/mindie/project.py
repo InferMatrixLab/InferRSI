@@ -9,9 +9,10 @@ import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
-from .context import MAX_BYTES, _parse
+from .context import MAX_BYTES, _parse, delivered_units
 
 _SCHEMA = "inferrsi-mindie-project/1"
 FIND_BACKEND = "ascend"
@@ -238,7 +239,8 @@ def _record_read(root, action, domain, request, response, session, *, exit_code,
     return receipt
 
 
-def call(action: str, arguments: dict, *, session: str | None = None) -> dict:
+def call(action: str, arguments: dict, *, session: str | None = None,
+         validate_delivery: bool = False) -> dict:
     root = project_root()
     grant = _load_grant(root)
     domain = grant["domain"]
@@ -246,23 +248,56 @@ def call(action: str, arguments: dict, *, session: str | None = None) -> dict:
     request = _json(arguments)
     if len(request) > MAX_BYTES:
         raise ValueError("MindIE JSON exceeds 2 MiB")
+    delivery = {}
     try:
         response = _worker(grant, action, request)
+        if _load_grant(root) != grant:
+            raise ValueError("The MindIE project grant changed during the read")
+        result = _parse(response)
+        if validate_delivery:
+            rows, _, _ = delivered_units(result, domain, arguments["refs"])
+            delivery["delivered_refs"] = [row[2] for row in rows]
     except ReadFailure as exc:
         receipt = _record_read(root, action, domain, request, exc.response, session,
                                exit_code=exc.exit_code, error=str(exc))
         raise ValueError(f"{exc}. Local attempt receipt is in {receipt}") from None
     receipt = _record_read(root, action, domain, request, response, session, exit_code=0)
-    return {"receipt_directory": str(receipt), "result": _parse(response)}
+    return {"receipt_directory": str(receipt), "result": result, **delivery}
 
 
 def query_input(path: Path) -> dict:
     """Run a Find with the native conditions, controls and receipt of the approved domain."""
     from inferrsi.harness.records.evidence import sanitized_text
 
+    from .navigation import _navigation_results, _NavigationFailure
+
     request = _read_object(path)
     response = call("query", request, session=os.environ.get("CODEX_THREAD_ID"))
-    return {"query": sanitized_text(request["query"], ""), **response}
+    receipt = Path(response["receipt_directory"])
+    domain = _read_object(receipt / "receipt.json")["domain"]
+    items = []
+    native = response["result"]
+    if "cards" in native:
+        try:
+            hits, _ = _navigation_results(native, domain=domain, limit=request.get("limit", 5))
+        except _NavigationFailure:
+            hits = ()
+        for index, hit in enumerate(hits, start=1):
+            continuation = receipt / f"explain-{index}.json"
+            continuation.write_bytes(_json({
+                "refs": [hit.locator], "known_refs": [],
+                "conditions": request.get("conditions", {}),
+                "token_budget": request.get("token_budget", 16000),
+            }))
+            items.append(
+                replace(hit, read_args=("read", "--input", str(continuation))).view()
+            )
+    return {"query": sanitized_text(request["query"], ""), "items": items, **response}
+
+
+def read_input(path: Path) -> dict:
+    return call("explain", _read_object(path), session=os.environ.get("CODEX_THREAD_ID"),
+                validate_delivery=True)
 
 
 def dispatch(args) -> dict | None:

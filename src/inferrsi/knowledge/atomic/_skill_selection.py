@@ -103,7 +103,8 @@ def indexed_skill(
         if path.startswith(prefix) or path == registry_path
     }
     if record["source_files"] != expected:
-        raise SkillIndexError("Stale packaged skill projection; rebuild with build_skill_index.py")
+        raise SkillIndexError("Stale packaged skill projection. In a source checkout, run "
+                              "python tools/knowledge/build_skill_index.py")
 
     required = [core]
     for relative in declared_skill_references(record["skill_metadata"]):
@@ -271,9 +272,20 @@ def context_view(
 
 def candidate_contexts(entries, cue: str, budget: int, ranking_policy: RankingPolicy):
     """Reserve complete pinned Find bodies before spending the remaining bytes on links."""
+    from .decision_view import DecisionCandidate
+
     reserved, contexts, omissions = [], [], []
     remaining = budget
-    for view, record, content, body in entries:
+    for entry in entries:
+        if isinstance(entry, DecisionCandidate):
+            context, omission = entry.context(remaining)
+            if omission:
+                omissions.append(omission)
+            else:
+                reserved.append(context)
+                remaining -= context["content_bytes"]
+            continue
+        view, record, content, body = entry
         data, _ = skill_procedure(body, content[body])
         try:
             data.decode("utf-8")
@@ -287,7 +299,11 @@ def candidate_contexts(entries, cue: str, budget: int, ranking_policy: RankingPo
         remaining -= len(data)
         reserved.append((view, record, content, body, len(data)))
 
-    for view, record, content, body, size in reserved:
+    for entry in reserved:
+        if isinstance(entry, dict):
+            contexts.append(entry)
+            continue
+        view, record, content, body, size = entry
         if record.get("index_type") == "packaged-skill":
             _, declared, optional = indexed_skill(record, view, content)
             paths = [*declared, *optional]

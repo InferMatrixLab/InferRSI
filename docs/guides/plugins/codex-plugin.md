@@ -80,7 +80,7 @@ Or:
 
 The default InferRSI entry checks its bundle and interpreter. For an inference
 engineering task, it selects one of the seven primary task skills
-and reads the procedure returned by `skills enter <task-id>` before its first
+and reads the procedure returned by `read --task <task-id>` before its first
 supporting evidence search. It uses the current CLI's help to prepare operations. Its optional onboarding
 action invokes the same entry skill. Setup does not start benchmarks.
 
@@ -91,7 +91,7 @@ python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --plugin-info
 python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --help
 ```
 
-The bundled runtime serves `skills enter <task-id>`, `knowledge`, packaged
+The bundled runtime serves `read --task <task-id>`, `knowledge`, packaged
 `collect/read`, `doctor`, `plan/run` and `status/report` with the base
 interpreter. Commands that parse skill frontmatter, including direct reads of
 checkout skills, require PyYAML in the selected interpreter.
@@ -220,7 +220,7 @@ explicit `--backend`. `--platform` applies to CANNBot in ordinary Find.
 The MindIE section shows matched references and `withheld` counts for
 `condition_unknown` and `mismatched`. The native condition gate counts exclusions
 in the approved domain before ranking, so these counts describe domain filtering.
-Use `mindie explain` with an exact versioned ref to inspect a hit. Use
+Run a hit's `read_args` with `inferrsi` to open the exact version. Use
 `--no-external` for local results alone.
 
 Round search import recognizes local hits and versioned MindIE references in
@@ -243,13 +243,17 @@ For the plugin ZIP, set `command` to the Python executable and prepend the
 absolute bundled launcher path to `args`.
 
 For the native MindIE request, use Find with a JSON file that supplies the
-`query` and observed `conditions`. Pass relevant versioned `ref` values
-as `refs` to explain and read the returned `units` and `requires`.
+`query` and observed `conditions`. Each returned `read_args` points to an
+`explain-<n>.json` in the private local `query-*` Find receipt directory.
+The file contains one versioned entry in `refs`, an empty `known_refs` list,
+the query conditions, and the token budget. For a custom batch, pass relevant
+versioned `ref` values as `refs` to `read --input` and inspect the returned
+`units` and `requires`.
 MCP clients can send the same arguments using the two configured tools.
 
 ```sh
 inferrsi find --input query.json
-inferrsi mindie explain --input explain.json
+inferrsi read --input explain.json
 ```
 
 The reader automatically stores receipts under
@@ -303,7 +307,7 @@ candidate, round, and independent evaluation `run_id`.
 ## Build from the InferRSI source checkout
 
 ```text
-python tools/build_codex_plugin.py
+python tools/plugins/build_codex_plugin.py
 ```
 
 This writes a fresh `dist/codex-plugin/` standalone plugin directory and
@@ -365,10 +369,10 @@ registers no MCP server, hooks, daemon or scheduled task.
 
 | Observation | Next step |
 | --- | --- |
-| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/build_codex_plugin.py` from the updated source. |
+| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/plugins/build_codex_plugin.py` from the updated source. |
 | Python cannot be found or is too old | Select/install Python 3.10+ and use its executable consistently |
 | Incomplete bundle or version mismatch | Rebuild/reinstall the distribution; do not substitute an unrelated installed runtime |
-| PyYAML is missing | Use `skills enter <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
+| PyYAML is missing | Use `read --task <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
 | No knowledge match | Inspect the query/source selection; no match does not establish lack of an optimization |
 | Target backend unavailable | Local knowledge lookup with `find` is available while you repair the target environment. |
 | Interrupted experiment | Inspect its existing status/evidence before deciding on a new run |

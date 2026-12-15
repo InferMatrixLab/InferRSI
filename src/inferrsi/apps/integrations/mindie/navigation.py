@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import queue
 import signal
 import subprocess
 import threading
+import time
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from ....knowledge.atomic.channels import ChannelHit, ChannelRequest, ChannelResult, ChannelStatus
-from ..project_binding import checkout_identity, matches_checkout
+from ..project_binding import checkout_identity, grant_digest, matches_checkout
 from . import project
-from .context import MAX_BYTES, UNIT_REFERENCE, _parse
+from .context import MAX_BYTES, UNIT_REFERENCE, _parse, delivered_units
 
 _TOKEN_BUDGET = 8000
 _NATIVE_LIMIT = 20
@@ -125,7 +127,10 @@ def _navigation_results(
         valid = True
         if status == "matched":
             if ref not in hits and len(hits) < limit:
-                hits[ref] = ChannelHit(ref, match["id"], score=None, score_scale="", status=status)
+                hits[ref] = ChannelHit(
+                    ref, match["id"], score=None, score_scale="", revision=match["revision"],
+                    status=status, read_args=("read", "--locator", ref),
+                )
         else:
             withheld_refs[status].add(ref)
     if rows and not valid:
@@ -150,7 +155,10 @@ class MindieNavigationChannel:
     navigation_only = True
     accepts_platform = False
 
-    def __init__(self, *, root: Path | None = None, expected_checkout: dict | None = None):
+    def __init__(
+        self, *, root: Path | None = None, expected_checkout: dict | None = None,
+        expected_grant_sha256: str | None = None,
+    ):
         self._root = None
         self._checkout = None
         self._grant = None
@@ -160,7 +168,9 @@ class MindieNavigationChannel:
                 expected_checkout.copy() if expected_checkout is not None
                 else checkout_identity(self._root)
             )
-            self._grant = project._load_grant(self._root)
+            grant = project._load_grant(self._root)
+            if expected_grant_sha256 is None or grant_digest(grant) == expected_grant_sha256:
+                self._grant = grant
         except (OSError, ValueError, RuntimeError):
             pass
 
@@ -178,6 +188,9 @@ class MindieNavigationChannel:
         if current != self._grant or not matches_checkout(self._root, self._checkout):
             raise _NavigationFailure(_NOT_ENABLED)
         return self._grant
+
+    def assert_current(self) -> None:
+        self._approved()
 
     def _run(self, action: str, arguments: dict, request: ChannelRequest) -> dict:
         request.remaining()
@@ -249,4 +262,39 @@ class MindieNavigationChannel:
 
     def read(self, locator: str, *, expected_sha256: str | None = None,
              expected_revision: str | None = None) -> str:
-        raise ValueError("Standalone Find provides MindIE navigation only")
+        return self.read_page(
+            locator, expected_sha256=expected_sha256, expected_revision=expected_revision,
+        )["text"]
+
+    def read_page(
+        self, locator: str, *, page: int = 1, expected_sha256: str | None = None,
+        expected_revision: str | None = None, request: ChannelRequest | None = None,
+    ) -> dict:
+        domain = self._approved()["domain"]
+        match = UNIT_REFERENCE.fullmatch(locator)
+        if (match is None or match["domain"] != domain
+                or expected_revision not in (None, match["revision"]) or page != 1):
+            raise ValueError("MindIE Read requires an exact approved reference and page 1")
+        owns_request = request is None
+        if request is None:
+            request = ChannelRequest(time.monotonic() + 20)
+        try:
+            payload = self._run(
+                "explain", {"refs": [locator], "conditions": {}, "known_refs": [],
+                            "token_budget": 16000}, request,
+            )
+            rows, _, _ = delivered_units(payload, domain, [locator])
+            body = next((row[4] for row in rows if row[0] == "units" and row[2] == locator), None)
+            if body is None:
+                raise ValueError("MindIE did not deliver the requested revision")
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            if expected_sha256 not in (None, digest):
+                raise ValueError("MindIE content digest changed")
+            self._approved()
+            request.remaining()
+            return {"state": "ok", "locator": locator, "revision": match["revision"],
+                    "text": body, "page": 1, "pages": 1, "has_more": False,
+                    "card_sha256": digest, "result": payload}
+        finally:
+            if owns_request:
+                request.cancel()

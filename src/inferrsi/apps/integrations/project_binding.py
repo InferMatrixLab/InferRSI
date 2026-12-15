@@ -1,7 +1,14 @@
 """Identify the checkout behind a frozen external knowledge session."""
 
+import hashlib
+import json
 import stat
 from pathlib import Path
+
+
+def grant_digest(grant: dict) -> str:
+    payload = json.dumps(grant, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _identity(path: Path) -> dict:

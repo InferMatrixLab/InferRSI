@@ -1,9 +1,9 @@
 # Delegate one fixed Find
 
 A host can give an Indexer subagent one tool, `prepare_find()`. The parent
-chooses the query, filters and result limit. The worker runs the same
-`indexer.prepare_find` as direct Find. Manager owns the session and commits
-the full delivery. This lets the parent receive only a count and reference.
+chooses the query, filters and result limit. Both delegated and direct Find use
+`inferrsi.harness.indexer.find.prepare_find`. Manager owns the session and
+commits the full delivery. The parent receives a count and reference.
 
 Start with an active, diagnosed ordinary project or benchmark session and an
 installed sealed Knowledge generation. The session must allow knowledge and

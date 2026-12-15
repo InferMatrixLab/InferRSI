@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from types import ModuleType
 from uuid import uuid4
 
@@ -25,7 +25,7 @@ from inferrsi.box.kernel.witness import (
     record_hit,
     request_witness_scope,
 )
-from inferrsi.box.patch import PatchSpec
+from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 
 
@@ -584,3 +584,113 @@ def test_first_time_activation_failure_isolates_without_reactivating_unregistere
     assert rb_reply["details"]["source_hashes"][ok_name] == source_hash(src)
     assert "first" in rb_reply["details"]["bindings"][ok_name]
     assert _send(rb_endpoint, "check", {"workload": "run", "input": 3})["details"]["output"] == 4
+
+
+
+def test_runtime_module_and_targets_are_reversible_together(tmp_path, monkeypatch):
+    source = "def left(value):\n    return value\n\ndef right(value):\n    return value\n"
+    modules = {}
+    baselines = {}
+    for name in ("auto_left", "auto_right"):
+        monkeypatch.setitem(sys.modules, name, None)
+        module = _load_temp_module(tmp_path, name, source)
+        modules[name] = module
+        baselines[name] = (module.left.__code__, module.right.__code__)
+
+    def inspect(name):
+        module = modules[name]
+        return ManagedModule.inspect(tmp_path, module, discover_targets(tmp_path, module))
+
+    identity = Identity("instance", "lease", "fixture", 0, "activation")
+    endpoint = Endpoint(
+        identity, {}, {}, _DummyState(), module_resolver=inspect, auto_bind_modules=True,
+    )
+    patches = tuple(
+        PatchSpec(
+            "dynamic", name, identity.instance_id, identity.generation, source_hash(source), (),
+            source.replace("return value", f"return value + {index}"),
+        ) for index, name in enumerate(modules, 1)
+    )
+    installed = _send(endpoint, "install", CompoundPatchSpec("dynamic", patches).payload())
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["first_bindings"] == sorted(modules)
+    assert installed["details"]["runtime_targets"] == {
+        name: ["left", "right"] for name in modules
+    }
+    assert [module.left(0) + module.right(0) for module in modules.values()] == [2, 4]
+    assert all(_hit_hook_count(module.left.__code__) == 1 for module in modules.values())
+
+    uninstalled = _send(endpoint, "uninstall", {"patch_id": "dynamic"})
+    assert uninstalled["code"] == "ok", uninstalled
+    assert not uninstalled["details"]["source_hashes"]
+    assert not endpoint.log.modules
+    for name, module in modules.items():
+        assert module.left.__code__ is baselines[name][0]
+        assert module.right.__code__ is baselines[name][1]
+        assert module.left(1) == module.right(1) == 1
+
+
+def test_runtime_binding_widens_only_for_changed_functions(tmp_path, monkeypatch):
+    name = "runtime_scope_fixture"
+    source = (
+        "def first(value):\n    return value + 1\n\n"
+        "def second(value):\n    def add():\n        return value + 2\n    return add\n\n"
+        "def control(entered, resume):\n    entered.set()\n    resume.wait(10)\n"
+    )
+    monkeypatch.setitem(sys.modules, name, None)
+    module = _load_temp_module(tmp_path, name, source)
+    original_control = module.control.__code__
+    original_second = module.second.__code__
+    endpoint = Endpoint(
+        Identity("instance", "lease", "fixture", 0, "activation"), {}, {}, _DummyState(),
+        module_resolver=lambda _: ManagedModule.inspect(
+            tmp_path, module, discover_targets(tmp_path, module),
+        ),
+        auto_bind_modules=True,
+    )
+
+    def install(patch_id, before, after):
+        identity = endpoint.identity
+        patch = PatchSpec(
+            patch_id, name, identity.instance_id, identity.generation, source_hash(before), (),
+            after,
+        )
+        response = _send(endpoint, "install", patch.payload())
+        assert response["code"] == "ok", response
+        return response["details"]
+
+    first = source.replace("value + 1", "value + 10")
+    second = first.replace("value + 2", "value + 20")
+    entered, resume = Event(), Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        active = pool.submit(module.control, entered, resume)
+        try:
+            assert entered.wait(timeout=3)
+            details = install("first", source, first)
+            assert details["bindings"][name].keys() == {"first"}
+            assert module.first(0) == 10
+            assert module.control.__code__ is original_control
+            assert module.second.__code__ is original_second
+
+            details = install("second", first, second)
+            assert details["runtime_targets"] == {name: ["second"]}
+            assert details["bindings"][name].keys() == {"first", "second"}
+            assert module.second(0)() == 20
+            assert _hit_hook_count(module.second.__code__) == 1
+            code = module.second(0).__code__
+            managed = endpoint.log.modules[name]
+            managed.deactivate()
+            assert _hit_hook_count(module.second.__code__) == 0
+            assert module.second(0).__code__ is code
+            managed.activate()
+
+            undo = _send(endpoint, "uninstall", {"patch_id": "second"})
+            assert undo["code"] == "ok", undo
+            assert undo["details"]["patch_stack"] == ["first"]
+            assert undo["details"]["bindings"][name].keys() == {"first"}
+            assert module.first(0) == 10
+            assert module.second.__code__ is original_second
+            assert module.control.__code__ is original_control
+        finally:
+            resume.set()
+            active.result(timeout=3)

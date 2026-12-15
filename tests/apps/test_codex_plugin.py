@@ -24,10 +24,10 @@ from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
-from tools.build_codex_plugin import build_plugin
-from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
-from tools.plugin_bundle import PROJECT, _io_path, _version
+from tools.plugins.build_codex_plugin import build_plugin
+from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
+from tools.plugins.plugin_bundle import PROJECT, _io_path, _version
+from tools.release.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 
 try:
     import tomllib
@@ -186,7 +186,7 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
 
 
 def test_bundled_day0_skill_links_intake(distribution, tmp_path):
-    primary = invoke(distribution, tmp_path, "skills", "enter", "task-day-0")
+    primary = invoke(distribution, tmp_path, "read", "--task", "task-day-0")
     assert primary.returncode == 0, primary.stderr
     instructions = json.loads(primary.stdout)["instructions"]
     assert "task intake evaluate --task task-day-0" in instructions
@@ -280,6 +280,9 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     assert not json.loads(info.stdout)["optional_skills_dependency"]
     found = invoke(distribution, tmp_path, "find", "Qwen", "--kinds", "record",
                    "--limit", "1", "--no-external", "--json")
+    assert found.returncode == 0 and not json.loads(found.stdout)["items"]
+    found = invoke(distribution, tmp_path, "find", "performance-ceiling-analysis",
+                   "--kinds", "skill", "--limit", "1", "--no-external", "--json")
     assert found.returncode == 0, found.stderr
     hit, = json.loads(found.stdout)["items"]
     opened = invoke(distribution, tmp_path, *hit["read_args"])
@@ -309,24 +312,39 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     pre_task, task_workflow = entry.split("## Load the primary inference task\n", 1)
     lookup = pre_task.split("## Look up knowledge\n", 1)[1].split("\n## ", 1)[0]
-    find_instruction = lookup.index('find "<question>" --json')
-    assert find_instruction < lookup.index("`read_args` exactly as returned")
-    assert "skills enter" not in lookup
-    search_ref = "references/knowledge-search.md"
-    if f"]({search_ref})" in lookup:
-        lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
-    assert "`next_read_args`" in lookup
+    assert "read --task" not in lookup
+    if (distribution / "manifest.json").is_file():
+        assert lookup.index("`inferrsi_find`") < lookup.index("`inferrsi_read`")
+        assert "`read.target`" in lookup and "`next_read.target`" in lookup
+        assert "inferrsi_runtime_info" not in lookup and "<launcher>" not in lookup
+    else:
+        find_instruction = lookup.index('find "<question>" --json')
+        assert find_instruction < lookup.index("`read_args` exactly as returned")
+        search_ref = "references/knowledge-search.md"
+        if f"]({search_ref})" in lookup:
+            lookup += (skill_dir / search_ref).read_text(encoding="utf-8")
+        assert "`next_read_args`" in lookup
 
     first_search = re.search(r'(?:^ *|`)(?:(?:python -X utf8 "<launcher>"|inferrsi) )?'
                              r'(?:find|collect|knowledge search|campaign knowledge)\b',
                              task_workflow, flags=re.MULTILINE)
     assert first_search
     before_search = task_workflow[:first_search.start()]
-    rows = dict(re.findall(r"^\| ([^|]+) \| `(skills enter [\w-]+)` \|$",
+    rows = dict(re.findall(r"^\| ([^|]+) \| `(read --task [\w-]+)` \|$",
                            before_search, flags=re.MULTILINE))
     required = {"task-day-0", "task-performance", "task-debug", "task-accuracy",
                 "task-version-alignment", "task-derived-engine", "task-independent-engine"}
-    assert len(rows) == len(required)
+    expected_row_count = len(required)
+    if (distribution / "plugin.json").is_file():
+        native_operator = (
+            "Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend"
+        )
+        performance = "Meet a performance target on a working baseline"
+        assert rows[native_operator] == rows[performance] == "read --task task-performance"
+        task_goals = list(rows)
+        assert task_goals.index(native_operator) < task_goals.index(performance)
+        expected_row_count += 1
+    assert len(rows) == expected_row_count
     assert {command.split()[-1] for command in rows.values()} == required
     assert "before the first Task evidence search" in " ".join(before_search.split())
     for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
@@ -345,7 +363,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     # The host makes the natural-language choice. Follow its published accuracy
     # row and check the actual base-install CLI returns the owner before Find.
     command = rows["Repair an accuracy or output-quality regression"].split()
-    assert command == ["skills", "enter", "task-accuracy"]
+    assert command == ["read", "--task", "task-accuracy"]
     primary = invoke(distribution, tmp_path, *command)
     assert primary.returncode == 0, primary.stderr
     owner = PROJECT / "src/inferrsi/knowledge/data/skill_library/tasks/task-accuracy/SKILL.md"
@@ -361,7 +379,7 @@ def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distrib
     assert json.loads(hits.stdout)["items"]
 
     # Substituting the old router does not satisfy the primary-load requirement.
-    wrong = invoke(distribution, tmp_path, "skills", "enter", "inference-task-router")
+    wrong = invoke(distribution, tmp_path, "read", "--task", "inference-task-router")
     assert wrong.returncode == 2
     assert "Not a primary inference task skill" in wrong.stderr
     assert not wrong.stdout.strip()

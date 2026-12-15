@@ -7,6 +7,7 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.historical_records import restore_skill_pins
 from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
@@ -138,6 +139,10 @@ def test_installed_sglang_preserves_checkout_and_original_package_resources(tmp_
 
     filename = f"{NAME}.json"
     shutil.copyfile(ATOMS.parent / "compositions" / filename, author / "compositions" / filename)
+    restore_skill_pins(
+        author, pinned, FIXTURE["release_commit"],
+        "f0255168322d1628d8135d298759f30298a82926644b864ba0e3b56742195009",
+    )
     installed_root = root / "installed-sglang"
     seal = build_generation(
         author, installed_root, permits=allow, source_roots={FIXTURE["release_commit"]: pinned},

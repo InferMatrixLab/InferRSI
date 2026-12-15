@@ -10,6 +10,7 @@ from copy import copy
 from functools import wraps
 from inspect import signature
 from types import FunctionType, GenericAlias, ModuleType, UnionType
+from weakref import ref
 
 from ..protocol import BoxError
 from . import syntax
@@ -220,18 +221,22 @@ class DataclassRepair(InstanceFieldHistory):
             delattr(model, name)
         generated = self.members["__init__"]
         original_count = len(original)
+        # A discarded plan must release the old methods without waiting for cyclic GC.
+        repair_ref = ref(self)
 
         @wraps(generated)
         def init(obj, *args, **kwargs):
+            repair = repair_ref()
             if (
-                type(obj) is not cls
-                or syntax.raw_namespace(cls).get("__init__") is not self.members["__init__"]
+                repair is None
+                or type(obj) is not cls
+                or syntax.raw_namespace(cls).get("__init__") is not repair.members["__init__"]
             ):
                 syntax.reject("dataclass constructor has an unverified receiver or lifetime")
             generated(obj, *args, **kwargs)
             state = instance_dict(obj)
-            history = self._history(obj, state, None)
-            for index, (name, factory) in enumerate(self.defaults.items(), original_count):
+            history = repair._history(obj, state, None)
+            for index, (name, factory) in enumerate(repair.defaults.items(), original_count):
                 value = state[name]
                 if name in history.constructed:
                     previous = history.constructed[name][0]

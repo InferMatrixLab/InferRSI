@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.validate_evidence import SEGMENTS, validate_inventory
+from tools.evidence.validate_evidence import SEGMENTS, validate_inventory
 
 
 def write_json(path, value):
@@ -28,7 +28,7 @@ def bundle(tmp_path):
         "kind": "campaign",
         "manifests": [{"path": "plan/freeze.json", "schema": "bundle-sha256"}],
     }}}
-    write_json(tmp_path / "tools/evidence_inventory.json", inventory)
+    write_json(tmp_path / "tools/evidence/evidence_inventory.json", inventory)
     return tmp_path, root, inventory
 
 
@@ -108,13 +108,13 @@ def test_historical_mapping_uses_frozen_file_not_current_code(bundle):
             "external.py": {"external": "original source bundle required"},
         },
     }]
-    write_json(repo / "tools/evidence_inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     result = validate_inventory(repo)
     assert result["errors"] == []
     assert result["checked_hashes"] == 1
     assert len(result["unavailable"]) == 1
     del inventory["bundles"]["synthetic"]["manifests"][0]["files"]["external.py"]
-    write_json(repo / "tools/evidence_inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     assert validate_inventory(repo)["errors"]
 
 
@@ -128,7 +128,7 @@ def test_external_archive_is_explicit_then_verified_when_available(bundle):
         "path": "plan/freeze.json", "schema": "archive-sha256", "field": "archive",
         "artifact": "results/archive.tar.gz",
     }]
-    write_json(repo / "tools/evidence_inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     result = validate_inventory(repo)
     assert not result["errors"] and len(result["unavailable"]) == 1
     assert result["checked_hashes"] == 0

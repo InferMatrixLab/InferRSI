@@ -287,3 +287,288 @@ def test_bad_wire_frames_are_structured_and_worker_survives(managed):
     patch = candidate(box, "big", ("return value + 1", "return value + 2"))
     assert box.install(replace(patch, source="x" * (MAX_SOURCE_BYTES + 1)))["code"] == "oversize"
     assert details(box.check("skip"))["completed"] is True
+
+
+def test_exchange_in_doubt_preserves_box_error_reason(managed, monkeypatch):
+    from inferrsi.box.protocol import BoxError
+
+    box, owner = managed
+
+    def raise_in_doubt(_data, _deadline, _cancel):
+        raise BoxError("in_doubt", "workers/rank0:binding_mismatch(a managed declaration changed)")
+
+    monkeypatch.setattr(owner, "exchange", raise_in_doubt)
+    result = box.check("skip")
+    assert result["code"] == "in_doubt"
+    assert "binding_mismatch" in result["details"]["reason"]
+    assert "a managed declaration changed" in result["details"]["reason"]
+
+
+def test_participant_group_finish_includes_worker_error_reason():
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import BoxError, Command, Identity, encode, receipt
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    ident = Identity("inst-1", "lease-1", "worker-0", 1, "act-1")
+    cmd = Command("check", "op-1", "tx-1", monotonic() + 10, ident, {})
+    bad_reply = encode(
+        receipt(
+            cmd,
+            ident,
+            "binding_mismatch",
+            phase="rejected",
+            details={"reason": "a managed declaration changed"},
+        )
+    )
+
+    class _StubGroup(Participants):
+        def __init__(self):
+            pass
+
+        def call(self, action, *args):
+            assert action == "finish"
+            return {
+                "workers/rank0": {
+                    "result": bad_reply,
+                    "role": "worker",
+                    "rank": 0,
+                    "pid": 1,
+                    "identity": asdict(ident),
+                }
+            }
+
+    with pytest.raises(BoxError) as exc_info:
+        _StubGroup().finish(cmd, {"text": "ok"}, "any_rank")
+    assert exc_info.value.code == "in_doubt"
+    assert "workers/rank0:binding_mismatch(a managed declaration changed)" in str(exc_info.value)
+
+
+def test_in_doubt_diagnostic_reasons_are_bounded_below_wire_limit(managed, monkeypatch):
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import (
+        MAX_MESSAGE_BYTES,
+        BoxError,
+        Command,
+        Identity,
+        encode,
+        receipt,
+    )
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    ident = Identity("inst-1", "lease-1", "worker-0", 1, "act-1")
+    cmd = Command("check", "op-1", "tx-1", monotonic() + 10, ident, {})
+    huge_reason = "x" * 10_000
+    bad_reply = encode(
+        receipt(
+            cmd,
+            ident,
+            "binding_mismatch",
+            phase="rejected",
+            details={"reason": huge_reason},
+        )
+    )
+
+    class _LargeGroup(Participants):
+        def __init__(self):
+            pass
+
+        def call(self, action, *args):
+            return {
+                f"workers/rank{rank}": {
+                    "result": bad_reply,
+                    "role": "worker",
+                    "rank": rank,
+                    "pid": rank + 1,
+                    "identity": asdict(ident),
+                }
+                for rank in range(32)
+            }
+
+    with pytest.raises(BoxError) as exc_info:
+        _LargeGroup().finish(cmd, {"text": "ok"}, "any_rank")
+    assert len(str(exc_info.value)) <= 2200
+    assert str(exc_info.value).endswith("...")
+
+    box, owner = managed
+    monkeypatch.setattr(
+        owner,
+        "exchange",
+        lambda _d, _dl, _c: (_ for _ in ()).throw(BoxError("in_doubt", "y" * 20_000)),
+    )
+    result = box.check("skip")
+    assert result["code"] == "in_doubt"
+    assert len(result["details"]["reason"]) == 4096
+    assert result["details"]["reason"].endswith("...")
+    assert len(encode(result)) < MAX_MESSAGE_BYTES
+
+
+def test_rollback_preserves_bounded_exception_reason_and_participant_commit_errors(managed):
+    from dataclasses import asdict
+
+    from inferrsi.box.kernel.transaction import _rollback_reason
+    from inferrsi.box.protocol import (
+        MAX_MESSAGE_BYTES,
+        BoxError,
+        Command,
+        Identity,
+        encode,
+        receipt,
+    )
+    from inferrsi.box.repos.vllm_common.participants import (
+        _MAX_COMMIT_ERROR_ENTRIES,
+        _MAX_PARTICIPANT_REASON_CHARS,
+        _collect_commit_errors,
+    )
+
+    # 1. Single-participant live commit exception (e.g. NameError in default expression)
+    #    must surface the exception type and message in rolled_back details.reason.
+    box, _ = managed
+    bad_patch = candidate(
+        box,
+        "name-error",
+        (
+            "def read_namespace(value):\n"
+            "    namespace = globals()\n"
+            "    return len(namespace) + value\n",
+            "def read_namespace(value):\n"
+            "    namespace = globals()\n"
+            "    return len(namespace) + value\n\n"
+            "def _bad_helper(x=UNDEFINED_ROLLBACK_SYMBOL):\n"
+            "    return x\n",
+        ),
+        targets=(),
+    )
+    rolled = box.install(bad_patch)
+    assert rolled["code"] == "rolled_back", rolled
+    assert rolled["phase"] == "rolled_back"
+    assert not box.isolated
+    reason = rolled["details"]["reason"]
+    assert "NameError" in reason and "UNDEFINED_ROLLBACK_SYMBOL" in reason
+    assert len(reason) <= 256
+
+    # 2. _rollback_reason bounds oversized / multiline / broken-__str__ exceptions and BoxErrors.
+    huge_exc = NameError("line1\n" + ("z" * 1000))
+    bounded = _rollback_reason(huge_exc)
+    assert bounded.startswith("NameError: line1 ")
+    assert "\n" not in bounded and len(bounded) == 256 and bounded.endswith("...")
+    assert _rollback_reason(BoxError("deadline_exceeded", "expired")) == (
+        "deadline_exceeded: expired"
+    )
+    assert _rollback_reason(BoxError("unsafe_point", "unsafe_point")) == "unsafe_point"
+
+    class _BrokenStrError(RuntimeError):
+        def __str__(self):
+            raise RuntimeError("boom")
+
+    assert _rollback_reason(_BrokenStrError()) == "_BrokenStrError"
+
+    # 3. _collect_commit_errors captures protocol rolled_back replies (frame["error"] is None)
+    #    alongside RPC transport errors, skips healthy committed ranks, and bounds size/count.
+    ident = Identity("inst-1", "lease-1", "worker-0", 1, "act-1")
+    cmd = Command("install", "op-2", "tx-2", monotonic() + 10, ident, {})
+    ok_reply = receipt(cmd, ident, "ok", phase="committed", details={"patch_stack": []})
+    rb_reply = receipt(
+        cmd,
+        ident,
+        "rolled_back",
+        phase="rolled_back",
+        details={"reason": "NameError: name 'MissingMeta' is not defined"},
+    )
+    committed = {
+        "workers/rank0": {"error": None},
+        "workers/rank1": {"error": None},
+        "workers/rank2": {"error": "rebuild_failed"},
+    }
+    replies = {"workers/rank0": rb_reply, "workers/rank1": ok_reply}
+    errors = _collect_commit_errors(committed, replies)
+    assert errors == {
+        "workers/rank0": "rolled_back: NameError: name 'MissingMeta' is not defined",
+        "workers/rank2": "rebuild_failed",
+    }
+
+    # Oversized multi-rank failure stays strictly bounded below MAX_MESSAGE_BYTES.
+    many_committed = {f"workers/rank{i}": {"error": None} for i in range(32)}
+    huge_rb = receipt(
+        cmd,
+        ident,
+        "rolled_back",
+        phase="rolled_back",
+        details={"reason": "q" * 10_000},
+    )
+    many_replies = {f"workers/rank{i}": huge_rb for i in range(32)}
+    many_errors = _collect_commit_errors(many_committed, many_replies)
+    assert len(many_errors) == _MAX_COMMIT_ERROR_ENTRIES + 1
+    assert "__truncated__" in many_errors
+    assert "16 additional" in many_errors["__truncated__"]
+    for key, val in many_errors.items():
+        if key != "__truncated__":
+            assert len(val) == _MAX_PARTICIPANT_REASON_CHARS and val.endswith("...")
+    assert len(encode({"commit_errors": many_errors, "id": asdict(ident)})) < MAX_MESSAGE_BYTES
+
+    # 4. End-to-end Participants.mutate() rollback path preserves worker rolled_back reason
+    #    in doc["details"]["commit_errors"] even when frame["error"] is None.
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    next_ident = Identity("inst-1", "lease-1", "worker-0", 2, "tx-2")
+    commit_rb = encode(
+        receipt(
+            cmd,
+            next_ident,
+            "rolled_back",
+            phase="rolled_back",
+            details={"reason": "NameError: name 'MissingMeta' is not defined"},
+        )
+    )
+    reversed_ok = encode(
+        receipt(
+            cmd,
+            next_ident,
+            "rolled_back",
+            phase="rolled_back",
+            details={
+                "reason": "group commit reversed",
+                "restored_request_state": True,
+                "patch_stack": [],
+                "reset_items": ["kv"],
+                "bindings": {"mod": {"fn": {
+                    "binding_id": "b1", "code_hash": "a" * 64, "verified_aliases": 0,
+                }}},
+                "source_hashes": {"mod": "b" * 64},
+            },
+        )
+    )
+
+    class _RollbackGroup(Participants):
+        def __init__(self):
+            pass
+
+        def call(self, action, *args):
+            base = {
+                "role": "worker",
+                "rank": 0,
+                "pid": 11,
+                "device": "npu:0",
+                "identity": asdict(next_ident),
+                "operation_id": cmd.operation_id,
+                "transaction_id": cmd.transaction_id,
+                "error": None,
+            }
+            if action == "prepare":
+                return {"workers/rank0": {**base, "result": {"authorized": cmd.transaction_id}}}
+            if action == "commit":
+                return {"workers/rank0": {**base, "result": commit_rb}}
+            if action == "rollback":
+                return {"workers/rank0": {**base, "result": reversed_ok}}
+            raise AssertionError(f"unexpected action {action}")
+
+    raw_doc, settled = _RollbackGroup().mutate(
+        cmd, cache_enabled=False, reset_cache=lambda: True, isolated=lambda: False
+    )
+    doc = decode(raw_doc)
+    assert settled == next_ident
+    assert doc["code"] == "rolled_back" and doc["phase"] == "rolled_back"
+    assert doc["details"]["commit_errors"] == {
+        "workers/rank0": "rolled_back: NameError: name 'MissingMeta' is not defined"
+    }

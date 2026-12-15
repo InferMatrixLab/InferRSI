@@ -142,7 +142,7 @@ def test_discrete_ids_are_rejected_by_real_adapter():
     assert "probe" not in result
 
 
-def test_mlx_cards_are_source_scoped_and_readable(capsys):
+def test_mlx_cards_are_source_scoped_and_readable(capsys, legacy_records):
     records = search_knowledge(repo="mlx", tier="dependency", backend="mlx", limit=100)
     assert {item["id"] for item in records} == IDS
     assert "mlx" not in REPO_TYPES

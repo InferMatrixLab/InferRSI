@@ -33,45 +33,65 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json",
-        "sha256": "f4e1d6bc4afc7a22d6b2de5969da4e675d1e96ff392399fda8c42a0bc8d2db74"
+        "sha256": "dc26d52fae89025a9fbc7c8d6d16f2d4a3f42160d679f24a2575c6c2b3efe608"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "abort",
+        "locator": "Lines 774–838, abort and abort_async"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "cleanup",
+        "locator": "Lines 1791–1854, request cleanup and release calls"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "reclaim",
+        "locator": "Lines 1402–1459, per-replica release scheduling"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "protocol",
+        "locator": "Lines 88–121, step protocol and partial decode"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "runner",
+        "locator": "Lines 772–813, batch support and request preparation"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "outputs",
+        "locator": "Lines 34–42 and 114–178, draining, overrides and tensor axes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
       }
     ],
     "attribution": [
@@ -79,37 +99,57 @@
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "abort",
+        "locator": "Lines 774–838, abort and abort_async"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "cleanup",
+        "locator": "Lines 1791–1854, request cleanup and release calls"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
         "type": "source",
         "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
-        "accessed_at": "2026-10-22"
+        "accessed_at": "2026-10-22",
+        "id": "reclaim",
+        "locator": "Lines 1402–1459, per-replica release scheduling"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "protocol",
+        "locator": "Lines 88–121, step protocol and partial decode"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "runner",
+        "locator": "Lines 772–813, batch support and request preparation"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "outputs",
+        "locator": "Lines 34–42 and 114–178, draining, overrides and tensor axes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
       }
     ],
     "id": "vllm_omni.common.diffusion.step_state_and_output_validation.original",
@@ -131,9 +171,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json",
         "byte_range": [
           0,
-          5093
+          7656
         ],
-        "sha256": "f4e1d6bc4afc7a22d6b2de5969da4e675d1e96ff392399fda8c42a0bc8d2db74"
+        "sha256": "dc26d52fae89025a9fbc7c8d6d16f2d4a3f42160d679f24a2575c6c2b3efe608"
       }
     }
   },
@@ -144,8 +184,6 @@
   },
   "parts": {
     "identity": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — schema_version, id, title, repo, backend, component, scenario",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L0",
       "pointers": [
         "/schema_version",
@@ -154,156 +192,95 @@
         "/repo",
         "/backend",
         "/component",
-        "/scenario"
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        274
+        456
       ],
-      "sha256": "a9689566581e071ec3028271cf4b8fa3f23050123a355803296ae0ac1d4f339f"
+      "sha256": "3ba6e92f2b9de2da2d9518a1b923a5e50c95768014e6c2dc5b22b4511b847997"
     },
     "status": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — status",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L1",
       "pointers": [
-        "/status"
+        "/status",
+        "/verification"
       ],
       "byte_range": [
-        278,
-        298
+        625,
+        722
       ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
     },
     "summary": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — summary",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L1",
       "pointers": [
         "/summary"
       ],
       "byte_range": [
-        302,
-        463
+        460,
+        621
       ],
       "sha256": "7055d0ee69fc3ac6f7f4f0b9a5014b6591190f8e85882729216babe430a62e05"
     },
     "translation": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — translations",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L2",
       "pointers": [
         "/translations"
       ],
       "byte_range": [
-        467,
-        720
+        7313,
+        7540
       ],
-      "sha256": "963a2bb4a3cc09fd86cdc7d0d9e3ecb4e4a7f74b3bfe0f8e6736dfb0324b6d9e"
-    },
-    "identity-2": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — tags",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        724,
-        902
-      ],
-      "sha256": "8e2fa860d17aaed0b028fe6e7ec177bff5a4baf2471e8ee5dfbd222365592d36"
-    },
-    "sources": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — sources",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        906,
-        2624
-      ],
-      "sha256": "b617f75fafbcb802aa3d215026bbdb65c610437737c9b01a8591236fd8db1147"
+      "sha256": "ce97f34bb70678526ac5ddfd12bae588e931550b93ec5b3628aa169f4966e043"
     },
     "skill-documents": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — skill_documents",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L1",
       "pointers": [
         "/skill_documents"
       ],
       "byte_range": [
-        2628,
-        2745
+        7544,
+        7653
       ],
-      "sha256": "10a00ec3e0d381bb8f0ade401d4f97ff9a3570283d2d2818e1db6f63ae6886be"
-    },
-    "scope": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — applicability",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        2749,
-        3355
-      ],
-      "sha256": "dcac4877d94bb6de38b1810c60dcfcc475418024c726c4c5f303ab457410cb8b"
+      "sha256": "cd604fe4e33a29a792f5518a97887c37022e2de5fab5b4180b1804ec48e3a13b"
     },
     "actions": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — recommendations",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L2",
       "pointers": [
         "/recommendations"
       ],
       "byte_range": [
-        3359,
-        3916
+        4826,
+        6999
       ],
-      "sha256": "eac1242bc11b2dee2059abac3f371279b6fc37ba84291895a8b1b21a22a0a233"
+      "sha256": "0e847e7167202b15ce57d3e9f3193aeb1f9cd724659bc49b0757ade0d6f16d02"
     },
     "validation": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — validation_plan",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
       "layer": "L2",
       "pointers": [
         "/validation_plan"
       ],
       "byte_range": [
-        3920,
-        4226
+        7003,
+        7309
       ],
       "sha256": "6db9fb83a8b59c845bbc40c7a56b4c3c455471b84e2c01b4543ded5f4ef4e3b9"
     },
-    "limits": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — limitations",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+    "when": {
       "layer": "L1",
       "pointers": [
-        "/limitations"
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
       ],
       "byte_range": [
-        4230,
-        5001
+        726,
+        4822
       ],
-      "sha256": "2070fadc4d5a3ca4d7d98bf6c6b228f424f9181f106350a45bf3ce46cdf8bbe0"
-    },
-    "verification": {
-      "title": "vLLM-Omni diffusion step state and output/transport validation — verification",
-      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
-      "layer": "L1",
-      "pointers": [
-        "/verification"
-      ],
-      "byte_range": [
-        5005,
-        5090
-      ],
-      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+      "sha256": "fa486019a20f44a8010d43267d353683eb8c0123d93faa2b235f3496dc2115e2"
     }
   }
 }

@@ -1,6 +1,6 @@
 """Lane attempt budgets for one parallel round.
 
-The transitions match ``tools/skill_eval_budget.py``: a reservation is a
+The transitions match ``tools/skill_eval/pr/budget.py``: a reservation is a
 permanent charge, and the same plan digest cannot be reserved twice. The
 identity here is a lane, and each attempt mints its own plan digest from the
 unchanged round digest, lane id and attempt ordinal. The cap comes from the

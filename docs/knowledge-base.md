@@ -14,7 +14,7 @@ separate work, not an implemented capability of this knowledge base.
 The [illustrated layout and search guide](guides/knowledge/knowledge-layout.md) shows the task
 entry, physical directories, evidence lookup and old-to-new bundle counts.
 
-The main agent selects one of the [seven primary skills](guides/knowledge/knowledge-layout.md#seven-deliverables) by the requested outcome and uses `inferrsi skills enter <task-id>` to load its procedure before evidence search. Its decision points use the observed run to choose supporting knowledge. For direct subject browsing, the first library directory answers the reader's question. The second
+The main agent selects one of the [seven primary skills](guides/knowledge/knowledge-layout.md#seven-deliverables) by the requested outcome and uses `inferrsi read --task <task-id>` to load its procedure before evidence search. Its decision points use the observed run to choose supporting knowledge. For direct subject browsing, the first library directory answers the reader's question. The second
 identifies a subsystem, an engineering activity, a workflow stage group or
 the scope of a case collection. The registry maps each stable ID to a single
 bundle; backend and evidence state remain separate metadata.
@@ -58,7 +58,7 @@ The seven case identities retained their previous checkout revisions even
 though their resource locations moved. The legacy `husky` skill failed the
 same source-identity validation on both snapshots, marked
 `unavailable_at_cutover`. Its registry path can still be resolved.
-Run `python tools/check_skill_layout_migration.py --before <old-checkout> --after <cutover-checkout>`
+Run `python tools/knowledge/check_skill_layout_migration.py --before <old-checkout> --after <cutover-checkout>`
 against these snapshots to verify every path and pin and reject old skill
 digests at the new checkout. Validate privately retained campaign captures
 and store revisions against their own saved material before rollout.
@@ -143,6 +143,88 @@ is not promoted by import, translation, a passing reader test or matrix placemen
 External/internal origin and Skill/Knowledge/Case kind are attributes; contribution,
 dependency and peer remain independent repository relationships.
 
+### Reviewed Record items (authoring and build validation)
+
+The [Record lifecycle RFC](https://github.com/InferMatrixLab/InferRSI/issues/1393)
+introduces `schema_version: 2` for authored Records. The current whole-record
+catalog withholds these rows and the generation builder rejects their publication.
+The stored Skill projection also uses the integer 2 and has a separate decoder.
+Existing v1 Records keep their source commit and explicit verification state.
+
+Give each source a local `id`, HTTPS `url`, `locator` and a full `commit` or
+`content_sha256` (or both). The only optional provenance fields are `type`
+(a nonempty string), `authors` (a nonempty list of names), `accessed_at` and
+`rechecked_at` (YYYY-MM-DD). Neither date renews an item review. For a
+pinned original result, `trial` can additionally identify the project,
+session, trial ID and arm for [sample reconciliation](guides/knowledge/knowledge-contribution-workflow.md).
+This requires `content_sha256` and does not certify a measurement. The v2 reader
+rejects other source fields, including `status` and `merge_commit`. Keep a
+captured upstream state as a dated item limitation or a separate observation
+with its own evidence. A current action that depends on this state needs a
+time-sensitive prerequisite. Preserve the pinned v1 source for historical reads.
+
+Use literal target identifiers in `when`. For example, use `fishaudio/drama-3`
+for the model. A display name with spaces remains unknown during comparison.
+Its audio Record keeps the upstream vLLM-Omni revision and cites an existing
+B300 diagnostic report by commit, digest and line range. These are separate
+sources. The historical report supplies diagnostic guidance only. It remains
+inconclusive and adds no independent measurement to the target engine.
+
+Keep observation and porting revisions separate. Each claim
+keeps its original `kind` and `description` and names the local sources in
+`evidence_refs`. Choose `use` from `observation`, `mechanism`, `effect`, `quality`
+or `procedure`. Each action in `recommendations` has `text` and an explicit
+`requires` list of claim keys, for example
+`[{"ref":"package:vllm_omni.ascend.diffusion.layout","id":"kv"}]`.
+An independent action has `requires: []` and its own `evidence_refs`.
+
+Claims and actions share a local `id` namespace. Both the Record and each item
+declare `when` using the documented condition fields. The backend and all
+applicable clauses constrain the item together. An unknown range cannot
+establish a conflict. Each item's `review` includes a `reason`, nonempty
+`revisit_when` events, `checked_through` and a `state` of `active`, `disputed`,
+`withdrawn` or `superseded`. Only the last requires `replaced_by`, a single
+same-type key pointing to an active or disputed item. Set `time_sensitive`
+inside `review` for additional deadline-sensitive items. These items, effects
+and quality claims require `recheck_by`. Both times use UTC seconds such as
+`2026-12-12T10:00:00Z`. A build never advances these dates.
+
+The [index and transition checks](../src/inferrsi/knowledge/atomic/record_contract.py)
+resolve a whole snapshot before comparing revisions. An active action losing
+a prerequisite or relying on a changed claim use needs a new review reason
+and `review.binding_revision` computed by `binding_revision` over the reviewed
+keys and claim revisions. Removing the final dependency requires retiring the
+old action and reviewing any independent action under its own ID. Rebuilding
+a fixed snapshot does not need a live upstream or a previous release.
+
+### Scoped decisions for Record v2
+
+The [decision reader](../src/inferrsi/knowledge/atomic/decision_view.py) takes
+an immutable generation, reviewed item revisions and a grant-checked source
+opener. A question supplies a purpose and target fields. The host supplies
+the current time again at each delivery. Unknown conditions cannot establish
+a match. Spell a version consistently in the Record, claim, action and query.
+For example, `v0.30` and `0.30` are different literals. A range such as
+`>=0.28` cannot authorize a recommendation for `0.30`.
+
+Record the reviewed strength in `review.evidence` for an item citing sources.
+`source` confirms a source check and `measurement` confirms a scoped
+measurement. An absent assessment remains unverified. A pin authenticates
+bytes. Neither a successful build nor a Record-wide `locally_verified` flag
+confirms performance or quality. A historical observation can describe its
+original conditions without answering whether the result transfers.
+
+For a current recommendation, every prerequisite must pass under the same
+target. The review interval includes `checked_through` and excludes
+`recheck_by`. A warning consumes no recommendation slot. Search continues
+through the existing ranking until it fills the limit or exhausts the input.
+The default view carries only selected text, conditions, limitations and
+citations. The byte budget applies to complete items. A receipt binds the
+delivered bytes to their source pins, selected revisions, target, purpose,
+policy version and time. Reading a registered hit checks access and time
+again. Only an explicit, authorized historical read of the exact revision
+can request the original.
+
 ### Applicability keys and recommendations
 
 Sidecar `applicability` keys follow the contract settled in
@@ -158,7 +240,7 @@ Sidecar `applicability` keys follow the contract settled in
 | `refusal_point` | Where the body says it withholds a conclusion | Invent a refusal the body does not state |
 | `hardware` | A device dependency the body establishes | Be inferred from a source's hardware |
 
-`recommendations` holds owner-supplied procedure advice. `tools/build_skill_index.py`
+`recommendations` holds owner-supplied procedure advice. `tools/knowledge/build_skill_index.py`
 copies a declared list unchanged. A declared empty list states that the procedure
 has no specific advice and does not fall back; only an absent field produces the
 generic navigation defaults.
@@ -282,7 +364,9 @@ Complete procedures, references and cases are packaged together. Browse by
 system, engineering task, workflow or prior outcome. Backend is recorded independently. The 21 engine and research-router skills
 use the same ownership layout under `systems/engines/<engine>/` and
 `workflows/research/inference-engine-research/`, including their sub-skills and references.
-The library contains 153 `SKILL.md` files, all in English. The registered
+The [skill coverage snapshot](skill-coverage.md#snapshot) reports the counts
+of registered skill IDs, `SKILL.md` documents and unregistered documents.
+The registered
 [Lithos Metal candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/lithos-metal/SKILL.md)
 adds three owner-local subskills for compiler/fusion, generation state and
 serving/cache contracts; it adds no executable repository target.
@@ -290,13 +374,14 @@ The collection overview, import notes and source manifest belong to the research
 workflow's references; Strata design-space analysis belongs to Strata. The library root holds the registry, configuration, compiled inputs, authored findings and skill directories.
 
 The [runtime catalog](../src/inferrsi/knowledge/data/skill_library/README.md)
-projects the 90 registered skills into the contribution catalog. Its records
+projects registered skills into the contribution catalog. Its records
 use `inferrsi.<backend>.skills.<name_with_underscores>` IDs, with `ascend` and
 `cuda` for scopes that depend on those backends and `common` for the remaining skills.
 Each `skill_documents.original` points to the full packaged procedure. The
-`skills` CLI retains the original hyphenated skill IDs and defaults to this
-90-ID registry; engine procedures remain available through library navigation
-and catalog document pointers.
+`skills` CLI retains the original hyphenated skill IDs and defaults to the
+[skill registry](../src/inferrsi/knowledge/data/skill_library/skill-index.json).
+Engine procedures remain available through library navigation and catalog
+document pointers.
 
 The registered [PyTorch](../src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md)
 and [TorchNPU](../src/inferrsi/knowledge/data/skill_library/systems/frameworks/torch-npu/torch-npu/SKILL.md)
@@ -350,7 +435,7 @@ and architecture-specific synchronization/resource/FP8 procedures. Its coverage
 inventory distinguishes inspected bodies from source headers and excluded SM100
 recipes; native execution and efficacy remain not_run.
 
-Maintain stable skill IDs, paths and backends in `skill-index.json`. After committing changed skill sources, run `tools/build_skill_index.py` to refresh the two compiled inputs. The catalog assembles public records from the registry, canonical metadata, YAML headers and source fingerprints. Indexed material selection verifies the recorded hashes against the resources it reads. [Contribution workflow](guides/knowledge/knowledge-contribution-workflow.md)
+Maintain stable skill IDs, paths and backends in `skill-index.json`. After committing changed skill sources, run `tools/knowledge/build_skill_index.py` to refresh the two compiled inputs. The catalog assembles public records from the registry, canonical metadata, YAML headers and source fingerprints. Indexed material selection verifies the recorded hashes against the resources it reads. [Contribution workflow](guides/knowledge/knowledge-contribution-workflow.md)
 
 Preserve existing states, provenance, notices,
 `UNKNOWN` licenses and the two matrices' authority. Migration and installed-package

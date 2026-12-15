@@ -36,7 +36,9 @@ from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha2
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.knowledge_capture import verify_capture
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN
 from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.library import InstalledKnowledge
 from inferrsi.knowledge.atomic.source_catalog import SCENARIO_ALIASES
 
 from ..delivery import project
@@ -170,12 +172,22 @@ def _manifest(root):
             and "__pycache__" not in path.parts and path.suffix != ".pyc"}
 
 
+_KNOWLEDGE_PATHS = (
+    RELEASE_INTAKE_PIN, "_atomic", "knowledge/data", "knowledge/atoms", "knowledge/compositions",
+)
+
+
+def _knowledge_path(relative):
+    return any(relative == path or relative.startswith(path + "/") for path in _KNOWLEDGE_PATHS)
+
+
 def _copy_runtime(source, destination, condition):
     source, destination = _io_path(source), _io_path(destination)
     def ignored(directory, names):
         result = [name for name in names if name == "__pycache__" or name.endswith(".pyc")]
-        if Path(directory) == source / "knowledge" and condition == "off":
-            result.append("data")
+        if condition == "off":
+            parent = Path(directory).relative_to(source)
+            result.extend(name for name in names if _knowledge_path((parent / name).as_posix()))
         return result
     shutil.copytree(source, destination, ignore=ignored)
 
@@ -187,13 +199,18 @@ def _prefix(config, manifest):
     return config["evaluation_prefix"].replace("{devices}", str(devices))
 
 
-def _freeze_knowledge_delivery(manifest, task):
+def _view_digest(view):
+    # Find and Read evaluate independently. Only the evaluation instant may vary.
+    return digest({**view, "as_of": None})
+
+
+def _freeze_knowledge_delivery(manifest, task, *, bundled_seal=None):
     if "knowledge_delivery" not in manifest:
         return None
     requirement = manifest["knowledge_delivery"]
     fields = {"query", "scenario", "ref"}
     if (not isinstance(requirement, dict)
-            or requirement.keys() not in (fields, fields | {"context_bytes"})
+            or not fields <= requirement.keys() <= fields | {"context_bytes", "decision"}
             or any(not isinstance(requirement[key], str) or not requirement[key].strip()
                    for key in fields)
             or not requirement["ref"].startswith("package:")):
@@ -201,8 +218,27 @@ def _freeze_knowledge_delivery(manifest, task):
     limit = requirement.get("context_bytes", KNOWLEDGE_CONTEXT_BYTES)
     if type(limit) is not int or limit < 0:
         raise ValueError(f"{task}: knowledge_delivery.context_bytes must be a nonnegative integer")
-    card = KnowledgeReader().read(requirement["ref"]).view()
     scenario = SCENARIO_ALIASES.get(requirement["scenario"], requirement["scenario"])
+    library = InstalledKnowledge.for_request(bundled_seal)
+    if "decision" in requirement or library is not None:
+        ref = requirement["ref"]
+        if library is None or "decision" not in requirement:
+            raise ValueError(f"{task}: {ref} requires installed Knowledge and a decision target")
+        backend = manifest.get("backend")
+        reader, decision = library.session_decisions(requirement["decision"], backend=backend)
+        found = reader.find(requirement["query"], scenario=scenario, backend=backend,
+                            kinds=("record",), decision=decision)
+        for hit in found["items"]:
+            receipt = hit["decision_receipt"]
+            if (receipt["binding"]["ref"] == ref and receipt["delivered"]
+                    and not receipt["omitted"]):
+                return {**requirement, "scenario": scenario,
+                        "revision": receipt["binding"]["revision"], "decision_receipt": receipt,
+                        "view_sha256": _view_digest(hit["decision_view"]),
+                        "context_bytes": limit, "budget_source": "experiment_plan"}
+        raise ValueError(f"{task}: no deliverable decision for {ref}")
+    # Historical task inputs may refer to a v1 record from an unsealed source tree.
+    card = KnowledgeReader().read(requirement["ref"]).view()
     card_scenario = card.get("scenario")
     if (card["kind"] != "knowledge" or card["entrypoint"] != "record.json"
             or SCENARIO_ALIASES.get(card_scenario, card_scenario) != scenario):
@@ -213,11 +249,11 @@ def _freeze_knowledge_delivery(manifest, task):
 
 
 def _arms_for_focus(focus):
-    return ("candidate", "baseline") if focus == "indexer" else ("on", "off")
+    return ("candidate", "baseline") if focus in ("indexer", "analyzer") else ("on", "off")
 
 
 def _knowledge_enabled(plan, trial):
-    return plan.get("focus") == "indexer" or trial["condition"] == "on"
+    return plan.get("focus") in ("indexer", "analyzer") or trial["condition"] == "on"
 
 
 def _knowledge_requirement(plan, trial):
@@ -226,21 +262,24 @@ def _knowledge_requirement(plan, trial):
     return None
 
 
-def _validate_evolution_overhead(evo_doc, evo_sha, *, base_meta, cand_meta):
-    if evo_doc.get("kind") != "indexer_evolution_report":
-        raise ValueError("--evolution-report must be an indexer_evolution_report JSON")
+def _validate_evolution_overhead(
+    evo_doc, evo_sha, *, base_meta, cand_meta,
+    expected_kind="indexer_evolution_report", policy_label="ranking",
+):
+    if evo_doc.get("kind") != expected_kind:
+        raise ValueError(f"--evolution-report must be an {expected_kind} JSON")
     if type(evo_doc.get("schema_version")) is not int or evo_doc["schema_version"] != 1:
         raise ValueError("--evolution-report requires schema_version == 1")
     selected_rule = evo_doc.get("selected_rule")
     if not isinstance(selected_rule, dict) or selected_rule != cand_meta["receipt"]:
         raise ValueError(
-            "--evolution-report selected_rule receipt does not match the candidate "
-            "ranking policy"
+            f"--evolution-report selected_rule receipt does not match the candidate "
+            f"{policy_label} policy"
         )
     report_h0 = evo_doc.get("h0_receipt")
     if not isinstance(report_h0, dict) or report_h0 != base_meta["receipt"]:
         raise ValueError(
-            "--evolution-report h0_receipt does not match the baseline ranking policy"
+            f"--evolution-report h0_receipt does not match the baseline {policy_label} policy"
         )
     evolver_mode = evo_doc.get("evolver_mode")
     if not isinstance(evolver_mode, str) or not evolver_mode.strip():
@@ -325,25 +364,96 @@ def _resolve_indexer_inputs(args):
     return {"baseline": base_meta, "candidate": cand_meta}, overhead
 
 
-def prepare(args):
+def _resolve_analyzer_policy_meta(*, name, config_path, role):
+    from inferrsi.harness.analyzer.analysis_policy import (
+        load_analysis_policy_file,
+        managed_analysis_policy,
+    )
+
+    if config_path is not None:
+        policy = load_analysis_policy_file(config_path)
+        source = "configuration"
+    else:
+        policy = managed_analysis_policy(name)
+        source = "named"
+    return {
+        "role": role,
+        "source": source,
+        "receipt": policy.receipt(),
+    }
+
+
+def _resolve_analyzer_inputs(args):
+    baseline_file = getattr(args, "baseline_analysis_policy_file", None)
+    raw_baseline_name = getattr(args, "baseline_analysis_policy", None)
+    if baseline_file is not None and raw_baseline_name is not None:
+        raise ValueError(
+            "Supply at most one of --baseline-analysis-policy and "
+            "--baseline-analysis-policy-file"
+        )
+    baseline_name = None if baseline_file is not None else raw_baseline_name or "default"
+    candidate_file = getattr(args, "candidate_analysis_policy_file", None)
+    candidate_name = getattr(args, "candidate_analysis_policy", None)
+    if candidate_file is not None and candidate_name is not None:
+        raise ValueError(
+            "Supply at most one of --candidate-analysis-policy and "
+            "--candidate-analysis-policy-file"
+        )
+    if candidate_name is None and candidate_file is None:
+        raise ValueError(
+            "--focus analyzer requires --candidate-analysis-policy or "
+            "--candidate-analysis-policy-file"
+        )
+    base_meta = _resolve_analyzer_policy_meta(
+        name=baseline_name, config_path=baseline_file, role="baseline",
+    )
+    cand_meta = _resolve_analyzer_policy_meta(
+        name=candidate_name, config_path=candidate_file, role="candidate",
+    )
+    overhead = None
+    evo_path = getattr(args, "evolution_report", None)
+    if evo_path is not None:
+        evo_doc, evo_sha = _read_json_object(
+            evo_path, label="--evolution-report", max_bytes=MAX_SUITE_BYTES,
+        )
+        overhead = _validate_evolution_overhead(
+            evo_doc, evo_sha, base_meta=base_meta, cand_meta=cand_meta,
+            expected_kind="analyzer_evolution_report", policy_label="analysis",
+        )
+    return {"baseline": base_meta, "candidate": cand_meta}, overhead
+
+
+def prepare(args, *, bundled_seal=None):
     focus = getattr(args, "focus", "knowledge")
-    if focus not in ("knowledge", "indexer"):
+    if focus not in ("knowledge", "indexer", "analyzer"):
         raise ValueError(f"Unsupported comparison focus: {focus}")
     indexer_flags = (
         "baseline_ranking_policy",
         "baseline_ranking_policy_file",
         "candidate_ranking_policy",
         "candidate_ranking_policy_file",
-        "evolution_report",
     )
-    if focus == "knowledge" and any(
-        getattr(args, name, None) is not None for name in indexer_flags
+    analyzer_flags = (
+        "baseline_analysis_policy",
+        "baseline_analysis_policy_file",
+        "candidate_analysis_policy",
+        "candidate_analysis_policy_file",
+    )
+    if focus != "indexer" and any(getattr(args, name, None) is not None for name in indexer_flags):
+        raise ValueError("Ranking policy options require --focus indexer")
+    if focus != "analyzer" and any(
+        getattr(args, name, None) is not None for name in analyzer_flags
     ):
-        raise ValueError("Ranking policy and evolution report options require --focus indexer")
+        raise ValueError("Analysis policy options require --focus analyzer")
+    if focus == "knowledge" and getattr(args, "evolution_report", None) is not None:
+        raise ValueError("--evolution-report requires --focus indexer or --focus analyzer")
     ranking_policies = None
+    analysis_policies = None
     evolution_overhead = None
     if focus == "indexer":
         ranking_policies, evolution_overhead = _resolve_indexer_inputs(args)
+    elif focus == "analyzer":
+        analysis_policies, evolution_overhead = _resolve_analyzer_inputs(args)
 
     config, sources = resolve_config(args)
     if not config["environment_id"]:
@@ -356,7 +466,7 @@ def prepare(args):
                     "--execution-instructions or project .inferrsi/benchmarks.json. Inspect task "
                     "requirements with benchmarks show. Credentials stay outside configuration.",
                 }}
-    prefix = "indexer-" if focus == "indexer" else "knowledge-"
+    prefix = f"{focus}-"
     root = (args.output or Path("outputs") / (
         prefix + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + "-" + uuid.uuid4().hex[:8]
@@ -375,7 +485,7 @@ def prepare(args):
                                       arguments=shlex.split(config["task_arguments"][name]))
         task_settings[name] = {"settings": settings, "files": _manifest(resource),
                                "evaluation_prefix": _prefix(config, manifest)}
-        requirement = _freeze_knowledge_delivery(manifest, name)
+        requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
             task_settings[name]["knowledge_delivery"] = requirement
         elif focus == "indexer":
@@ -389,6 +499,7 @@ def prepare(args):
         _prepare_at(
             config, sources, runtime, task_settings, staging,
             focus=focus, ranking_policies=ranking_policies,
+            analysis_policies=analysis_policies,
             evolution_overhead=evolution_overhead,
         )
         _publish_directory(staging, _io_path(root))
@@ -397,11 +508,12 @@ def prepare(args):
 
 def _prepare_at(
     config, sources, runtime, task_settings, root,
-    *, focus="knowledge", ranking_policies=None, evolution_overhead=None,
+    *, focus="knowledge", ranking_policies=None, analysis_policies=None,
+    evolution_overhead=None,
 ):
     runtime_files = _manifest(runtime)
     knowledge_files = {key: value for key, value in runtime_files.items()
-                       if key.startswith("knowledge/data/")}
+                       if _knowledge_path(key)}
     treatment, reference = _arms_for_focus(focus)
     trials = []
     for task in config["tasks"]:
@@ -411,16 +523,30 @@ def _prepare_at(
                 trial_id = f"{task}-r{repeat:03d}-{condition}"
                 workspace = root / "trials" / f"{len(trials) + 1:04d}"
                 workspace.mkdir(parents=True)
-                copy_mode = "on" if focus == "indexer" else condition
+                copy_mode = "on" if focus in ("indexer", "analyzer") else condition
                 _copy_runtime(runtime, workspace / "runtime/inferrsi", copy_mode)
                 entry = {"id": trial_id, "task": task, "repeat": repeat,
                          "condition": condition,
                          "workspace": workspace.relative_to(root).as_posix()}
+                requirement = task_settings[task].get("knowledge_delivery", {})
+                if copy_mode == "on" and "decision" in requirement:
+                    target_path = workspace / "knowledge_conditions.json"
+                    atomic_write_json(target_path, requirement["decision"]["target"])
+                    entry["knowledge_conditions_file"] = target_path.name
+                    entry["knowledge_conditions_file_sha256"] = sha256(target_path)
                 if focus == "indexer" and ranking_policies[condition]["source"] == "configuration":
                     policy_path = workspace / "ranking_policy.json"
                     atomic_write_json(policy_path, ranking_policies[condition]["receipt"])
                     entry["ranking_policy_file"] = "ranking_policy.json"
                     entry["ranking_policy_file_sha256"] = sha256(policy_path)
+                if (
+                    focus == "analyzer"
+                    and analysis_policies[condition]["source"] == "configuration"
+                ):
+                    policy_path = workspace / "analysis_policy.json"
+                    atomic_write_json(policy_path, analysis_policies[condition]["receipt"])
+                    entry["analysis_policy_file"] = "analysis_policy.json"
+                    entry["analysis_policy_file_sha256"] = sha256(policy_path)
                 trials.append(entry)
     plan = {"schema_version": 1, "focus": focus, "config": config,
             "metrics_policy": POLICY,
@@ -437,6 +563,10 @@ def _prepare_at(
         plan["ranking_policies"] = ranking_policies
         if evolution_overhead is not None:
             plan["evolution_overhead"] = evolution_overhead
+    elif focus == "analyzer":
+        plan["analysis_policies"] = analysis_policies
+        if evolution_overhead is not None:
+            plan["evolution_overhead"] = evolution_overhead
     atomic_write_json(root / "experiment.json", plan)
     atomic_write_json(root / "state.json", {"schema_version": 1, "plan_digest": digest(plan),
                                             "collections": {}})
@@ -446,6 +576,10 @@ def _expected_runtime(plan, trial):
     expected = dict(plan["runtime_files"])
     if _knowledge_enabled(plan, trial):
         expected.update(plan["knowledge_files"])
+    else:
+        # Older plans counted the sealed generation as shared code. Never retry
+        # or dispatch an off arm that still contains that corpus.
+        expected = {key: value for key, value in expected.items() if not _knowledge_path(key)}
     return expected
 
 
@@ -598,13 +732,27 @@ def _runtime_error(root, plan, trial, number):
             return "missing"
         if _manifest(runtime) != _expected_runtime(plan, trial):
             return "changed"
-        policy_rel = trial.get("ranking_policy_file")
-        if policy_rel is not None:
-            policy_path = _io_path(workspace / policy_rel)
-            if policy_path.is_symlink() or not policy_path.is_file():
-                return "missing_ranking_policy"
-            if sha256(policy_path) != trial.get("ranking_policy_file_sha256"):
-                return "changed_ranking_policy"
+        for field_key, sha_key, missing_err, changed_err in (
+            (
+                "knowledge_conditions_file", "knowledge_conditions_file_sha256",
+                "missing_knowledge_conditions", "changed_knowledge_conditions",
+            ),
+            (
+                "ranking_policy_file", "ranking_policy_file_sha256",
+                "missing_ranking_policy", "changed_ranking_policy",
+            ),
+            (
+                "analysis_policy_file", "analysis_policy_file_sha256",
+                "missing_analysis_policy", "changed_analysis_policy",
+            ),
+        ):
+            policy_rel = trial.get(field_key)
+            if policy_rel is not None:
+                policy_path = _io_path(workspace / policy_rel)
+                if policy_path.is_symlink() or not policy_path.is_file():
+                    return missing_err
+                if sha256(policy_path) != trial.get(sha_key):
+                    return changed_err
         return None
     except (OSError, ValueError) as error:
         return type(error).__name__
@@ -654,6 +802,14 @@ def _prompt(root, plan, trial, workspace):
             start.extend(("--ranking-policy-file", str(workspace / trial["ranking_policy_file"])))
         else:
             start.extend(("--ranking-policy", arm_policy["receipt"]["id"]))
+    elif plan.get("focus") == "analyzer":
+        arm_policy = plan["analysis_policies"][trial["condition"]]
+        if arm_policy["source"] == "configuration":
+            start.extend(
+                ("--analysis-policy-file", str(workspace / trial["analysis_policy_file"]))
+            )
+        else:
+            start.extend(("--analysis-policy", arm_policy["receipt"]["id"]))
     start.extend([
              "--evaluation-prefix", plan["task_settings"][trial["task"]]["evaluation_prefix"],
              "--evaluation-args", config["task_arguments"][trial["task"]],
@@ -677,6 +833,10 @@ def _prompt(root, plan, trial, workspace):
                  [*cli, "benchmarks", "session", "knowledge", "--session", str(campaign),
                   "--query", requirement["query"]])
         knowledge = [*entry, "--scenario", requirement["scenario"]]
+        if "decision" in requirement:
+            knowledge.extend(("--purpose", requirement["decision"]["purpose"],
+                              "--conditions", str(workspace / trial["knowledge_conditions_file"]),
+                              "--kinds", "record", "--no-external"))
         if requirement.get("budget_source") != "experiment_plan":
             knowledge.extend(("--context-bytes", str(requirement["context_bytes"])))
         retrieval = (
@@ -687,7 +847,14 @@ def _prompt(root, plan, trial, workspace):
             retrieval += (f"The first-round limit is {requirement['context_bytes']} UTF-8 resource "
                           "bytes from this search, including repeated reads.\n")
         if scoped_find:
-            retrieval += (f"Select the hit whose material_ref equals {requirement['ref']} and "
+            key = "material_ref"
+            if "decision" in requirement:
+                key = "ref"
+                if requirement["decision"]["purpose"] == "mechanism":
+                    retrieval += ("The conditions describe the reference implementation being "
+                                  "studied. Use its mechanism only. They do not establish the "
+                                  "trial environment, applicability or performance.\n")
+            retrieval += (f"Select the hit whose {key} equals {requirement['ref']} and "
                           "execute its read_args with the same runtime before the first round. "
                           "Retain the returned read receipt.\n")
     return (
@@ -904,10 +1071,22 @@ def _complete_card_pages(pages, body_sha256):
     return []
 
 
+def _same_selection(item, requirement):
+    if (item.get("ref"), item.get("revision")) != (requirement["ref"], requirement["revision"]):
+        return False
+    if "decision" not in requirement:
+        return "decision_receipt" not in item
+    actual = item.get("decision_receipt")
+    expected = requirement["decision_receipt"]
+    return (actual is not None and actual["omitted"] == 0
+            and all(actual[key] == expected[key] for key in ("binding", "sources", "delivered")))
+
+
 def _card_delivery(snapshot, campaign_id, references, requirement):
     """Account for all actual resources in each frozen query's verified first-round inputs."""
     limit = requirement["context_bytes"]
     plan_budget = requirement.get("budget_source") == "experiment_plan"
+    scoped = "decision" in requirement
     result = {"ref": requirement["ref"], "revision": requirement["revision"], "capture": None,
               "context_bytes": limit, "requests": []}
     if plan_budget:
@@ -919,10 +1098,16 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
     unknown_totals = set()
     for ref in references:
         kind = ref.get("kind")
-        if kind not in ("knowledge_search", "delivered_context"):
+        if (kind not in ("knowledge_search", "delivered_context")
+                and not (scoped and kind == "empty_context")):
             continue
         capture = _verified_capture(snapshot, ref, campaign_id)
         request = capture["request"] if capture else {}
+        if capture and _card_request(request, requirement) and scoped:
+            if (request.get("decision") != requirement["decision"]
+                    or request.get("knowledge_generation")
+                    != requirement["decision_receipt"]["binding"]["generation"]):
+                evidence_problem = True
         search_ref = ref.get("search_ref") or request.get("search_ref")
         if search_ref:
             group = groups.get(search_ref)
@@ -950,9 +1135,7 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
             groups[search_ref] = group
             result["requests"].append(group)
             if kind == "knowledge_search":
-                if any(hit.get("ref") == requirement["ref"]
-                       and hit.get("revision") == requirement["revision"]
-                       for hit in capture["items"]):
+                if any(_same_selection(hit, requirement) for hit in capture["items"]):
                     card_hits.add(search_ref)
                 continue
             if (capture.get("retrieval") or {}).get("entrypoint") == "read":
@@ -964,17 +1147,28 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
         # Historical tools declared their own cap; the current protocol measures
         # delivered resource bytes directly against the frozen experiment plan.
         budget = capture.get("context_budget")
-        if plan_budget and ("context_bytes" in request or budget is not None):
+        decision_read = request.get("mode") == "decision_view"
+        if plan_budget and ("context_bytes" in request
+                            or (budget is not None and not decision_read)):
             evidence_problem = True
         if (not plan_budget and (budget is not None or search_ref == ref["path"])
                 and (not isinstance(budget, dict) or type(budget.get("max_bytes")) is not int
                      or budget["max_bytes"] != group["requested_bytes"])):
             evidence_problem = True
         for context in capture["contexts"]:
+            if context.get("kind") == "decision_view":
+                group["delivered_bytes"] += len(context["content"].encode("utf-8"))
+                if (scoped and kind == "delivered_context" and search_ref in card_hits
+                        and group["body_capture"] is None
+                        and _same_selection(context, requirement)
+                        and _view_digest(json.loads(context["content"]))
+                        == requirement["view_sha256"]):
+                    group["body_capture"] = ref
+                continue
             for resource in context["resources"]:
                 data = resource["content"].encode("utf-8")
                 group["delivered_bytes"] += len(data)
-                if (context["ref"] != requirement["ref"] or search_ref not in card_hits
+                if (scoped or context["ref"] != requirement["ref"] or search_ref not in card_hits
                         or context["revision"] != requirement["revision"]
                         or resource["path"] != "record.json"):
                     continue
@@ -1107,6 +1301,16 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                     or campaign_plan.get("ranking_policy_source") != expected_source):
                 result["gaps"].append(
                     "Campaign ranking policy differs from frozen comparison arm"
+                )
+        elif plan.get("focus") == "analyzer":
+            arm_policy = plan["analysis_policies"][trial["condition"]]
+            expected_source = (
+                "configuration" if arm_policy["source"] == "configuration" else None
+            )
+            if (campaign_plan.get("analysis_policy") != arm_policy["receipt"]
+                    or campaign_plan.get("analysis_policy_source") != expected_source):
+                result["gaps"].append(
+                    "Campaign analysis policy differs from frozen comparison arm"
                 )
         if plan.get("diagnosis_required") and campaign_plan.get("diagnosis_required") is not True:
             result["gaps"].append("Campaign did not require measured bottleneck evidence")
@@ -1245,17 +1449,27 @@ def retry(root, trial_id, *, parallel=False):
                                  + " before retrying, or pass --parallel")
     expected = _expected_runtime(plan, trial)
     destination = _io_path(_workspace(root, trial, number + 1))
-    policy_rel = trial.get("ranking_policy_file")
-    expected_entries = sorted(["runtime", *([policy_rel] if policy_rel else [])])
+    policy_files = [
+        (trial[fk], trial.get(sk), label)
+        for fk, sk, label in (
+            ("knowledge_conditions_file", "knowledge_conditions_file_sha256",
+             "knowledge conditions"),
+            ("ranking_policy_file", "ranking_policy_file_sha256", "ranking policy"),
+            ("analysis_policy_file", "analysis_policy_file_sha256", "analysis policy"),
+        )
+        if trial.get(fk) is not None
+    ]
+    expected_entries = sorted(["runtime", *(rel for rel, _, _ in policy_files)])
     if destination.exists():
         # Only an identical runtime left by an interrupted retry is reused.
-        policy_dest = (destination / policy_rel) if policy_rel else None
         if (sorted(path.name for path in destination.iterdir()) != expected_entries
                 or _manifest(destination / "runtime/inferrsi") != expected
-                or (policy_dest is not None and (
-                    policy_dest.is_symlink() or not policy_dest.is_file()
-                    or sha256(policy_dest) != trial.get("ranking_policy_file_sha256")
-                ))):
+                or any(
+                    (destination / rel).is_symlink()
+                    or not (destination / rel).is_file()
+                    or sha256(destination / rel) != expected_sha
+                    for rel, expected_sha, _ in policy_files
+                )):
             raise ValueError("Retry workspace already exists with other content")
     else:
         with TemporaryDirectory(prefix=".retry-", dir=_io_path(root)) as temporary:
@@ -1267,13 +1481,13 @@ def retry(root, trial_id, *, parallel=False):
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             if _manifest(staging / "runtime/inferrsi") != expected:
                 raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
-            if policy_rel:
-                policy_src = _io_path(_workspace(root, trial, number) / policy_rel)
+            for rel, expected_sha, label in policy_files:
+                policy_src = _io_path(_workspace(root, trial, number) / rel)
                 if policy_src.is_symlink() or not policy_src.is_file():
-                    raise ValueError(f"Frozen comparison ranking policy changed: {trial_id}")
-                shutil.copy2(policy_src, staging / policy_rel)
-                if sha256(staging / policy_rel) != trial.get("ranking_policy_file_sha256"):
-                    raise ValueError(f"Frozen comparison ranking policy changed: {trial_id}")
+                    raise ValueError(f"Frozen comparison {label} changed: {trial_id}")
+                shutil.copy2(policy_src, staging / rel)
+                if sha256(staging / rel) != expected_sha:
+                    raise ValueError(f"Frozen comparison {label} changed: {trial_id}")
             _publish_directory(staging, destination)
     job_path, workspace = _attempt_paths(trial, number)
     state.setdefault("attempts", {}).setdefault(trial_id, []).append({
@@ -1423,10 +1637,14 @@ def report(root):
               "knowledge_boundary": plan["knowledge_boundary"], "plan_digest": digest(plan),
               "trials": trials, "assessment": summarize(
                   trials, plan["config"]["tasks"], plan["config"]["repeats"],
-                  plan["config"]["policy"], arms=arms,
+                  plan["config"]["policy"], arms=arms, focus=focus,
               )}
     if focus == "indexer":
         result["ranking_policies"] = plan["ranking_policies"]
+        if "evolution_overhead" in plan:
+            result["evolution_overhead"] = plan["evolution_overhead"]
+    elif focus == "analyzer":
+        result["analysis_policies"] = plan["analysis_policies"]
         if "evolution_overhead" in plan:
             result["evolution_overhead"] = plan["evolution_overhead"]
     result["benchmark_metrics"] = metrics_comparison(
@@ -1442,9 +1660,9 @@ def report(root):
             "next_action": _status(root, plan, state, host_views=host_views)["next_action"]}
 
 
-def compare_command(args):
+def compare_command(args, *, bundled_seal=None):
     if args.action == "prepare":
-        return prepare(args)
+        return prepare(args, bundled_seal=bundled_seal)
     if args.output is None:
         raise ValueError("Existing comparison operations require --output")
     root = args.output.resolve()

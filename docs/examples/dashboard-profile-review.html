@@ -1045,7 +1045,10 @@ window.InferRSIRoundDecisions={create({getData,getLanguage,narrative,openCapture
       const card=item(external,hit.locator),pages=result.reads.filter(r=>r.locator===hit.locator).map(r=>r.page);
       field(card,tr('Search score','检索分数'),hit.score);
       field(card,tr('Read receipts','读取凭据'),pages.length?tr('Pages ','页码 ')+[...new Set(pages)].join(', '):null);
-      detail(card,tr('Card identity','知识卡标识'),'managed:'+result.path+':'+hit.locator,b=>field(b,'SHA-256',hit.card_sha256));
+      if(hit.revision||hit.card_sha256)detail(card,tr('Source identity','来源标识'),'managed:'+result.path+':'+hit.locator,b=>{
+        if(hit.revision)field(b,tr('Revision','版本'),hit.revision);
+        if(hit.card_sha256)field(b,'SHA-256',hit.card_sha256);
+      });
     }
   }
   function knowledgeUses(box,candidate,hasQueries){
@@ -1060,7 +1063,7 @@ window.InferRSIRoundDecisions={create({getData,getLanguage,narrative,openCapture
       field(box,name,[source,citation.ref,origin,page].filter(Boolean).join(' · '));
       if(citation.revision)detail(box,tr('Source identity','来源标识'),'citation:'+identity(candidate)+':'+index,b=>{
         field(b,tr('Source revision','来源版本'),citation.revision);
-        if(citation.card_sha256)field(b,'SHA-256',citation.card_sha256);
+        if(citation.content_sha256||citation.card_sha256)field(b,'SHA-256',citation.content_sha256||citation.card_sha256);
       });
     }
   }

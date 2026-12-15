@@ -1,48 +1,19 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "qwen3_tts_engine.ascend.audio.graph_batching_state_ownership",
+  "title": "Qwen3-TTS NPU graphs: batch prefill while preserving request state",
   "tier": "peer",
   "repo": "qwen3_tts_engine",
   "backend": "ascend",
   "component": "audio",
   "scenario": "audio.tts",
-  "title": "Qwen3-TTS NPU graphs: batch prefill while preserving request state",
-  "status": "imported",
+  "tags": ["npu_graph", "prefill", "continuous_batching", "kv_cache", "ttfa"],
   "summary": "Amortize host dispatch with captured prefill/decode and codec graphs, bounded admission and reusable request slots.",
-  "tags": [
-    "npu_graph",
-    "prefill",
-    "continuous_batching",
-    "kv_cache",
-    "ttfa"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b"
-    },
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e"
-    },
-    {
-      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
-      "type": "source_code",
-      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
-      "accessed_at": "2026-10-19",
-      "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838"
-    }
-  ],
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {"model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"},
   "applicability": {
-    "hardware": [
-      "Ascend 910B1 source campaign; other devices require independent qualification"
-    ],
+    "hardware": ["Ascend 910B1 in the source project. Qualify other devices independently."],
     "software": [
       "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
       "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
@@ -52,14 +23,61 @@
       "Decode capacity, prefill admission and codec batching must be tuned under the actual workload."
     ]
   },
-  "claims": [
+  "limitations": [
+    "Unseen shapes can incur capture work during service.",
+    "Larger admission batches may improve throughput while delaying first audio.",
+    "Standalone combined-stack measurements do not isolate graph or scheduler contributions.",
+    "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+  ],
+  "sources": [
     {
-      "kind": "upstream_reported",
-      "description": "The runtime combines iteration-level scheduling, slot-owned KV, batched prefill and graph-captured codec state."
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+      "id": "runtime",
+      "locator": "Continuous runtime lines 83–106, 244–255, 280–288, 385–425 and 478–501, admission, KV cropping and cancellation."
     },
     {
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e",
+      "id": "prefill",
+      "locator": "PrefillGraph lines 6–15, 29–44 and 60–66, dummy rows, masks, output clones and cache lifetime."
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+      "type": "source_code",
+      "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+      "accessed_at": "2026-10-19",
+      "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+      "id": "slots",
+      "locator": "CodecSlots lines 77–97 and 143–166, capture, shape keys, replay, reset and move."
+    }
+  ],
+  "claims": [
+    {
+      "id": "slot-ownership",
       "kind": "upstream_reported",
-      "description": "Prefill bucket padding appends dummy rows whose outputs are not admitted as real requests; attention masks and real lengths remain part of the computation."
+      "use": "mechanism",
+      "description": "The scheduler can combine per-slot KV with batched prefill and graph-captured incremental codec state. Cancellation moves enabled state with the surviving request.",
+      "when": {},
+      "evidence_refs": ["runtime", "slots"],
+      "limitations": ["Batch prefill and incremental codec are optional. Captured codec graphs are keyed by batch size and frame count. New shapes can trigger capture."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "The tick moves state from the last live slot on cancellation, including enabled codec buffers, before admitting submissions.", "revisit_when": ["Scheduling, compaction, capture keys or codec ownership changes."]}
+    },
+    {
+      "id": "prefill-padding",
+      "kind": "upstream_reported",
+      "use": "mechanism",
+      "description": "Prefill bucket padding appends dummy rows whose outputs are not admitted as real requests; attention masks and real lengths remain part of the computation.",
+      "when": {},
+      "evidence_refs": ["runtime", "prefill"],
+      "limitations": ["Bucketing requires graph prefill and initially unpadded requests. Hidden states and logits are cloned. KV must be copied before the next replay."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "Extra rows have zero embeddings and all-one masks. The admission loop iterates real submissions and copies only their original KV lengths.", "revisit_when": ["Padding, attention masks, request admission or graph buffer ownership changes."]}
     }
   ],
   "downstream_impact": [
@@ -67,21 +85,18 @@
     "Graph capture and batch policy are separate hypotheses. Measure first-audio latency as well as throughput before choosing admission sizes."
   ],
   "recommendations": [
-    "Treat each mechanism as a separate transfer experiment; do not multiply isolated or combined-stack gains."
+    {
+      "id": "check-replay",
+      "text": "Vary graph capture and admission policy independently. Interleave unequal prompts with cancellation and slot reuse. Check that padding creates no requests and replay preserves live state.",
+      "when": {},
+      "requires": [{"ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership", "id": "slot-ownership"}, {"ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership", "id": "prefill-padding"}],
+      "limitations": ["Do not multiply isolated gains or attribute a combined result to one policy. Measure first-audio latency and throughput separately after warmup."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:46:05Z", "reason": "The admission loop and codec replay have distinct shape and ownership constraints.", "revisit_when": ["Admission policy, slot compaction or graph buffer lifetime changes."]}
+    }
   ],
   "validation_plan": [
     "Exercise changing batch sizes, mixed prompt lengths, graph misses, cancellation, slot reuse and capacity growth.",
     "Verify retained outputs are not overwritten by subsequent replays and dummy rows cannot become requests.",
     "Separate startup capture and warmup from timed service; repeat paired baseline/candidate workloads with lifecycle and quality checks."
-  ],
-  "limitations": [
-    "Unseen shapes can incur capture work during service.",
-    "Larger admission batches may improve throughput while delaying first audio.",
-    "Standalone combined-stack measurements do not isolate graph or scheduler contributions.",
-    "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

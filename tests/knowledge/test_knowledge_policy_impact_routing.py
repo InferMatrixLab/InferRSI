@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 
 BEFORE = "a" * 40
 CURRENT = "b" * 40

@@ -26,17 +26,21 @@ from uuid import uuid4
 
 from ...patch import install_specs, module_role
 from ...protocol import (
+    MAX_DIAGNOSTIC_ENTRIES,
     MAX_MESSAGE_BYTES,
     MUTATIONS,
     BoxError,
     Command,
     Identity,
+    LateReceipt,
+    decode,
     encode,
+    pack_failure_diagnostics,
     receipt,
 )
 from .config import parse_workload
 from .owned import OwnedLab
-from .participants import Participants
+from .participants import Participants, failure_entry
 from .worker_base import decode_json_rpc_value, encode_json_rpc_value
 
 _MANAGED_OPTIONS = frozenset(
@@ -64,8 +68,7 @@ _SINGLE_GROUP_PARALLEL_KEYS = (
     "decode_context_parallel_size",
 )
 _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
-_PROFILER_HEADER = "X-Inferrsi-Box-Profiler"
-_PROFILE_PATHS = frozenset({"/start_profile", "/stop_profile"})
+_PROFILE_ACK_LIMIT = 65536
 _METRIC_SUCCESS_NAME = "vllm:request_success_total"
 _SUCCESSFUL_METRIC_FINISH_REASONS = frozenset({"stop", "length"})
 _SUCCESSFUL_SSE_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
@@ -433,7 +436,6 @@ class _InferenceProxy:
         self._active_upstreams: set[socket.socket] = set()
         self._in_flight: set[_ProxyRequestState] = set()
         self._active_stage_id: str | None = None
-        self._profiler_stage_id: str | None = None
         self._stage_completed: dict[str, int] = {}
         self._completed_requests = 0
         self._closed = False
@@ -456,12 +458,7 @@ class _InferenceProxy:
                 self.close_connection = True
 
             def _handle(self) -> None:
-                profiler = self.command == "POST" and self.path in _PROFILE_PATHS
-                token = self.headers.get(_PROFILER_HEADER)
-                if profiler and (not token or token != proxy._profiler_stage_id):
-                    self._send_local_error(403, _FORBIDDEN_BODY)
-                    return
-                if not profiler and not _is_allowed_inference_route(self.command, self.path):
+                if not _is_allowed_inference_route(self.command, self.path):
                     self._send_local_error(403, _FORBIDDEN_BODY)
                     return
                 if proxy._is_isolated():
@@ -485,9 +482,7 @@ class _InferenceProxy:
                     headers: dict[str, str] = {}
                     for key, value in self.headers.items():
                         low = key.lower()
-                        if low in _HOP_BY_HOP_HEADERS or low in (
-                            "host", "content-length", _PROFILER_HEADER.lower(),
-                        ):
+                        if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
                             continue
                         headers[key] = value
                     headers["Host"] = "localhost"
@@ -501,9 +496,6 @@ class _InferenceProxy:
                     with proxy._lock:
                         if proxy._closed:
                             self._send_local_error(503, _ISOLATED_BODY)
-                            return
-                        if profiler and token != proxy._profiler_stage_id:
-                            self._send_local_error(403, _FORBIDDEN_BODY)
                             return
                         if upstream_sock is not None:
                             proxy._active_upstreams.add(upstream_sock)
@@ -740,12 +732,11 @@ class _InferenceProxy:
             self._in_flight.discard(state)
             self._cond.notify_all()
 
-    def begin_stage(self, stage_id: str, *, allow_profiler: bool = False) -> bool:
+    def begin_stage(self, stage_id: str) -> bool:
         with self._lock:
             if self._closed:
                 return False
             self._active_stage_id = stage_id
-            self._profiler_stage_id = stage_id if allow_profiler else None
             self._stage_completed = {stage_id: 0}
             return True
 
@@ -762,7 +753,6 @@ class _InferenceProxy:
             count = self._stage_completed.pop(stage_id, None)
             if self._active_stage_id == stage_id:
                 self._active_stage_id = None
-                self._profiler_stage_id = None
             return count
 
     def settled_completed_requests(self, deadline: float | None = None) -> int:
@@ -814,15 +804,18 @@ def _require(proof: bool, reason: str) -> None:
         raise BoxError("in_doubt", reason)
 
 
-def _read_bounded(response: http.client.HTTPResponse) -> bytes:
-    raw = response.read(MAX_MESSAGE_BYTES + 1)
-    if len(raw) > MAX_MESSAGE_BYTES:
+def _read_bounded(response: http.client.HTTPResponse, *, limit: int = MAX_MESSAGE_BYTES) -> bytes:
+    raw = response.read(limit + 1)
+    if len(raw) > limit:
         raise BoxError("in_doubt", "native vLLM HTTP response exceeded frame limit")
     return raw
 
 
 @contextmanager
-def _uds_http_connection(uds_path: Path, deadline: float, cancellation: Event | None = None):
+def _uds_http_connection(
+    uds_path: Path, deadline: float, cancellation: Event | None = None, *,
+    preserve_complete=False,
+):
     timeout = _remaining(deadline, cancellation)
     with closing(_UnixHTTPConnection(str(uds_path), timeout=timeout)) as channel:
         channel.connect()
@@ -839,9 +832,10 @@ def _uds_http_connection(uds_path: Path, deadline: float, cancellation: Event | 
         timer.start()
         try:
             yield channel
-            if timed_out.is_set():
-                raise TimeoutError("Box HTTP operation timed out")
-            _remaining(deadline, cancellation)
+            if not preserve_complete:
+                if timed_out.is_set():
+                    raise TimeoutError("Box HTTP operation timed out")
+                _remaining(deadline, cancellation)
         except (OSError, http.client.HTTPException, ValueError):
             if timed_out.is_set():
                 raise TimeoutError("Box HTTP operation timed out") from None
@@ -926,20 +920,7 @@ class _HttpWorkerGroup:
         self.boot = boot
         self.process_group = process_group
         self.ranks = frozenset(range(world_size))
-
-    def _index(self, values: Any) -> dict[int, dict[str, Any]]:
-        _require(isinstance(values, list), "worker replies did not provide a rank list")
-        indexed: dict[int, dict[str, Any]] = {}
-        for item in values:
-            _require(isinstance(item, dict), "worker RPC reply must be a JSON object")
-            rank = item.get("rank")
-            _require(
-                type(rank) is int and rank in self.ranks and rank not in indexed,
-                "worker RPC did not cover each distinct rank",
-            )
-            indexed[rank] = item
-        _require(set(indexed) == self.ranks, "worker RPC omitted one or more ranks")
-        return dict(sorted(indexed.items()))
+        self._rank_by_pid = {entry["pid"]: rank for rank, entry in boot.items()}
 
     def call(
         self,
@@ -959,42 +940,108 @@ class _HttpWorkerGroup:
             separators=(",", ":"),
         )
         # Single non-retried HTTP call per phase (especially critical for commit/finalize).
-        replies = self.lab._collective_rpc(
-            "box_group_rpc_json",
-            [payload_json],
-            deadline=command.deadline,
-            cancellation=cancellation,
-        )
-        _remaining(command.deadline, cancellation)
+        try:
+            replies = self.lab._collective_rpc(
+                "box_group_rpc_json",
+                [payload_json],
+                deadline=command.deadline,
+                cancellation=cancellation,
+            )
+        except (OSError, BoxError, http.client.HTTPException) as error:
+            code = ("deadline_exceeded" if isinstance(error, TimeoutError)
+                    else error.code if isinstance(error, BoxError) else "in_doubt")
+            reason = "missing_receipt"
+            if isinstance(error, BoxError) and isinstance(error.__cause__, ValueError):
+                reason, code = "decode_error", "malformed"
+            raise BoxError("in_doubt", str(error), failure_diagnostics=pack_failure_diagnostics(
+                failure_entry(command, action, {"rank": rank, "role": "worker"}, reason, code)
+                for rank in sorted(self.ranks)
+            )) from error
+
         expected = asdict(command.expected)
-        frames = self._index(replies)
-        for rank, raw_frame in frames.items():
+        indexed, duplicates, failures = {}, set(), []
+        for frame in replies:
+            pid = frame.get("pid") if isinstance(frame, dict) else None
+            rank = self._rank_by_pid.get(pid) if type(pid) is int else None
+            if rank is None:
+                continue
+            try:
+                if os.getpgid(pid) != self.process_group:
+                    continue
+            except OSError:
+                continue
+            if rank in indexed:
+                duplicates.add(rank)
+            else:
+                indexed[rank] = frame
+        frames, received = {}, []
+        for rank in sorted(self.ranks):
             boot = self.boot[rank]
-            frame = {**raw_frame, "result": decode_json_rpc_value(raw_frame.get("result"))}
-            frames[rank] = frame
-            pid = frame.get("pid")
-            _require(
-                pid == boot["pid"]
-                and frame.get("device") == boot["device"]
-                and frame.get("role") == "worker"
-                and type(pid) is int
-                and pid > 0
-                and os.getpgid(pid) == self.process_group,
-                "worker RPC came from an unbound process",
-            )
-            _require(
-                frame.get("phase") == action
-                and frame.get("operation_id") == command.operation_id
-                and frame.get("transaction_id") == command.transaction_id
-                and frame.get("requested") == expected
-                and frame.get("identity") in valid_identities,
-                "worker RPC returned stale command or activation evidence",
-            )
-            if frame.get("error") is not None and not (
-                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
+            route = {"rank": rank, "role": "worker"}
+            if rank not in indexed:
+                failures.append(failure_entry(
+                    command, action, route, "missing_receipt", "in_doubt",
+                ))
+                continue
+            frame = indexed[rank]
+            fields = [name for name, valid in (
+                ("rank", type(frame.get("rank")) is int and frame["rank"] == rank),
+                ("pid", rank not in duplicates),
+                ("device", frame.get("device") == boot["device"]),
+                ("role", frame.get("role") == route["role"]),
+                ("phase", frame.get("phase") == action),
+                ("operation_id", frame.get("operation_id") == command.operation_id),
+                ("transaction_id", frame.get("transaction_id") == command.transaction_id),
+                ("requested", frame.get("requested") == expected
+                 and type(frame["requested"]["generation"]) is int),
+                ("identity", frame.get("identity") in valid_identities
+                 and type(frame["identity"]["generation"]) is int),
+                ("result", "result" in frame),
+                ("error", "error" in frame),
+            ) if not valid]
+            if fields:
+                failures.append(failure_entry(
+                    command, action, route, "field_mismatch", "conflict", fields,
+                ))
+                continue
+            received.append(rank)
+            route["identity"] = next(identity for identity in valid_identities
+                                     if identity == frame["identity"])
+            try:
+                result = decode_json_rpc_value(frame.get("result"))
+            except (BoxError, ValueError, TypeError, RecursionError):
+                failures.append(failure_entry(command, action, route, "decode_error", "malformed"))
+                continue
+            error = frame.get("error")
+            if error is not None and not (
+                action == "commit" and error in ("worker_error", "rebuild_failed")
             ):
-                raise BoxError("in_doubt", "participant did not settle its RPC")
-        return {f"workers/rank{rank}": frame for rank, frame in frames.items()}
+                reason = "participant_in_doubt" if error == "in_doubt" else "missing_receipt"
+                failures.append(failure_entry(command, action, route, reason, error))
+                continue
+            frames[f"workers/rank{rank}"] = {**frame, **route, "result": result}
+        omitted = len(replies) - len(indexed)
+        diagnostics = pack_failure_diagnostics(failures, omitted) if failures or omitted else None
+        if received and (monotonic() >= command.deadline or (
+            cancellation is not None and cancellation.is_set()
+        )):
+            details = {"late_rpc": {
+                "phase": action, "ranks": received[:MAX_DIAGNOSTIC_ENTRIES],
+                "omitted_count": max(0, len(received) - MAX_DIAGNOSTIC_ENTRIES),
+            }}
+            raise LateReceipt(
+                "worker RPC arrived after its admission window",
+                encode(receipt(
+                    command, command.expected, "in_doubt", phase="in_doubt", details=details,
+                )),
+                failure_diagnostics=diagnostics,
+            )
+        if diagnostics is not None:
+            raise BoxError(
+                "in_doubt", "participant did not settle its RPC",
+                failure_diagnostics=diagnostics,
+            )
+        return frames
 
 
 class NativeHttpVllmLab(OwnedLab):
@@ -1051,6 +1098,7 @@ class NativeHttpVllmLab(OwnedLab):
         self._identity: Identity | None = None
         self._participants: Participants | None = None
         self._isolated = False
+        self._profiler_active = False
         self._pause_supports_clear_cache = True
         self._last_drain_audit: dict[str, Any] | None = None
         self._active_cancellation: Event | None = None
@@ -1058,6 +1106,10 @@ class NativeHttpVllmLab(OwnedLab):
     @property
     def isolated(self) -> bool:
         return self._isolated
+
+    @property
+    def profiler_active(self) -> bool:
+        return self._profiler_active
 
     @property
     def last_drain_audit(self) -> dict[str, Any] | None:
@@ -1139,12 +1191,19 @@ class NativeHttpVllmLab(OwnedLab):
         headers: dict[str, str] | None = None,
         deadline: float,
         cancellation: Event | None = None,
+        limit: int = MAX_MESSAGE_BYTES,
+        preserve_complete: bool = False,
     ) -> tuple[int, bytes]:
         assert self._uds_path is not None
-        with _uds_http_connection(self._uds_path, deadline, cancellation) as channel:
+        with _uds_http_connection(
+            self._uds_path, deadline, cancellation, preserve_complete=preserve_complete,
+        ) as channel:
             channel.request(method, path, body=body, headers=headers or {})
             with channel.getresponse() as response:
-                return response.status, _read_bounded(response)
+                data = _read_bounded(response, limit=limit)
+                if preserve_complete and response.length:
+                    raise http.client.IncompleteRead(data, response.length)
+                return response.status, data
 
     def _request_json(
         self,
@@ -1154,6 +1213,7 @@ class NativeHttpVllmLab(OwnedLab):
         payload: dict[str, Any] | None = None,
         deadline: float,
         cancellation: Event | None = None,
+        preserve_complete: bool = False,
     ) -> tuple[int, Any]:
         body = None
         headers: dict[str, str] = {}
@@ -1161,7 +1221,8 @@ class NativeHttpVllmLab(OwnedLab):
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
         status, raw = self._request_raw(
-            method, path, body=body, headers=headers, deadline=deadline, cancellation=cancellation
+            method, path, body=body, headers=headers, deadline=deadline, cancellation=cancellation,
+            preserve_complete=preserve_complete,
         )
         if not raw:
             return status, None
@@ -1188,6 +1249,7 @@ class NativeHttpVllmLab(OwnedLab):
             payload={"method": method, "args": args, "kwargs": {}, "timeout": timeout},
             deadline=deadline,
             cancellation=cancellation,
+            preserve_complete=method == "box_group_rpc_json",
         )
         if status in (404, 405) and allow_missing_route:
             raise BoxError(
@@ -1307,11 +1369,82 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", f"native /metrics returned HTTP {status}")
         return _parse_request_success_total(raw.decode("utf-8", errors="replace"))
 
-    def begin_inference_stage(self, stage_id: str, *, allow_profiler: bool = False) -> bool:
+    def start_profile(self, deadline: float, cancellation: Event | None = None) -> None:
+        """Start vLLM profiling over the owner-only controller UDS."""
+        if self._isolated or self._uds_path is None or self._identity is None:
+            raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if self._profiler_active:
+            raise BoxError("invalid_request", "native HTTP profiler session is already active")
+        _remaining(deadline, cancellation)
+        try:
+            status, _ = self._request_raw(
+                "POST",
+                "/start_profile",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+                deadline=deadline,
+                cancellation=cancellation,
+                limit=_PROFILE_ACK_LIMIT,
+            )
+        except TimeoutError:
+            self.isolate()
+            raise
+        except BoxError as exc:
+            self.isolate()
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("in_doubt", f"native /start_profile failed: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /start_profile failed: {exc}") from exc
+        if status in (404, 405):
+            raise BoxError(
+                "restart_required",
+                f"vLLM server missing /start_profile endpoint (HTTP {status})",
+            )
+        if not 200 <= status < 300:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /start_profile returned HTTP {status}")
+        self._profiler_active = True
+
+    def stop_profile(self, deadline: float, cancellation: Event | None = None) -> None:
+        """Stop vLLM profiling over the owner-only controller UDS."""
+        if self._isolated or self._uds_path is None or self._identity is None:
+            raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if not self._profiler_active:
+            raise BoxError("invalid_request", "native HTTP profiler session is not active")
+        try:
+            _remaining(deadline, cancellation)
+            status, _ = self._request_raw(
+                "POST",
+                "/stop_profile",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+                deadline=deadline,
+                cancellation=cancellation,
+                limit=_PROFILE_ACK_LIMIT,
+            )
+        except TimeoutError:
+            self.isolate()
+            raise
+        except BoxError as exc:
+            self.isolate()
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("in_doubt", f"native /stop_profile failed: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /stop_profile failed: {exc}") from exc
+        if not 200 <= status < 300:
+            self.isolate()
+            raise BoxError("in_doubt", f"native /stop_profile returned HTTP {status}")
+        self._profiler_active = False
+
+    def begin_inference_stage(self, stage_id: str) -> bool:
         """Start stage-scoped completion attribution on the loopback inference proxy."""
         if self._isolated or self._proxy is None:
             return False
-        return self._proxy.begin_stage(stage_id, allow_profiler=allow_profiler)
+        return self._proxy.begin_stage(stage_id)
 
     def finish_inference_stage(
         self, stage_id: str, deadline: float | None = None
@@ -1376,6 +1509,8 @@ class NativeHttpVllmLab(OwnedLab):
             ("POST", "/resume", None),
             ("POST", "/abort_requests", b"{}"),
             ("POST", "/reset_prefix_cache", None),
+            ("POST", "/start_profile", b"{}"),
+            ("POST", "/stop_profile", b"{}"),
             ("POST", "/v1/../pause?mode=wait", None),
         ):
             headers = {"Content-Type": "application/json"} if body is not None else {}
@@ -1400,6 +1535,7 @@ class NativeHttpVllmLab(OwnedLab):
         self.launches += 1
         self.startup = None
         self._isolated = False
+        self._profiler_active = False
         self._identity = None
         self._participants = None
         self._last_drain_audit = None
@@ -1534,6 +1670,7 @@ class NativeHttpVllmLab(OwnedLab):
         self._stop_proxy()
         self._port = None
         self._uds_path = None
+        self._profiler_active = False
         return super().cleanup(deadline)
 
     def isolate(self) -> None:
@@ -1560,6 +1697,10 @@ class NativeHttpVllmLab(OwnedLab):
         _remaining(deadline, cancellation)
         if self._isolated:
             raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        if self._profiler_active:
+            raise BoxError(
+                "invalid_request", "cannot pause native HTTP engine while profiling is active"
+            )
         now = monotonic()
         total_remaining = _remaining(deadline, cancellation)
         if allow_abort_escalation and total_remaining > 0.2:
@@ -1677,6 +1818,12 @@ class NativeHttpVllmLab(OwnedLab):
         _remaining(deadline, cancellation)
         if command.expected != self._identity:
             return self._error_receipt(command, "stale_instance", "activation changed")
+        if self._profiler_active:
+            return self._error_receipt(
+                command,
+                "invalid_request",
+                f"cannot run Box {command.operation} while profiling is active",
+            )
         rejected = self._reject_unsupported_role(command)
         if rejected is not None:
             return rejected
@@ -1735,8 +1882,54 @@ class NativeHttpVllmLab(OwnedLab):
             force_reset_cache=residual_aborted,
         )
         self._identity = next_identity
-        self._resume(deadline, cancellation)
+        try:
+            self._resume(deadline, cancellation)
+        except TimeoutError as error:
+            raise LateReceipt(str(error), reply) from error
+        except (OSError, BoxError, http.client.HTTPException) as error:
+            diagnostic = decode(reply)["details"].get("failure_diagnostics")
+            if diagnostic is not None:
+                raise BoxError("in_doubt", str(error), failure_diagnostics=diagnostic) from error
+            raise
         return reply
+
+    def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
+        if (
+            type(enabled) is not bool or not self.config.auto_bind_modules
+            or self.isolated or self._identity != identity
+        ):
+            raise BoxError("in_doubt", "instrumentation switch does not match the active service")
+        workers = self.startup["workers"]
+        expected = {worker["rank"]: worker["pid"] for worker in workers}
+        activation = asdict(identity)
+        try:
+            self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=False)
+            if self.config.prefix_caching_enabled:
+                _require(self._reset_prefix_cache(deadline, cancellation) is True,
+                         "instrumentation switch could not reset prefix cache")
+            replies = self._collective_rpc(
+                "box_set_instrumentation_json",
+                [json.dumps({"identity": activation, "enabled": enabled})],
+                deadline=deadline, cancellation=cancellation,
+            )
+            _require(
+                len(replies) == len(expected)
+                and all(isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == activation
+                        and type(reply["identity"]["generation"]) is int
+                        and reply.get("enabled") is enabled
+                        and reply.get("reset_items") == list(self.config.reset_items)
+                        for reply in replies)
+                and {reply.get("rank"): reply.get("pid") for reply in replies} == expected,
+                "instrumentation switch did not verify every worker",
+            )
+            self._resume(deadline, cancellation)
+        except Exception:
+            self.isolate()
+            raise
+        return sorted(replies, key=lambda reply: reply["rank"])
 
     def _run_check(
         self, command: Command, deadline: float, cancellation: Event | None

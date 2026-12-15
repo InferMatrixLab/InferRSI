@@ -182,7 +182,7 @@ Prepare the executable brief and confirm the final card using the [campaign hand
 inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> --target-review <review.json> ...
 inferrsi session baseline --session <campaign>
 inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
-inferrsi find "<question>" --session <campaign>
+inferrsi find "<question>" --session <campaign> --purpose mechanism --conditions <target.json> --kinds record
 # Run the scoped read command returned for the selected hit.
 inferrsi session round --session <campaign> --candidate <committed-project> --hypothesis <text>
 inferrsi session profile --session <campaign> --round <round-number>
@@ -266,36 +266,67 @@ Search records carry `qualification: search_only`. Submit a selected checkout
 to `session round` for independent confirmation. `session final` starts a
 separate service from the selected frozen revision.
 
+On hosts whose runtime provides fork/UDS/flock capabilities
+(`zygote_platform_capabilities()`) with `native_serve.backend == "vllm_ascend"`,
+both Box `session round` (`plan["box_round"]`) and `session screen-candidates`
+enable a session-scoped Ascend Zygote (`<session>/zygote/`) by default
+(`evaluation_settings["box_zygote"]["enabled"]` defaults to `true`) across
+single- and multi-rank topologies (`TP >= 1`, `PP >= 1`, `DP >= 1`,
+`world_size = TP * PP * DP`) when the built-in `npu-smi` HBM probe covers every
+physical device (`len(physical_devices) >= world_size`). Safe env-only
+`launch["prefix"]` wrappers (`env [-u KEY] [KEY=VAL]...`) are applied directly
+to the forked child; incompatible external wrapper binaries (such as `numactl`
+or profilers) and hosts lacking fork capabilities fail closed to cold launch.
+The session Zygote keeps `torch.npu.is_initialized() == False` before `fork()`
+so all ranks inherit pre-imported modules cleanly and initialize independent
+CANN/HCCL contexts after fork. It records both a pre-campaign HBM baseline
+(`baseline_hbm_mb`, used for full teardown) and a post-ready resident HBM
+baseline (`resident_baseline_hbm_mb`, used to verify each consumer exit while
+the Zygote remains warm). Idle timeout self-exit (`idle_timeout_seconds`,
+default `600s`) executes only when `live_children == 0` under `recovery.lock`
+to prevent attach-vs-exit races. Set `"box_zygote": {"enabled": false}` to opt
+out unconditionally, or set `"box_zygote": {"enabled": true}` to fail closed
+whenever required capabilities or full-topology HBM probing are unavailable.
+`session final` always retires and verifies every reserved NPU against the
+pre-campaign baseline (`hbm_baseline_kind == "pre_campaign"`) before running on
+an independent cold service. vLLM-Omni is not part of this Zygote path. Zygote
+cleanup receipts (`zygote/cleanup-receipt.json`) gate `DeviceLease` quarantine
+release on teardown, retirement, and `session recover`.
+
 ## Native managed rounds
 
-With Box approved for formal rounds at `session start project`, a registered Box
-profile may include `native_serve`. Set its `backend` to `vllm` or `vllm_ascend`
-and provide the model and serving options. For one host and one tensor-parallel
-group, set `engine_args.tensor_parallel_size` to the group size and keep data and
-pipeline parallel sizes at 1. For TP greater than 1, use
-`workload_input.witness_policy: all_ranks` and an enrolled workload that exercises
-the changed code on each worker. The formal ready and activation records bind
-every rank to its PID and to the owned service.
+For opt-in formal rounds, the evaluation configuration can declare a qualified
+`box_adapter` for native eager `vllm` or `vllm_ascend`. Supply `id`, `device`,
+`participant`, the `qualification` and `round_qualification` evidence references,
+`reset_items`, `workload`, `workload_input`, `warmup_requests`, and `native_serve`.
+Set `qualified_registration` to the registration recorded in that qualification
+evidence for the approved adapter, conditions, and evaluation protocol. The
+registration can be recorded during qualification with
+`runtime_box_round_adapter(...).registration`, using `conditions_digest` and
+`protocol_digest` for the qualified inputs. A missing or mismatched registration
+routes the round to cold evaluation.
+Use `workload_input.witness_policy: all_ranks` for tensor parallel size greater
+than one. The ready and activation records bind every rank to its PID.
 
-The native profile supplies the Box launcher. Its `executable`, `serve_args`, and
-`env` can use retained path replacements such as `{protocol}` and `{candidate}`.
-The frozen project's `service` command handles independent starts. A Box-managed
-cold fallback starts the submitted revision directly. After evaluation and
-profiling, the manager keeps that service if the candidate becomes the new
-comparison parent and retires it otherwise. For a hot round, the manager keeps
-the service and retains or removes the patch according to the round selection.
+The adapter supplies the launcher. Its executable, serving arguments and
+environment can use retained path replacements such as `{protocol}` and
+`{candidate}`. In `native_serve.source_roots`, map each qualified Python package
+to its directory under `{candidate}`. For a standalone module, use the directory
+containing its Python file. New helpers require a qualified `create_module_roots`
+entry. The project service command supplies independent starts.
 
-The next `session round` checks whether the resident matches its comparison
-parent and supports the new delta. When it does, Box patches the same service.
-When there is no resident, the manager checks the profile, changed files and
-source rules that can be decided before launch. An admitted candidate proceeds
-from Box startup directly to the patch transaction. A rejected candidate starts
-cold from its submitted revision. Box can still require a cold fallback when
-the patch transaction encounters a restriction in the live process.
+The round checks the complete Git diff against the approved source scope and
+verifies each changed callable on every participating rank. A hot transaction
+owns any bindings it first registers. A selected round keeps them with its
+patch. Rollback removes the round's registrations and restores the hot parent.
+An inadmissible round uses the submitted revision after verified retirement.
 
 Use the same performance and quality collectors on both paths. Native hot
 rounds check the owned inference proxy's completed request counts for each
 evaluation stage, and check the server's success counter when vLLM reports it.
+After the execution check, a runtime-bound round verifies that every worker
+has disabled its witness hooks before warmup and scoring. The hot service
+re-enables them for the next candidate's check.
 
 HTTP profiling runs on the live candidate through the same request window. A
 `commands.profile` adapter can send `INFERRSI_BOX_PROFILER_TOKEN` as the
@@ -520,7 +551,14 @@ and ownership/run IDs without content fingerprints.
 
 `dashboard --input <campaign>` displays separate objective units, stage results,
 selection, repair history, reference epoch, reminders and final prerequisites.
-There is no summed multi-objective speedup. Service-mode knowledge capture retains
+There is no summed multi-objective speedup.
+
+On a sealed release, service Find requires an explicit Record `--purpose`.
+Choose `mechanism` for an explanation or `action` for a recommendation.
+Pass known facts in `--conditions` and run the returned `read_args`. A search
+without a purpose stops before touching the legacy catalog or saving a receipt.
+
+On an unsealed checkout, legacy knowledge capture retains
 source text and existing commit attribution without the old content-identity
 reader. Find ranks the package catalog and retains the selected source files
 before publishing its receipt. Read and its page continuations use that source
@@ -531,6 +569,19 @@ fingerprint fields. A historical search without retained source files must be
 repeated to supply new reads; its saved deliveries remain readable.
 Checkout and store sources require content identity
 and are unavailable in this mode.
+
+For [scoped Record decisions](../knowledge-operations.md#ask-which-record-items-apply),
+Knowledge verifies the original sealed generation and its permissions.
+Read compares the retained sources with those authorized values, rechecks
+eligibility and verifies the prepared text by value. Service records contain
+the approved view and source attribution without adding content fingerprints
+to service data or embedding an ordinary receipt in text. A source commit
+alone cannot establish that the text is unchanged.
+
+After cleanup, saved deliveries remain visible. A detached observation reports
+that it cannot recheck the source. It does not prove model consumption.
+If the original authorization, generation or retained inputs are unavailable,
+start a new Find. A later installation cannot complete the earlier search.
 Captured material proves preparation, not model consumption.
 
 `summary.usage` covers caller-supplied round-attempt exports, including explicit

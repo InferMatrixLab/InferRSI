@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from tools import compare_find_layouts as replay
+from tools.knowledge import compare_find_layouts as replay
 
 
 @pytest.mark.parametrize("dirty", ["index", "tracked", "untracked", "replacement"])

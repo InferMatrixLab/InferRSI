@@ -3,7 +3,7 @@
 import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 # Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
 # indicates an absent or unstarted device and must not satisfy device selection).
@@ -17,6 +17,7 @@ _TOPO_DEVICE_RE = re.compile(r"^NPU(0|[1-9][0-9]*)$")
 _TOPO_LINK_VALUES = frozenset(
     {"X", "HCCS", "HCCS_SW", "PIX", "PXB", "PHB", "SYS", "SIO", "NODE", "NA"}
 )
+_HIGH_SPEED_TOPO_LINKS = frozenset({"HCCS", "HCCS_SW", "SIO"})
 _TOPO_CPU_AFFINITY_RE = re.compile(
     r"^(?:[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*|NA|N/A|-)$", re.IGNORECASE
 )
@@ -471,6 +472,152 @@ def _parse_npu_smi_topo(stdout: str, *, discovered_ids: Sequence[str]) -> dict:
         "devices": col_ids,
         "matrix": matrix,
     }
+
+
+def _validate_link_tiers(link_tiers: Sequence[str]) -> frozenset[str]:
+    if isinstance(link_tiers, (str, bytes, bytearray)) or not isinstance(link_tiers, Sequence):
+        raise ValueError(
+            "link_tiers must be a non-empty sequence of high-speed Ascend topology links"
+        )
+    tier_list = list(link_tiers)
+    if not tier_list:
+        raise ValueError(
+            "link_tiers must be a non-empty sequence of high-speed Ascend topology links"
+        )
+    allowed: set[str] = set()
+    for tier in tier_list:
+        if type(tier) is not str:
+            raise ValueError(f"link_tiers entries must be strings, got {type(tier).__name__}")
+        if tier not in _HIGH_SPEED_TOPO_LINKS:
+            raise ValueError(
+                f"Unsupported or non-high-speed Ascend topology link tier: {tier!r}"
+            )
+        if tier in allowed:
+            raise ValueError(f"Duplicate link tier in link_tiers: {tier!r}")
+        allowed.add(tier)
+    return frozenset(allowed)
+
+
+def derive_topology_device_groups(
+    topology_parsed: Mapping[str, object],
+    *,
+    device_ids: Sequence[str],
+    link_tiers: Sequence[str] = ("HCCS", "SIO"),
+) -> list[list[str]]:
+    """Derive deterministic clique device groups from observed ``npu-smi info -t topo`` data."""
+    allowed_links = _validate_link_tiers(link_tiers)
+
+    if isinstance(device_ids, (str, bytes, bytearray)) or not isinstance(device_ids, Sequence):
+        raise ValueError("device_ids must be a non-empty sequence of distinct non-empty strings")
+    requested_ids = list(device_ids)
+    if not requested_ids:
+        raise ValueError("device_ids must be a non-empty sequence of distinct non-empty strings")
+    seen_requested: set[str] = set()
+    for dev_id in requested_ids:
+        if type(dev_id) is not str or not dev_id.strip():
+            raise ValueError("device_ids entries must be non-empty strings")
+        if dev_id in seen_requested:
+            raise ValueError(f"Duplicate device ID in device_ids: {dev_id!r}")
+        seen_requested.add(dev_id)
+
+    if not isinstance(topology_parsed, Mapping):
+        raise ValueError("topology_parsed must be a mapping with observed Ascend topology")
+    status = topology_parsed.get("status")
+    if status != "observed":
+        reason = topology_parsed.get("reason")
+        detail = f": {reason}" if isinstance(reason, str) and reason.strip() else ""
+        raise ValueError(f"Ascend topology is not observed (status={status!r}){detail}")
+
+    observed_devices = topology_parsed.get("devices")
+    if not isinstance(observed_devices, list) or not observed_devices:
+        raise ValueError("Observed Ascend topology must include a non-empty 'devices' list")
+    observed_set: set[str] = set()
+    for dev_id in observed_devices:
+        if type(dev_id) is not str or not dev_id.strip():
+            raise ValueError("Observed Ascend topology 'devices' entries must be non-empty strings")
+        if dev_id in observed_set:
+            raise ValueError(f"Duplicate device ID in observed Ascend topology: {dev_id!r}")
+        observed_set.add(dev_id)
+
+    matrix = topology_parsed.get("matrix")
+    if not isinstance(matrix, Mapping) or len(matrix) != len(observed_set):
+        raise ValueError("Observed Ascend topology 'matrix' must be a square mapping over devices")
+    for src_id in observed_devices:
+        if src_id not in matrix:
+            raise ValueError(f"Observed Ascend topology matrix is missing row for NPU{src_id}")
+        row = matrix[src_id]
+        if not isinstance(row, Mapping) or len(row) != len(observed_set):
+            raise ValueError(
+                f"Observed Ascend topology matrix row for NPU{src_id} must match observed devices"
+            )
+        for dst_id in observed_devices:
+            if dst_id not in row:
+                raise ValueError(
+                    f"Observed Ascend topology matrix row NPU{src_id} "
+                    f"is missing column NPU{dst_id}"
+                )
+            link = row[dst_id]
+            if type(link) is not str or link not in _TOPO_LINK_VALUES:
+                raise ValueError(
+                    f"Invalid Ascend topology link token at ({src_id!r}, {dst_id!r}): {link!r}"
+                )
+            if src_id == dst_id and link != "X":
+                raise ValueError(
+                    f"Invalid diagonal self-link in Ascend topology matrix "
+                    f"for NPU{src_id}: {link!r}"
+                )
+            if src_id != dst_id and link == "X":
+                raise ValueError(
+                    f"Unexpected self-link between distinct devices NPU{src_id} and NPU{dst_id}"
+                )
+
+    for idx, src_id in enumerate(observed_devices):
+        for dst_id in observed_devices[idx + 1 :]:
+            if matrix[src_id][dst_id] != matrix[dst_id][src_id]:
+                raise ValueError(
+                    f"Asymmetric Ascend topology link between NPU{src_id} and NPU{dst_id}"
+                )
+
+    missing = [dev_id for dev_id in requested_ids if dev_id not in observed_set]
+    if missing:
+        raise ValueError(
+            f"Requested Ascend device IDs absent from observed topology: {', '.join(missing)}"
+        )
+
+    order = {dev_id: idx for idx, dev_id in enumerate(requested_ids)}
+    visited: set[str] = set()
+    groups: list[list[str]] = []
+
+    for seed in requested_ids:
+        if seed in visited:
+            continue
+        component: list[str] = []
+        stack: list[str] = [seed]
+        visited.add(seed)
+        while stack:
+            current = stack.pop()
+            component.append(current)
+            row = matrix[current]
+            for neighbor in requested_ids:
+                if neighbor in visited or neighbor == current:
+                    continue
+                if row[neighbor] in allowed_links:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+
+        component.sort(key=order.__getitem__)
+        for idx, src_id in enumerate(component):
+            for dst_id in component[idx + 1 :]:
+                link = matrix[src_id][dst_id]
+                if link not in allowed_links:
+                    raise ValueError(
+                        f"Non-clique Ascend topology component {component}: "
+                        f"NPU{src_id} and NPU{dst_id} have link {link!r}, "
+                        f"not in {sorted(allowed_links)}"
+                    )
+        groups.append(component)
+
+    return groups
 
 
 def inspect_devices(*, command, device_ids=(), device_model=None, **kwargs):

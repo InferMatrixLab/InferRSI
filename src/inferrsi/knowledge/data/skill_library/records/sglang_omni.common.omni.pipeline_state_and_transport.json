@@ -1,76 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "sglang_omni.common.omni.pipeline_state_and_transport",
   "title": "SGLang-Omni stage DAG, process replicas and transport lifetime",
   "repo": "sglang_omni",
   "backend": "common",
   "component": "omni",
   "scenario": "omni.*",
-  "status": "imported",
+  "tags": ["pipeline", "dag", "scheduler", "replicas", "streaming", "transport"],
   "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
-  "translations": {
-    "zh-CN": {
-      "title": "SGLang-Omni 阶段 DAG、进程副本与传输生命周期",
-      "summary": "分别梳理普通、汇聚、流式和终止边，保持请求身份、取消状态与发送缓冲区所有权。"
-    }
-  },
-  "tags": [
-    "pipeline",
-    "dag",
-    "scheduler",
-    "replicas",
-    "streaming",
-    "transport"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-architecture/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
-    ],
+    "software": ["sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"],
     "conditions": [
       "Resolve the exact PipelineConfig, model variant, process placement and device topology.",
       "Annotate scheduler, process replica, TP ranks, tensor device and state owner per stage."
     ]
   },
-  "recommendations": [
-    "Trace admission through terminal merge and cancellation before changing placement or buffering; a process replica copies its stages and is not TP.",
-    "Keep shared local objects read-only and preserve the appropriate CUDA IPC or relay completion lifetime; only active fan-in sources should block completion."
-  ],
-  "validation_plan": [
-    "Test ordered chunks before EOS, aborted preparation/late outputs, fan-in completion and repeated cleanup.",
-    "Validate local versus cross-process/native transport behavior on the actual placement and hardware."
-  ],
   "limitations": [
     "This revision has no generic public transport selector and no supported OmniScheduler.event_loop_overlap toggle.",
     "Stage-list order need not equal execution order; transport implementation files do not imply selectable production support.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py#L257-L395",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "placement",
+      "locator": "Lines 257–266, 319–395. Logical process replicas, stage edges and tensor parallel device checks."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py#L147-L412",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "transport",
+      "locator": "Lines 147–169, 215–252, 301–333, 409–412. Local delivery, payload and stream routing, fallback and relay cleanup."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py#L2463-L2623",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "abort",
+      "locator": "Lines 2463–2486, 2578–2623. Stream events and deferred cleanup of a running abort."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "trace-stages",
+      "text": "Trace a request ID from admission through active fan-in edges, chunks, terminal merge and cancellation. Record each stage's process replica and TP ranks separately before moving or buffering it.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["placement", "abort"],
+      "limitations": ["Resolve the pipeline for the exact model and devices. The schema alone cannot establish an execution order or a complete drain."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "Process replicas are configured on logical processes. TP size belongs to a stage, and an abort may defer cleanup.", "revisit_when": ["The stage topology, replica plan or cancellation protocol changes."]}
+    },
+    {
+      "id": "check-handoff",
+      "text": "Keep shared local objects read-only. Trace sender ownership through actual CUDA IPC or relay completion, including fallback and abort. Check late chunks and repeated cleanup before reusing a buffer.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["transport", "abort"],
+      "limitations": ["Inspect the active route and completion events on the deployed topology. Routing alone cannot guarantee sender-buffer safety."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The router distinguishes same-process objects, stream chunks and payloads, with a shared-memory fallback when CUDA IPC is unavailable.", "revisit_when": ["Transport selection, relay cleanup or running-request cancellation changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Test ordered chunks before EOS, aborted preparation/late outputs, fan-in completion and repeated cleanup.",
+    "Validate local versus cross-process/native transport behavior on the actual placement and hardware."
+  ],
+  "translations": {"zh-CN": {"title": "SGLang-Omni 阶段 DAG、进程副本与传输生命周期", "summary": "分别梳理普通、汇聚、流式和终止边，保持请求身份、取消状态与发送缓冲区所有权。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-architecture/SKILL.md"}
 }

@@ -1,83 +1,153 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets",
-  "title": "MiniMax-H3 SP head buckets reduce exposed All-to-All with quality still pending",
+  "title": "MiniMax-H3 sequence-parallel head buckets and exposed All-to-All",
+  "repo": "vllm_omni",
   "backend": "ascend",
+  "component": "diffusion",
   "scenario": "diffusion.video_generation",
-  "summary": "An open Ascend head-bucket pipeline overlaps projection/attention with communication; reported latency improves against the same-round chunk path, but full-model output equivalence remains unproven.",
-  "tags": [
-    "minimax_h3",
-    "ulysses",
-    "communication_overlap",
-    "head_buckets",
-    "quality_gate"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
-      "merge_commit": null,
-      "status": "open",
-      "accessed_at": "2026-10-09"
-    }
-  ],
+  "tags": ["minimax_h3", "ulysses", "communication_overlap", "head_buckets", "quality_gate"],
+  "summary": "The upstream comparison separates exposed communication from compute time. Its measurements precede the inspected refactor.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "MiniMax-H3"},
   "applicability": {
-    "hardware": [
-      "4× Ascend 910B"
-    ],
+    "hardware": ["4× Ascend 910B"],
     "software": [
       "vLLM 0.29.0, CANN 9.0.0",
       "Reported E2E source c36a9b6979a890c4ec9c3e8bf54000174134bea9; imported source revision f9e5d544d33428e17b818be3a01cb7d0956e4ead"
     ],
-    "models": [
-      "MiniMax-H3 Ref2VA"
-    ],
+    "models": ["MiniMax-H3 Ref2VA"],
     "conditions": [
       "SP4, 1344×768, 124 frames, 24 FPS, 8 steps, seed 3100, guidance 1, flow shift 12",
       "Chunk size 64 MiB unchanged; head buckets 0→4",
       "Each arm: 2 warmups + formal + profile + formal; only unprofiled formal requests underpin latency comparison"
     ]
   },
+  "limitations": [
+    "Reported open at the 2026-10-09 import. No assertion of main-branch support.",
+    "Two formal samples per arm precede the imported refactor. Its E2E performance and quality require separate validation.",
+    "Ascend910B/CANN evidence does not validate NVIDIA or ROCm transport."
+  ],
+  "sources": [
+    {
+      "id": "comparison",
+      "url": "https://github.com/vllm-project/vllm-omni/",
+      "type": "upstream_report",
+      "content_sha256": "cb65baa253b0da2f578dab0004f117734d08b77b28a738c39b9711162c96f9a3",
+      "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABRLP0Gs7tvB8a at 2026-09-14T14:30:09Z, UTF-8 diff, Design, same-round table, previous-round baseline and per-block breakdown",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "self-review",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5664200594",
+      "type": "upstream_report",
+      "content_sha256": "feb58a04817ca44533bdb083ef9a6da284105af76d0d5ac43de64dd0f6cfc36d",
+      "locator": "REST comment body (UTF-8), refactor checks, Performance evidence and cross-arm video hashes",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "tested",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+      "type": "source_code",
+      "commit": "c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+      "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:1-62, measured revision named in the self-review",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "refactor",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+      "type": "source_code",
+      "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+      "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:3-54 and head_bucket_adapter.py:19-147, partitions, streams and workspace lifetime",
+      "accessed_at": "2026-10-09",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "tests",
+      "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+      "type": "test_code",
+      "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+      "locator": "tests/diffusion/offloader/test_minimax_h3_head_split.py:103-127, workspace eviction and stream guard",
+      "accessed_at": "2026-10-09",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "same-round-e2e",
       "kind": "upstream_reported",
-      "description": "Same-round chunk mean 88906±4 ms to head-split 85195±574 ms (sample SD, n=2 per arm), reported 4.174% client E2E reduction."
+      "use": "observation",
+      "description": "Same-round chunk mean 88906±4 ms to head-split 85195±574 ms (sample SD, n=2 per arm), reported 4.174% client E2E reduction.",
+      "when": {"hardware": "910B", "engine_version": "0.29.0", "dependency_version": "9.0.0", "workload": "Ref2VA"},
+      "evidence_refs": ["comparison", "self-review", "tested"],
+      "limitations": ["Upstream c36a9b69, 4×910B, vLLM 0.29.0/CANN 9.0.0, Ref2VA SP4, 1344×768, 124 frames, 8 steps, seed 3100. Buckets 0→4 at 64 MiB. Cross-arm video hashes differ. Two unprofiled requests per arm after two warmups, with one profiled request between. Predates f9e5d544."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "Matched the formal means and sample deviations to the self-review's A/B revision.", "revisit_when": ["Revisit on corrected formal samples or a new matched comparison."]}
     },
     {
+      "id": "exposed-communication",
       "kind": "upstream_reported",
-      "description": "Diagnostic per-block exposed All-to-All falls 16.359→2.455 ms while compute kernels rise 145.323→147.346 ms; reported benefit is overlap/critical-path shortening, not faster compute kernels."
+      "use": "observation",
+      "description": "Diagnostic per-block exposed All-to-All falls 16.359→2.455 ms while compute kernels rise 145.323→147.346 ms; reported benefit is overlap/critical-path shortening, not faster compute kernels.",
+      "when": {"hardware": "910B", "engine_version": "0.29.0", "dependency_version": "9.0.0", "workload": "Ref2VA"},
+      "evidence_refs": ["comparison", "self-review", "tested"],
+      "limitations": ["Upstream c36a9b69, 4×910B, vLLM 0.29.0/CANN 9.0.0, Ref2VA SP4, 1344×768, 124 frames, 8 steps, seed 3100. Buckets 0→4 at 64 MiB. Cross-arm video hashes differ. One profiled request per arm. This breakdown is separate from formal latency samples."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "Per-block timings distinguish exposed waits from kernel durations.", "revisit_when": ["Recheck if trace attribution or the schedule changes."]}
     },
     {
+      "id": "cross-arm-quality",
       "kind": "quality_limit",
-      "description": "Author self-review says cross-arm video hashes differ; operator/refactor equivalence checks do not establish full-model quality equivalence. E2E data precedes the current refactor."
+      "use": "observation",
+      "description": "Cross-arm video hashes differ on c36a9b69. The reported refactor equivalence checks cover operators only.",
+      "when": {"hardware": "910B", "engine_version": "0.29.0", "dependency_version": "9.0.0", "workload": "Ref2VA"},
+      "evidence_refs": ["self-review", "tested"],
+      "limitations": ["Same-arm determinism at seed 3100 cannot validate quality across configurations or on f9e5d544."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "The author distinguishes operator checks from end-to-end outputs.", "revisit_when": ["Recheck if paired output evaluations become available."]}
     },
     {
+      "id": "unmatched-control",
       "kind": "source_version_limit",
-      "description": "A previous-round baseline appears only as reference and must not be used as a matched control for the current 4.17% claim."
+      "use": "observation",
+      "description": "The reported 4.17% comparison uses the same-round chunk control. The earlier baseline was a separate run.",
+      "when": {"hardware": "910B", "engine_version": "0.29.0", "dependency_version": "9.0.0", "workload": "Ref2VA"},
+      "evidence_refs": ["comparison", "self-review"],
+      "limitations": ["Applies to this comparison only. The previous-round row is historical context."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "The report distinguishes the two rounds and identifies the within-round control.", "revisit_when": ["Revisit if the baseline provenance is corrected."]}
     }
   ],
   "recommendations": [
-    "Compare against a matched same-revision control and report exposed communication separately from aggregate collective/kernel duration.",
-    "Tune bucket count as a workload/topology experiment; stream ownership, workspace lifetime and collective ordering are part of correctness.",
-    "Do not adopt a generic no-regression claim from an illustrative scheduling diagram."
+    {
+      "id": "match-controls",
+      "text": "Compare against a matched same-revision control and report exposed communication separately from aggregate collective/kernel duration.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["comparison", "self-review"],
+      "limitations": ["Compare like-for-like runs. Separate profiled traces and unprofiled latency samples."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "The table and trace address different quantities.", "revisit_when": ["Revisit if the benchmark changes its control or timing protocol."]}
+    },
+    {
+      "id": "audit-buckets",
+      "text": "Tune bucket count as a workload/topology experiment; stream ownership, workspace lifetime and collective ordering are part of correctness.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["refactor", "tests"],
+      "limitations": ["f9e5d544 was recorded open on 2026-10-09. Inspect the target's actual adapter and collective order first."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "The plan partitions by destination. The adapter ties buffer reuse to streams and events.", "revisit_when": ["Recheck on workspace, bucket layout or synchronization changes."]}
+    },
+    {
+      "id": "challenge-schedule",
+      "text": "Do not adopt a generic no-regression claim from an illustrative scheduling diagram.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["comparison", "self-review"],
+      "limitations": ["The illustration supplies no evidence for other workloads, transports or quality thresholds."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:30:41Z", "reason": "The limited A/B protocol does not test all compute-to-communication ratios.", "revisit_when": ["Revisit with a matched sweep across workloads and topologies."]}
+    }
   ],
   "validation_plan": [
-    "Run current-head multi-rank parity with uneven buckets, padding, bias, RoPE and workspace reuse.",
-    "Repeat current-head same-source HTTP A/B with at least three unprofiled warm samples and identical placement.",
+    "Run target-revision multi-rank parity with uneven buckets, padding, bias, RoPE and workspace reuse.",
+    "Repeat target-revision same-source HTTP A/B with at least three unprofiled warm samples and identical placement.",
     "Evaluate intermediate latents plus video/audio/temporal metrics across prompt/reference sets, using an explicit quality gate.",
     "Test collective failure/cancellation, memory growth and CLI-to-runtime bucket/chunk propagation."
-  ],
-  "limitations": [
-    "Unmerged candidate at import, not a main-supported feature declaration.",
-    "Only two unprofiled formal samples per arm; current-head E2E and full-model quality need revalidation.",
-    "Ascend910B/CANN evidence does not validate NVIDIA or ROCm transport."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

@@ -32,6 +32,16 @@ metadata:
 
 # Improve a measured result or develop a native Ascend operator
 
+## Start with the frozen knowledge condition
+
+Use the assigned knowledge condition and the campaign's frozen `plan.json`.
+With `knowledge-off` or `knowledge_allowed: false`, work from the target
+checkout and this run's own evidence. Skip supporting-skill lookups, the
+constraint search before round 1 and all post-stagnation lookups. Do not
+invoke `find` for help, run a standalone lookup or switch to another search
+tool. Keep the handoff to the diagnosis, evidence and next local check without
+asking for external sources or suggesting searches.
+
 ## Choose the workflow before intake
 
 Use the native operator preflight when the user explicitly asks to implement a
@@ -131,12 +141,18 @@ replay. Device and service actions continue to require their own authorization.
 
 1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.
 2. Identify the stage dominating the target metric. If the user chose profiling, collect diagnostic traces separately from timed measurements. If they declined, use existing traces and benchmark evidence. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
-3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate. When the approved brief opts into Box screening (`screen_only`), you may pre-screen `>= 1` committed single-module candidates with `inferrsi session screen-candidates` and an absolute `INFERRSI_BOX_LEASE_DIR` (using `--box-profile` and optional matching `--box-lease-dir` for `registered_profile`, or a frozen `box_local_spec` without `--box-profile` for `ad_hoc_local_search_only`), with no silent downgrade between modes; Box outputs remain `search_only`, and promoted candidates still require independent cold `session round` and `session final`.
-4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. When the bottleneck moves, revisit the evidence within the approved profiling choice. Recheck the selected change end to end with the original script.
+   With `knowledge-off`, proceed directly to candidate design. With retrieval
+   enabled, run one local constraint check after baseline capture and initial
+   `session diagnose` and before submitting round 1:
+   `inferrsi find "<engine> <platform> constraint pitfall" --session <dir> --kinds case,record --no-external`.
+   Open a relevant hit via its emitted `read_args` and respect its bounds
+   before editing. If no hit applies, continue to candidate design.
+3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate. When the approved brief opts into Box screening (`screen_only`), you may pre-screen `>= 1` committed single-module candidates with `inferrsi session screen-candidates` and an absolute `INFERRSI_BOX_LEASE_DIR` (using `--box-profile` and optional matching `--box-lease-dir` for `registered_profile`, or a frozen `box_local_spec` without `--box-profile` for `ad_hoc_local_search_only`), with no silent downgrade between modes; Box outputs remain `search_only`, and promoted candidates still require independent cold `session round` and `session final`. When the campaign uses formal resident Box rounds (`box_round` with `service_reuse`, an absolute `INFERRSI_BOX_LEASE_DIR`, and without `candidate_static_check`) and the installed CLI exposes `session round --async` and `session wait` (otherwise keep using synchronous `inferrsi session round`), prefer `inferrsi session round --session <dir> --async ...` so candidate snapshot sealing completes under `.session.lock` and returns control immediately while the detached worker evaluates on the device; Phase 1 refuses `--async` on non-Box campaigns and whenever `candidate_static_check` is enabled. Before `inferrsi session wait --session <dir> --until measured --attempt <id>` returns (during the `measure` window), overlap only low-CPU work (thinking, reading code, designing the next hypothesis, editing text), avoiding both accelerator contention and contention for the worker's CPU cores on the same host; defer heavier local CPU validation (`py_compile`, container import checks, offline unit tests, and commit checks) until `measured` is reached and the `quality` window begins, or pin those checks to CPU cores the worker does not use. Never run device microbenchmarks, extra model loads, or any process that contends for the reserved accelerator while an async round is active. Read the early performance summary returned by `inferrsi session wait --session <dir> --until measured --attempt <id>` as non-authoritative (`authoritative: false`, `verdict: null`) to steer next-round edits during the `quality` window, then always wait for `inferrsi session wait --session <dir> --until settled --attempt <id>` (authoritative verdict) before admitting the next round, updating the incumbent, or claiming acceptance.
+4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. When the bottleneck moves, revisit the evidence within the approved profiling choice. If repeated valid rounds under the same diagnosis fail to advance the incumbent, use the current run history to revisit the diagnosis under `knowledge-off`. With retrieval enabled, follow the post-stagnation retrieval protocol in `optimization-search-policy`. Recheck the selected change end to end with the original script.
 
 ## Select supporting skills from observed evidence
 
-Load the skill whose trigger is observed. Check its revision, prerequisites and
+When retrieval is enabled, load the skill whose trigger is observed. Check its revision, prerequisites and
 scope before using its output. If none fits, search the observed component and
 symptom, then verify any result against the actual model, engine, OS and device.
 
