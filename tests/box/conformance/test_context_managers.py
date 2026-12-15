@@ -341,11 +341,24 @@ def test_incompatible_context_edits_leave_parent_binding(worker, before, after):
             "0 != value !=",
             "0 == value !=",
         ),
+        (
+            SOURCE.replace(
+                "        yield value + 1\n",
+                "        match value:\n"
+                "            case 0:\n"
+                "                return\n"
+                "            case _:\n"
+                "                yield value + 1\n",
+                1,
+            ),
+            "case 0:",
+            "case 3:",
+        ),
     ],
     indirect=["worker"],
-    ids=["conditional-expression", "boolean-short-circuit", "chained-comparison"],
+    ids=["conditional-expression", "boolean-short-circuit", "chained-comparison", "match-case"],
 )
-def test_yield_expression_control_change_is_rejected(worker, before, after):
+def test_yield_control_change_is_rejected(worker, before, after):
     module, _, _, box = worker
     saved = module.scope.__wrapped__.__code__
     with module.scope(3) as value:

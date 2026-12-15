@@ -143,17 +143,20 @@ def suspension_sites(function):
                 if (
                     isinstance(node, ast.BoolOp) and field == "values"
                     or isinstance(node, ast.Compare) and field == "comparators"
+                    or isinstance(node, ast.Match) and field == "cases"
                 ):
-                    yield from visit_short_circuit(node, value, (*path, edge))
+                    yield from visit_guarded_items(node, value, (*path, edge))
                 else:
                     yield from visit_list(value, (*path, edge))
 
-    def visit_short_circuit(node, operands, path):
+    def visit_guarded_items(node, operands, path):
         for index, operand in enumerate(operands):
             sites = tuple(visit(operand, ()))
             if not sites:
                 continue
-            if not index:
+            if isinstance(node, ast.Match):
+                gate = tuple(map(anchor, operands[:index + 1]))
+            elif not index:
                 gate = ()
             elif isinstance(node, ast.BoolOp):
                 gate = type(node.op), describe(operands[:index])
