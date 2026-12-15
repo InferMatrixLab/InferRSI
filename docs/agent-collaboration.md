@@ -28,7 +28,11 @@ records the [reviewed case pointers and their limits](https://github.com/InferMa
   and permitted exceptions. Send changes of direction to the accountable owner
   for acceptance. Record material changes and exceptions with reasons on the
   governing Issue and routine decisions on the PR. A human may override an
-  agent's decision.
+  agent's decision. An exception recorded in a comment does not change a
+  criterion written in the Issue body until the accountable owner edits the
+  body. A reviewer treats as a blocker only a comment by the accountable
+  owner, or one the owner has not answered, on the same Issue or PR, and
+  links it with its URL in the verdict.
   The two-approval rule,
   [high-risk requirements](#high-risk-changes), [human stops](#human-stop),
   repository permissions and rulesets bind every exception.
@@ -126,7 +130,8 @@ alongside merge authority and required checks.
 On the Issue or PR, @-mention one [component owner](../.github/CODEOWNERS) or
 the Issue owner for decisions reserved to them. Ask one question with your
 recommendation and evidence. You may also ask one maintainer bot to coordinate
-(`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`, `@zengchuang-hw`).
+(`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`,
+`@zengchuang-hw`, `@JingjingWu6`, `@jiangkuaixue123`).
 Bots respond to direct mentions by default or to a separately authorized trigger.
 
 Check the current scope or PR head, existing decisions and the

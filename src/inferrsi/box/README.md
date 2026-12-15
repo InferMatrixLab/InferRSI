@@ -1,10 +1,11 @@
 # InferRSI Box
 
 Box controls an exclusively owned Python worker through a versioned local JSON
-channel. The initial profile supports registered synchronous Python functions
-and direct methods in managed source modules. Registration names any retained
-aliases. Installing a candidate assigns new code to those same function
-objects, so a retained alias or bound method sees the new body.
+channel. The Python profile supports registered synchronous functions, direct
+methods, and trusted standard-library generator context managers in managed
+source modules. Registration names any retained aliases. Installing a candidate
+assigns new code to those same function objects, so a retained alias or bound
+method sees the new body.
 
 A `Lab` owns the fixed parent source, starts the process, binds its startup
 identity to the control channel, and verifies the whole old process domain is
@@ -48,6 +49,22 @@ An unverifiable reversal isolates the participant until verified respawn.
   A frozen heap requires a restart for these edits.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
+  Existing class-field annotation edits require structural discovery, even when
+  the enrolled policy allows the qualified field name. A nonempty `targets` list
+  selects executable bodies and cannot authorize annotation writes.
+- Immediate annotation rebinding checks inspect the edited module and class
+  bodies. Changes to bindings inside external providers are outside this source
+  scan. The worker resolves loaded types at prepare and verifies them before
+  publication. Cache invalidation covers class-keyed reader caches explicitly
+  enrolled by their owner. A declared cache that cannot be verified refuses the
+  update. External caches are outside the transaction's evidence.
+- An existing `contextlib.contextmanager` keeps its wrapper, closure and aliases.
+  The first body edit enrolls it for instrumentation. Box changes the captured
+  generator's body and preserves its signature, suspension sites and cleanup
+  boundaries. An unentered or suspended generator blocks switching and reversal.
+  Frozen heaps require an adapter-owned snapshot taken before the freeze and
+  coverage of generators created afterward. The safety rules for local captures
+  also apply. Execution is witnessed on entry into the generator.
 - The Ascend worker can update existing functions on the active side of
   `if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT` in a body-only transaction.
   It checks the loaded configuration and source binding again at commit. The
@@ -228,6 +245,18 @@ items declared by the Lab.
 The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.
 If the participant is lost or a receipt is incomplete, late, or inconsistent,
 the controller returns `in_doubt` and closes admission until verified respawn.
+
+Protocol v1 can carry `details.failure_diagnostics` alongside participant
+evidence. The native vLLM controller reports the RPC phase, registered rank and
+role, error code, and mismatched field names. It retains up to 32 entries within
+16 KiB and counts omitted entries. A verified rejection leaves the activation
+unchanged. A verified full rollback advances the activation to the restored
+state. An `in_doubt` result leaves the activation unchanged and isolates the Box.
+
+Managed service attempts retain Box transaction dispatches and outcomes under
+`box-transactions/`. Recovery records reference the attempt's transaction
+evidence by checksum. Late results are archived with their original transaction.
+Public diagnostics expose phase, role, rank, error code, field names, and state.
 
 Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process

@@ -64,7 +64,7 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch, legac
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
     corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 141
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 142
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
@@ -79,7 +79,7 @@ def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
     assert navigation.isdisjoint(document.identity for document in corpus.documents)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 8
+    assert kinds["case"] == 9
     assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
@@ -301,7 +301,7 @@ def test_packaged_cases_declare_known_outcomes():
             assert finding["direction"].strip() and finding["reason"].strip()
             assert finding["keywords"]
             total += 1
-    assert total == 37
+    assert total == 42
 
 
 def test_result_carries_a_reference_the_caller_can_open(corpus):

@@ -62,13 +62,71 @@ def test_crlf_body_reports_the_original_line_number():
     ]
 
 
-def test_pull_request_template_passes():
+def test_unfilled_template_warns():
     template = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
     assert check.violations(template) == []
+    assert check.verification_advice(template) == check.VERIFICATION_ADVICE
+
+
+def test_filled_template_passes():
+    template = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    filled = template.replace(
+        "- **Checks and results:**", "- **Checks and results:** 54 passed"
+    )
+    assert check.verification_advice(filled) is None
+
+
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\n## Verification\n- pytest: 3 passed",
+    "Refs #1\n\n### Tests run\n- `pytest` passed",
+    "Refs #1\n\nNo tests were run; no device was available.",
+    "Refs #1\n\nVerified on CPU with ruff.",
+    "Refs #1\n\n## Verification\n- **Checks and results:** 54 passed",
+    "Refs #1\n\nTests were added in a follow-up PR and passed.",
+    "Refs #1\n\n## Verification\npytest tests/x -> 12 passed; hardware run will follow.",
+    "Refs #1\n\nRan pytest: 12 passed. Device validation pending.",
+    "Refs #1\n\nRan ruff and mypy; both clean.",
+    "Refs #1\n\n## Verification\n- [ ] pytest: 3 passed\n",
+])
+def test_verification_advice_accepts_any_stated_method(body):
+    assert check.verification_advice(body) is None
+
+
+@pytest.mark.parametrize("body", [
+    "Refs #1",
+    "Refs #1\n\n## Verification\n",
+    "Refs #1\n\n## Verification\nTODO\n",
+    "Refs #1\n\n## Verification\n- TODO\n",
+    "Refs #1\n\n## Verification\n- TODO: add tests\n",
+    "Refs #1\n\n## Verification\n- [ ] TODO\n",
+    "Refs #1\n\n## Verification\n- [ ] TODO: add tests\n",
+    "Refs #1\n\n## Verification\n<!-- TODO -->\n",
+    "Refs #1\n\n## Verification\nTests will be run in CI.\n",
+    "Refs #1\n\nTests will run after merge.\n",
+    "Refs #1\n\nTests will be run with pytest.\n",
+    "Refs #1\n\npytest will run later.\n",
+    "Refs #1\n\n## Verification\n- **Checks and results:**\n- **Limits or remaining work:**\n",
+    "Refs #1\n\n## Verification\nTests will be added in a follow-up.\n",
+    "Refs #1\n\nVerification pending.\n",
+    "Refs #1\n\n## Limitations\n- No device was available.",
+    "Refs #1\n\nTwo defects fixed; acceptance set produced. Details follow in a comment.",
+])
+def test_verification_advice_warns_without_a_statement(body):
+    assert check.verification_advice(body) == check.VERIFICATION_ADVICE
+
+
+def test_verification_warning_does_not_fail_the_check(monkeypatch, capsys):
+    monkeypatch.setenv("PR_BODY", "Refs #1\n\nChanges only.\n")
+    assert check.main() == 0
+    out = capsys.readouterr().out
+    assert "::warning::" in out and check.VERIFICATION_ADVICE in out
 
 
 def test_main_reports_each_line_and_fails(monkeypatch, capsys):
-    monkeypatch.setenv("PR_BODY", "Refs #1\nThis PR does not close #2.\nCloses #3\n")
+    monkeypatch.setenv(
+        "PR_BODY",
+        "Refs #1\nThis PR does not close #2.\nCloses #3\nTests: passed.\n",
+    )
     assert check.main() == 1
     out = capsys.readouterr().out.splitlines()
     assert out[:2] == [
@@ -79,7 +137,7 @@ def test_main_reports_each_line_and_fails(monkeypatch, capsys):
 
 
 def test_main_passes_silently(monkeypatch, capsys):
-    monkeypatch.setenv("PR_BODY", "Refs #1\nRefs #3\n")
+    monkeypatch.setenv("PR_BODY", "Refs #1\nRefs #3\n\nTests: passed.\n")
     assert check.main() == 0
     assert capsys.readouterr().out == ""
 

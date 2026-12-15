@@ -49,6 +49,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX hosts
     fcntl = None  # type: ignore[assignment]
 
+from ...kernel.context_managers import freeze_owned_heap
 from .forksafe_npu import (
     ForksafeGuardHandle,
     assert_npu_uninitialized,
@@ -372,7 +373,13 @@ class AscendZygoteServer:
         _release_omp_threads()
         gc.collect()
         if hasattr(gc, "freeze"):
-            gc.freeze()
+            if _thread_count() == 1 and all(
+                not callable(handler) or handler is signal.default_int_handler
+                for handler in map(signal.getsignal, signal.valid_signals())
+            ):
+                freeze_owned_heap()
+            else:
+                gc.freeze()
 
         self._preloaded_files, self._preloaded_modules = snapshot_loaded_modules()
         assert_npu_uninitialized("after zygote preload")

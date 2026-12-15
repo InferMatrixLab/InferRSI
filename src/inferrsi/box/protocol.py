@@ -37,14 +37,42 @@ RESULT_CODES = frozenset(
         "stale_instance",
     }
 )
+DIAGNOSTIC_CODES = RESULT_CODES | {"worker_error", "rebuild_failed"}
+DIAGNOSTIC_PHASES = frozenset(
+    {"prepare", "cancel_prepare", "commit", "rollback", "finalize",
+     "source", "arm", "finish", "abort_arm", "cancel_arm"}
+)
+DIAGNOSTIC_REASONS = frozenset(
+    {"missing_receipt", "decode_error", "field_mismatch", "participant_in_doubt"}
+)
+DIAGNOSTIC_FIELDS = frozenset({
+    "schema_version", "operation", "operation_id", "transaction_id", "deadline", "requested",
+    "identity", "participants", "code", "phase", "details", "receipt_fields", "failure_diagnostics",
+    "rank", "pid", "device", "role", "authorized", "capture_plan", "release_old", "result", "error",
+    "restored_request_state", "patch_stack", "reset_items", "source_hashes", "bindings",
+    "structure_hashes", "graphs", "runtime_targets", "first_bindings", "late_rpc",
+    "class_branches", "annotation_writes", "class_witness",
+})
+MAX_DIAGNOSTIC_ENTRIES = 32
+MAX_DIAGNOSTIC_BYTES = 16 * 1024
 
 
 class BoxError(Exception):
     """A structured error, safe to return on the control channel."""
 
-    def __init__(self, code: str, reason: str):
+    def __init__(self, code: str, reason: str, *, mismatched_fields=(), failure_diagnostics=None):
         super().__init__(reason)
         self.code = code
+        self.mismatched_fields = mismatched_fields
+        self.failure_diagnostics = failure_diagnostics
+
+
+class LateReceipt(BoxError):
+    """Completed transport evidence that arrived outside the admission window."""
+
+    def __init__(self, reason: str, data: bytes, *, failure_diagnostics=None):
+        super().__init__("in_doubt", reason, failure_diagnostics=failure_diagnostics)
+        self.data = data
 
 
 def source_hash(source: str) -> str:
@@ -136,6 +164,88 @@ class Identity:
         return cls(**value)
 
 
+def pack_failure_diagnostics(entries, omitted_count=0) -> dict:
+    """Keep a bounded prefix and count entries discarded at either limit."""
+    entries = list(entries)
+    kept = entries[:MAX_DIAGNOSTIC_ENTRIES]
+    while True:
+        message = {"entries": kept, "omitted_count": omitted_count + len(entries) - len(kept)}
+        if len(encode(message)) <= MAX_DIAGNOSTIC_BYTES:
+            return message
+        kept.pop()
+
+
+def validate_failure_diagnostics(details, operation_id, transaction_id) -> dict | None:
+    if not isinstance(details, dict):
+        raise BoxError("conflict", "invalid receipt details")
+    if "failure_diagnostics" not in details:
+        return None
+    document = fields(details["failure_diagnostics"], {"entries", "omitted_count"})
+    entries, omitted = document["entries"], document["omitted_count"]
+    if (
+        not isinstance(entries, list)
+        or len(entries) > MAX_DIAGNOSTIC_ENTRIES
+        or type(omitted) is not int
+        or not 0 <= omitted <= 2**31 - 1
+        or not (entries or omitted)
+        or len(encode(document)) > MAX_DIAGNOSTIC_BYTES
+    ):
+        raise BoxError("conflict", "invalid failure diagnostics bounds")
+    required = {
+        "phase", "role", "rank", "operation_id", "transaction_id", "code", "reason",
+        "mismatched_fields",
+    }
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) - {"identity"} != required:
+            raise BoxError("conflict", "invalid failure diagnostic fields")
+        names = entry["mismatched_fields"]
+        if (
+            entry["operation_id"] != operation_id
+            or entry["transaction_id"] != transaction_id
+            or entry["role"] not in ("worker", "core")
+            or type(entry["rank"]) is not int
+            or not 0 <= entry["rank"] <= 2**31 - 1
+            or not isinstance(entry["phase"], str)
+            or entry["phase"] not in DIAGNOSTIC_PHASES
+            or not isinstance(entry["code"], str)
+            or entry["code"] not in DIAGNOSTIC_CODES
+            or not isinstance(entry["reason"], str)
+            or entry["reason"] not in DIAGNOSTIC_REASONS
+            or not isinstance(names, list)
+            or any(not isinstance(name, str) or name not in DIAGNOSTIC_FIELDS for name in names)
+            or len(names) != len(set(names))
+            or (entry["reason"] == "field_mismatch" and not names)
+        ):
+            raise BoxError("conflict", "invalid failure diagnostic or transaction association")
+        if "identity" in entry:
+            Identity.parse(entry["identity"])
+    return document
+
+
+def public_failure_diagnostics(document: dict, phase: str) -> dict:
+    return {
+        "state": phase,
+        "entries": [{key: entry[key] for key in (
+            "phase", "role", "rank", "code", "mismatched_fields",
+        )} for entry in document["entries"]],
+        "omitted_count": document["omitted_count"],
+    }
+
+
+def validate_late_rpc(value: object) -> dict:
+    evidence = fields(value, {"phase", "ranks", "omitted_count"})
+    phase, ranks, omitted = evidence["phase"], evidence["ranks"], evidence["omitted_count"]
+    if (
+        not isinstance(phase, str) or phase not in DIAGNOSTIC_PHASES
+        or not isinstance(ranks, list) or len(ranks) > MAX_DIAGNOSTIC_ENTRIES
+        or any(type(rank) is not int or not 0 <= rank <= 2**31 - 1 for rank in ranks)
+        or ranks != sorted(set(ranks))
+        or type(omitted) is not int or not 0 <= omitted <= 2**31 - 1
+    ):
+        raise BoxError("conflict", "invalid late worker RPC evidence")
+    return evidence
+
+
 @dataclass(frozen=True)
 class Command:
     operation: str
@@ -164,6 +274,21 @@ class Command:
         return cls(**{**value, "expected": Identity.parse(value["expected"])})
 
 
+def valid_annotation_writes(value):
+    return isinstance(value, dict) and all(
+        isinstance(module, str) and isinstance(fields, dict) and fields and all(
+            isinstance(name, str) and name.count(".") == 1
+            and all(part.isidentifier() for part in name.split("."))
+            and slots in (["class"], ["class", "cache"], ["class", "field"],
+                          ["class", "field", "cache"], ["class", "field", "constructor"],
+                          ["class", "field", "constructor", "cache"])
+            for name, slots in fields.items()
+        )
+        for module, fields in value.items()
+    )
+
+
+
 def receipt(command, current, code, *, phase="rejected", details=None) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -184,28 +309,43 @@ def validate_receipt_header(command: Command, data: bytes) -> tuple[dict, Identi
     value = decode(data)
     expected = command.expected
     baseline = receipt(command, expected, "ok")
-    fields(value, set(baseline))
-    for key in ("operation", "operation_id", "transaction_id", "deadline", "requested"):
-        if value[key] != baseline[key]:
-            raise BoxError("conflict", "receipt belongs to a different operation")
+    if set(value) != set(baseline):
+        raise BoxError("invalid_request", "unexpected object fields",
+                       mismatched_fields=tuple(sorted(set(baseline) - set(value)))
+                       or ("receipt_fields",))
+    mismatches = [
+        key for key in ("operation", "operation_id", "transaction_id", "deadline", "requested")
+        if value[key] != baseline[key]
+    ]
+    for key in ("identity", "requested"):
+        try:
+            Identity.parse(value[key])
+        except BoxError:
+            if key not in mismatches:
+                mismatches.append(key)
+    if mismatches:
+        raise BoxError("conflict", "receipt belongs to a different operation",
+                       mismatched_fields=mismatches)
     current = Identity.parse(value["identity"])
-    if (
-        (current.instance_id, current.lease_id, current.participant)
-        != (expected.instance_id, expected.lease_id, expected.participant)
-        or value["participants"] != [expected.participant]
-        or Identity.parse(value["requested"]) != expected
+    mismatches = []
+    if (current.instance_id, current.lease_id, current.participant) != (
+        expected.instance_id, expected.lease_id, expected.participant
     ):
-        raise BoxError("conflict", "receipt has different ownership or participants")
+        mismatches.append("identity")
+    if value["participants"] != [expected.participant]:
+        mismatches.append("participants")
+    if mismatches:
+        raise BoxError("conflict", "receipt has different ownership or participants",
+                       mismatched_fields=mismatches)
     code, phase = value["code"], value["phase"]
-    if (
-        not isinstance(code, str)
-        or code not in RESULT_CODES
-        or not isinstance(value["details"], dict)
-    ):
-        raise BoxError("conflict", "invalid receipt result")
+    if not isinstance(code, str) or code not in RESULT_CODES:
+        raise BoxError("conflict", "invalid receipt result", mismatched_fields=("code",))
+    if not isinstance(value["details"], dict):
+        raise BoxError("conflict", "invalid receipt result", mismatched_fields=("details",))
     if code == "rolled_back":
         if command.operation not in MUTATIONS:
-            raise BoxError("conflict", "a read operation cannot reverse a mutation")
+            raise BoxError("conflict", "a read operation cannot reverse a mutation",
+                           mismatched_fields=("code",))
         required_phase, advances = "rolled_back", True
     elif code == "in_doubt":
         required_phase, advances = "in_doubt", False
@@ -213,12 +353,28 @@ def validate_receipt_header(command: Command, data: bytes) -> tuple[dict, Identi
         required_phase, advances = "committed", True
     else:
         required_phase, advances = ("observed" if code == "ok" else "rejected"), False
-    if (
-        phase != required_phase
-        or current.generation != expected.generation + int(advances)
-        or (current.activation_id != expected.activation_id) != advances
-    ):
-        raise BoxError("conflict", "receipt has an invalid phase or activation transition")
+    if phase != required_phase:
+        mismatches.append("phase")
+    if (current.generation != expected.generation + int(advances)
+            or (current.activation_id != expected.activation_id) != advances):
+        mismatches.append("identity")
+    if mismatches:
+        raise BoxError("conflict", "receipt has an invalid phase or activation transition",
+                       mismatched_fields=mismatches)
+    if "late_rpc" in value["details"]:
+        try:
+            if code != "in_doubt":
+                raise BoxError("conflict", "late RPC cannot prove settlement")
+            validate_late_rpc(value["details"]["late_rpc"])
+        except BoxError as exc:
+            raise BoxError(
+                "conflict", "invalid late worker RPC", mismatched_fields=("late_rpc",),
+            ) from exc
+    try:
+        validate_failure_diagnostics(value["details"], command.operation_id, command.transaction_id)
+    except BoxError as exc:
+        raise BoxError("conflict", "invalid receipt failure diagnostics",
+                       mismatched_fields=("failure_diagnostics",)) from exc
     return value, current
 
 
@@ -231,14 +387,18 @@ def validate_receipt(
 ) -> tuple[dict, Identity]:
     value, current = validate_receipt_header(command, data)
     if value["code"] in {"ok", "rolled_back"}:
-        _validate_proof(
-            command,
-            value["code"],
-            value["details"],
-            patches,
-            known_modules,
-            expected_reset,
-        )
+        try:
+            _validate_proof(
+                command,
+                value["code"],
+                value["details"],
+                patches,
+                known_modules,
+                expected_reset,
+            )
+        except BoxError as error:
+            error.failure_diagnostics = value["details"].get("failure_diagnostics")
+            raise
     return value, current
 
 
@@ -271,7 +431,7 @@ def runtime_manifest_digest(module_hashes: Mapping[str, str]) -> str:
 _hash = is_sha256
 
 
-def _valid_bindings(value: object) -> bool:
+def valid_bindings(value: object) -> bool:
     return isinstance(value, dict) and all(
         isinstance(name, str)
         and isinstance(proof, dict)
@@ -308,7 +468,7 @@ def _validate_proof(
             details.get("module") == payload["module"]
             and isinstance(source, str)
             and details.get("source_hash") == source_hash(source)
-            and _valid_bindings(details.get("bindings"))
+            and valid_bindings(details.get("bindings"))
             and details.get("patch_stack") == stack
             and ("structure_hash" not in details or _hash(details["structure_hash"]))
             and (
@@ -344,7 +504,7 @@ def _validate_proof(
     sources = details.get("source_hashes")
     _require(
         isinstance(bindings, dict)
-        and all(_valid_bindings(proof) for proof in bindings.values())
+        and all(valid_bindings(proof) for proof in bindings.values())
         and isinstance(sources, dict)
         and set(sources) == set(bindings)
         and all(_hash(digest) for digest in sources.values())
@@ -389,6 +549,8 @@ def _validate_proof(
             _require(
                 all(details.get(key) == value for key, value in install_summary(payload).items())
             )
+            annotations = details.get("annotation_writes", {})
+            _require(valid_annotation_writes(annotations) and annotations.keys() <= changed)
             if "first_bindings" in details or "runtime_targets" in details:
                 first = details.get("first_bindings")
                 runtime_targets = details.get("runtime_targets")
@@ -403,7 +565,7 @@ def _validate_proof(
                     and runtime_targets.keys() == changed
                     and all(
                         isinstance(targets, list)
-                        and targets
+                        and (targets or module in annotations)
                         and all(isinstance(target, str) for target in targets)
                         and targets == sorted(set(targets))
                         and set(targets) <= bindings[module].keys()

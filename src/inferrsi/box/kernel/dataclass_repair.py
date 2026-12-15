@@ -52,7 +52,7 @@ def _annotation(node, names):
             return GenericAlias(origin, _annotation(node.slice, names))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         left, right = (_annotation(item, names) for item in (node.left, node.right))
-        if all(
+        if (left is not None or right is not None) and all(
             value is None or syntax.exact_type(value, type, GenericAlias, UnionType)
             for value in (left, right)
         ):
@@ -88,6 +88,17 @@ def _plain_annotation(value):
     return syntax.exact_type(value, GenericAlias, UnionType) and all(
         map(_plain_annotation, value.__args__)
     )
+
+
+def verify_generated_idle(owner, functions):
+    codes = {id(code) for code, _, _ in functions}
+    if any(
+        id(frame.f_code) in codes
+        and type(frame.f_locals.get(frame.f_code.co_varnames[0])) is owner
+        for top in sys._current_frames().values()
+        for frame in _frames(top)
+    ):
+        raise BoxError("unsafe_point", "dataclass has an active generated method")
 
 
 class DataclassRepair(InstanceFieldHistory):
@@ -310,14 +321,7 @@ class DataclassRepair(InstanceFieldHistory):
             for a, b in zip(old, current, strict=True)
         ):
             syntax.reject("a generated dataclass method changed since staging")
-        codes = {id(code) for code, _, _ in functions}
-        if any(
-            id(frame.f_code) in codes
-            and type(frame.f_locals.get(frame.f_code.co_varnames[0])) is self.owner
-            for top in sys._current_frames().values()
-            for frame in _frames(top)
-        ):
-            raise BoxError("unsafe_point", "dataclass has an active generated method")
+        verify_generated_idle(self.owner, functions)
 
     def _live(self):
         objects = gc.get_objects()

@@ -2343,7 +2343,10 @@ def test_zygote_prefork_thread_hygiene_observability_and_python_thread_guard(tmp
         "    'preload': clean_preload_mod.SEEN_DEFAULTS,\n"
         "    'child': {k: os.environ.get(k) for k in keys},\n"
         "}\n"
-        "open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(payload))\n",
+        "temporary = sys.argv[1] + '.tmp'\n"
+        "with open(temporary, 'w', encoding='utf-8') as output:\n"
+        "    json.dump(payload, output)\n"
+        "os.replace(temporary, sys.argv[1])\n",
         encoding="utf-8",
     )
     (mod_root / "spawns_py_thread.py").write_text(

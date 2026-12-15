@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
@@ -32,6 +33,7 @@ from inferrsi.box.protocol import (
     Identity,
     decode,
     encode,
+    public_failure_diagnostics,
     runtime_manifest_digest,
     source_hash,
 )
@@ -41,6 +43,7 @@ from inferrsi.box.serving import exchange
 from ... import evaluator
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
+from ...records.box_transactions import AttemptTransactions
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
@@ -968,6 +971,8 @@ class _AttachedLab:
 
 
 class ManagedBoxSearch:
+    supports_uds_profile = False
+
     def __init__(self, directory, profile, settings, cancellation):
         self.directory = directory
         self.profile = profile
@@ -1061,9 +1066,10 @@ class ManagedBoxSearch:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         self.end = end
+        self._active_profile_stage_id = None
         started = time.monotonic()
         if self.process is None:
             launch_root = Path(launch["workspace"]) if launch else workspace
@@ -1101,6 +1107,9 @@ class ManagedBoxSearch:
             self._domain = domain
             self.box = Box(_AttachedLab(self), timeout=self._timeout)
         self.require_owner()
+        self.box.transaction_recorder = (
+            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+        )
         if launch and launch.get("cold"):
             evidence.update(cold_loaded=True, startup_seconds=time.monotonic() - started)
             self._current_evidence = evidence
@@ -1207,6 +1216,8 @@ class ManagedBoxSearch:
             self._active_witnesses = [
                 {f"{name}:{target}"} for name, targets in observed.items() for target in targets
             ]
+            if not self._active_witnesses:
+                self._rollback_for_cold(evidence, "metadata-only patch has no service witness")
             evidence["runtime_targets"] = observed
         else:
             self._active_witnesses = self._witness_groups(affected, details["bindings"])
@@ -1280,9 +1291,17 @@ class ManagedBoxSearch:
             k: receipt[k] for k in ("operation_id", "transaction_id", "identity", "code", "phase")
         }
         details = receipt["details"]
+        failure = details.get("failure_diagnostics")
+        excluded = {"source", "output", "failure_diagnostics"}
+        if failure is not None:
+            excluded.update(("reason", "commit_errors"))
         evidence[key]["details"] = {
-            k: v for k, v in details.items() if k not in ("source", "output")
+            k: v for k, v in details.items() if k not in excluded
         }
+        if failure is not None:
+            evidence[key]["details"]["failure_diagnostics"] = public_failure_diagnostics(
+                failure, receipt["phase"],
+            )
         if receipt["code"] != "ok" or self.box.isolated:
             raise BoxSearchError(f"Box {key} did not settle (code {receipt['code']})")
         return details
@@ -1570,12 +1589,18 @@ def _adapt_launch_prefix(
 class NativeVllmBoxSearch(ManagedBoxSearch):
     """Manage one native vLLM process domain and its worker ranks."""
 
+    supports_uds_profile = True
+    DEFAULT_PROFILE_TRACE_DIR = "profile-traces"
+
     def __init__(
         self, directory, spec, settings, cancellation, *, session_root=None, lease_dir=None,
     ):
         super().__init__(directory, spec, settings, cancellation)
         self._lab = None
         self._stage_identity = None
+        self._active_profile_stage_id: str | None = None
+        self._profile_trace_rel: str | None = None
+        self._profile_trace_dir: Path | None = None
         self._witness_instrumentation_disabled = False
         self._session_root = Path(session_root).resolve() if session_root is not None else None
         self._lease_dir = str(Path(lease_dir).resolve()) if lease_dir is not None else None
@@ -2038,7 +2063,20 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         native = self.profile.native_serve
-        paths = launch["paths"] if launch else {}
+        paths = dict(launch["paths"]) if launch else {}
+        trace_placeholder = any(
+            "{trace_dir}" in value
+            for value in (*native["env"].values(), *native["serve_args"])
+        )
+        if self.directory is not None and trace_placeholder:
+            from ...profiler.capture import validate_trace_directory
+
+            trace_dir = validate_trace_directory(
+                self.directory, self.DEFAULT_PROFILE_TRACE_DIR, create=True,
+            )
+            self._profile_trace_rel = self.DEFAULT_PROFILE_TRACE_DIR
+            self._profile_trace_dir = trace_dir
+            paths.setdefault("trace_dir", str(trace_dir))
 
         def resolve(value):
             for key, path in paths.items():
@@ -2172,9 +2210,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         self.end = end
+        self._active_profile_stage_id = None
         started = time.monotonic()
         if self.process is None:
             launch_root = Path(launch["workspace"]) if launch else workspace
@@ -2203,9 +2242,17 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         if isinstance(zygote_state, dict) and zygote_state.get("active")
                         else {}
                     ),
+                    **(
+                        {"profile_trace_directory": self._profile_trace_rel}
+                        if self._profile_trace_rel is not None
+                        else {}
+                    ),
                 },
             )
         self.require_owner()
+        self.box.transaction_recorder = (
+            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+        )
         self._assert_admission_open()
         if launch and launch.get("cold"):
             self._stage_identity = self.box.identity
@@ -2287,9 +2334,134 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 pass
             raise BoxSearchError("Native Box worker left the owned process domain")
 
+    def _search_profiling_enabled(self) -> bool:
+        settings = getattr(self, "settings", None)
+        profiler = settings.get("profiler") if isinstance(settings, dict) else None
+        return (
+            isinstance(profiler, dict)
+            and profiler.get("driver") == "http"
+            and profiler.get("allow_box_search") is True
+        )
+
+    def _require_active_profile_stage(self, stage_id: object) -> str:
+        active = getattr(self, "_active_profile_stage_id", None)
+        if (
+            not isinstance(stage_id, str)
+            or not stage_id
+            or not isinstance(active, str)
+            or not active
+            or not hmac.compare_digest(stage_id, active)
+        ):
+            raise BoxSearchError(
+                "profiler control rejected outside authenticated profile-active stage"
+            )
+        return active
+
+    def _resolve_profile_trace_dir(
+        self, trace_directory: object = None, *, create: bool = False
+    ) -> tuple[str, Path]:
+        from ...profiler.capture import validate_trace_directory
+
+        if self.directory is None:
+            raise BoxSearchError("native HTTP Box has no resident directory for profile traces")
+        bound_rel = getattr(self, "_profile_trace_rel", None)
+        bound_dir = getattr(self, "_profile_trace_dir", None)
+        if trace_directory is None:
+            rel = bound_rel or self.DEFAULT_PROFILE_TRACE_DIR
+        else:
+            if not isinstance(trace_directory, str) or not trace_directory:
+                raise BoxSearchError("invalid profiler trace_directory")
+            rel = trace_directory
+        try:
+            resolved = validate_trace_directory(self.directory, rel, create=create)
+        except (OSError, ValueError) as error:
+            raise BoxSearchError(f"invalid profiler trace directory: {error}") from error
+        if bound_dir is not None and resolved.resolve() != bound_dir.resolve():
+            raise BoxSearchError("profiler trace directory drifted across resident launch")
+        self._profile_trace_rel = rel
+        self._profile_trace_dir = resolved
+        return rel, resolved
+
+    def profile_start(
+        self, stage_id: str, deadline: float, *, trace_directory: str | None = None
+    ) -> dict:
+        """Start vLLM profiling over controller UDS within an active profile-active stage."""
+        from ...profiler.capture import require_empty_trace_directory
+
+        self._require_active_profile_stage(stage_id)
+        self.require_owner()
+        self._assert_admission_open()
+        if self.box is None or self.box.identity != self._stage_identity:
+            raise BoxSearchError("native Box activation identity drifted before profile start")
+        if self._lab.profiler_active:
+            raise BoxSearchError("native HTTP Box profiler session is already active")
+        rel, trace_dir = self._resolve_profile_trace_dir(trace_directory, create=True)
+        try:
+            require_empty_trace_directory(trace_dir)
+        except (OSError, ValueError) as error:
+            raise BoxSearchError(str(error)) from error
+        try:
+            self._lab.start_profile(deadline, cancellation=self.cancellation)
+        except TimeoutError:
+            raise
+        except BoxError as error:
+            raise BoxSearchError(
+                f"native HTTP Box /start_profile failed ({error.code}): {error}"
+            ) from error
+        except OSError as error:
+            raise BoxSearchError(f"native HTTP Box /start_profile failed: {error}") from error
+        return {"stage_id": stage_id, "trace_directory": rel}
+
+    def profile_stop(self, stage_id: str, deadline: float) -> dict:
+        """Stop vLLM profiling over controller UDS using an explicit bounded stop deadline."""
+        self._require_active_profile_stage(stage_id)
+        self.require_owner()
+        self._assert_admission_open()
+        if self.box is None or self.box.identity != self._stage_identity:
+            raise BoxSearchError("native Box activation identity drifted before profile stop")
+        try:
+            self._lab.stop_profile(deadline, cancellation=self.cancellation)
+        except TimeoutError:
+            raise
+        except BoxError as error:
+            raise BoxSearchError(
+                f"native HTTP Box /stop_profile failed ({error.code}): {error}"
+            ) from error
+        except OSError as error:
+            raise BoxSearchError(f"native HTTP Box /stop_profile failed: {error}") from error
+        return {"stage_id": stage_id, "stopped": True}
+
+    def profile_drain(self, stage_id: str, deadline: float) -> dict:
+        """Drain all files and subdirectories inside the launch-scoped trace directory."""
+        from ...profiler.capture import drain_trace_directory
+
+        self._require_active_profile_stage(stage_id)
+        self.require_owner()
+        self._assert_admission_open()
+        if self.box is None or self.box.identity != self._stage_identity:
+            raise BoxSearchError("native Box activation identity drifted before profile drain")
+        if self._lab.profiler_active:
+            raise BoxSearchError("cannot drain trace directory while profiler is still active")
+        bound_rel = getattr(self, "_profile_trace_rel", None)
+        if bound_rel is None:
+            raise BoxSearchError("no profiler trace directory is bound for drain")
+        try:
+            remaining_entries = drain_trace_directory(
+                self.directory, bound_rel, deadline=deadline,
+            )
+        except TimeoutError:
+            raise
+        except (OSError, ValueError) as error:
+            raise BoxSearchError(f"profiler trace directory drain failed: {error}") from error
+        return {
+            "stage_id": stage_id,
+            "drained": remaining_entries == 0,
+            "remaining_entries": remaining_entries,
+        }
+
     def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
-        profiling = self.formal and phase == "profile"
+        profiling = (self.formal or self._search_profiling_enabled()) and phase == "profile"
         if not profiling and self._current_evidence and self._current_evidence.get("cold_loaded"):
             return None
         if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
@@ -2298,6 +2470,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.end = deadline
         self.require_owner()
         self._assert_admission_open()
+        if getattr(self._lab, "profiler_active", False):
+            raise BoxSearchError("native HTTP Box profiler is still active before stage")
         if self.box is None or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box activation identity drifted before stage")
         if requests is not None:
@@ -2325,14 +2499,15 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             stage_owned = (
                 callable(stage_begin)
                 and callable(stage_finish)
-                and bool(stage_begin(stage_id, allow_profiler=True)
-                         if profiling and name in ("profile", "profile-active")
-                         else stage_begin(stage_id))
+                and bool(stage_begin(stage_id))
             )
         except (BoxError, OSError, TimeoutError) as error:
             raise BoxSearchError(
                 f"native HTTP Box control check failed before stage: {error}"
             ) from error
+        self._active_profile_stage_id = (
+            stage_id if (profiling and name == "profile-active") else None
+        )
         return stage_id, name, required, stage_owned, metrics_before
 
     def finish_stage(self, scope, document, deadline, definition):
@@ -2340,94 +2515,103 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.require_owner()
             return
         stage_id, stage_name, required, stage_owned, metrics_before = scope
-        self.require_owner()
-        self._assert_admission_open()
-        if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
-            raise BoxSearchError(
-                "native HTTP Box control plane was isolated or activation drifted"
-            )
-        check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
         try:
-            if self._lab.is_paused(check_deadline) is not False:
+            self.require_owner()
+            self._assert_admission_open()
+            if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
                 raise BoxSearchError(
-                    "native HTTP Box engine was unexpectedly paused during stage"
+                    "native HTTP Box control plane was isolated or activation drifted"
                 )
-        except (BoxError, OSError, TimeoutError) as error:
-            raise BoxSearchError(
-                f"native HTTP Box control check failed after stage: {error}"
-            ) from error
-        expected_activation = self._stage_identity.activation_id
-        stage_finish = getattr(self._lab, "finish_inference_stage", None)
-        doc_status = document.get("status") if isinstance(document, dict) else None
-        if doc_status != "completed":
-            if stage_owned:
-                if not callable(stage_finish):
-                    raise BoxSearchError("missing native HTTP Box stage cleanup handler")
+            if stage_name == "profile-active" and getattr(self._lab, "profiler_active", False):
+                raise BoxSearchError("native HTTP Box profiler remained active at end of stage")
+            if stage_name.startswith("profile"):
+                check_deadline = min(deadline, time.monotonic() + self._timeout)
+            else:
+                check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
+            try:
+                if self._lab.is_paused(check_deadline) is not False:
+                    raise BoxSearchError(
+                        "native HTTP Box engine was unexpectedly paused during stage"
+                    )
+            except (BoxError, OSError, TimeoutError) as error:
+                raise BoxSearchError(
+                    f"native HTTP Box control check failed after stage: {error}"
+                ) from error
+            expected_activation = self._stage_identity.activation_id
+            stage_finish = getattr(self._lab, "finish_inference_stage", None)
+            doc_status = document.get("status") if isinstance(document, dict) else None
+            if doc_status != "completed":
+                if stage_owned:
+                    if not callable(stage_finish):
+                        raise BoxSearchError("missing native HTTP Box stage cleanup handler")
+                    try:
+                        settled = stage_finish(stage_id, check_deadline)
+                    except (BoxError, OSError, TimeoutError) as error:
+                        raise BoxSearchError(
+                            f"native HTTP Box stage cleanup failed: {error}"
+                        ) from error
+                    if settled is None:
+                        raise BoxSearchError(
+                            "native HTTP Box stage cleanup did not close the active stage"
+                        )
+                audit = {
+                    "stage": stage_name,
+                    "stage_id": stage_id,
+                    "activation_id": expected_activation,
+                    "mode": "native_vllm_pause",
+                    "control_plane": "native_http",
+                    "stage_status": doc_status,
+                    "verified": False,
+                }
+                definition["box_request_audit"] = audit
+                if self._current_evidence is not None:
+                    self._current_evidence["drain_window_verification"]["stages"].append(audit)
+                return
+            if not stage_owned or not callable(stage_finish):
+                raise BoxSearchError(
+                    "missing native HTTP Box stage-owned request-count evidence"
+                )
+            completed_requests_delta = stage_finish(stage_id, check_deadline)
+            if completed_requests_delta is None or completed_requests_delta < required:
+                raise BoxSearchError(
+                    "incomplete native HTTP Box stage request count on stage-owned proxy counter"
+                )
+            metrics_delta = None
+            if metrics_before is not None:
                 try:
-                    settled = stage_finish(stage_id, check_deadline)
+                    metrics_after = self._lab.request_success_total(check_deadline)
                 except (BoxError, OSError, TimeoutError) as error:
                     raise BoxSearchError(
-                        f"native HTTP Box stage cleanup failed: {error}"
+                        f"native HTTP Box metrics check failed after stage: {error}"
                     ) from error
-                if settled is None:
+                if metrics_after is None or (metrics_after - metrics_before) < required:
                     raise BoxSearchError(
-                        "native HTTP Box stage cleanup did not close the active stage"
+                        "incomplete native HTTP Box stage request count on /metrics"
                     )
+                metrics_delta = metrics_after - metrics_before
+            counter_source = (
+                "proxy_stage+metrics" if metrics_delta is not None else "proxy_stage"
+            )
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,
                 "activation_id": expected_activation,
                 "mode": "native_vllm_pause",
                 "control_plane": "native_http",
-                "stage_status": doc_status,
-                "verified": False,
+                "counter_source": counter_source,
+                "requests_required": required,
+                "completed_requests_delta": completed_requests_delta,
+                "metrics_delta": metrics_delta,
+                "verified": True,
             }
             definition["box_request_audit"] = audit
             if self._current_evidence is not None:
-                self._current_evidence["drain_window_verification"]["stages"].append(audit)
-            return
-        if not stage_owned or not callable(stage_finish):
-            raise BoxSearchError(
-                "missing native HTTP Box stage-owned request-count evidence"
-            )
-        completed_requests_delta = stage_finish(stage_id, check_deadline)
-        if completed_requests_delta is None or completed_requests_delta < required:
-            raise BoxSearchError(
-                "incomplete native HTTP Box stage request count on stage-owned proxy counter"
-            )
-        metrics_delta = None
-        if metrics_before is not None:
-            try:
-                metrics_after = self._lab.request_success_total(check_deadline)
-            except (BoxError, OSError, TimeoutError) as error:
-                raise BoxSearchError(
-                    f"native HTTP Box metrics check failed after stage: {error}"
-                ) from error
-            if metrics_after is None or (metrics_after - metrics_before) < required:
-                raise BoxSearchError(
-                    "incomplete native HTTP Box stage request count on /metrics"
-                )
-            metrics_delta = metrics_after - metrics_before
-        counter_source = (
-            "proxy_stage+metrics" if metrics_delta is not None else "proxy_stage"
-        )
-        audit = {
-            "stage": stage_name,
-            "stage_id": stage_id,
-            "activation_id": expected_activation,
-            "mode": "native_vllm_pause",
-            "control_plane": "native_http",
-            "counter_source": counter_source,
-            "requests_required": required,
-            "completed_requests_delta": completed_requests_delta,
-            "metrics_delta": metrics_delta,
-            "verified": True,
-        }
-        definition["box_request_audit"] = audit
-        if self._current_evidence is not None:
-            dwv = self._current_evidence["drain_window_verification"]
-            dwv["stages"].append(audit)
-            dwv["verified"] = True
+                dwv = self._current_evidence["drain_window_verification"]
+                dwv["stages"].append(audit)
+                dwv["verified"] = True
+        finally:
+            if getattr(self, "_active_profile_stage_id", None) == stage_id:
+                self._active_profile_stage_id = None
 
     def _uninstall_kwargs(self, evidence):
         if not (self.profile.release_old and self.profile.rebuild):
@@ -2631,7 +2815,11 @@ def execute_service_search(
             verdict = execution["assessment"]["verdict"]
             if execution.get("box", {}).get("candidate_rejected"):
                 continue
-            if verdict == "INCONCLUSIVE" or (index == 0 and verdict != "PASS"):
+            if (
+                verdict == "INCONCLUSIVE"
+                or (index == 0 and verdict != "PASS")
+                or execution.get("profile_cleanup_verified") is False
+            ):
                 break
             if index == 0:
                 parent_result = {
@@ -2759,6 +2947,7 @@ def execute_service_search(
                     and len(result["attempts"]) == len(candidates) + 1
                     and all(
                         row["execution"]["assessment"]["verdict"] != "INCONCLUSIVE"
+                        and row["execution"].get("profile_cleanup_verified") is not False
                         for row in result["attempts"]
                     )
                     and proxy.client_cleanup_verified is True

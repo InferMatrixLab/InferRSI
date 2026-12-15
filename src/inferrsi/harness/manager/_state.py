@@ -27,6 +27,7 @@ from ..indexer import refs as indexer_refs
 from ..records import decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
+from ..records.box_transactions import AttemptTransactions
 from ..records.evidence import bounded_record_bytes
 from ..records.usage import normalize_usage, usage_totals
 from . import _async_round as async_round
@@ -2350,6 +2351,8 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
     for attempt in state["attempts"]:
         if not service_observations.matches_control(root, attempt):
             raise ValueError("Retained attempt and control record disagree")
+        if reference := attempt.get("box_recovery"):
+            attempt_recovery.retained_box(root, reference, attempt["path"], attempt["attempt_id"])
         if attempt["kind"] == "round":
             _check_activity_diagnosis(plan, diagnoses, attempt)
         if attempt.get("knowledge_refs"):
@@ -2387,6 +2390,10 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
                 or event.get("stage", default_cleanup_stage) not in ("l1", "runtime")
             ):
                 raise ValueError("Retained cleanup inspection is incomplete")
+            if "box_recovery" in event:
+                attempt_recovery.retained_box(
+                    root, event["box_recovery"], event["attempt_path"], event["attempt_id"],
+                )
     if state["best"] is not None:
         candidates.members(service_io.safe_path(root, state["best"]["path"]))
     guard = plan.get("comparison", {}).get("reference_guard")
@@ -2881,6 +2888,27 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     if state["pending"] is None or state["pending"]["attempt_id"] != pending["attempt_id"]:
         raise ValueError("Pending attempt identity mismatch")
     directory = service_io.safe_path(root, pending["path"])
+    path = directory / "observation.json"
+    record = service_io.read(path) if path.exists() else None
+    if record is not None:
+        if record["attempt_id"] != pending["attempt_id"]:
+            raise ValueError("Recovery attempt identity mismatch")
+        if "box_recovery" in record:
+            attempt_recovery.retained_box(
+                root, record["box_recovery"], pending["path"], pending["attempt_id"],
+            )
+    if any(item["attempt_id"] == pending["attempt_id"] for item in state["attempts"]):
+        state["pending"] = None
+        return _service_status(root, plan, state)
+    transactions, box_in_doubt = AttemptTransactions(
+        root, pending["path"], pending["attempt_id"],
+    ).snapshot()
+    if box_in_doubt:
+        execution.pop("checkpoint", None)
+        execution["assessment"] = evaluator.service_assessment(
+            "INCONCLUSIVE", "box_transaction_in_doubt",
+        )
+        atomic_write_json(directory / "execution/execution.json", execution)
     if pending.get("switch_target"):
         # Re-read the child receipts before committing a switch, including on recovery.
         try:
@@ -2945,10 +2973,6 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         return _service_command_result(root, plan, state, execution)
     for checked in short_checks:
         discard_short_check_workspace(checked)
-    path = directory / "observation.json"
-    record = service_io.read(path) if path.exists() else None
-    if record is not None and record["attempt_id"] != pending["attempt_id"]:
-        raise ValueError("Recovery attempt identity mismatch")
     if record is None or pending.get("switch_target"):
         record = static_round.sanitize_record({
             **pending,
@@ -2956,9 +2980,10 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             "assessment": execution["assessment"],
             "elapsed_seconds": execution.get("elapsed_seconds"),
         })
-    if any(item["attempt_id"] == record["attempt_id"] for item in state["attempts"]):
-        state["pending"] = None
-        return _service_status(root, plan, state)
+    if box_in_doubt:
+        record.update(execution=execution, assessment=execution["assessment"])
+    if transactions and "box_recovery" not in record:
+        record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
     reason = evaluator.service_settlement_reason(root, plan, state, record)
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
@@ -3369,12 +3394,16 @@ def _service_cleanup_receipt(root, state, path):
             l1_confirmed = l1_accepted and not runtime_accepted
         stage = "l1" if l1_confirmed else "runtime"
         _service_validate_cleanup(root, latest, proof, stage=stage)
+        transactions, _ = AttemptTransactions(root, latest["path"], latest["attempt_id"]).snapshot()
         relative = "recoveries/cleanup-" + uuid.uuid4().hex + ".json"
         (root / "recoveries").mkdir(exist_ok=True)
         atomic_write_json(service_io.safe_path(root, relative), proof)
         state["recovery_events"].append(
             {"kind": "cleanup_inspection", "stage": stage,
-             "attempt_id": latest["attempt_id"], "path": relative}
+             "attempt_id": latest["attempt_id"], "path": relative,
+             **({"attempt_path": latest["path"], "box_recovery": attempt_recovery.capture_box(
+                 root, latest, transactions,
+             )} if transactions else {})}
         )
         if l1_confirmed:
             pending[static_round.PRE_CHECK]["probe_cleanup_verified"] = True

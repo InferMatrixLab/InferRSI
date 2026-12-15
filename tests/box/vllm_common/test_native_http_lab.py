@@ -156,6 +156,11 @@ def _serve_public_http(argv: list[str]):
     sse_tail_delay = float(mode_flags.get("sse_tail_delay", 0.0))
     disable_metrics_counter = bool(mode_flags.get("disable_metrics_counter", False))
     unlabeled_metrics_counter = bool(mode_flags.get("unlabeled_metrics_counter", False))
+    write_profile_trace = bool(mode_flags.get("write_profile_trace", False))
+    nested_profile_trace = bool(mode_flags.get("nested_profile_trace", False))
+    stop_profile_status = int(mode_flags.get("stop_profile_status", 200))
+    stop_profile_fail_on_call = int(mode_flags.get("stop_profile_fail_on_call", 0))
+    inject_profile_symlink_on_call = int(mode_flags.get("inject_profile_symlink_on_call", 0))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
 
     stop_event = Event()
@@ -196,6 +201,8 @@ def _serve_public_http(argv: list[str]):
         "resume_calls": 0,
         "pause_modes": [],
         "request_success_total": 0,
+        "profile_start_calls": 0,
+        "profile_stop_calls": 0,
         "finish_reason_counts": {
             "stop": 0,
             "length": 0,
@@ -219,6 +226,8 @@ def _serve_public_http(argv: list[str]):
                     "resume_calls": state["resume_calls"],
                     "pause_modes": list(state["pause_modes"]),
                     "request_success_total": state["request_success_total"],
+                    "profile_start_calls": state["profile_start_calls"],
+                    "profile_stop_calls": state["profile_stop_calls"],
                     "tail_settled": state["tail_settled"],
                 }
             ),
@@ -349,7 +358,59 @@ def _serve_public_http(argv: list[str]):
                 self._send_json(404, {"detail": "Not Found"})
                 return
 
-            if route in ("/start_profile", "/stop_profile"):
+            if route == "/start_profile":
+                with state_cond:
+                    state["profile_start_calls"] += 1
+                    record_state()
+                self._send_json(200, {})
+                return
+
+            if route == "/stop_profile":
+                with state_cond:
+                    state["profile_stop_calls"] += 1
+                    stop_call = state["profile_stop_calls"]
+                    record_state()
+                if stop_profile_fail_on_call and stop_call == stop_profile_fail_on_call:
+                    self._send_json(500, {"error": "injected stop_profile failure"})
+                    return
+                if stop_profile_status != 200:
+                    self._send_json(stop_profile_status, {"error": "injected stop_profile status"})
+                    return
+                trace_dir_env = os.environ.get("VLLM_TORCH_PROFILER_DIR")
+                if write_profile_trace and trace_dir_env:
+                    trace_root = Path(trace_dir_env)
+                    trace_payload = {
+                        "traceEvents": [
+                            {
+                                "ph": "X",
+                                "cat": "user_annotation",
+                                "name": "stage",
+                                "pid": 1,
+                                "tid": 1,
+                                "ts": 10,
+                                "dur": 10 + stop_call,
+                            }
+                        ],
+                        "distributedInfo": {"rank": 0},
+                    }
+                    if nested_profile_trace:
+                        target_dir = trace_root / f"worker0_call_{stop_call}"
+                        target_dir.mkdir(parents=True, exist_ok=True)
+                        (target_dir / "trace.json").write_text(
+                            json.dumps(trace_payload), encoding="utf-8"
+                        )
+                    else:
+                        (trace_root / f"worker0_call_{stop_call}.json").write_text(
+                            json.dumps(trace_payload), encoding="utf-8"
+                        )
+                    if (
+                        inject_profile_symlink_on_call
+                        and stop_call == inject_profile_symlink_on_call
+                    ):
+                        os.symlink(
+                            str(state_dir / "fixture_state.json"),
+                            str(trace_root / "injected-link.json"),
+                        )
                 self._send_json(200, {})
                 return
 
@@ -695,6 +756,7 @@ def _launch_http(
                 f"{MODULE}:TokenLayer.__init__",
                 f"{MODULE}:TokenLayer.adjust",
                 f"{MODULE}:TokenMetadata.__init__",
+                f"{MODULE}:TokenMetadata.offset",
                 f"{MODULE}:TokenMetadata.adjust",
             )
             if structural
@@ -715,9 +777,13 @@ def _launch_http(
 
     @contextmanager
     def launch(argv, count):
+        existing_pythonpath = os.environ.get("PYTHONPATH")
+        pythonpath_parts = [str(SRC), str(FIXTURE_DIR)]
+        if existing_pythonpath:
+            pythonpath_parts.append(existing_pythonpath)
         env = {
             **os.environ,
-            "PYTHONPATH": os.pathsep.join(map(str, (SRC, FIXTURE_DIR))),
+            "PYTHONPATH": os.pathsep.join(pythonpath_parts),
         }
         with supervised_service(
             argv,
@@ -1016,7 +1082,6 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         fixture_flags={"abort_hang": True},
         wait_timeout=0.2,
         abort_timeout=0.3,
-        timeout=3.0,
     )
     try:
         patch = _patch(box, "cannot-abort")
@@ -1024,7 +1089,8 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
             pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-wedged"})
             _wait(lambda: (tmp_path / "hang-wedged.waiting").is_file())
             res = box.install(patch)
-            assert res["code"] == "in_doubt"
+            assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt"), res
+            assert "mode=abort timed out" in res["details"]["reason"]
             assert box.isolated
             assert _fixture_state(tmp_path)["commit_rpc_calls"] == 0
         # Respawn replaces the wedged process group cleanly.
@@ -1943,15 +2009,28 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
 def test_unavailable_profiling_endpoint_allows_next_inference_stage(tmp_path: Path):
     lab, box = _launch_http(tmp_path, fixture_flags={"missing_routes": ["/start_profile"]})
     try:
-        assert lab.begin_inference_stage("profile", allow_profiler=True)
+        assert lab.begin_inference_stage("profile")
         parsed = urlparse(lab.base_url)
         with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
-            conn.request("POST", "/start_profile", headers={"X-Inferrsi-Box-Profiler": "profile"})
-            response = conn.getresponse()
-            response.read()
-            assert response.status == 404
+            for route in ("/start_profile", "/stop_profile"):
+                conn.request(
+                    "POST",
+                    route,
+                    body=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Inferrsi-Box-Profiler": "profile",
+                    },
+                )
+                response = conn.getresponse()
+                response.read()
+                assert response.status == 403
+        with pytest.raises(BoxError) as err:
+            lab.start_profile(monotonic() + 5.0)
+        assert err.value.code == "restart_required"
         assert lab.finish_inference_stage("profile") == 0
         assert not lab.isolated
+        assert not lab.profiler_active
         assert lab.begin_inference_stage("measure")
         assert _tokens(lab) == [1, 2]
         assert lab.finish_inference_stage("measure") == 1
@@ -2015,10 +2094,30 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
         ):
             assert raw_req(method, path, body) == 403, (method, path)
 
-        # None of those blocked probes reached the server's control handlers.
+        assert lab.begin_inference_stage("profile-active-token")
+        try:
+            for route in ("/start_profile", "/stop_profile"):
+                with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
+                    conn.request(
+                        "POST",
+                        route,
+                        json.dumps({}),
+                        {
+                            "Content-Type": "application/json",
+                            "X-Inferrsi-Box-Profiler": "profile-active-token",
+                        },
+                    )
+                    resp = conn.getresponse()
+                    resp.read()
+                    assert resp.status == 403, route
+        finally:
+            assert lab.finish_inference_stage("profile-active-token") == 0
+
         after = _fixture_state(tmp_path)
         assert after["pause_modes"] == before["pause_modes"]
         assert after["reset_cache_calls"] == before["reset_cache_calls"]
+        assert after["profile_start_calls"] == 0
+        assert after["profile_stop_calls"] == 0
         assert lab.is_paused(monotonic() + 5.0) is False
 
         # Weakening the UDS dir permissions fails the boundary verification closed.

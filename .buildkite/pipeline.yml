@@ -1,0 +1,9 @@
+steps:
+  - label: "Upload Nightly pipeline"
+    key: upload-nightly-pipeline
+    if: build.env("NIGHTLY") == "1"
+    agents:
+      queue: "910B4_1"
+    command: |
+      set -o pipefail
+      python3 .buildkite/upload_pipeline.py | buildkite-agent pipeline upload

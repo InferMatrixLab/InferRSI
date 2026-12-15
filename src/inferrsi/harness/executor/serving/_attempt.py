@@ -64,7 +64,13 @@ def execute_service_attempt(
     """Run the frozen stages against an independently started or owned search service."""
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
-    native_box = formal and plan["box_round"].get("native_tensor_parallel_size") is not None
+    uds_profile_box = bool(
+        managed_search is not None
+        and (
+            getattr(managed_search, "supports_uds_profile", False)
+            or (formal and plan["box_round"].get("native_tensor_parallel_size") is not None)
+        )
+    )
     if managed_search is not None and not (searching or formal):
         raise ValueError("Box requires an enrolled search or managed round")
     if resident_cold and (not formal or managed_search is None or managed_search.reused):
@@ -236,8 +242,6 @@ def execute_service_attempt(
         stage_environment = environment
         if scope is not None:
             stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
-            if name == "profile" and native_box:
-                stage_environment["INFERRSI_BOX_PROFILER_TOKEN"] = scope[0]
         trial_started = False
         stage_finished = scope is None
 
@@ -560,32 +564,84 @@ def execute_service_attempt(
         save()
 
     def planned_capture():
-        from ...profiler.capture import HttpCapture, ScriptCapture, capture_session
+        from ...profiler.capture import (
+            HttpCapture,
+            ScriptCapture,
+            UdsProfileCapture,
+            capture_session,
+        )
 
         limit = capture_started + profile_timeout
+        stop_budget = min(30.0, max(5.0, float(sampling["stage_timeout_seconds"])))
         step = {"id": "profile", "started_at": time.time(), "status": "running"}
         record["steps"].append(step)
         save()
-        driver = wrapped or (HttpCapture(profiler, ready, directory, limit)
-                             if profiler.driver == "http" else ScriptCapture(profiler, directory))
+        use_uds_http = bool(wrapped is None and profiler.driver == "http" and uds_profile_box)
+        uds_driver = (
+            UdsProfileCapture(
+                profiler,
+                ready,
+                managed_search,
+                limit,
+                stop_budget=stop_budget,
+            )
+            if use_uds_http
+            else None
+        )
+        driver = (
+            wrapped
+            or uds_driver
+            or (
+                HttpCapture(profiler, ready, directory, limit)
+                if profiler.driver == "http"
+                else ScriptCapture(profiler, directory)
+            )
+        )
         http_scope = None
+        stage_cleanup_verified = False
 
-        def finish_phase(name, scope, document):
+        def finish_phase(name, scope, document, *, finish_deadline=None):
             phase = {"id": f"profile-{name}"}
-            managed_search.finish_stage(scope, document, limit, phase)
+            managed_search.finish_stage(
+                scope, document, limit if finish_deadline is None else finish_deadline, phase,
+            )
             step.setdefault("phases", []).append(phase)
 
         @contextmanager
         def native_http_capture():
-            nonlocal http_scope
+            nonlocal http_scope, stage_cleanup_verified
             http_scope = managed_search.begin_stage(
                 "profile-active", limit, requests=profiler.window["active"],
             )
-            driver.headers["X-Inferrsi-Box-Profiler"] = http_scope[0]
-            yield
-            finish_phase(
-                "active", http_scope, service_io.read(output / "profile/active/result.json"),
-            )
+            if http_scope is None:
+                raise ValueError("native HTTP Box did not admit profile-active stage")
+            uds_driver.bind_stage(http_scope[0])
+            failed = True
+            try:
+                yield
+                failed = False
+            finally:
+                cleanup_deadline = time.monotonic() + stop_budget
+                try:
+                    document = (
+                        {"status": "failed"}
+                        if failed
+                        else service_io.read(output / "profile/active/result.json")
+                    )
+                    finish_phase(
+                        "active",
+                        http_scope,
+                        document,
+                        finish_deadline=cleanup_deadline,
+                    )
+                    stage_cleanup_verified = True
+                except Exception:
+                    stage_cleanup_verified = False
+                    record["profile_cleanup_verified"] = False
+                    if not failed:
+                        raise
+                finally:
+                    http_scope = None
 
         def run_phase(name, extra):
             if process.poll() is not None:
@@ -598,8 +654,6 @@ def execute_service_attempt(
                     scope = managed_search.begin_stage(
                         f"profile-{name}", limit, requests=window["count"],
                     )
-                    if scope is not None and native_box and name == "active":
-                        extra["INFERRSI_BOX_PROFILER_TOKEN"] = scope[0]
                 if scope is not None:
                     extra["INFERRSI_BOX_STAGE"] = scope[0]
             trial_started = False
@@ -634,15 +688,23 @@ def execute_service_attempt(
                     record["profile_cleanup_verified"] = document.get("profiler_stopped") is True
             return document
 
-        active_scope = native_http_capture() if (
-            managed_search and profiler.driver == "http" and native_box
-        ) else None
-        trace = capture_session(
-            profiler, driver, directory, expected, run_phase, active_scope=active_scope,
-        )
-        if managed_search and profiler.driver == "http":
+        active_scope = native_http_capture() if use_uds_http else None
+        try:
+            trace = capture_session(
+                profiler, driver, directory, expected, run_phase, active_scope=active_scope,
+            )
+        finally:
+            if use_uds_http:
+                record["profile_cleanup_verified"] = (
+                    uds_driver.cleanup_verified is True
+                    and stage_cleanup_verified is True
+                    and process.poll() is None
+                )
+        if managed_search and profiler.driver == "http" and not use_uds_http:
             record["profile_cleanup_verified"] = True
         if process.poll() is not None:
+            if managed_search:
+                record["profile_cleanup_verified"] = False
             raise ValueError("Service exited during diagnostic capture")
         step.update(status="completed", execution_status="completed", ended_at=time.time())
         save()
@@ -855,6 +917,7 @@ def execute_service_attempt(
                 provider = nullcontext(managed_search.open(
                     workspace, service_argv, environment, expected, pending, end,
                     cleanup_service, record["box"], on_launch_rejected=note_launch_rejection,
+                    attempt=(root, directory.relative_to(root).as_posix()),
                     **({"launch": resident_launch()} if formal and not managed_search.reused
                        else {}),
                 ))
@@ -897,11 +960,21 @@ def execute_service_attempt(
                             record["assessment"]["eligible"] = False
                         if role == "candidate":
                             checkpoint_candidate()
-                            if searching:
+                            search_profile = (
+                                searching
+                                and uds_profile_box
+                                and profiler is not None
+                                and profiler.allow_box_search
+                            )
+                            if searching and not search_profile:
                                 skipped(("profile",), "diagnostic_search")
                             elif evaluator.service_profile_eligible(record["assessment"]["reason"]):
                                 capture_profile()
-                    if managed_search and searching:
+                    if (
+                        managed_search
+                        and searching
+                        and record.get("profile_cleanup_verified") is not False
+                    ):
                         restore_step = {
                             "id": "box-restore", "status": "running", "started_at": time.time()
                         }
