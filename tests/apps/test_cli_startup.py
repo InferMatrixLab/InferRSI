@@ -37,6 +37,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from inferrsi.apps import cli
 
 assert callable(cli.create_campaign)
+assert callable(cli.inspect_environment)
 assert callable(cli.write_report)
 before = set(sys.modules)
 with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
