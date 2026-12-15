@@ -300,6 +300,7 @@ class Box:
                     operation_id is None and implicit and key == unsent_key
                     and self.transaction_recorder is original_recorder
                 )
+                self._write_dispatch(unsent, unsent_key, original_recorder, implicit)
                 if retry and not self._closed and (
                     cancellation is None or not cancellation.is_set()
                 ):
@@ -307,7 +308,6 @@ class Box:
                                       transaction_id=unsent.transaction_id)
                     recorder = original_recorder
                 else:
-                    self._write_dispatch(unsent, unsent_key, original_recorder, implicit)
                     cancelled = receipt(unsent, current, "cancelled")
                     self._settle(unsent, unsent_key, cancelled, original_recorder)
                     if retry:
@@ -328,8 +328,8 @@ class Box:
             else:
                 if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"):
                     recorder = self.transaction_recorder
-                if recorder is not None:
-                    self._write_dispatch(command, key, recorder, operation_id is None)
+                    if recorder is not None:
+                        self._write_dispatch(command, key, recorder, operation_id is None)
                 sent = True
                 try:
                     if operation == "reset_respawn":

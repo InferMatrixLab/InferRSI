@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from inferrsi.apps.workflows.session import run
+from inferrsi.box.protocol import SCHEMA_VERSION, Command, decode, encode
+from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.serving.box_resident import (
     ROUND_PROFILE_PATH,
@@ -64,11 +66,14 @@ _original_handle = ServingAdmission.handle
 
 def _diagnosed_install(admission, wire):
     reply = _original_handle(admission, wire)
+    response = decode(reply)
+    if "error" in response:
+        return reply
     message = decode(wire)
-    if message["action"] != "transaction":
+    if message.get("action") != "transaction" or response["result"]["code"] != "ok":
         return reply
     command = Command.parse(encode(message["command"]))
-    if command.operation != "install" or ", 75" not in command.payload["source"]:
+    if command.operation != "install" or ", 75" not in command.payload.get("source", ""):
         return reply
     diagnostic = {
         "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
@@ -76,7 +81,6 @@ def _diagnosed_install(admission, wire):
         "operation_id": command.operation_id, "transaction_id": command.transaction_id,
         "identity": asdict(command.expected),
     }
-    response = decode(reply)
     response["result"] = box_receipt(
         command, command.expected, "in_doubt", phase="in_doubt",
         details={"failure_diagnostics": {"omitted_count": 0, "entries": [diagnostic]}},
@@ -86,6 +90,28 @@ def _diagnosed_install(admission, wire):
 
 ServingAdmission.handle = _diagnosed_install
 """
+
+
+@pytest.mark.parametrize(
+    ("wire", "error"), [
+        (b"{", "malformed"),
+        (encode({"schema_version": SCHEMA_VERSION}), "invalid_request"),
+        (encode({"schema_version": SCHEMA_VERSION, "action": "transaction", "command": {}}),
+         "unsupported_version"),
+    ],
+)
+def test_diagnosed_install_preserves_invalid_requests(wire, error):
+    class Admission(ServingAdmission):
+        pass
+
+    admission = Admission.__new__(Admission)
+    expected = admission.handle(wire)
+    assert decode(expected)["error"] == error
+
+    exec(_DIAGNOSED_INSTALL, {
+        "ServingAdmission": Admission, "Command": Command, "decode": decode, "encode": encode,
+    })
+    assert admission.handle(wire) == expected
 
 
 def _git(repo, *argv):

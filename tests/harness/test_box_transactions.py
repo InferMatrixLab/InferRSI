@@ -162,12 +162,15 @@ def test_retry_publishes_original_settlement_before_returning_success(tmp_path):
     assert not uncertain and [ref["event"] for ref in refs] == ["dispatch", "settled"]
 
 
-@pytest.mark.parametrize("retry", ["same", "implicit", "cancelled", "different"])
+@pytest.mark.parametrize(
+    "retry", ["same", "implicit", "cancelled", "cancelled_during_sync", "different"],
+)
 def test_dispatch_retry_reuses_dispatch_after_link(tmp_path, monkeypatch, retry):
     (tmp_path / "attempt").mkdir()
     transactions = AttemptTransactions(tmp_path, "attempt", "attempt-id")
     identity = Identity("instance", "lease", "worker", 0, "parent")
     exchanged = []
+    cancellation = Event()
     now = 100.0
 
     class Lab:
@@ -189,6 +192,8 @@ def test_dispatch_retry_reuses_dispatch_after_link(tmp_path, monkeypatch, retry)
         if path == transactions.directory and not writable:
             raise OSError("dispatch directory sync failed")
         sync_directory(path)
+        if path == transactions.directory and retry == "cancelled_during_sync":
+            cancellation.set()
 
     monkeypatch.setattr(control, "monotonic", lambda: now)
     monkeypatch.setattr(atomic_json, "sync_directory", sync)
@@ -205,7 +210,6 @@ def test_dispatch_retry_reuses_dispatch_after_link(tmp_path, monkeypatch, retry)
 
     now += 10.0
     writable = True
-    cancellation = Event()
     if retry == "cancelled":
         cancellation.set()
     if retry == "different":
@@ -217,7 +221,9 @@ def test_dispatch_retry_reuses_dispatch_after_link(tmp_path, monkeypatch, retry)
     if retry == "different":
         assert len(exchanged) == 1 and exchanged[0] != result["transaction_id"]
     else:
-        assert exchanged == ([] if retry == "cancelled" else [result["transaction_id"]])
+        assert exchanged == (
+            [] if retry.startswith("cancelled") else [result["transaction_id"]]
+        )
     refs, uncertain = transactions.snapshot()
     assert not uncertain and [row["event"] for row in refs] == ["dispatch", "settled"]
     assert {row["transaction_id"] for row in refs} == {result["transaction_id"]}
