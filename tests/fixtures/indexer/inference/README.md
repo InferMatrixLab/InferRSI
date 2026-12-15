@@ -16,6 +16,16 @@ The reference library and default policy come from
 The manifest pins the input files, document revisions, corpus digests and policy.
 The runner checks those inputs locally and never fetches the reference commit.
 
+To verify the reference scores and per-query ranks across all 36 questions, run
+
+```bash
+python -m pytest --runxfail tests/benchmark/test_indexer_replay.py
+```
+
+If the library or default policy changes, this strict check fails. A normal
+pytest run reports the replay as XFAIL only after verifying that the runner
+rejected the specific input mismatch. Unexpected failures still fail the test.
+
 ## What is measured
 
 Each request uses the English symptom description and the reported backend.

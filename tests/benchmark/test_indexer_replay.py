@@ -9,6 +9,94 @@ import pytest
 from tools.experiments import indexer_replay as replay
 
 
+def _reference_drift():
+    """Check the local inputs independently of the runner's error handling."""
+    manifest = json.loads((replay.FIXTURES / "manifest.json").read_bytes())
+    if replay.DEFAULT_RANKING_POLICY.receipt()["config_sha256"] != manifest["policy_sha256"]:
+        return "Default ranking policy changed"
+    for scope, digest in manifest["corpus_sha256"].items():
+        corpus = replay.load_corpus(
+            replay.installed_skill_root(), store=None, include_package=True,
+            backend=None if scope == "all" else scope, scenario=None,
+        )
+        if replay.corpus_digest(corpus) != digest:
+            return f"Corpus drift for {scope}: use the frozen checkout"
+    return None
+
+
+def test_complete_frozen_replay():
+    drift = _reference_drift()
+    if drift:
+        # An evolving library must still reject replay against stale inputs.
+        with pytest.raises(ValueError) as exc:
+            replay.replay()
+        assert str(exc.value) == drift
+        pytest.xfail(drift)  # --runxfail continues to the strict replay below.
+
+    report = replay.replay()
+    assert {k: len(v) for k, v in report["scopes"].items()} == {
+        "all": 94, "cuda": 74, "ascend": 79,
+    }
+    results = report["results"]
+    assert set(results) == {f"{group}{i}" for group in "CAIV" for i in range(1, 10)}
+    for key, row in results.items():
+        assert row["backend"] == ("ascend" if key.startswith("A") else "cuda")
+        assert len(row["top"]) == 5
+        assert row["unreadable_at_k"] == 0
+        assert all(hit["readable"] for hit in row["top"])
+
+    # First readable positives from the reference run, including those outside K.
+    shared = {
+        "C1": (1, "diagnose-vllm-admission-pressure"),
+        "A1": (5, "diagnose-vllm-admission-pressure"),
+        "A2": (2, "audit-vllm-kv-lifetimes"),
+        "A3": (1, "budget-speculative-verification"),
+        "A4": (2, "ascend-aclgraph-capture-replay"),
+        "A6": (15, "torchnpu-device-memory-lifecycle"),
+    }
+    pilot = {**shared, "V2": (16, "host-memory-management"), "V3": (8, "host-memory-management")}
+    direct = {"A8": (2, "ascend-aclgraph-capture-replay"), "C7": (13, "host-memory-management")}
+    reviewed = {
+        **shared, **direct,
+        "A7": (1, "ascend-aclgraph-capture-replay"),
+        "A9": (3, "ascend-aclgraph-capture-replay"),
+        "I2": (6, "video-diffusion-optimization"),
+        "I7": (42, "weight-loading-optimization"),
+        "V1": (2, "video-diffusion-optimization"),
+        "V3": (1, "video-diffusion-optimization"),
+        "V4": (3, "video-diffusion-optimization"),
+        "V9": (5, "video-diffusion-optimization"),
+    }
+    for label, expected in (("pilot", pilot), ("reviewed", reviewed), ("direct", direct)):
+        grades = {k: r["grades"][label] for k, r in results.items() if label in r["grades"]}
+        size = 6 if label == "pilot" else 9
+        assert set(grades) == {f"{g}{i}" for g in "CAIV" for i in range(1, size + 1)}
+        assert {k for k, grade in grades.items() if grade["eligible"]} == set(expected)
+        for key, (rank, doc) in expected.items():
+            grade, row = grades[key], results[key]
+            assert grade["first_readable_rank"] == rank, (label, key)
+            assert grade["rank_at_k"] == (rank if rank <= 5 else None), (label, key)
+            assert doc in grade["eligible"]
+            if rank <= 5:
+                assert row["top"][rank - 1]["id"] == doc, (label, key)
+            else:
+                assert (rank, doc) in {
+                    (h["rank"], h["id"]) for h in row["diagnostic"] if h["readable"]
+                }, (label, key)
+
+        # Recompute from the reference ranks, independently of the runner's summary().
+        for group in ("all", "C", "A", "I", "V"):
+            ranks = [r for k, (r, _) in expected.items() if group == "all" or k.startswith(group)]
+            reciprocal = sum(1 / r for r in ranks if r <= 5)
+            assert report["summary"][label][group] == {
+                "queries": size * 4 if group == "all" else size,
+                "scored": len(ranks),
+                "hit_at_1": ranks.count(1),
+                "hit_at_k": sum(r <= 5 for r in ranks),
+                "mrr_at_k": pytest.approx(reciprocal / len(ranks)) if ranks else None,
+            }, (label, group)
+
+
 def test_frozen_pilot_and_review_stay_separate():
     manifest, cases, pilot, reviews = replay.load_inputs()
     assert len(cases) == 36
