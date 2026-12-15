@@ -2,8 +2,11 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
+import omni_profile
 import pytest
 import upstream_omni
 
@@ -57,3 +60,27 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
     assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen, collect_only=False)
     receipt, = (output / "t2i").glob("service-source-*.json")
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())
+
+
+def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch):
+    events = []
+    finalizers = []
+
+    def measure(**kwargs):
+        events.append("benchmark")
+        raise ValueError("request failed")
+
+    def control(request, *, timeout):
+        assert request.get_method() == "POST"
+        events.append(request.full_url.rsplit("/", 1)[-1])
+        return nullcontext(SimpleNamespace(status=200))
+
+    monkeypatch.setattr(omni_profile, "urlopen", control)
+    module = SimpleNamespace(run_benchmark=measure)
+    item = SimpleNamespace(module=module, addfinalizer=finalizers.append)
+    omni_profile.pytest_runtest_call(item)
+    with pytest.raises(ValueError, match="request failed"):
+        module.run_benchmark(args=["--host", "127.0.0.1", "--port", "8091"])
+    assert events == ["start_profile", "benchmark", "stop_profile"]
+    finalizers[0]()
+    assert module.run_benchmark is measure

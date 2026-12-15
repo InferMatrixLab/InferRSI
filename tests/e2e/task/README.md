@@ -217,6 +217,11 @@ same host cache path.
 | `INFERRSI_E2E_PR_FORK` | Optional fork, as `OWNER/vllm-omni`. When unset, the job exports a patch. |
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
 
+A task's optional `profiling` section enables a separate baseline diagnostic run.
+Its `requests` field caps diagnostic requests per load point. Profile summaries
+are passed to the agent before the first candidate. Changing this section changes
+the frozen launch inputs, so prepare and review the launch digest again.
+
 Prepare the launch with `INFERRSI_E2E_PREPARE_INTAKE=1` in an A2 container using
 the job's paths and options. The job selects a named rule from the appropriate
 Buildkite Secret. Use `schema_version: 1` and a `rules` mapping. Each rule
