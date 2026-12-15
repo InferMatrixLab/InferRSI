@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 
@@ -69,17 +70,52 @@ def _aggregate(sweeps, directions):
     }
 
 
+def _authorized_ci_revision(environment, checkout_commit):
+    if environment.get("BUILDKITE_SOURCE") != "ui":
+        raise ValueError("Direct Codex CI runs must be started from the Buildkite UI")
+    revision = environment.get("INFERRSI_E2E_OMNI_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Direct Codex CI requires a fixed upstream commit")
+    try:
+        policy = json.loads(environment["INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON"])
+        expiry = policy["expires_at"]
+        active = expiry is None or (
+            datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(timezone.utc)
+        )
+        authorized = (
+            policy["schema_version"] == 1
+            and policy["enabled"] is True
+            and policy["inferrsi_commit"] == environment["BUILDKITE_COMMIT"] == checkout_commit
+            and policy["upstream_commit"] == revision
+            and active
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError("Invalid direct Codex CI authorization") from None
+    if not authorized:
+        raise ValueError("Direct Codex CI authorization does not match this build")
+    return revision
+
+
 def test_direct_codex_optimization(tmp_path, monkeypatch):
     """Run only when an operator supplies the exact upstream revision."""
-    revision = os.getenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT")
-    if not revision:
-        pytest.skip("Set INFERRSI_TEST_DIRECT_CODEX_COMMIT to opt into the direct arm")
+    ci = bool(os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID"))
+    if ci:
+        if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
+            pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
+        checkout = Path(__file__).resolve().parents[2]
+        checkout_commit = _git(checkout, "rev-parse", "HEAD").decode().strip()
+        revision = _authorized_ci_revision(os.environ, checkout_commit)
+    else:
+        revision = os.getenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT")
+        if not revision:
+            pytest.skip("Set INFERRSI_TEST_DIRECT_CODEX_COMMIT to opt into the direct arm")
     assert re.fullmatch(r"[0-9a-f]{40}", revision)
-    assert not os.getenv("BUILDKITE"), "The draft direct arm is manual-only"
     config = json.loads(TASK.read_text(encoding="utf-8"))
     bench = config["omni_bench"]
     directions = bench["metrics"]
     project = _find_omni_checkout()
+    if ci and _git(project, "rev-parse", "HEAD").decode().strip() != revision:
+        raise ValueError("The image does not contain the authorized vLLM-Omni checkout")
     baseline = _checkout(project, revision, tmp_path / "baseline")
     frozen = tmp_path / "frozen"
     freeze_runner(
@@ -89,7 +125,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     agent_env = {
         key: value for key, value in os.environ.items()
         if not any(word in key.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD",
-                                                    "CREDENTIAL", "CI_POLICY"))
+                                                    "CREDENTIAL", "POLICY_JSON"))
         or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
     }
     original_environ = dict(os.environ)
@@ -158,7 +194,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         _aggregate(final_candidates, directions),
         directions,
     )
-    (tmp_path / "direct-final.json").write_text(json.dumps({
+    output = Path("buildkite-artifacts") if ci else tmp_path
+    output.mkdir(exist_ok=True)
+    (output / "direct-final.json").write_text(json.dumps({
         "baseline_revision": revision,
         "patch_sha256": hashlib.sha256(best_patch).hexdigest(),
         "comparison": comparison,
