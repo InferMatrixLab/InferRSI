@@ -621,8 +621,21 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
     else:
         try:
             result.update(openrsi.read_result(logs, args.task, agent))
-        except (OSError, ValueError, OverflowError):
-            result["status"] = "invalid_result"
+        except OSError:
+            result.update(
+                status="invalid_result",
+                result_error="RSI-Harness result is missing or unreadable",
+            )
+        except UnicodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid UTF-8"
+            )
+        except json.JSONDecodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid JSON"
+            )
+        except (ValueError, OverflowError) as exc:
+            result.update(status="invalid_result", result_error=str(exc))
         else:
             result["status"] = "graded"
     if mode == "oracle":

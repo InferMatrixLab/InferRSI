@@ -48,7 +48,9 @@ def harness(monkeypatch):
         path.parent.mkdir(parents=True)
         if result:
             data = {"agent": argv[argv.index("--agent") + 1], **result}
-            path.write_text(json.dumps(data), encoding="utf-8")
+            path.write_text(
+                data.pop("raw") if "raw" in data else json.dumps(data), encoding="utf-8"
+            )
         return subprocess.CompletedProcess(argv, result.get("returncode", 0))
 
     monkeypatch.setattr(external_benchmark.subprocess, "run", run)
@@ -130,6 +132,29 @@ def test_invalid_run(suite, harness, update, capsys):
     assert cli(suite, "selfcheck") == 1
     report = json.loads(capsys.readouterr().out)
     assert report["verdict"] == "INCONCLUSIVE" and "best_score" not in report
+    if report["status"] == "invalid_result":
+        assert report["result_error"]
+        assert "private-marker" not in report["result_error"]
+
+
+@pytest.mark.parametrize(
+    "raw,reason",
+    [
+        ('{"secret":"private-marker"', "RSI-Harness result is not valid JSON"),
+        (
+            '{"agent":"codex","status":"completed"}',
+            "Missing or mismatched completed RSI-Harness run",
+        ),
+    ],
+)
+def test_invalid_result_records_safe_reason(suite, harness, raw, reason, capsys):
+    harness[0].clear()
+    harness[0]["raw"] = raw
+    assert cli(suite, "selfcheck") == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "invalid_result"
+    assert report["result_error"] == reason
+    assert "private-marker" not in (suite / "out" / "oracle" / "result.json").read_text()
 
 
 def test_oracle_wrong_score(suite, harness, capsys):
