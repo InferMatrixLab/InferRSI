@@ -36,10 +36,10 @@ from weakref import ref
 
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
-from . import jit, syntax
+from . import context_managers, jit, syntax
 from .branches import ActiveBranch
 from .dataclass_repair import DataclassRepair
-from .journal import MISSING, Journal
+from .journal import MISSING, Journal, Slot
 from .repair import InstanceRepair, added_keyword_stub
 from .repair_subclasses import enrolled_classes
 from .thin_init import thin_constructor
@@ -625,12 +625,12 @@ def _unwrapped_member(value):
     return value
 
 
-def _resolve(owner: ModuleType | type | None, name: str):
+def _resolve(owner: ModuleType | type | None, name: str, *, unwrap=True):
     for part in name.split("."):
         if not isinstance(owner, (ModuleType, type)):
             return None
         owner = syntax.raw_namespace(owner).get(part)
-    return _unwrapped_member(owner)
+    return _unwrapped_member(owner) if unwrap else owner
 
 
 def _function(value):
@@ -662,14 +662,32 @@ def _module_origin(module: ModuleType, source_root: Path) -> Path:
     return path
 
 
+def _context_decorators_match(module, name, value, decorators):
+    descriptor = type(value)
+    if descriptor not in (FunctionType, staticmethod, classmethod):
+        return False
+    owner, _ = _location(module, name)
+    namespace = ChainMap(syntax.raw_namespace(owner), vars(module))
+    expected = (context_managers.DECORATOR,)
+    if descriptor in (staticmethod, classmethod):
+        expected = (descriptor, *expected)
+    return len(decorators) == len(expected) and all(
+        _static_reference(node, namespace) is target
+        for node, target in zip(decorators, expected, strict=True)
+    )
+
+
 def _source_binding(module, name, path, parsed, *, constructor=False, branch=None):
-    value = _resolve(module, name)
-    function = _function(value)
+    value = _resolve(module, name, unwrap=False)
+    generator = context_managers.wrapped_generator(value)
+    if generator is None:
+        value = _unwrapped_member(value)
+    function = generator if generator is not None else _function(value)
     if (
         (not constructor and name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES)
         or not isinstance(function, FunctionType)
         or function.__globals__ is not vars(module)
-        or function.__code__.co_flags & _UNSUPPORTED_FLAGS
+        or generator is None and function.__code__.co_flags & _UNSUPPORTED_FLAGS
     ):
         syntax.reject("target is not a registered synchronous binding")
     code = function.__code__
@@ -681,6 +699,10 @@ def _source_binding(module, name, path, parsed, *, constructor=False, branch=Non
         branch.verify(module)
     if _code(compiled, ast_path) != code:
         raise BoxError("binding_mismatch", "loaded code differs from source definition")
+    if generator is not None and not _context_decorators_match(
+        module, name, value, ast_path[-1].decorator_list
+    ):
+        syntax.reject("context manager does not have a verified standard decorator binding")
     if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
         syntax.reject("target references reserved witness hook")
     return value, function, ast_path
@@ -693,7 +715,7 @@ def discover_targets(
     allow_target: Callable[[str], bool] | None = None,
     branch=None,
 ) -> dict[str, tuple[Callable[[], object], ...]]:
-    """Discover all direct patchable synchronous functions and methods in a loaded module."""
+    """Discover patchable synchronous functions, methods, and context manager bodies."""
     resolved_root = source_root.resolve(strict=True)
     path = _module_origin(module, resolved_root)
     if HIT_HOOK in vars(module):
@@ -711,6 +733,7 @@ def discover_targets(
                     candidates.append(f"{node.name}.{child.name}")
     discovered: dict[str, tuple[Callable[[], object], ...]] = {}
     seen_codes: set[CodeType] = set()
+    context_heap_covered = None
     for name in candidates:
         if name.rsplit(".", 1)[-1] in syntax.CONSTRUCTOR_NAMES:
             continue
@@ -721,6 +744,11 @@ def discover_targets(
         except (OSError, RuntimeError, BoxError):
             continue
         code = function.__code__
+        if context_managers.generator_code(code):
+            if context_heap_covered is None:
+                context_heap_covered = context_managers.heap_covered()
+            if not context_heap_covered:
+                continue
         if code in seen_codes:
             continue
         seen_codes.add(code)
@@ -775,6 +803,14 @@ class SourcePlan:
     @property
     def runtime_targets(self):
         return self.codes.keys() | self.additions.keys()
+
+    @property
+    def contextmanager_codes(self):
+        return (
+            code for edit in self.codes.values()
+            if context_managers.generator_code(edit.canonical)
+            for code in (edit.canonical, edit.live)
+        )
 
 
 @dataclass(frozen=True)
@@ -1301,6 +1337,7 @@ class _Binding:
     jit_scope: jit.JitScope | None = None
     origin: str = "base"
     capture_checked: bool = False
+    context_decorators: tuple[ast.expr, ...] = ()
 
     @classmethod
     def from_function(cls, name, function, canonical, value, kernel, *, aliases=(), origin="base"):
@@ -1338,7 +1375,26 @@ class _Binding:
                 and kernel._src == self.kernel_text
             )
         expected = self.live_code if instrumented else self.canonical_code
-        return value is self.value and self.function.__code__ is expected
+        return (
+            value is self.value and self.function.__code__ is expected
+            and (
+                not self.context_decorators
+                or context_managers.wrapped_generator(value) is self.function
+            )
+        )
+
+    def alias_matches(self, value):
+        if self.context_decorators:
+            return (
+                value is self.function or context_managers.wrapped_generator(value) is self.function
+            )
+        return _function(value) is self.function
+
+    def journal_code(self, journal, code):
+        if self.context_decorators:
+            journal.set(Slot(self.function, "__code__", getattr, context_managers.write_code), code)
+        else:
+            journal.attr(self.function, "__code__", code)
 
     def source_identity(self):
         return self.function, self.canonical_code.co_firstlineno, _code_hash(self.canonical_code)
@@ -1348,7 +1404,8 @@ class _Binding:
             "binding_id": self.binding_id,
             "code_hash": _code_hash(self.canonical_code),
             "verified_aliases": len(self.aliases),
-            **({"kind": "triton_jit"} if self.kernel is not None else {}),
+            **({"kind": "triton_jit"} if self.kernel is not None else
+               {"kind": "contextmanager"} if self.context_decorators else {}),
         }
 
 
@@ -1389,17 +1446,20 @@ class ManagedModule:
                 if _body(expression.body) != _body(ast_path[-1].body):
                     raise BoxError("binding_mismatch", "native JIT body differs from source")
             retained = tuple((alias, alias()) for alias in aliases)
-            if any(_function(value) is not function for _, value in retained):
-                raise BoxError("binding_mismatch", "retained alias points at different code")
             if any(code is prior for prior in seen_codes):
                 raise BoxError(
                     "restart_required", "registered binding shares code with another target"
                 )
             seen_codes.append(code)
-            self.bindings[name] = _Binding.from_function(
+            binding = _Binding.from_function(
                 name, function, code, value, kernel, aliases=retained
             )
-            if kernel is None:
+            if context_managers.generator_code(code):
+                binding.context_decorators = tuple(ast_path[-1].decorator_list)
+            if any(not binding.alias_matches(alias_value) for _, alias_value in retained):
+                raise BoxError("binding_mismatch", "retained alias points at different code")
+            self.bindings[name] = binding
+            if kernel is None and not binding.context_decorators:
                 by_filename.setdefault(code.co_filename, []).append(name)
 
         # Compile in memory and attach to functions only on activation.
@@ -1472,21 +1532,26 @@ class ManagedModule:
 
     @property
     def registered_bindings(self):
-        if self._witness_targets is None:
-            return self.bindings
-        return {name: binding for name, binding in self.bindings.items()
-                if name in self._witness_targets}
+        return {
+            name: binding for name, binding in self.bindings.items()
+            if (self._witness_targets is None or name in self._witness_targets)
+            and (not binding.context_decorators or binding.live_code is not binding.canonical_code)
+        }
 
     def activate(self) -> None:
         """Install AST-instrumented live code onto registered target functions."""
         if self._instrumented:
             return
+        context_managers.verify_generators(
+            binding.function.__code__ for binding in self.registered_bindings.values()
+            if binding.context_decorators and binding.function.__code__ is not binding.live_code
+        )
         ensure_hook()
         journal = Journal()
         try:
             for binding in self.registered_bindings.values():
                 if binding.kernel is None:
-                    journal.attr(binding.function, "__code__", binding.live_code)
+                    binding.journal_code(journal, binding.live_code)
         except BaseException:
             journal.undo_to(0)
             raise
@@ -1494,8 +1559,15 @@ class ManagedModule:
 
     def deactivate(self) -> None:
         """Restore uninstrumented canonical code onto registered targets."""
+        context_managers.verify_generators(
+            binding.function.__code__ for binding in self.registered_bindings.values()
+            if binding.context_decorators
+            and binding.function.__code__ is not binding.canonical_code
+        )
         for binding in reversed(self.registered_bindings.values()):
-            if binding.kernel is None:
+            if binding.context_decorators:
+                context_managers.write_code(binding.function, "__code__", binding.canonical_code)
+            elif binding.kernel is None:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
                 jit.disarm(binding.jit_scope, binding.witness_key)
@@ -1533,9 +1605,16 @@ class ManagedModule:
             instrumented = self._instrumented and (
                 self._witness_targets is None or name in self._witness_targets
             )
+            value = _resolve(self.module, name, unwrap=not binding.context_decorators)
             if (
-                not binding.live_matches(_resolve(self.module, name), instrumented)
+                not binding.live_matches(value, instrumented)
                 or any(getter() is not value for getter, value in binding.aliases)
+                or binding.context_decorators and (
+                    not _context_decorators_match(
+                        self.module, name, value, binding.context_decorators
+                    )
+                    or any(not binding.alias_matches(value) for _, value in binding.aliases)
+                )
                 or any(
                     _global_value(binding.function, key) is not value
                     for key, value in binding.globals.items()
@@ -1557,6 +1636,10 @@ class ManagedModule:
                     if id(frame.f_code) in codes:
                         raise BoxError("unsafe_point", "old target code has an active frame")
                     frame = frame.f_back
+            context_managers.verify_generators(
+                code for name in targets if self.bindings[name].context_decorators
+                for code in (self.bindings[name].live_code, self.bindings[name].canonical_code)
+            )
 
     def fingerprint(self):
         def normalize(value, path=frozenset()):
@@ -1816,6 +1899,16 @@ class ManagedModule:
                     plan.units.append((key, _definition_unit(after, flags, filename)))
                     plan.imports.update(_import_bindings((after,), self.module.__package__))
 
+        redeclared = plan.deleted | plan.imports.keys()
+        redeclared.update(name for key, _ in plan.units if key[0] == "constant" for name in key[1])
+        if redeclared and any(
+            node.id in redeclared
+            for binding in self.bindings.values()
+            for decorator in binding.context_decorators
+            for node in ast.walk(decorator) if isinstance(node, ast.Name)
+        ):
+            syntax.reject("context manager decorator binding would change")
+
         for target, (owner, before, after, fields) in dataclass_changes.items():
             repair = DataclassRepair(
                 owner, self.module, before, after, fields, repair_root, plan.imports,
@@ -1900,6 +1993,8 @@ class ManagedModule:
             if after is None:
                 if binding is None:
                     syntax.reject("removed definition is outside managed synchronous bindings")
+                if binding.context_decorators:
+                    syntax.reject("context manager edits require an existing function body")
                 owner, leaf = _location(self.module, target)
                 extra = (binding.kernel, binding.function) if binding.kernel is not None else ()
                 identities = {id(item) for item in (binding.value, *extra)}
@@ -1930,7 +2025,9 @@ class ManagedModule:
                     continue
                 python[target] = path, canonical, None, None
                 continue
-            if binding is None or canonical.co_flags & _UNSUPPORTED_FLAGS:
+            if binding is None or (
+                not binding.context_decorators and canonical.co_flags & _UNSUPPORTED_FLAGS
+            ):
                 syntax.reject("changed definition is outside managed synchronous bindings")
             if _body(before.decorator_list) != _body(after.decorator_list):
                 syntax.reject("existing decorators are fixed")
@@ -1938,6 +2035,17 @@ class ManagedModule:
                 syntax.shape(getattr(before, key)) != syntax.shape(getattr(after, key))
                 for key in ("args", "returns")
             )
+            if binding.context_decorators:
+                context_managers.verify_code(binding.canonical_code, canonical)
+                if changed_signature or (
+                    syntax.docstring(before.body) != syntax.docstring(after.body)
+                ):
+                    syntax.reject("context manager signature and wrapper metadata are fixed")
+                if (
+                    context_managers.suspension_sites(before)
+                    != context_managers.suspension_sites(after)
+                ):
+                    syntax.reject("context manager changes a yield or its cleanup boundary")
             if patch.targets and (
                 changed_signature
                 or syntax.docstring(before.body) != syntax.docstring(after.body)
@@ -2016,6 +2124,8 @@ class ManagedModule:
                         for value in replacement.co_consts
                     ))
                 previous = self.bindings.get(target)
+                if previous is not None and previous.context_decorators:
+                    context_managers.verify_code(canonical, replacement)
                 if target in plan.repairs:
                     repair, previous = plan.repairs[target]
                     if repair.numeric_literals:
@@ -2198,7 +2308,15 @@ class ManagedModule:
         else:
             function = binding.function
             defaults = self._run_definition(name, compiled.stub, run) if compiled.stub else None
-            journal.attr(function, "__code__", compiled.live)
+            if binding.context_decorators and (
+                _resolve(self.module, name, unwrap=False) is not binding.value
+                or context_managers.wrapped_generator(binding.value) is not function
+                or not _context_decorators_match(
+                    self.module, name, binding.value, binding.context_decorators
+                )
+            ):
+                raise BoxError("binding_mismatch", "context manager binding changed before write")
+            binding.journal_code(journal, compiled.live)
             for reference, code in compiled.nested:
                 if (nested := reference()) is not None:
                     journal.attr(nested, "__code__", code)
@@ -2215,7 +2333,8 @@ class ManagedModule:
             elif defaults is not None:
                 for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
                     journal.attr(function, attr, getattr(defaults, attr))
-            journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
+            if not binding.context_decorators:
+                journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
         journal.attr(binding, "canonical_code", compiled.canonical)
         journal.attr(binding, "live_code", compiled.live)
 
