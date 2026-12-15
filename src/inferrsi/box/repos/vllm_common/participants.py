@@ -39,10 +39,19 @@ def class_witness_disagrees(prepared, rejected, refusal):
     )
 
 
-def class_witness_rejection(command):
-    return encode(receipt(command, command.expected, "binding_mismatch", details={
-        "reason": "participants did not agree on the class update witness",
-    }))
+def class_witness_rejection(command, rejected):
+    details = {"reason": "participants did not agree on the class update witness"}
+    refusals = {}
+    for label, frame in list(rejected.items())[:_MAX_COMMIT_ERROR_ENTRIES]:
+        refusal = decode(frame["result"]["rejection"])
+        reason = refusal["details"].get("reason")
+        if isinstance(reason, str) and reason:
+            refusals[label] = _truncate_text(
+                " ".join(reason.split()), _MAX_PARTICIPANT_REASON_CHARS,
+            )
+    if refusals:
+        details["prepare_refusals"] = refusals
+    return encode(receipt(command, command.expected, "binding_mismatch", details=details))
 
 
 def _truncate_text(text: str, limit: int) -> str:
@@ -264,7 +273,7 @@ class Participants:
             self._rejection(command, "prepare", rejected, field="rejection") if rejected else None
         )
         if class_witness_disagrees(prepared, rejected, result):
-            result = class_witness_rejection(command)
+            result = class_witness_rejection(command, rejected)
         if result is not None:
             cancelled = self.call("cancel_prepare", command)
             _require_settled(
@@ -453,6 +462,14 @@ class Participants:
             **{key: proof for key, proof in class_proofs.items() if proof},
             "participants": participants,
         }
+        if any(sig[4] is not None for sig in groups.values()):
+            details["runtime_targets"] = {
+                module_key(role, name): targets
+                for role, sig in groups.items() for name, targets in (sig[4] or {}).items()
+            }
+            details["first_bindings"] = sorted({
+                module_key(role, name) for role, sig in groups.items() for name in (sig[5] or ())
+            })
         details.pop("abstain", None)
         details.pop("instance_repairs", None)  # Each participant owns its own instance census.
         phase = "committed" if code == "ok" else "rolled_back"

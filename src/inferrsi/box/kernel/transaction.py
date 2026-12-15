@@ -215,6 +215,18 @@ def _annotation_writes(changes):
     return writes
 
 
+def _class_branches(changes):
+    proofs = {}
+    for change in changes:
+        plan = change.plan
+        for target, witness in plan.class_guards.items():
+            _, line, code_hash = plan.guarded[target]
+            proofs.setdefault(change.module.module.__name__, {}).setdefault(target, {
+                "path": witness.evidence(), "line": line, "code_hash": code_hash,
+            })
+    return proofs
+
+
 def _verify_annotation_publication(changes, *, undo):
     seen = set()
     for change in reversed(changes) if undo else changes:
@@ -551,15 +563,7 @@ class TransactionLog:
                 "runtime_targets": targets,
                 "first_bindings": sorted(modules.keys() - self.modules.keys() - created.keys()),
             }
-        guards = {
-            change.module.module.__name__: {
-                target: {"path": witness.evidence(), "line": plan.guarded[target][1],
-                         "code_hash": plan.guarded[target][2]}
-                for target, witness in plan.class_guards.items()
-            }
-            for change in changes if (plan := change.plan).class_guards
-        }
-        if guards:
+        if guards := _class_branches(changes):
             details = {**details, "class_branches": guards}
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
@@ -577,6 +581,8 @@ class TransactionLog:
         details = {"removed_patch_ids": [entry.patch_id for entry in removed]}
         if writes := _annotation_writes(changes):
             details["annotation_writes"] = writes
+        if guards := _class_branches(changes):
+            details["class_branches"] = guards
         return changes, self.stack[:keep], details
 
     def verify(

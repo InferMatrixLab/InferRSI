@@ -19,9 +19,13 @@ from test_native_http_lab import (
 )
 
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity, encode, receipt
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt
 from inferrsi.box.repos.vllm_common import http_lab
-from inferrsi.box.repos.vllm_common.participants import class_witness_disagrees
+from inferrsi.box.repos.vllm_common.participants import (
+    Participants,
+    class_witness_disagrees,
+    class_witness_rejection,
+)
 from inferrsi.harness.records.box_transactions import AttemptTransactions
 
 
@@ -485,3 +489,44 @@ def test_class_witness_disagreement_is_scoped_to_the_participant_role(rejected_r
     prepared = {"first": {"role": "worker", "result": {"class_witness": "a" * 64}},
                 **rejected}
     assert class_witness_disagrees(prepared, rejected, refusal) is (rejected_role == "worker")
+
+
+
+def test_class_witness_rejection_keeps_the_refusing_rank_reason():
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = encode(receipt(command, parent, "restart_required", details={
+        "reason": "class guard inputs require restart",
+    }))
+    result = decode(class_witness_rejection(command, {
+        "workers/rank1": {"result": {"rejection": refusal}},
+    }))
+    assert result["code"] == "binding_mismatch"
+    assert result["details"]["prepare_refusals"] == {
+        "workers/rank1": "class guard inputs require restart",
+    }
+
+
+def test_class_and_runtime_proofs_use_the_same_participant_module_keys(monkeypatch):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    settled = replace(parent, generation=1, activation_id=command.transaction_id)
+    frames = {"worker": {"role": "worker"}, "core": {"role": "core"}}
+    controller = Participants(None)
+    monkeypatch.setattr(controller, "_evidence", lambda *_: {label: {} for label in frames})
+    proofs = {
+        label: receipt(command, settled, "ok", phase="committed", details={
+            "patch_stack": ["patch"],
+            "source_hashes": {"model": "a" * 64},
+            "bindings": {"model": {}},
+            "runtime_targets": {"model": ["run"] if label == "worker" else []},
+            "first_bindings": ["model"],
+            **({"annotation_writes": {"model": {"Fields.total": ["class"]}}}
+               if label == "core" else {}),
+        })
+        for label in frames
+    }
+    details = controller._mutation_receipt(command, frames, proofs, "ok", settled)["details"]
+    assert details["runtime_targets"] == {"model": ["run"], "core@model": []}
+    assert details["first_bindings"] == ["core@model", "model"]
+    assert details["annotation_writes"] == {"core@model": {"Fields.total": ["class"]}}

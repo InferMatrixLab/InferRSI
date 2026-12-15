@@ -4,7 +4,7 @@ import gc
 import importlib
 import inspect
 import sys
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from types import ModuleType
 from typing import get_type_hints
 from uuid import uuid4
@@ -13,6 +13,7 @@ import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
+from inferrsi.box.kernel.field_annotations import annotation_binding_lines
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.protocol import Identity
@@ -419,3 +420,25 @@ def test_existing_annotation_does_not_require_a_generated_repr(participant):
     assert result["code"] == "ok", result
     assert mod.Metadata.__repr__ is formatter and repr(live[0]) == "Metadata<3>"
     assert box.uninstall()["code"] == "ok"
+
+
+
+@pytest.mark.parametrize(("assignment", "path"), [
+    ("Provider.Alias = str", ("Provider", "Alias")),
+    ("Provider.Alias = 3", ("Provider", "Alias")),
+    ("torch.npu.Event = None", ("torch", "npu", "Event")),
+])
+def test_annotation_binding_lines_records_attribute_owner(assignment, path):
+    code = compile("pass\n" + assignment, "<annotations>", "exec")
+    assert annotation_binding_lines(code) == {path: 2}
+
+
+def test_existing_annotation_requires_structural_discovery(participant):
+    mod, _, _, _, box = participant()
+    candidate = patch(box, mod.__name__, BASE.replace("tokens: int", "tokens: str"))
+    refused = box.install(replace(candidate, targets=("Metadata.tokens",)))
+    assert refused["code"] == "restart_required", refused
+    assert refused["details"]["reason"] == "class annotation edits require structural discovery"
+    assert mod.Metadata.__annotations__["tokens"] is int
+    assert box.install(candidate)["code"] == "ok"
+    assert mod.Metadata.__annotations__["tokens"] is str

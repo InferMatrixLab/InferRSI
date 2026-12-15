@@ -22,7 +22,7 @@ from ...protocol import (
     valid_annotation_writes,
     validate_receipt_header,
 )
-from ..vllm_common.participants import valid_class_witness
+from ..vllm_common.participants import _truncate_text, valid_class_witness
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
 # Every state a whole-pipeline reset must clear before a new generation runs.
@@ -1034,7 +1034,7 @@ class MultiStageCoordinator:
     def _prepare_mutation(self, command, stages, prepared, started):
         witnessed = set()
 
-        def refusal(code, reason, stage, *, uncertain=None):
+        def refusal(code, reason, stage, *, uncertain=None, participant_reason=None):
             cleanup_errors = self._cancel_prepared(prepared, uncertain=uncertain)
             if cleanup_errors:
                 code = "in_doubt"
@@ -1047,6 +1047,10 @@ class MultiStageCoordinator:
             }
             if cleanup_errors:
                 details["cleanup_errors"] = cleanup_errors
+            if isinstance(participant_reason, str) and participant_reason:
+                details["participant_reason"] = _truncate_text(
+                    " ".join(participant_reason.split()), 256,
+                )
             return receipt(
                 command, self.identity, code,
                 phase="in_doubt" if code == "in_doubt" else "rejected", details=details,
@@ -1089,6 +1093,7 @@ class MultiStageCoordinator:
                 return refusal(
                     "binding_mismatch", "stage ranks did not agree on the class update witness",
                     participant if rejected is None else rejected[0],
+                    participant_reason=None if rejected is None else rejected[2],
                 ), witnessed
             if witnesses - {None}:
                 witnessed.add(participant.address)
@@ -1104,7 +1109,7 @@ class MultiStageCoordinator:
                 proofs["annotation_writes"]
             ):
                 raise BoxError("conflict", "stage supplied malformed class proof")
-            if extra_modules is not None and address in witnessed and not any(proofs.values()):
+            if address in witnessed and not any(proofs.values()):
                 raise BoxError("conflict", "stage omitted the prepared class proof")
             if address in stage_proofs:
                 if stage_proofs[address] != proofs:

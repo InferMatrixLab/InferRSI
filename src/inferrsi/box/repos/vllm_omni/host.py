@@ -347,7 +347,7 @@ class DiffusionParticipants:
                 _require(valid_class_witness(frame["result"]["class_witness"]),
                          "participant did not supply a valid class witness")
         if class_witness_disagrees(prepared, rejected, result):
-            result = class_witness_rejection(command)
+            result = class_witness_rejection(command, rejected)
         if result is not None:
             cancelled = self.call("cancel_prepare", command, valid_identities=expected)
             _require(

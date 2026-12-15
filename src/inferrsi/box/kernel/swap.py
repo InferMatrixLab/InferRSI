@@ -1943,7 +1943,9 @@ class ManagedModule:
                     )
                     members = list(members)
                     if annotations:
-                        if patch.targets or any(
+                        if patch.targets:
+                            syntax.reject("class annotation edits require structural discovery")
+                        if any(
                             not self.allow_target(f"{after.name}.{name}") for name in annotations
                         ):
                             syntax.reject("class annotation is outside the enrolled target policy")
