@@ -221,6 +221,17 @@ The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
 measurement, upstream pytest collection and the diagnostic replay. The task
 keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
 
+The Buildkite test job uploads `optimization-metrics.json` after campaign export.
+It contains hash-verified upstream scalar measurements from the baseline, rounds
+and final retest, along with per-scenario percentage changes and ratios. The final
+speedup is the smallest primary metric ratio across verified accepted retest
+samples. A latency ratio divides baseline time by candidate time. The report
+also includes the Benchmark step-acceptance summary.
+`agent-usage.json` records observed Codex input, cached input and output tokens
+across completed turns. It reports partial coverage and leaves the complete
+session total unset when a started turn has no usage. The raw agent log still
+goes through the existing redaction path.
+
 A task's optional `profiling` section enables a separate baseline diagnostic run.
 Its `requests` field caps diagnostic requests per load point. The diagnostic
 runner sets warmups to zero so these are the only captured requests. Profile summaries

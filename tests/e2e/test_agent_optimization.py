@@ -13,7 +13,8 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-from agent_measurement import run_agent
+from agent_measurement import codex_usage, run_agent
+from optimization_artifacts import write_optimization_metrics
 
 from inferrsi.benchmark.omni_http.trial import performance_gate
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
@@ -45,6 +46,8 @@ def _save_agent_log(log, artifact_directory):
         return
     artifact_directory.mkdir(parents=True, exist_ok=True)
     private_values = _private_log_values()
+    encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
+    private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
     with log.open(encoding="utf-8", errors="replace") as source, (
         artifact_directory / "agent.log"
     ).open("w", encoding="utf-8") as destination:
@@ -454,7 +457,10 @@ def test_agent_optimization(tmp_path):
         )
     agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
                                           if key in os.environ}}
-    if Path(agent_command[0]).stem == "codex":
+    using_codex = Path(agent_command[0]).stem == "codex"
+    if using_codex:
+        if "--json" not in agent_command:
+            agent_command.insert(agent_command.index("exec") + 1, "--json")
         runtime_home = tmp_path / "agent-home"
         runtime_home.mkdir(exist_ok=True)
         agent_environment.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
@@ -490,6 +496,9 @@ def test_agent_optimization(tmp_path):
     )
     (tmp_path / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
     agent_log = tmp_path / "agent.log"
+    usage = None
+    agent_failure = None
+    final_initiators = {}
     try:
         with _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
@@ -498,19 +507,34 @@ def test_agent_optimization(tmp_path):
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
             )
-    except subprocess.TimeoutExpired:
-        print("Optimization search stopped: agent or measurement command timed out.", flush=True)
-        raise
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
+        agent_failure = failure
+        if isinstance(failure, subprocess.TimeoutExpired):
+            print("Optimization search stopped: agent or measurement timed out.", flush=True)
+        if not artifacts:
+            raise
     finally:
         if artifacts:
-            _save_agent_log(agent_log, Path(artifacts))
+            artifact_directory = Path(artifacts)
+            _save_agent_log(agent_log, artifact_directory)
+            if using_codex and agent_log.is_file():
+                usage = codex_usage(agent_log)
+                usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
+                (artifact_directory / "agent-usage.json").write_text(
+                    json.dumps(usage, indent=2) + "\n", encoding="utf-8",
+                )
 
-    subprocess.run(
-        [*cli, "export", "--input", str(campaign), "--output", str(export)],
-        cwd=config_path.parent,
-        env=environment,
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [*cli, "export", "--input", str(campaign), "--output", str(export)],
+            cwd=config_path.parent,
+            env=environment,
+            check=True,
+        )
+    except subprocess.CalledProcessError as export_error:
+        if agent_failure is not None:
+            raise agent_failure from export_error
+        raise
     report_bytes = (export / "campaign-result.json").read_bytes()
     report = json.loads(report_bytes)
     final = report["final"]
@@ -530,6 +554,13 @@ def test_agent_optimization(tmp_path):
             }, indent=2) + "\n",
             encoding="utf-8",
         )
+        write_optimization_metrics(
+            artifact_directory / "optimization-metrics.json", campaign, report,
+            source_revision=source_revision, dataset=omni_config["dataset_id"],
+            primary_metric=primary_metric, usage=usage,
+        )
+    if agent_failure is not None:
+        raise agent_failure
     selected = report["selected_candidate"]
     assert selected and selected.get("kind") == "candidate", (
         search_summary or "No optimized candidate was selected.", report["acceptance"],

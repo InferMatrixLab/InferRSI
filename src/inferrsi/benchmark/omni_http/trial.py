@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -17,6 +18,21 @@ def read_json(path):
 
 def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def numeric_report_metrics(report):
+    """Retain numeric metrics, including grouped percentiles, without request payloads."""
+    metrics = {}
+    for key, value in report.items():
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]*", key):
+            continue
+        if finite_number(value):
+            metrics[key] = value
+        elif isinstance(value, dict):
+            nested = numeric_report_metrics(value)
+            if nested:
+                metrics[key] = nested
+    return metrics
 
 
 def compare_metrics(current, baseline, directions):
@@ -112,6 +128,10 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
     if score:
         document["quality"] = {"passed": True, "basis": "upstream_pytest_collection"}
     else:
+        # Retain scalar upstream measurements without embedding prompts or per-request payloads.
+        document["benchmark_metrics"] = {
+            load: numeric_report_metrics(report) for load, report in reports.items()
+        }
         document["metrics"] = {
             load: {key: report[key] for key in metrics} for load, report in reports.items()
         }

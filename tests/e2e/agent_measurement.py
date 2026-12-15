@@ -10,6 +10,50 @@ from pathlib import Path
 from uuid import uuid4
 
 
+def codex_usage(log):
+    from inferrsi.harness.records.usage import normalize_usage, usage_totals
+
+    started = completed = 0
+    turns = []
+    if log.is_file() and not log.is_symlink():
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "turn.started":
+                    started += 1
+                elif event.get("type") == "turn.completed":
+                    completed += 1
+                    usage = normalize_usage(event.get("usage"))
+                    if usage and usage.get("input_tokens") is not None and usage.get(
+                        "output_tokens"
+                    ) is not None:
+                        cached = usage.get("cached_input_tokens")
+                        if cached is not None and cached > usage["input_tokens"]:
+                            usage["cached_input_tokens"] = None
+                        turns.append({"observations": {"usage": usage}})
+    totals = usage_totals(turns)
+    complete = bool(turns) and started == completed == len(turns)
+    return {
+        "source": "codex_exec_turn_completed",
+        "coverage": "complete" if complete else "partial" if turns else "unavailable",
+        "observed_tokens": totals["total_tokens"],
+        "turns_started": started,
+        "turns_completed": completed,
+        "turns_with_usage": len(turns),
+        **{field: totals[field] for field in (
+            "input_tokens", "cached_input_tokens", "output_tokens",
+        )},
+        "total_tokens": totals["total_tokens"] if complete else None,
+    }
+
+
 def _measurement_args(request, project):
     action = request["action"]
     if action == "round":
