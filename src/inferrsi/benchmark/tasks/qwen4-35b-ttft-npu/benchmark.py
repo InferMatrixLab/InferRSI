@@ -25,6 +25,7 @@ from pathlib import Path
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 TASK_FILES = (
     "task.json",
@@ -797,6 +798,96 @@ def summarize(records: list[dict], wall_seconds: float) -> dict | None:
     }
 
 
+def _endpoint_port(parsed: urllib.parse.SplitResult) -> int | None:
+    if parsed.port is not None:
+        return parsed.port
+    if parsed.scheme == "http":
+        return 80
+    if parsed.scheme == "https":
+        return 443
+    return None
+
+
+def _hosts_compatible(endpoint_host: str | None, bind_host: str) -> bool:
+    if not endpoint_host:
+        return False
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    if bind_host in {"0.0.0.0", "::"}:
+        return True
+    if bind_host in loopback and endpoint_host in loopback:
+        return True
+    return endpoint_host == bind_host
+
+
+def _validate_readiness_record(
+    record: object,
+    *,
+    expected_model: str,
+    expected_port: int | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live /v1/models readiness record")
+    if record.get("http_status") != 200 or record.get("served_model_id") != expected_model:
+        raise ValueError("Readiness record does not verify expected served model")
+    digest = record.get("models_response_sha256")
+    if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Readiness record missing valid models_response_sha256")
+    models_url = record.get("models_url")
+    if not isinstance(models_url, str) or not models_url:
+        raise ValueError("Readiness record missing models_url")
+    parsed = urllib.parse.urlsplit(models_url)
+    port = _endpoint_port(parsed)
+    if parsed.path != "/v1/models" or port is None:
+        raise ValueError("Readiness record models_url must target /v1/models with a valid port")
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Readiness record port does not match service identity bind_port")
+    max_len = record.get("reported_max_model_len")
+    if max_len is not None and (type(max_len) is not int or max_len < 128):
+        raise ValueError("Invalid reported_max_model_len in readiness record")
+    return {
+        "models_url": models_url,
+        "http_status": 200,
+        "served_model_id": expected_model,
+        "reported_max_model_len": max_len,
+        "models_response_sha256": digest,
+    }
+
+
+def _probe_models_endpoint(endpoint: str, expected_model: str, timeout: float) -> dict:
+    parsed = urllib.parse.urlsplit(endpoint)
+    models_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1/models", "", ""))
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
+    handlers: list[urllib.request.BaseHandler] = []
+    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    opener = urllib.request.build_opener(*handlers)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        if resp.status != 200:
+            raise ValueError(f"/v1/models returned HTTP {resp.status}")
+        raw = resp.read()
+    payload = json.loads(raw.decode("utf-8"))
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("Invalid /v1/models payload")
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("id") == expected_model:
+            max_len = entry.get("max_model_len")
+            return _validate_readiness_record(
+                {
+                    "models_url": models_url,
+                    "http_status": 200,
+                    "served_model_id": expected_model,
+                    "reported_max_model_len": max_len if type(max_len) is int else None,
+                    "models_response_sha256": sha(raw),
+                },
+                expected_model=expected_model,
+                expected_port=_endpoint_port(parsed),
+            )
+    raise ValueError(f"Expected model {expected_model!r} not served by {models_url}")
+
+
 def collect(
     prepared: Path,
     output: Path,
@@ -823,6 +914,20 @@ def collect(
     profile_spec = task_spec["hardware_profiles"][policy["profile"]]
     verified_ident = _verify_identity(Path(service_identity), policy, profile_spec, model)
 
+    parsed_endpoint = urllib.parse.urlsplit(endpoint)
+    ep_port = _endpoint_port(parsed_endpoint)
+    if ep_port != verified_ident["bind_port"] or not _hosts_compatible(
+        parsed_endpoint.hostname, verified_ident["bind_host"]
+    ):
+        raise ValueError("Collection endpoint host/port does not match live service identity")
+    endpoint_readiness = _probe_models_endpoint(endpoint, model, timeout)
+    launch_max_len = verified_ident["readiness"]["reported_max_model_len"]
+    if (
+        launch_max_len is not None
+        and endpoint_readiness["reported_max_model_len"] != launch_max_len
+    ):
+        raise ValueError("Live /v1/models max_model_len does not match launch readiness receipt")
+
     nonce = trial_nonce or f"t-{os.urandom(8).hex()}"
     counter = _make_token_counter(
         mode=policy["tokenizer_mode"],
@@ -838,6 +943,7 @@ def collect(
         "schema_version": 1,
         "policy_sha256": policy_hash,
         "service_identity_sha256": verified_ident["identity_sha256"],
+        "endpoint_readiness": endpoint_readiness,
         "profile": policy["profile"],
         "tokenizer_mode": policy["tokenizer_mode"],
         "model": model,
@@ -968,6 +1074,10 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
     identity_digest = document.get("service_identity_sha256")
     if not isinstance(identity_digest, str) or not _HEX64_RE.fullmatch(identity_digest):
         raise ValueError("Missing or invalid service_identity_sha256")
+    _validate_readiness_record(
+        document.get("endpoint_readiness"),
+        expected_model=str(document.get("model", "")),
+    )
 
     seen_nonces: set[str] = set()
     seen_head_hashes: set[str] = set()
@@ -1141,6 +1251,38 @@ def _verify_identity(
 ) -> dict:
     raw_bytes = Path(path).read_bytes()
     ident = json.loads(raw_bytes.decode("utf-8"))
+    if ident.get("launch_mode") != "live":
+        raise ValueError(
+            f"Service identity launch_mode must be 'live', got {ident.get('launch_mode')!r} "
+            "(dry-run plans cannot be used for collect or assess)"
+        )
+    launch_pid = ident.get("launch_pid")
+    if type(launch_pid) is not int or launch_pid <= 0:
+        raise ValueError("Service identity missing positive live launch_pid")
+    started_utc = ident.get("launch_started_utc")
+    ready_utc = ident.get("ready_at_utc")
+    if (
+        not isinstance(started_utc, str)
+        or not _UTC_RE.fullmatch(started_utc)
+        or not isinstance(ready_utc, str)
+        or not _UTC_RE.fullmatch(ready_utc)
+        or ready_utc < started_utc
+    ):
+        raise ValueError("Service identity missing live launch_started_utc / ready_at_utc")
+    bind_host = ident.get("bind_host")
+    bind_port = ident.get("bind_port")
+    if (
+        not isinstance(bind_host, str)
+        or not bind_host.strip()
+        or type(bind_port) is not int
+        or not 1 <= bind_port <= 65535
+    ):
+        raise ValueError("Service identity missing valid bind_host / bind_port")
+    readiness = _validate_readiness_record(
+        ident.get("readiness"),
+        expected_model=expected_model,
+        expected_port=bind_port,
+    )
     if (
         ident.get("task_sha256") != policy["task_sha256"]
         or ident.get("launcher_sha256") != policy["baseline_launcher_sha256"]
@@ -1160,6 +1302,14 @@ def _verify_identity(
     if not isinstance(serve_args, list):
         raise ValueError("Service identity missing serve_args")
     resolved_max_len = _resolve_final_max_model_len(serve_args)
+    if (
+        resolved_max_len is not None
+        and readiness["reported_max_model_len"] is not None
+        and readiness["reported_max_model_len"] != resolved_max_len
+    ):
+        raise ValueError(
+            "Readiness reported_max_model_len does not match identity resolved_max_model_len"
+        )
     verified_limit = profile_spec.get("verified_max_model_len")
     if (
         verified_limit is not None
@@ -1178,6 +1328,13 @@ def _verify_identity(
     parity_env = _parity_env(ident.get("env_overrides"))
     return {
         "identity_sha256": sha(raw_bytes),
+        "launch_mode": ident["launch_mode"],
+        "launch_pid": launch_pid,
+        "launch_started_utc": started_utc,
+        "ready_at_utc": ready_utc,
+        "bind_host": bind_host,
+        "bind_port": bind_port,
+        "readiness": readiness,
         "profile": ident["profile"],
         "devices": ident["devices"],
         "image_digest": ident["image_digest"],
@@ -1255,6 +1412,22 @@ def assess(
         for idx, (doc, ident) in enumerate(zip(base_docs, base_idents)):
             if doc["service_identity_sha256"] != ident["identity_sha256"]:
                 raise ValueError(f"Baseline trial {idx} does not match its launch identity")
+            ep_ready = _validate_readiness_record(
+                doc["endpoint_readiness"],
+                expected_model=single_model,
+                expected_port=ident["bind_port"],
+            )
+            if not _hosts_compatible(
+                urllib.parse.urlsplit(ep_ready["models_url"]).hostname, ident["bind_host"]
+            ):
+                raise ValueError(
+                    f"Baseline trial {idx} endpoint host mismatches launch identity bind_host"
+                )
+            launch_max = ident["readiness"]["reported_max_model_len"]
+            if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
+                raise ValueError(
+                    f"Baseline trial {idx} endpoint max_model_len mismatches launch readiness"
+                )
             src = ident["vllm_ascend_source"]
             if (
                 src.get("git_head") != policy["baseline_vllm_ascend_commit"]
@@ -1266,6 +1439,22 @@ def assess(
         for idx, (doc, ident) in enumerate(zip(cand_docs, cand_idents)):
             if doc["service_identity_sha256"] != ident["identity_sha256"]:
                 raise ValueError(f"Candidate trial {idx} does not match its launch identity")
+            ep_ready = _validate_readiness_record(
+                doc["endpoint_readiness"],
+                expected_model=single_model,
+                expected_port=ident["bind_port"],
+            )
+            if not _hosts_compatible(
+                urllib.parse.urlsplit(ep_ready["models_url"]).hostname, ident["bind_host"]
+            ):
+                raise ValueError(
+                    f"Candidate trial {idx} endpoint host mismatches launch identity bind_host"
+                )
+            launch_max = ident["readiness"]["reported_max_model_len"]
+            if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
+                raise ValueError(
+                    f"Candidate trial {idx} endpoint max_model_len mismatches launch readiness"
+                )
 
         if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in base_idents}) != 1:
             raise ValueError("Baseline trials used differing vllm-ascend source trees")
@@ -1433,6 +1622,7 @@ def main(argv=None) -> int:
     serve_cmd.add_argument("--allow-remote-model", action="store_true")
     serve_cmd.add_argument("--max-model-len", type=int, default=None)
     serve_cmd.add_argument("--extra-serve-arg", action="append", default=[])
+    serve_cmd.add_argument("--ready-timeout-seconds", type=float, default=None)
     serve_cmd.add_argument("--dry-run", action="store_true")
 
     collect_cmd = commands.add_parser(
@@ -1489,6 +1679,8 @@ def main(argv=None) -> int:
             command.extend(["--max-model-len", str(args.max_model_len)])
         for extra in args.extra_serve_arg:
             command.append(f"--extra-serve-arg={extra}")
+        if args.ready_timeout_seconds is not None:
+            command.extend(["--ready-timeout-seconds", str(args.ready_timeout_seconds)])
         if args.dry_run:
             command.append("--dry-run")
         os.execv(sys.executable, command)

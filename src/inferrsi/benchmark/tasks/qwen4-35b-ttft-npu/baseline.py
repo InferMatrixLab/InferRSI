@@ -2,14 +2,20 @@
 """Verified loopback launcher for Qwen4-35B-A3B vLLM-Ascend serving trials."""
 
 import argparse
+import datetime
 import hashlib
 import importlib.metadata
 import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -37,7 +43,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_assets(root: Path, manifest: dict, *, mode: str = "metadata") -> dict:
+def verify_assets(root: Path, manifest: dict, *, mode: str = "full") -> dict:
     """Verify local checkpoint files against the pinned ModelScope asset manifest."""
     if mode not in {"metadata", "full", "none"}:
         raise ValueError(f"Unsupported asset verification mode: {mode!r}")
@@ -235,6 +241,81 @@ def resolve_final_max_model_len(serve_args: list[str]) -> int | None:
     return resolved
 
 
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _probe_host(bind_host: str) -> str:
+    return "127.0.0.1" if bind_host in {"0.0.0.0", "::", ""} else bind_host
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _port_is_listening(host: str, port: int, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _write_json_atomic_new(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing path: {path}")
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    try:
+        with tmp.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\n")
+        try:
+            os.link(tmp, path)
+        except OSError:
+            if path.exists():
+                raise FileExistsError(f"Refusing to overwrite existing path: {path}")
+            os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def probe_models_endpoint(
+    models_url: str, expected_model: str, timeout: float = 5.0
+) -> dict | None:
+    try:
+        req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            raw = resp.read()
+    except (OSError, urllib.error.URLError, ValueError):
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("id") == expected_model:
+            max_len = entry.get("max_model_len")
+            return {
+                "models_url": models_url,
+                "http_status": 200,
+                "served_model_id": expected_model,
+                "reported_max_model_len": max_len if type(max_len) is int else None,
+                "models_response_sha256": hashlib.sha256(raw).hexdigest(),
+            }
+    return None
+
+
 def build_launch_spec(
     *,
     task_root: Path,
@@ -250,6 +331,7 @@ def build_launch_spec(
     image_digest: str,
     max_model_len: int | None = None,
     allow_unverified_profile: bool = False,
+    dry_run: bool = False,
 ) -> tuple[list[str], dict[str, str], dict]:
     """Resolve and validate the launch command, environment, and identity metadata."""
     if not 1 <= port <= 65535:
@@ -303,7 +385,7 @@ def build_launch_spec(
             f"{resolved_src}{os.pathsep}{existing_pp}" if existing_pp else str(resolved_src)
         )
 
-    vllm_bin = shutil.which("vllm")
+    vllm_bin = shutil.which("vllm", path=base_env.get("PATH"))
     if vllm_bin is None:
         sibling = Path(sys.executable).with_name("vllm")
         vllm_bin = str(sibling) if sibling.is_file() else "vllm"
@@ -353,6 +435,11 @@ def build_launch_spec(
 
     identity = {
         "schema_version": 1,
+        "launch_mode": "dry_run" if dry_run else "live",
+        "launch_pid": None,
+        "launch_started_utc": None,
+        "ready_at_utc": None,
+        "readiness": None,
         "task_id": task["id"],
         "task_sha256": hashlib.sha256((task_root / "task.json").read_bytes()).hexdigest(),
         "launcher_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -401,11 +488,14 @@ def main(argv=None):
     parser.add_argument("--allow-unverified-profile", action="store_true")
     parser.add_argument("--max-model-len", type=int, default=None)
     parser.add_argument("--extra-serve-arg", action="append", default=[])
+    parser.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
     if args.identity_output.exists():
         parser.error("identity-output must be a new path")
+    if args.ready_timeout_seconds <= 0:
+        parser.error("ready-timeout-seconds must be positive")
 
     root = Path(__file__).resolve().parent
     command, env_overrides, identity = build_launch_spec(
@@ -422,14 +512,11 @@ def main(argv=None):
         image_digest=args.image_digest,
         max_model_len=args.max_model_len,
         allow_unverified_profile=args.allow_unverified_profile,
+        dry_run=args.dry_run,
     )
 
-    args.identity_output.parent.mkdir(parents=True, exist_ok=True)
-    with args.identity_output.open("x", encoding="utf-8") as stream:
-        json.dump(identity, stream, ensure_ascii=False, indent=2, allow_nan=False)
-        stream.write("\n")
-
     if args.dry_run:
+        _write_json_atomic_new(args.identity_output, identity)
         print(
             json.dumps(
                 {
@@ -444,10 +531,66 @@ def main(argv=None):
         )
         return 0
 
+    probe_host = _probe_host(args.host)
+    if _port_is_listening(probe_host, args.port):
+        raise RuntimeError(
+            f"Port {args.port} on {probe_host} is already accepting connections before launch; "
+            "refusing to attach a live launch receipt to a pre-existing server"
+        )
+
     launch_env = dict(os.environ)
     launch_env.update(env_overrides)
-    os.execvpe(command[0], command, launch_env)
-    return 0
+    started_utc = _utc_now()
+    proc = subprocess.Popen(command, env=launch_env)
+
+    def _forward_signal(signum, _frame):
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_int = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGTERM, _forward_signal)
+    signal.signal(signal.SIGINT, _forward_signal)
+
+    try:
+        models_url = f"http://{_url_host(probe_host)}:{args.port}/v1/models"
+        started_mono = time.monotonic()
+        deadline = started_mono + args.ready_timeout_seconds
+        readiness = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return proc.returncode or 1
+            readiness = probe_models_endpoint(
+                models_url,
+                identity["served_model_name"],
+                timeout=min(5.0, max(0.2, deadline - time.monotonic())),
+            )
+            if readiness is not None and proc.poll() is None:
+                break
+            readiness = None
+            elapsed = time.monotonic() - started_mono
+            time.sleep(0.2 if elapsed < 5.0 else 1.0)
+
+        if readiness is None or proc.poll() is not None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            return proc.returncode or 1
+
+        identity["launch_mode"] = "live"
+        identity["launch_pid"] = proc.pid
+        identity["launch_started_utc"] = started_utc
+        identity["ready_at_utc"] = _utc_now()
+        identity["readiness"] = readiness
+        _write_json_atomic_new(args.identity_output, identity)
+        return proc.wait()
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
 
 
 if __name__ == "__main__":

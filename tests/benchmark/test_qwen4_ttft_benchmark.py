@@ -7,12 +7,16 @@ they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -58,6 +62,12 @@ def _make_vllm_ascend_dir(tmp_path, name="vllm-ascend", content="# base\n"):
     return repo
 
 
+def _url_port(url: str) -> int:
+    port = urllib.parse.urlsplit(url).port
+    assert port is not None
+    return port
+
+
 def _write_identity(
     plan,
     tmp_path,
@@ -72,6 +82,7 @@ def _write_identity(
     max_model_len=None,
     extra_serve_args=None,
     allow_unverified_profile=False,
+    dry_run=False,
 ):
     model = tmp_path / "model"
     model.mkdir(exist_ok=True)
@@ -91,6 +102,7 @@ def _write_identity(
         image_digest=_TEST_IMAGE_DIGEST,
         max_model_len=max_model_len,
         allow_unverified_profile=allow_unverified_profile,
+        dry_run=dry_run,
     )
     ident["vllm_ascend_source"]["git_head"] = git_head
     ident["vllm_ascend_source"]["git_dirty"] = git_dirty
@@ -104,6 +116,21 @@ def _write_identity(
         "verified_files": asset_count,
         "hashed_files": asset_count,
     }
+    if not dry_run:
+        reported_len = ident["resolved_max_model_len"]
+        ident["launch_mode"] = "live"
+        ident["launch_pid"] = 42424
+        ident["launch_started_utc"] = "2026-12-15T16:00:00Z"
+        ident["ready_at_utc"] = "2026-12-15T16:01:00Z"
+        ident["readiness"] = {
+            "models_url": f"http://127.0.0.1:{port}/v1/models",
+            "http_status": 200,
+            "served_model_id": ident["served_model_name"],
+            "reported_max_model_len": reported_len,
+            "models_response_sha256": qwen4.sha(
+                f"{ident['served_model_name']}:{port}:{reported_len}".encode("utf-8")
+            ),
+        }
     out = tmp_path / filename
     qwen4.write(out, ident)
     return out
@@ -123,11 +150,36 @@ def sse_service(
     corrupt_needle=False,
     use_reasoning_first=False,
     empty_output=False,
+    served_model_id="qwen4-35B",
+    reported_max_model_len=524288,
 ):
     """Loopback OpenAI-compatible SSE mock returning Needle codes from the request prompt."""
     received_headers = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/v1/models":
+                resp = json.dumps(
+                    {
+                        "object": "list",
+                        "data": [
+                            {
+                                "id": served_model_id,
+                                "object": "model",
+                                "max_model_len": reported_max_model_len,
+                            }
+                        ],
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            self.send_response(404)
+            self.end_headers()
+
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -277,9 +329,9 @@ def _set_trial_timings(trial_dir, *, ttft_ms, tpot_ms):
 @pytest.mark.parametrize("use_reasoning_first", [False, True])
 def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_reasoning_first):
     plan = _prepare_synthetic(tmp_path)
-    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service(chunked=chunked, use_reasoning_first=use_reasoning_first) as (url, headers):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
         result = qwen4.collect(
             plan,
             out,
@@ -291,6 +343,7 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
         )
     assert result["status"] == "collected"
     assert result["service_identity_sha256"] == qwen4.sha(ident.read_bytes())
+    assert result["endpoint_readiness"]["served_model_id"] == "qwen4-35B"
     cohort = result["cohorts"][0]
     assert cohort["metrics"]["needle_recall"] == 1.0
     assert cohort["metrics"]["request_count"] == 6
@@ -302,9 +355,9 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
 
 def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     plan = _prepare_synthetic(tmp_path, tokenizer_mode="server")
-    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service() as (url, _):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
         result = qwen4.collect(
             plan,
             out,
@@ -332,9 +385,9 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
 )
 def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
     plan = _prepare_synthetic(tmp_path)
-    ident = _write_identity(plan, tmp_path, "ident.json")
     out = tmp_path / "trial"
     with sse_service(**kwargs) as (url, _):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
         result = qwen4.collect(
             plan,
             out,
@@ -426,6 +479,8 @@ def _write_identity_pair(
     plan,
     tmp_path,
     *,
+    base_port=18100,
+    cand_port=18101,
     base_env=None,
     cand_env=None,
     name_prefix="",
@@ -436,7 +491,7 @@ def _write_identity_pair(
         plan,
         tmp_path,
         f"{name_prefix}base-ident.json",
-        port=18100,
+        port=base_port,
         base_env=base_env,
         vllm_ascend_dir=base_src,
         git_head=_TEST_BASE_COMMIT,
@@ -446,7 +501,7 @@ def _write_identity_pair(
         plan,
         tmp_path,
         f"{name_prefix}cand-ident.json",
-        port=18101,
+        port=cand_port,
         base_env=cand_env,
         vllm_ascend_dir=cand_src,
         git_head=_TEST_BASE_COMMIT,
@@ -458,9 +513,10 @@ def _write_identity_pair(
 @pytest.fixture
 def comparison(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     with sse_service() as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
         qwen4.collect(
             plan,
             base,
@@ -516,10 +572,15 @@ def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys)
 
 def test_paired_abba_multi_trial_assessment_passes(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi1, ci1 = _write_identity_pair(plan, tmp_path, name_prefix="pair1-")
-    bi2, ci2 = _write_identity_pair(plan, tmp_path, name_prefix="pair2-")
     b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
     with sse_service() as (url, _):
+        port = _url_port(url)
+        bi1, ci1 = _write_identity_pair(
+            plan, tmp_path, base_port=port, cand_port=port, name_prefix="pair1-"
+        )
+        bi2, ci2 = _write_identity_pair(
+            plan, tmp_path, base_port=port, cand_port=port, name_prefix="pair2-"
+        )
         for path, nonce, ident in (
             (b1, "b1", bi1),
             (b2, "b2", bi2),
@@ -553,19 +614,24 @@ def test_paired_abba_multi_trial_assessment_passes(tmp_path):
 
 def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi1, ci1 = _write_identity_pair(plan, tmp_path, name_prefix="p1-")
-    bi2, ci2 = _write_identity_pair(plan, tmp_path, name_prefix="p2-")
-    rogue_cand = _write_identity(
-        plan,
-        tmp_path,
-        "rogue-cand-ident.json",
-        port=18199,
-        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "p2-vllm-cand", "# optimized\n"),
-        extra_serve_args=["--disable-log-requests"],
-        git_dirty=True,
-    )
     b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
     with sse_service() as (url, _):
+        port = _url_port(url)
+        bi1, ci1 = _write_identity_pair(
+            plan, tmp_path, base_port=port, cand_port=port, name_prefix="p1-"
+        )
+        bi2, ci2 = _write_identity_pair(
+            plan, tmp_path, base_port=port, cand_port=port, name_prefix="p2-"
+        )
+        rogue_cand = _write_identity(
+            plan,
+            tmp_path,
+            "rogue-cand-ident.json",
+            port=port,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "p2-vllm-cand", "# optimized\n"),
+            extra_serve_args=["--disable-log-requests"],
+            git_dirty=True,
+        )
         for path, ident, nonce in (
             (b1, bi1, "b1"),
             (b2, bi2, "b2"),
@@ -599,9 +665,17 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
 
 def test_faster_candidate_with_needle_loss_fails(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service(corrupt_needle=False) as (url, _):
+        bi = _write_identity(
+            plan,
+            tmp_path,
+            "base-ident.json",
+            port=_url_port(url),
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=False,
+        )
         qwen4.collect(
             plan,
             base,
@@ -612,6 +686,15 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path):
             trial_nonce="b",
         )
     with sse_service(corrupt_needle=True) as (url, _):
+        ci = _write_identity(
+            plan,
+            tmp_path,
+            "cand-ident.json",
+            port=_url_port(url),
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# optimized\n"),
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=True,
+        )
         qwen4.collect(
             plan,
             cand,
@@ -660,9 +743,17 @@ def test_zero_baseline_tpot_fails_closed_as_inconclusive(comparison):
 
 def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi, ci = _write_identity_pair(plan, tmp_path)
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service(corrupt_needle=True) as (url, _):
+        bi = _write_identity(
+            plan,
+            tmp_path,
+            "base-ident.json",
+            port=_url_port(url),
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=False,
+        )
         qwen4.collect(
             plan,
             base,
@@ -673,6 +764,15 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
             trial_nonce="b",
         )
     with sse_service(corrupt_needle=False) as (url, _):
+        ci = _write_identity(
+            plan,
+            tmp_path,
+            "cand-ident.json",
+            port=_url_port(url),
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# optimized\n"),
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=True,
+        )
         qwen4.collect(
             plan,
             cand,
@@ -901,26 +1001,28 @@ def test_unverified_profile_opt_in_returns_inconclusive_in_assess(tmp_path):
         profile="a2",
         allow_unverified_profile=True,
     )
-    bi = _write_identity(
-        plan,
-        tmp_path,
-        "base-1m.json",
-        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
-        max_model_len=1048576,
-        allow_unverified_profile=True,
-    )
-    ci = _write_identity(
-        plan,
-        tmp_path,
-        "cand-1m.json",
-        port=18101,
-        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
-        git_dirty=True,
-        max_model_len=1048576,
-        allow_unverified_profile=True,
-    )
     base, cand = tmp_path / "base", tmp_path / "cand"
-    with sse_service() as (url, _):
+    with sse_service(reported_max_model_len=1048576) as (url, _):
+        port = _url_port(url)
+        bi = _write_identity(
+            plan,
+            tmp_path,
+            "base-1m.json",
+            port=port,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+            max_model_len=1048576,
+            allow_unverified_profile=True,
+        )
+        ci = _write_identity(
+            plan,
+            tmp_path,
+            "cand-1m.json",
+            port=port,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
+            git_dirty=True,
+            max_model_len=1048576,
+            allow_unverified_profile=True,
+        )
         for path, ident, nonce in ((base, bi, "b1"), (cand, ci, "c1")):
             qwen4.collect(
                 plan,
@@ -949,23 +1051,25 @@ def test_prepare_rejects_mutable_image_tag_and_assess_checks_baseline_commit(tmp
         _prepare_synthetic(tmp_path, name="bad-sha", baseline_vllm_ascend_commit="e1ee54b")
 
     plan = _prepare_synthetic(tmp_path, name="good-pins")
-    dirty_base = _write_identity(
-        plan,
-        tmp_path,
-        "dirty-base.json",
-        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
-        git_dirty=True,
-    )
-    cand_id = _write_identity(
-        plan,
-        tmp_path,
-        "cand.json",
-        port=18101,
-        vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
-        git_dirty=True,
-    )
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service() as (url, _):
+        port = _url_port(url)
+        dirty_base = _write_identity(
+            plan,
+            tmp_path,
+            "dirty-base.json",
+            port=port,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
+            git_dirty=True,
+        )
+        cand_id = _write_identity(
+            plan,
+            tmp_path,
+            "cand.json",
+            port=port,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# opt\n"),
+            git_dirty=True,
+        )
         for path, ident, nonce in ((base, dirty_base, "b"), (cand, cand_id, "c")):
             qwen4.collect(
                 plan,
@@ -1099,15 +1203,18 @@ def test_assess_requires_both_service_identities_for_pass(comparison):
 
 def test_assess_checks_identity_serve_args_and_env_parity(tmp_path):
     plan = _prepare_synthetic(tmp_path)
-    bi, ci = _write_identity_pair(
-        plan,
-        tmp_path,
-        base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
-        cand_env={"ASCEND_RT_VISIBLE_DEVICES": "6,7"},
-        name_prefix="parity-",
-    )
     base, cand = tmp_path / "base", tmp_path / "cand"
     with sse_service() as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(
+            plan,
+            tmp_path,
+            base_port=port,
+            cand_port=port,
+            base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+            cand_env={"ASCEND_RT_VISIBLE_DEVICES": "6,7"},
+            name_prefix="parity-",
+        )
         for path, ident, nonce in ((base, bi, "b"), (cand, ci, "c")):
             qwen4.collect(
                 plan,
@@ -1197,3 +1304,369 @@ def test_resolve_final_max_model_len_matches_between_benchmark_and_baseline():
         assert qwen4._resolve_final_max_model_len(sample) == (
             launcher.resolve_final_max_model_len(sample)
         )
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _install_mock_vllm(tmp_path, script_body: str):
+    bin_dir = tmp_path / "mock-bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    py_script = bin_dir / "mock_vllm.py"
+    py_script.write_text(script_body, encoding="utf-8")
+    if os.name == "nt":
+        cmd = bin_dir / "vllm.cmd"
+        cmd.write_text(f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8")
+    else:
+        exe = bin_dir / "vllm"
+        exe.write_text(f"#!{sys.executable}\n{script_body}", encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return bin_dir
+
+
+def test_dry_run_identity_is_rejected_by_collect_and_assess_as_inconclusive(
+    comparison, tmp_path, monkeypatch
+):
+    plan, base, cand, bi, ci = comparison
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    src_dir = _make_vllm_ascend_dir(tmp_path, "dry-run-cand", "# dry run\n")
+    dry_ident = tmp_path / "dry-run-ident.json"
+
+    with sse_service() as (url, _):
+        port = _url_port(url)
+        monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
+        rc = subprocess.run(
+            [
+                sys.executable,
+                str(plan / "baseline.py"),
+                "--model-path",
+                str(model),
+                "--port",
+                str(port),
+                "--vllm-ascend-dir",
+                str(src_dir),
+                "--image-digest",
+                _TEST_IMAGE_DIGEST,
+                "--verify-assets",
+                "none",
+                "--identity-output",
+                str(dry_ident),
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert rc.returncode == 0, rc.stderr
+        raw_dry = qwen4.read(dry_ident)
+        assert raw_dry["launch_mode"] == "dry_run"
+        assert raw_dry["launch_pid"] is None
+        assert raw_dry["readiness"] is None
+
+        # Even if model_assets and git metadata are populated, dry-run must be rejected.
+        manifest = qwen4.read(plan / "model-assets.json")
+        raw_dry["vllm_ascend_source"]["git_head"] = _TEST_BASE_COMMIT
+        raw_dry["vllm_ascend_source"]["git_dirty"] = True
+        raw_dry["model_source"] = "local_directory"
+        raw_dry["model_assets"] = {
+            "mode": "full",
+            "model": manifest["model"],
+            "revision": manifest["revision"],
+            "verified_files": len(manifest["files"]),
+            "hashed_files": len(manifest["files"]),
+        }
+        qwen4.write(dry_ident, raw_dry)
+
+        with pytest.raises(ValueError, match="launch_mode must be 'live'"):
+            qwen4.collect(
+                plan,
+                tmp_path / "dry-collect",
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=dry_ident,
+                trial_nonce="dry-1",
+            )
+
+    cand_doc = qwen4.read(cand / "result.json")
+    cand_doc["service_identity_sha256"] = qwen4.sha(dry_ident.read_bytes())
+    qwen4.write(cand / "result.json", cand_doc)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=dry_ident)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("launch_mode must be 'live'" in r for r in report["reasons"])
+
+
+def test_collect_and_assess_reject_endpoint_port_mismatch_with_identity(comparison, tmp_path):
+    plan, base, cand, bi, ci = comparison
+    with sse_service() as (url, _):
+        wrong_port_ident = _write_identity(
+            plan,
+            tmp_path,
+            "wrong-port.json",
+            port=_url_port(url) + 1,
+            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-wrong-port", "# opt\n"),
+            git_dirty=True,
+        )
+        with pytest.raises(ValueError, match="host/port does not match live service identity"):
+            qwen4.collect(
+                plan,
+                tmp_path / "wrong-port-collect",
+                endpoint=url,
+                model="qwen4-35B",
+                timeout=5,
+                service_identity=wrong_port_ident,
+                trial_nonce="wrong-port",
+            )
+
+    cand_doc = qwen4.read(cand / "result.json")
+    bad_port = qwen4.read(ci)["bind_port"] + 1
+    cand_doc["endpoint_readiness"]["models_url"] = f"http://127.0.0.1:{bad_port}/v1/models"
+    qwen4.write(cand / "result.json", cand_doc)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("does not match service identity bind_port" in r for r in report["reasons"])
+
+
+def test_live_launch_writes_readiness_receipt_only_after_models_ready(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="live-launch-plan")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "live-vllm-ascend", "# live\n")
+    port = _free_loopback_port()
+    ident_path = tmp_path / "live-ident.json"
+
+    mock_script = """
+import json, re, signal, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+
+# Simulate startup delay before /v1/models binds so launcher must wait for live readiness.
+time.sleep(0.35)
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "max_model_len": max_len}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        content = req["messages"][0]["content"]
+        match = re.search(r"(?:confirmation code |确认码为 )([A-Z]+-\\d+-[A-Z]+)", content)
+        needle = match.group(1) if match else "UNKNOWN-0000-NONE"
+        prompt_tokens = len(content.split()) + 16
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for piece in ("The confirmation code is ", needle, "."):
+            line = (
+                b"data: "
+                + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}).encode()
+                + b"\\n\\n"
+            )
+            self.wfile.write(line)
+            self.wfile.flush()
+            time.sleep(0.005)
+        done_choice = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        self.wfile.write(b"data: " + json.dumps(done_choice).encode() + b"\\n\\n")
+        usage = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": 9,
+            "total_tokens": prompt_tokens + 9,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+        usage_line = (
+            b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\\n\\n"
+        )
+        self.wfile.write(usage_line)
+        self.wfile.write(b"data: [DONE]\\n\\n")
+        self.wfile.flush()
+
+    def log_message(self, fmt, *a):
+        return
+
+server = ThreadingHTTPServer((host, port), Handler)
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+threading.Timer(20.0, server.shutdown).start()
+server.serve_forever()
+server.server_close()
+"""
+    bin_dir = _install_mock_vllm(tmp_path, mock_script)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "6,7"
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(plan / "baseline.py"),
+            "--model-path",
+            str(model),
+            "--port",
+            str(port),
+            "--host",
+            "127.0.0.1",
+            "--vllm-ascend-dir",
+            str(src_dir),
+            "--image-digest",
+            _TEST_IMAGE_DIGEST,
+            "--verify-assets",
+            "none",
+            "--ready-timeout-seconds",
+            "10",
+            "--identity-output",
+            str(ident_path),
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        # Immediately after spawn (during mock vllm 0.35s startup), receipt must NOT exist yet.
+        time.sleep(0.1)
+        assert not ident_path.exists()
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not ident_path.exists():
+            assert proc.poll() is None, proc.stderr.read() if proc.stderr else "launcher exited"
+            time.sleep(0.05)
+        assert ident_path.exists(), "Live launcher did not write readiness receipt after /v1/models"
+
+        ident = qwen4.read(ident_path)
+        assert ident["launch_mode"] == "live"
+        assert isinstance(ident["launch_pid"], int) and ident["launch_pid"] > 0
+        assert ident["launch_started_utc"] <= ident["ready_at_utc"]
+        assert ident["readiness"]["served_model_id"] == "qwen4-35B"
+        assert ident["readiness"]["reported_max_model_len"] == 524288
+        assert ident["bind_port"] == port
+
+        collected = qwen4.collect(
+            plan,
+            tmp_path / "live-collect",
+            endpoint=f"http://127.0.0.1:{port}/v1/chat/completions",
+            model="qwen4-35B",
+            timeout=5,
+            service_identity=ident_path,
+            trial_nonce="live-1",
+            max_requests=1,
+        )
+        assert collected["status"] == "collected"
+        assert collected["endpoint_readiness"]["reported_max_model_len"] == 524288
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def test_failed_live_launch_writes_no_identity_receipt(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="failed-launch-plan")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "fail-vllm-ascend", "# fail\n")
+    port = _free_loopback_port()
+    ident_path = tmp_path / "never-written.json"
+    bin_dir = _install_mock_vllm(tmp_path, "import sys\nsys.exit(2)\n")
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "6,7"
+
+    rc = subprocess.run(
+        [
+            sys.executable,
+            str(plan / "baseline.py"),
+            "--model-path",
+            str(model),
+            "--port",
+            str(port),
+            "--vllm-ascend-dir",
+            str(src_dir),
+            "--image-digest",
+            _TEST_IMAGE_DIGEST,
+            "--verify-assets",
+            "none",
+            "--ready-timeout-seconds",
+            "5",
+            "--identity-output",
+            str(ident_path),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert rc.returncode == 2
+    assert not ident_path.exists()
+
+
+def test_live_launch_refuses_preexisting_listener_on_target_port(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="occupied-port-plan")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "occupied-vllm-ascend", "# occupied\n")
+    ident_path = tmp_path / "occupied-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, "import time\ntime.sleep(5)\n")
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "6,7"
+
+    with sse_service() as (url, _):
+        port = _url_port(url)
+        rc = subprocess.run(
+            [
+                sys.executable,
+                str(plan / "baseline.py"),
+                "--model-path",
+                str(model),
+                "--port",
+                str(port),
+                "--vllm-ascend-dir",
+                str(src_dir),
+                "--image-digest",
+                _TEST_IMAGE_DIGEST,
+                "--verify-assets",
+                "none",
+                "--ready-timeout-seconds",
+                "5",
+                "--identity-output",
+                str(ident_path),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    assert rc.returncode != 0
+    assert "already accepting connections before launch" in rc.stderr
+    assert not ident_path.exists()

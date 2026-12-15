@@ -113,11 +113,15 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
 `devices`、`launcher_sha256` 以及不含 `PYTHONPATH` / `ASCEND_RT_VISIBLE_DEVICES` 后的
 `env_overrides`），并依据纳秒时间戳与 `completion_tokens` 独立重算 TTFT 与 Decode TPOT。
 `serve` 默认执行 `--verify-assets full` 对 `model-assets.json` 全部 37 个文件（含 14 个 `.safetensors`
-分片）逐字节比对 SHA-256；本地调试虽可通过 `--verify-assets metadata|none` 跳过分片哈希，
-但 `assess` 会将其一律判为 `INCONCLUSIVE`。缺失/篡改证据、模型未全量 SHA-256 校验或双臂模型来源不一致、
-轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、缺失整型 `cached_tokens`、
-基线 Needle 召回不达标、触发前缀缓存假命中或使用 `--allow-unverified-profile` opt-in 时一律返回
-`INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回
+分片，约 48.9 GB，NVMe 实测约 1–2 分钟）逐字节比对 SHA-256；真实启动会在子进程 `/v1/models`
+就绪后才写出带 `launch_mode="live"`、`launch_pid` 与 `readiness` 的正式 identity（启动失败则不写
+正式 receipt），而 `--dry-run` 仅写出 `launch_mode="dry_run"` 预演计划，无法进入 `collect` 或通过
+`assess`。`collect` 会校验 `--endpoint` 的 host/port 与 live identity 一致并实时探测 `/v1/models`
+写入 `endpoint_readiness`。本地调试虽可通过 `--verify-assets metadata|none` 跳过分片哈希，
+但 `assess` 会将其一律判为 `INCONCLUSIVE`。缺失/篡改证据、提交 `dry-run` 计划、缺失就绪证明或端口错配、
+模型未全量 SHA-256 校验或双臂模型来源不一致、轮次与 launch identity 不匹配、时间戳与 TTFT/TPOT 不一致、
+缺失整型 `cached_tokens`、基线 Needle 召回不达标、触发前缀缓存假命中或使用 `--allow-unverified-profile`
+opt-in 时一律返回 `INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回
 `FAIL`（退出码 `1`）；全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
 
 ## Ascend A2 实机基线环境适配说明（非优化 Campaign 验收）

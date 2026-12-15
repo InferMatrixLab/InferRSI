@@ -102,13 +102,18 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
 
    `serve` binds loopback (`127.0.0.1`) by default, verifies every file in
    `model-assets.json` by reading actual bytes and comparing SHA-256 digests
-   (`--verify-assets full` by default; `--verify-assets metadata` / `none` remain available
-   only for local bring-up and fail closed as `INCONCLUSIVE` in `assess`), hashes the
-   `vllm-ascend` source tree and records `image_digest`, `git_head`, `git_dirty`,
-   `model_source`, `model_assets`, and `resolved_max_model_len` into `<new-identity.json>`,
-   prepends `--vllm-ascend-dir` to `PYTHONPATH`, and execs the frozen hardware profile's
-   `vllm serve` command. Start each arm in an independent fresh process; compare arms
-   sequentially on the same allocated NPUs with paired AB/BA repeats.
+   (`--verify-assets full` by default, which reads ~48.9 GB across 37 files and takes
+   ~1–2 min on NVMe; `--verify-assets metadata` / `none` remain available only for local
+   bring-up and fail closed as `INCONCLUSIVE` in `assess`), hashes the `vllm-ascend`
+   source tree, prepends `--vllm-ascend-dir` to `PYTHONPATH`, spawns `vllm serve`, and
+   polls `/v1/models` until the launched process is live and serving `served_model_name`.
+   Only after the running child passes readiness does `serve` write `<new-identity.json>`
+   with `launch_mode="live"`, `launch_pid`, `launch_started_utc`, `ready_at_utc`, and the
+   `/v1/models` `readiness` record (if the child exits or times out before ready, no live
+   receipt is written). `--dry-run` emits a plan artifact marked `launch_mode="dry_run"`
+   (no `launch_pid` or `readiness`), which both `collect` and `assess` reject. Start each
+   arm in an independent fresh process; compare arms sequentially on the same allocated NPUs
+   with paired AB/BA repeats.
 
    **32 GiB vs 64 GiB A2 HBM note:** The default `a2` profile uses `--max-model-len 524288`
    (matching 2x 32 GiB `Ascend 910B4` where W4A8 weights use ~13.45 GiB/card, host-pinned
@@ -131,10 +136,12 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --output-dir <new-trial-dir>
    ```
 
-   `collect` validates `--service-identity` against the frozen policy and records its
-   `service_identity_sha256` inside `result.json` to bind each trial record to its
-   submitted launch identity document (caller-supplied; `collect` validates the document
-   rather than probing the remote process's live runtime identity). It calibrates each of the six `workload.jsonl` cases (English
+   `collect` validates `--service-identity` against the frozen policy (requiring
+   `launch_mode="live"`, positive `launch_pid`, and launch `/v1/models` `readiness`, so
+   `--dry-run` plans are rejected), verifies that `--endpoint` matches the identity's
+   `bind_host` and `bind_port`, live-probes `/v1/models` on the target endpoint to confirm
+   `served_model_id` and `max_model_len`, and records both `service_identity_sha256` and
+   `endpoint_readiness` inside `result.json`. It calibrates each of the six `workload.jsonl` cases (English
    and Chinese; early, middle, and late Needle depths) to ~131,072 tokens using the real
    `Qwen4Tokenizer`, prepends a unique high-entropy `PREFIX_NONCE` at token position 0 of
    every warmup and measured request so prefix caching cannot false-hit across requests,
@@ -156,10 +163,12 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --candidate-identity <candidate-identity-1.json> [<candidate-identity-2.json> ...]
    ```
 
-   `assess` runs offline on CPU (no subprocess, network, or device calls). One launch
+   `assess` runs offline on CPU (no subprocess, network, or device calls). One live launch
    identity file per baseline and candidate trial is **required**: `assess` verifies every
-   frozen hash (including `baseline.py`), confirms each trial's `service_identity_sha256`
-   matches its submitted launch identity, requires `model_source == "local_directory"` and
+   frozen hash (including `baseline.py`), requires `launch_mode="live"` with positive
+   `launch_pid` and `/v1/models` `readiness` (rejecting `--dry-run` plans as
+   `INCONCLUSIVE`), confirms each trial's `service_identity_sha256` and `endpoint_readiness`
+   match its submitted launch identity, requires `model_source == "local_directory"` and
    full SHA-256 byte verification (`model_assets.mode == "full"`, all pinned manifest files
    hashed and matching across arms), verifies clean pinned
    `baseline_vllm_ascend_commit`, matching `image_digest`, consistent `source_tree_sha256`
