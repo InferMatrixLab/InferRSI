@@ -61,7 +61,7 @@ def run(
     if isinstance(request, StartBenchmarkSession):
         from .benchmark_operations import session_task
 
-        task_source, report_metadata = session_task(request.task)
+        task_source, report_metadata = session_task(request.task, rounds=request.rounds)
 
     settings = None
     external_project = None

@@ -18,6 +18,7 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from inferrsi.apps.workflows.benchmark_operations import validate_rounds
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
@@ -144,6 +145,9 @@ def _validate_config(config):
     for task in tasks:
         if not has_iterative_protocol(task):
             raise ValueError(f"Task has no iterative protocol: {task}")
+        resource = task_resources(task).joinpath("task.json")
+        if resource.is_file():
+            validate_rounds(task, json.loads(resource.read_bytes()), config["rounds"])
         if not isinstance(config["task_arguments"].get(task), str):
             raise ValueError(f"Missing task arguments: {task}")
     for key in ("model", "effort", "environment_id"):
