@@ -78,6 +78,15 @@ def _authorized_ci_revision(environment, checkout_commit):
         raise ValueError("Direct Codex CI requires a fixed upstream commit")
     try:
         policy = json.loads(environment["INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON"])
+        build_commit = environment["BUILDKITE_COMMIT"]
+        if "inferrsi_branch" in policy:
+            branch = environment["BUILDKITE_BRANCH"]
+            source_allowed = (
+                bool(branch) and policy["inferrsi_branch"] == branch
+                and "inferrsi_commit" not in policy
+            )
+        else:
+            source_allowed = policy["inferrsi_commit"] == build_commit
         expiry = policy["expires_at"]
         active = expiry is None or (
             datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(timezone.utc)
@@ -85,7 +94,9 @@ def _authorized_ci_revision(environment, checkout_commit):
         authorized = (
             policy["schema_version"] == 1
             and policy["enabled"] is True
-            and policy["inferrsi_commit"] == environment["BUILDKITE_COMMIT"] == checkout_commit
+            and source_allowed
+            and re.fullmatch(r"[0-9a-f]{40}", build_commit)
+            and build_commit == checkout_commit
             and policy["upstream_commit"] == revision
             and active
         )
@@ -99,6 +110,7 @@ def _authorized_ci_revision(environment, checkout_commit):
 def test_direct_codex_optimization(tmp_path, monkeypatch):
     """Run only when an operator supplies the exact upstream revision."""
     ci = bool(os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID"))
+    ci_source = {}
     if ci:
         if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
             pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
@@ -107,6 +119,10 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             checkout, "-c", f"safe.directory={checkout}", "rev-parse", "HEAD",
         ).decode().strip()
         revision = _authorized_ci_revision(os.environ, checkout_commit)
+        ci_source = {
+            "inferrsi_branch": os.environ.get("BUILDKITE_BRANCH"),
+            "inferrsi_commit": checkout_commit,
+        }
     else:
         revision = os.getenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT")
         if not revision:
@@ -199,6 +215,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     output = Path("buildkite-artifacts") if ci else tmp_path
     output.mkdir(exist_ok=True)
     (output / "direct-final.json").write_text(json.dumps({
+        **ci_source,
         "baseline_revision": revision,
         "patch_sha256": hashlib.sha256(best_patch).hexdigest(),
         "comparison": comparison,
