@@ -1238,7 +1238,6 @@ def _vendor_backends(query: str) -> set[str]:
     return {backend for name, backend in _BACKEND_NAME_ALIASES.items() if name in query}
 
 
-
 def require_find_limit(limit) -> None:
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")
