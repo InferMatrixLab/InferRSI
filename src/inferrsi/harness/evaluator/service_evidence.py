@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from inferrsi.box.protocol import valid_annotation_writes
+
 from ..records import service_io
 from . import reference_guard, service
 
@@ -202,7 +204,9 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
     if adapter is not None:
-        runtime_targets = box["install"]["details"].get("runtime_targets")
+        install = box["install"]["details"]
+        runtime_targets = install.get("runtime_targets")
+        annotations = install.get("annotation_writes", {})
         witnesses = box["check"]["details"]["witnesses"]
         if (
             not native_http
@@ -211,7 +215,11 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
             or not runtime_targets
-            or not all(runtime_targets.values())
+            or not any(runtime_targets.values())
+            or not valid_annotation_writes(annotations)
+            or not annotations.keys() <= runtime_targets.keys()
+            or any(not targets and module not in annotations
+                   for module, targets in runtime_targets.items())
             or box.get("runtime_targets") != runtime_targets
             or not all(
                 witnesses.get(f"{module}:{target}", {}).get(

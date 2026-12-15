@@ -19,8 +19,9 @@ from test_native_http_lab import (
 )
 
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity
+from inferrsi.box.protocol import BoxError, Command, Identity, encode, receipt
 from inferrsi.box.repos.vllm_common import http_lab
+from inferrsi.box.repos.vllm_common.participants import class_witness_disagrees
 from inferrsi.harness.records.box_transactions import AttemptTransactions
 
 
@@ -430,3 +431,57 @@ def test_dataclass_tail_fields_settle_on_two_workers(tmp_path):
         assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
     finally:
         assert box.close()
+
+
+def test_two_worker_annotation_witness_and_rollback(tmp_path, monkeypatch):
+    lab, box = _launch_http(
+        tmp_path, "Cuda", ranks=2, enable_prefix_caching=False, structural=True,
+    )
+    try:
+        parent = box.identity
+        baseline = _ok(box.source(MODULE))
+        candidate = baseline["source"].replace("offset: int = field(default=0)",
+                                                "offset: int | None = field(default=0)")
+        mutation = replace(_patch(box, "existing-annotation"), source=candidate, targets=())
+        call = http_lab._HttpWorkerGroup.call
+
+        def conflicting_witness(group, action, command, *args, **kwargs):
+            frames = call(group, action, command, *args, **kwargs)
+            if action == "prepare":
+                result = frames["workers/rank1"]["result"]
+                assert "class_witness" in result
+                result["class_witness"] = "a" * 64
+            return frames
+
+        with monkeypatch.context() as context:
+            context.setattr(http_lab._HttpWorkerGroup, "call", conflicting_witness)
+            refused = box.install(mutation)
+        assert (refused["code"], refused["phase"]) == ("binding_mismatch", "rejected"), refused
+        assert box.identity == parent and not box.isolated
+        assert _fixture_state(tmp_path).get("commit_rpc_calls", 0) == 0
+
+        failed = box.install(replace(mutation, patch_id="commit-fault"))
+        assert failed["code"] == "rolled_back" and not box.isolated, failed
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+        _visible(lab, [1, 2])
+
+        installed = _ok(box.install(replace(mutation, generation=box.identity.generation)))
+        assert installed["annotation_writes"] == {
+            MODULE: {"TokenMetadata.offset": ["class", "field", "constructor"]},
+        }
+        assert len(installed["participants"]) == 2
+        _ok(box.uninstall())
+        assert _ok(box.source(MODULE))["structure_hash"] == baseline["structure_hash"]
+    finally:
+        assert box.close()
+
+
+@pytest.mark.parametrize("rejected_role", ["worker", "core"])
+def test_class_witness_disagreement_is_scoped_to_the_participant_role(rejected_role):
+    parent = Identity("w", "lease", "test", 0, "parent")
+    command = Command("install", "operation", "transaction", monotonic() + 10, parent, {})
+    refusal = encode(receipt(command, parent, "restart_required"))
+    rejected = {"other": {"role": rejected_role, "result": {"rejection": refusal}}}
+    prepared = {"first": {"role": "worker", "result": {"class_witness": "a" * 64}},
+                **rejected}
+    assert class_witness_disagrees(prepared, rejected, refusal) is (rejected_role == "worker")

@@ -19,7 +19,10 @@ from ...protocol import (
     receipt,
     runtime_manifest_digest,
     source_hash,
+    valid_annotation_writes,
+    validate_receipt_header,
 )
+from ..vllm_common.participants import valid_class_witness
 
 FROZEN_MULTISTAGE_PIPELINE = "minimax_h3_disaggregated"
 # Every state a whole-pipeline reset must clear before a new generation runs.
@@ -1028,6 +1031,98 @@ class MultiStageCoordinator:
                 errors.append(f"{participant.key}: worker still holds prepared transaction")
         return errors
 
+    def _prepare_mutation(self, command, stages, prepared, started):
+        witnessed = set()
+
+        def refusal(code, reason, stage, *, uncertain=None):
+            cleanup_errors = self._cancel_prepared(prepared, uncertain=uncertain)
+            if cleanup_errors:
+                code = "in_doubt"
+            if code == "in_doubt":
+                self.isolated = True
+            details = {
+                "reason": reason,
+                "failed_stage" if uncertain else "rejected_stage": list(stage.key),
+                "elapsed_seconds": max(0.0, monotonic() - started),
+            }
+            if cleanup_errors:
+                details["cleanup_errors"] = cleanup_errors
+            return receipt(
+                command, self.identity, code,
+                phase="in_doubt" if code == "in_doubt" else "rejected", details=details,
+            )
+
+        for stage in stages:
+            witnesses = set()
+            rejected = None
+            for participant, stage_cmd in stage:
+                try:
+                    response = participant.service.prepare(stage_cmd)
+                    if "rejection" in response:
+                        rejection, _ = validate_receipt_header(stage_cmd, response["rejection"])
+                        if rejection["phase"] not in ("rejected", "in_doubt"):
+                            raise BoxError("conflict", "stage prepare rejection was not settled")
+                        rejected = participant, rejection["code"], rejection["details"].get(
+                            "reason", "stage rejected",
+                        )
+                        if rejection["code"] != "restart_required":
+                            break
+                        continue
+                    if response.get("authorized") != stage_cmd.transaction_id:
+                        raise BoxError("conflict", "stage did not authorize this transaction")
+                    witness = response.get("class_witness")
+                    if "class_witness" in response and not valid_class_witness(witness):
+                        raise BoxError("conflict", "stage did not supply a valid class witness")
+                except Exception as exc:
+                    code = "deadline_exceeded" if isinstance(exc, TimeoutError) else (
+                        exc.code if isinstance(exc, BoxError) else "conflict"
+                    )
+                    return refusal(
+                        code, str(exc), participant, uncertain=(participant, stage_cmd),
+                    ), witnessed
+                prepared.append((participant, stage_cmd))
+                witnesses.add(witness)
+            if rejected is not None:
+                if rejected[1] != "restart_required" or not witnesses - {None}:
+                    return refusal(rejected[1], rejected[2], rejected[0]), witnessed
+            if rejected is not None or len(witnesses) > 1:
+                return refusal(
+                    "binding_mismatch", "stage ranks did not agree on the class update witness",
+                    participant if rejected is None else rejected[0],
+                ), witnessed
+            if witnesses - {None}:
+                witnessed.add(participant.address)
+        return None, witnessed
+
+    def _class_proofs(self, replies, witnessed, extra_modules=None):
+        stage_proofs = {}
+        merged = {"class_branches": {}, "annotation_writes": {}}
+        for participant, details in replies:
+            proofs = {key: details.get(key, {}) for key in merged}
+            address = participant.address
+            if not isinstance(proofs["class_branches"], dict) or not valid_annotation_writes(
+                proofs["annotation_writes"]
+            ):
+                raise BoxError("conflict", "stage supplied malformed class proof")
+            if extra_modules is not None and address in witnessed and not any(proofs.values()):
+                raise BoxError("conflict", "stage omitted the prepared class proof")
+            if address in stage_proofs:
+                if stage_proofs[address] != proofs:
+                    raise BoxError("binding_mismatch", "stage class proofs disagree")
+                continue
+            stage_proofs[address] = proofs
+            for key, modules in proofs.items():
+                for name, proof in modules.items():
+                    if not isinstance(name, str) or (
+                        extra_modules is not None and ("worker", name) not in extra_modules[address]
+                    ):
+                        raise BoxError("conflict", "stage class proof names an unedited module")
+                    merged[key][module_key(
+                        "worker", name, stage_id=participant.stage_id,
+                        model_role=participant.model_role,
+                    )] = proof
+        return {key: value for key, value in merged.items() if value}
+
     def _stage_participants(self, address: tuple[int, str]) -> list[StageParticipant]:
         return [
             self._participants[key]
@@ -1249,78 +1344,16 @@ class MultiStageCoordinator:
             self._drain_pipeline(command.deadline)
             self.verify_residency()
 
-            for address in sorted(routed):
-                edits = routed[address]
-                for participant in self._stage_participants(address):
-                    stage_cmd = self._stage_command(command, participant, edits)
-                    try:
-                        prep = participant.service.prepare(stage_cmd)
-                    except Exception as prep_exc:
-                        cancel_errors = self._cancel_prepared(
-                            prepared, uncertain=(participant, stage_cmd)
-                        )
-                        if cancel_errors:
-                            self.isolated = True
-                            return receipt(
-                                command,
-                                self.identity,
-                                "in_doubt",
-                                phase="in_doubt",
-                                details={
-                                    "reason": f"prepare cleanup failed after error: {prep_exc}",
-                                    "cleanup_errors": cancel_errors,
-                                    "elapsed_seconds": max(0.0, monotonic() - started),
-                                },
-                            )
-                        if isinstance(prep_exc, TimeoutError):
-                            code = "deadline_exceeded"
-                        elif isinstance(prep_exc, BoxError):
-                            code = prep_exc.code
-                            if code == "in_doubt":
-                                self.isolated = True
-                        else:
-                            code = "conflict"
-                        phase = "in_doubt" if code == "in_doubt" else "rejected"
-                        return receipt(
-                            command,
-                            self.identity,
-                            code,
-                            phase=phase,
-                            details={
-                                "reason": str(prep_exc),
-                                "failed_stage": list(participant.key),
-                                "elapsed_seconds": max(0.0, monotonic() - started),
-                            },
-                        )
-                    if "rejection" in prep:
-                        rej = decode(prep["rejection"])
-                        cancel_errors = self._cancel_prepared(prepared)
-                        if cancel_errors:
-                            self.isolated = True
-                            return receipt(
-                                command,
-                                self.identity,
-                                "in_doubt",
-                                phase="in_doubt",
-                                details={
-                                    "reason": "prepare cancellation failed after stage rejection",
-                                    "cleanup_errors": cancel_errors,
-                                    "elapsed_seconds": max(0.0, monotonic() - started),
-                                },
-                            )
-                        return receipt(
-                            command,
-                            self.identity,
-                            rej["code"],
-                            phase="rejected",
-                            details={
-                                "reason": rej.get("details", {}).get("reason", "stage rejected"),
-                                "rejected_stage": list(participant.key),
-                                "elapsed_seconds": max(0.0, monotonic() - started),
-                            },
-                        )
-                    prepared.append((participant, stage_cmd))
+            stages = (
+                [(participant, self._stage_command(command, participant, routed[address]))
+                 for participant in self._stage_participants(address)]
+                for address in sorted(routed)
+            )
+            rejection, witnessed = self._prepare_mutation(command, stages, prepared, started)
+            if rejection is not None:
+                return rejection
 
+            replies = []
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
@@ -1343,11 +1376,13 @@ class MultiStageCoordinator:
                         created_modules=created_modules,
                     )
                 committed.append((participant, stage_cmd))
+                replies.append((participant, reply["details"]))
 
             # Verify residency and collect module proofs while reversals are still available.
             candidate_manifest: dict[str, str] | None = None
             try:
                 residency_proof = self.verify_residency()
+                class_proofs = self._class_proofs(replies, witnessed, extra_modules)
                 bindings, sources, structures = self._collect_module_proofs(
                     extra_modules=extra_modules
                 )
@@ -1406,6 +1441,7 @@ class MultiStageCoordinator:
                 )
             details = {
                 **summary,
+                **class_proofs,
                 "elapsed_seconds": max(0.0, monotonic() - started),
                 "bindings": bindings,
                 "source_hashes": sources,
@@ -1531,86 +1567,22 @@ class MultiStageCoordinator:
             self._drain_pipeline(command.deadline)
             self.verify_residency()
 
-            for address in ordered_addresses:
-                stage_pid = stage_target_patch[address]
-                for participant in self._stage_participants(address):
-                    svc_identity = participant.service.endpoint.identity
-                    stage_cmd = Command(
-                        operation="uninstall",
-                        operation_id=command.operation_id,
-                        transaction_id=command.transaction_id,
-                        deadline=command.deadline,
-                        expected=svc_identity,
-                        payload={"patch_id": stage_pid},
-                    )
-                    try:
-                        prep = participant.service.prepare(stage_cmd)
-                    except Exception as prep_exc:
-                        cancel_errors = self._cancel_prepared(
-                            prepared, uncertain=(participant, stage_cmd)
-                        )
-                        if cancel_errors:
-                            self.isolated = True
-                            return receipt(
-                                command,
-                                self.identity,
-                                "in_doubt",
-                                phase="in_doubt",
-                                details={
-                                    "reason": f"prepare cleanup failed after error: {prep_exc}",
-                                    "cleanup_errors": cancel_errors,
-                                    "elapsed_seconds": max(0.0, monotonic() - started),
-                                },
-                            )
-                        if isinstance(prep_exc, TimeoutError):
-                            code = "deadline_exceeded"
-                        elif isinstance(prep_exc, BoxError):
-                            code = prep_exc.code
-                            if code == "in_doubt":
-                                self.isolated = True
-                        else:
-                            code = "conflict"
-                        phase = "in_doubt" if code == "in_doubt" else "rejected"
-                        return receipt(
-                            command,
-                            self.identity,
-                            code,
-                            phase=phase,
-                            details={
-                                "reason": str(prep_exc),
-                                "failed_stage": list(participant.key),
-                                "elapsed_seconds": max(0.0, monotonic() - started),
-                            },
-                        )
-                    if "rejection" in prep:
-                        rej = decode(prep["rejection"])
-                        cancel_errors = self._cancel_prepared(prepared)
-                        if cancel_errors:
-                            self.isolated = True
-                            return receipt(
-                                command,
-                                self.identity,
-                                "in_doubt",
-                                phase="in_doubt",
-                                details={
-                                    "reason": "prepare cancellation failed after stage rejection",
-                                    "cleanup_errors": cancel_errors,
-                                    "elapsed_seconds": max(0.0, monotonic() - started),
-                                },
-                            )
-                        return receipt(
-                            command,
-                            self.identity,
-                            rej["code"],
-                            phase="rejected",
-                            details={
-                                "reason": rej.get("details", {}).get("reason", "stage rejected"),
-                                "rejected_stage": list(participant.key),
-                                "elapsed_seconds": max(0.0, monotonic() - started),
-                            },
-                        )
-                    prepared.append((participant, stage_cmd))
+            stages = (
+                [(participant, Command(
+                    operation="uninstall",
+                    operation_id=command.operation_id,
+                    transaction_id=command.transaction_id,
+                    deadline=command.deadline,
+                    expected=participant.service.endpoint.identity,
+                    payload={"patch_id": stage_target_patch[address]},
+                )) for participant in self._stage_participants(address)]
+                for address in ordered_addresses
+            )
+            rejection, witnessed = self._prepare_mutation(command, stages, prepared, started)
+            if rejection is not None:
+                return rejection
 
+            replies = []
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
@@ -1631,12 +1603,14 @@ class MultiStageCoordinator:
                         started=started,
                     )
                 committed.append((participant, stage_cmd))
+                replies.append((participant, reply["details"]))
 
             restored_manifest: dict[str, str] | None = None
             removed_manifest_keys: set[str] = set()
             removed_by_address: dict[tuple[int, str], list[tuple[str, str]]] = {}
             try:
                 residency_proof = self.verify_residency()
+                class_proofs = self._class_proofs(replies, witnessed)
                 if self._active_manifest is not None:
                     remaining_stack = self._patch_stack[:index]
                     if remaining_stack:
@@ -1716,6 +1690,7 @@ class MultiStageCoordinator:
                 details={
                     "removed_patch_id": patch_id,
                     "removed_patch_ids": removed_ids,
+                    **class_proofs,
                     "elapsed_seconds": max(0.0, monotonic() - started),
                     "bindings": bindings,
                     "source_hashes": sources,
