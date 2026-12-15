@@ -1,6 +1,8 @@
 """Exercise CLI import boundaries without relying on pytest's module cache."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,29 +11,34 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.harness import manager
 from tests.apps.test_summary_chart import evaluation
-from tests.contracts.test_contracts_package import _fresh
 
-LIBRARY = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
-DEFERRED = {
+SRC = Path(__file__).resolve().parents[2] / "src"
+LIBRARY = SRC / "inferrsi/knowledge/data/skill_library"
+CAMPAIGN_AND_REPORT = {
     "inferrsi.apps.workflows.campaign",
     "inferrsi.apps.legacy.reporting",
     "inferrsi.apps.views.summary_chart",
+}
+EXECUTION = {
     "inferrsi.harness.manager",
     "inferrsi.harness.executor",
     "inferrsi.harness.evaluator",
 }
 
 
-@pytest.mark.parametrize(("argv", "expected"), [
-    (["--version"], 0),
-    (["session", "--help"], 0),
-    (["find", "--help"], 0),
-    (["plugin", "capabilities", "--json"], 0),
-    (["read", "--task", "task-performance", "--root", str(LIBRARY)], 0),
-    (["report"], 2),
-], ids=["version", "session-help", "find-help", "capabilities", "task-read", "parser-error"])
-def test_standalone_dispatch_skips_execution_and_rendering(argv, expected):
-    result = _fresh("""
+def _fresh_json(script: str, *args: str) -> dict:
+    """Run against this checkout in a fresh interpreter and decode its JSON output."""
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", script, *args], cwd=SRC,
+        capture_output=True, encoding="utf-8", timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _dispatch(argv: list[str]) -> dict:
+    """Run a CLI command that needs neither campaign creation nor report rendering."""
+    result = _fresh_json("""
 import io, json, sys
 from contextlib import redirect_stderr, redirect_stdout
 from inferrsi.apps import cli
@@ -46,18 +53,55 @@ with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as er
     except SystemExit as exc:
         code = exc.code
 print(json.dumps({
-    "code": code, "stdout": bool(out.getvalue()), "stderr": bool(err.getvalue()),
-    "modules": sorted(before.union(sys.modules)),
+    "code": code, "stdout": out.getvalue(), "stderr": err.getvalue(),
+    "modules": sorted(name for name in before.union(sys.modules) if name.startswith("inferrsi.")),
 }))
 """, *argv)
-    assert not DEFERRED.intersection(result["modules"])
+    assert not CAMPAIGN_AND_REPORT.intersection(result["modules"])
+    return result
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    (["--version"], 0),
+    (["session", "--help"], 0),
+    (["find", "--help"], 0),
+    (["plugin", "capabilities", "--json"], 0),
+    (["read", "--task", "task-performance", "--root", str(LIBRARY)], 0),
+    (["report"], 2),
+], ids=["version", "session-help", "find-help", "capabilities", "task-read", "parser-error"])
+def test_standalone_dispatch_skips_execution_and_rendering(argv, expected):
+    result = _dispatch(argv)
+    assert not EXECUTION.intersection(result["modules"])
     assert result["code"] == expected
-    assert result["stdout"] == (expected == 0)
-    assert result["stderr"] == (expected != 0)
+    assert bool(result["stdout"]) == (expected == 0)
+    assert bool(result["stderr"]) == (expected != 0)
+
+
+def test_run_status_only_reads_recorded_state(tmp_path):
+    (tmp_path / "run.lock.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "status.json").write_text('{"state": "completed"}', encoding="utf-8")
+    result = _dispatch(["status", "--output-dir", str(tmp_path.parent), "--run-id", tmp_path.name])
+    assert not EXECUTION.intersection(result["modules"])
+    assert result["code"] == 0 and not result["stderr"]
+    assert json.loads(result["stdout"]) == {"state": "completed"}
+
+
+def test_session_read_uses_manager_without_loading_campaign_or_report(tmp_path, capsys):
+    cli.create_campaign(tmp_path, "trial")
+    assert cli.main([
+        "find", "task-performance", "--session", str(tmp_path), "--no-external",
+        "--skill-root", str(LIBRARY), "--kinds", "skill", "--limit", "1",
+    ]) == 0
+    found = json.loads(capsys.readouterr().out)
+    hit, = found["items"]
+    result = _dispatch(hit["read_args"])
+    assert "inferrsi.harness.manager" in result["modules"]
+    assert result["code"] == 0 and not result["stderr"]
+    assert json.loads(result["stdout"])["search_ref"] == found["reference"]["path"]
 
 
 @pytest.mark.parametrize("operation", ["campaign", "report"])
-def test_first_use_surfaces_missing_implementation_and_allows_retry(tmp_path, operation):
+def test_first_use_retries_and_preserves_the_implementation_signature(tmp_path, operation):
     tmp_path = tmp_path.resolve()
     if operation == "campaign":
         module = "inferrsi.apps.workflows.campaign"
@@ -74,8 +118,8 @@ def test_first_use_surfaces_missing_implementation_and_allows_retry(tmp_path, op
         (tmp_path / "evaluation.json").write_text(json.dumps(evaluation()), encoding="utf-8")
         artifact = tmp_path / "report.html"
 
-    result = _fresh("""
-import io, sys
+    result = _fresh_json("""
+import inspect, io, sys
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -94,9 +138,16 @@ with redirect_stdout(io.StringIO()):
         raise AssertionError("command bypassed the missing implementation")
     assert not Path(artifact).exists()
 del sys.modules[module]
-with patch.object(cli, hook, wraps=getattr(cli, hook)) as dispatch:
+wrapper = getattr(cli, hook)
+with patch.object(cli, hook, wraps=wrapper) as dispatch:
     assert cli.main(argv) == 0
 dispatch.assert_called_once()
+
+# Compare the implementation the CLI actually loaded, including resolved annotations.
+implementation = getattr(sys.modules[module], hook)
+expected = inspect.signature(implementation, eval_str=True)
+actual = inspect.signature(wrapper, eval_str=True)
+assert actual == expected, (hook, actual, expected)
 """, module, hook, str(artifact), *argv)
     if operation == "campaign":
         assert result == {"record": str(artifact)}
