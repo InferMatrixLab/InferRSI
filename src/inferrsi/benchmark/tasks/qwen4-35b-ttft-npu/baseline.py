@@ -1,0 +1,394 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Verified loopback launcher for Qwen4-35B-A3B vLLM-Ascend serving trials."""
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+IGNORED_DIRS = {
+    ".git",
+    ".hg",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+}
+IGNORED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_assets(root: Path, manifest: dict, *, mode: str = "metadata") -> dict:
+    """Verify local checkpoint files against the pinned ModelScope asset manifest."""
+    if mode not in {"metadata", "full", "none"}:
+        raise ValueError(f"Unsupported asset verification mode: {mode!r}")
+    if mode == "none":
+        return {
+            "mode": "none",
+            "model": manifest.get("model"),
+            "revision": manifest.get("revision"),
+            "verified_files": 0,
+            "hashed_files": 0,
+        }
+    verified = []
+    hashed_count = 0
+    for entry in manifest["files"]:
+        rel = entry["path"]
+        path = root / rel
+        if not path.is_file() or path.stat().st_size != entry["bytes"]:
+            raise ValueError(f"Missing or wrong-size model asset: {rel}")
+        should_hash = mode == "full" or not rel.endswith(".safetensors")
+        observed_sha = None
+        if should_hash:
+            observed_sha = _sha256_file(path)
+            if observed_sha != entry["sha256"]:
+                raise ValueError(f"Model asset hash mismatch: {rel}")
+            hashed_count += 1
+        verified.append(
+            {
+                "path": rel,
+                "bytes": entry["bytes"],
+                "sha256": observed_sha if should_hash else "size-checked-only",
+            }
+        )
+    return {
+        "mode": mode,
+        "model": manifest["model"],
+        "revision": manifest["revision"],
+        "verified_files": len(verified),
+        "hashed_files": hashed_count,
+        "files": verified,
+    }
+
+
+def _parse_device_spec(raw: str) -> list[str]:
+    devices: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            if len(bounds) != 2 or not (bounds[0].isdigit() and bounds[1].isdigit()):
+                raise ValueError(f"Invalid Ascend device range: {raw!r}")
+            start, end = int(bounds[0]), int(bounds[1])
+            if end < start:
+                raise ValueError(f"Invalid Ascend device range: {raw!r}")
+            devices.extend(str(i) for i in range(start, end + 1))
+        elif token.isdigit():
+            devices.append(str(int(token)))
+        else:
+            raise ValueError(f"Invalid Ascend device id: {raw!r}")
+    if len(set(devices)) != len(devices):
+        raise ValueError(f"Duplicate Ascend device id: {raw!r}")
+    return devices
+
+
+def resolve_visible_devices(expected_count: int, env: dict[str, str]) -> dict:
+    """Validate caller-managed Ascend NPU allocation without hardcoding card IDs."""
+    rt_raw = env.get("ASCEND_RT_VISIBLE_DEVICES", "").strip()
+    vis_raw = env.get("ASCEND_VISIBLE_DEVICES", "").strip()
+    if rt_raw:
+        rt_devices = _parse_device_spec(rt_raw)
+        if len(rt_devices) != expected_count:
+            raise ValueError(
+                f"Profile requires {expected_count} Ascend NPU(s); "
+                f"ASCEND_RT_VISIBLE_DEVICES has {len(rt_devices)}"
+            )
+        return {
+            "source": "ASCEND_RT_VISIBLE_DEVICES",
+            "count": len(rt_devices),
+            "rt_visible_devices": ",".join(rt_devices),
+        }
+    if vis_raw:
+        vis_devices = _parse_device_spec(vis_raw)
+        if len(vis_devices) != expected_count:
+            raise ValueError(
+                f"Profile requires {expected_count} Ascend NPU(s); "
+                f"ASCEND_VISIBLE_DEVICES has {len(vis_devices)}"
+            )
+        logical = ",".join(str(i) for i in range(expected_count))
+        return {
+            "source": "ASCEND_VISIBLE_DEVICES",
+            "count": len(vis_devices),
+            "rt_visible_devices": logical,
+        }
+    raise ValueError(
+        f"Run inside a caller-managed {expected_count}-NPU allocation "
+        "(set ASCEND_RT_VISIBLE_DEVICES or ASCEND_VISIBLE_DEVICES)"
+    )
+
+
+def hash_source_tree(directory: Path) -> dict:
+    """Compute a deterministic source-tree digest for an editable vllm-ascend checkout."""
+    root = directory.resolve()
+    if not root.is_dir() or not (root / "vllm_ascend" / "__init__.py").is_file():
+        raise ValueError("vllm-ascend directory must contain vllm_ascend/__init__.py")
+    tree_hash = hashlib.sha256()
+    file_count = 0
+    total_bytes = 0
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs if d not in IGNORED_DIRS and not d.endswith(".egg-info")
+        )
+        for name in sorted(files):
+            if name.endswith(IGNORED_SUFFIXES):
+                continue
+            path = Path(current) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            data = path.read_bytes()
+            tree_hash.update(rel.encode("utf-8"))
+            tree_hash.update(b"\0")
+            tree_hash.update(hashlib.sha256(data).digest())
+            file_count += 1
+            total_bytes += len(data)
+    git_head = None
+    git_dirty = None
+    if (root / ".git").exists() and shutil.which("git"):
+        try:
+            head = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if head.returncode == 0:
+                git_head = head.stdout.strip()
+            status = subprocess.run(
+                ["git", "-C", str(root), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if status.returncode == 0:
+                git_dirty = bool(status.stdout.strip())
+        except OSError:
+            pass
+    return {
+        "source_tree_sha256": tree_hash.hexdigest(),
+        "file_count": file_count,
+        "total_bytes": total_bytes,
+        "git_head": git_head,
+        "git_dirty": git_dirty,
+    }
+
+
+def _runtime_versions() -> dict[str, str | None]:
+    versions: dict[str, str | None] = {}
+    for pkg in ("vllm", "vllm-ascend", "torch", "torch-npu", "transformers"):
+        try:
+            versions[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            versions[pkg] = None
+    return versions
+
+
+def build_launch_spec(
+    *,
+    task_root: Path,
+    model_path: str,
+    port: int,
+    host: str,
+    profile_name: str,
+    vllm_ascend_dir: Path | None,
+    verify_mode: str,
+    allow_remote_model: bool,
+    extra_serve_args: list[str],
+    base_env: dict[str, str],
+    max_model_len: int | None = None,
+) -> tuple[list[str], dict[str, str], dict]:
+    """Resolve and validate the launch command, environment, and identity metadata."""
+    if not 1 <= port <= 65535:
+        raise ValueError("Port must be in 1..65535")
+    task = json.loads((task_root / "task.json").read_text(encoding="utf-8"))
+    profiles = task["hardware_profiles"]
+    if profile_name not in profiles:
+        raise ValueError(f"Unknown hardware profile: {profile_name!r}")
+    profile = profiles[profile_name]
+
+    allocation = resolve_visible_devices(profile["devices"], base_env)
+
+    manifest = json.loads((task_root / "model-assets.json").read_text(encoding="utf-8"))
+    model_dir = Path(model_path)
+    if model_dir.is_dir():
+        resolved_model = str(model_dir.resolve())
+        if verify_mode != "none" and profile.get("model") != manifest.get("model"):
+            raise ValueError(
+                f"Pinned model-assets.json covers {manifest.get('model')!r}, not "
+                f"profile {profile_name!r} model {profile.get('model')!r}; pass "
+                "--verify-assets none until a manifest for that model is pinned"
+            )
+        assets = verify_assets(model_dir.resolve(), manifest, mode=verify_mode)
+        use_modelscope = False
+    elif allow_remote_model:
+        resolved_model = model_path
+        assets = verify_assets(Path("."), manifest, mode="none")
+        use_modelscope = True
+    else:
+        raise ValueError(
+            "Local --model-path directory not found (pass --allow-remote-model for remote IDs)"
+        )
+
+    source_identity = None
+    env_overrides = dict(profile["env"])
+    env_overrides["ASCEND_RT_VISIBLE_DEVICES"] = allocation["rt_visible_devices"]
+    if use_modelscope:
+        env_overrides["VLLM_USE_MODELSCOPE"] = "True"
+
+    if vllm_ascend_dir is not None:
+        resolved_src = vllm_ascend_dir.resolve()
+        source_identity = hash_source_tree(resolved_src)
+        existing_pp = base_env.get("PYTHONPATH", "")
+        env_overrides["PYTHONPATH"] = (
+            f"{resolved_src}{os.pathsep}{existing_pp}" if existing_pp else str(resolved_src)
+        )
+
+    vllm_bin = shutil.which("vllm")
+    if vllm_bin is None:
+        sibling = Path(sys.executable).with_name("vllm")
+        vllm_bin = str(sibling) if sibling.is_file() else "vllm"
+
+    serve_args = list(profile["serve_args"])
+    if max_model_len is not None:
+        if type(max_model_len) is not int or max_model_len < 128:
+            raise ValueError("max_model_len must be an integer >= 128")
+        updated: list[str] = []
+        replaced = False
+        idx = 0
+        while idx < len(serve_args):
+            if serve_args[idx] == "--max-model-len" and idx + 1 < len(serve_args):
+                updated.extend(["--max-model-len", str(max_model_len)])
+                replaced = True
+                idx += 2
+            else:
+                updated.append(serve_args[idx])
+                idx += 1
+        if not replaced:
+            updated.extend(["--max-model-len", str(max_model_len)])
+        serve_args = updated
+    serve_args.extend(extra_serve_args)
+    command = [
+        vllm_bin,
+        "serve",
+        resolved_model,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        *serve_args,
+    ]
+
+    identity = {
+        "schema_version": 1,
+        "task_id": task["id"],
+        "task_sha256": hashlib.sha256((task_root / "task.json").read_bytes()).hexdigest(),
+        "launcher_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "profile": profile_name,
+        "profile_status": profile["status"],
+        "served_model_name": profile["served_model_name"],
+        "devices": profile["devices"],
+        "device_allocation_source": allocation["source"],
+        "model_source": "remote_id" if use_modelscope else "local_directory",
+        "model_assets": {
+            "mode": assets["mode"],
+            "model": assets["model"],
+            "revision": assets["revision"],
+            "verified_files": assets["verified_files"],
+            "hashed_files": assets["hashed_files"],
+        },
+        "vllm_ascend_source": source_identity,
+        "runtime_packages": _runtime_versions(),
+        "env_overrides": {k: v for k, v in sorted(env_overrides.items()) if k != "PYTHONPATH"},
+        "pythonpath_override_active": vllm_ascend_dir is not None,
+        "serve_args": serve_args,
+        "bind_host": host,
+        "bind_port": port,
+    }
+    return command, env_overrides, identity
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-path", required=True, help="Local checkpoint dir or ModelScope ID")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--profile", default="a2")
+    parser.add_argument("--vllm-ascend-dir", type=Path, default=None)
+    parser.add_argument("--identity-output", type=Path, required=True)
+    parser.add_argument(
+        "--verify-assets",
+        choices=("metadata", "full", "none"),
+        default="metadata",
+    )
+    parser.add_argument("--allow-remote-model", action="store_true")
+    parser.add_argument("--max-model-len", type=int, default=None)
+    parser.add_argument("--extra-serve-arg", action="append", default=[])
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.identity_output.exists():
+        parser.error("identity-output must be a new path")
+
+    root = Path(__file__).resolve().parent
+    command, env_overrides, identity = build_launch_spec(
+        task_root=root,
+        model_path=args.model_path,
+        port=args.port,
+        host=args.host,
+        profile_name=args.profile,
+        vllm_ascend_dir=args.vllm_ascend_dir,
+        verify_mode=args.verify_assets,
+        allow_remote_model=args.allow_remote_model,
+        extra_serve_args=args.extra_serve_arg,
+        base_env=dict(os.environ),
+        max_model_len=args.max_model_len,
+    )
+
+    args.identity_output.parent.mkdir(parents=True, exist_ok=True)
+    with args.identity_output.open("x", encoding="utf-8") as stream:
+        json.dump(identity, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        stream.write("\n")
+
+    if args.dry_run:
+        print(
+            json.dumps(
+                {
+                    "identity": identity,
+                    "command_argv_count": len(command),
+                    "serve_args": identity["serve_args"],
+                },
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+        )
+        return 0
+
+    launch_env = dict(os.environ)
+    launch_env.update(env_overrides)
+    os.execvpe(command[0], command, launch_env)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

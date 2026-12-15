@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "code_license": "Apache-2.0",
+  "implementation": "Serving-level 128K cold-prefill TTFT benchmark task targeting direct edits to a vllm-ascend source checkout under a frozen hardware profile and OpenAI SSE streaming protocol",
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/1269d38f604aa43d7ddbc5b1a6eb1bdcead0ea75/docs/source/tutorials/models/Qwen4-35B-A3B.md",
+      "role": "Official A2, A3, and 950DT single-node deployment parameters, environment variables, and QSA/GBSA verification check",
+      "inspected": [
+        "docs/source/tutorials/models/Qwen4-35B-A3B.md"
+      ]
+    },
+    {
+      "url": "https://www.modelscope.cn/models/Eco-Tech/Qwen4-35B-A3B-w4a8",
+      "revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+      "role": "Official Apache-2.0 msModelSlim W4A8 quantized Qwen4-35B-A3B checkpoint for A2/A3 series",
+      "inspected": [
+        "config.json",
+        "README.md",
+        "Qwen3.8-Flash-Next_best_practice.yaml",
+        "tokenizer_config.json",
+        "tokenization_qwen4.py"
+      ]
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/InferRSI",
+      "role": "Serving-level task CLI structure (prepare / serve / collect / assess) modeled on qwen3-tts-npu",
+      "inspected": [
+        "src/inferrsi/benchmark/tasks/qwen3-tts-npu/benchmark.py",
+        "src/inferrsi/benchmark/tasks/qwen3-tts-npu/baseline.py",
+        "src/inferrsi/benchmark/registry.py"
+      ]
+    }
+  ],
+  "decisions": [
+    "Target direct edits to a vllm-ascend source directory (candidate_kind: directory) via PYTHONPATH isolation and source-tree SHA256 capture",
+    "Measure C1 cold-prefill 128K TTFT using client-side SSE time.perf_counter_ns from HTTP dispatch to first non-empty token delta, separating warmups from measured requests",
+    "Prevent prefix-cache false hits with unique leading request prefix nonces and a frozen max_cached_prefix_tokens ceiling",
+    "Calibrate each request near 131072 prompt tokens using the real Qwen4Tokenizer and cross-check server usage.prompt_tokens",
+    "Embed deterministic early/middle/late Needles with temperature=0 to guard sparse-attention and prefill correctness while tracking decode ITL/TPOT",
+    "Reserve structured a3 and a5 (950DT) hardware_profiles in task.json without hardcoding private host addresses, personal paths, or default speedup gates"
+  ],
+  "qualification": "Offline CPU tests verify CLI, SSE timing, anti-cheat checks, and assessment logic; hardware acceptance requires fresh-process paired device execution."
+}

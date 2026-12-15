@@ -41,6 +41,20 @@ def test_isolated_tts_entry_prepares_its_bundled_workload(distribution, tmp_path
     )
 
 
+def test_isolated_qwen4_ttft_entry_prepares_its_bundled_workload(distribution, tmp_path):
+    prepared = tmp_path / "prepared-qwen4"
+    result = invoke(
+        distribution, tmp_path, "benchmarks", "run", "qwen4-35b-ttft-npu", "prepare",
+        "--output-dir", str(prepared), "--profile", "a2", "--concurrency", "1", "--warmups", "1",
+        "--min-improvement-pct", "5", "--max-itl-regression-pct", "5", "--min-needle-recall", "1",
+    )
+    assert result.returncode == 0, result.stderr
+    assert len((prepared / "workload.jsonl").read_text(encoding="utf-8").splitlines()) == 6
+    assert (prepared / "benchmark.py").is_file() and (prepared / "baseline.py").is_file()
+    policy = json.loads((prepared / "policy.json").read_text(encoding="utf-8"))
+    assert policy["profile"] == "a2" and policy["target_prompt_tokens"] == 131072
+
+
 def test_current_agent_session_uses_bundled_task_and_enforces_rounds(distribution, tmp_path):
     session = tmp_path / "optimization-session"
     started = invoke(

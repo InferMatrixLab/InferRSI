@@ -1,0 +1,671 @@
+"""Offline CPU tests for qwen4-35b-ttft-npu CLI, SSE collector, launcher, and assessor.
+
+Synthetic HTTP SSE fixtures and whitespace tokenization here verify task mechanics only;
+they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
+"""
+
+import contextlib
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from tests.benchmark.engineering_task_support import load_task_module
+
+qwen4 = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+launcher = load_task_module("qwen4-35b-ttft-npu", "baseline")
+main = qwen4.main
+
+
+def _prepare_synthetic(tmp_path, name="prepared", **overrides):
+    root = tmp_path / name
+    params = dict(
+        concurrencies=[1],
+        warmups=1,
+        profile="a2",
+        target_prompt_tokens=256,
+        prompt_token_tolerance=32,
+        max_cached_prefix_tokens=32,
+        tokenizer_mode="whitespace",
+        gates={
+            "min_improvement_pct": 10.0,
+            "max_itl_regression_pct": 10.0,
+            "min_needle_recall": 1.0,
+        },
+    )
+    params.update(overrides)
+    qwen4.prepare(root, **params)
+    return root
+
+
+@contextlib.contextmanager
+def sse_service(
+    *,
+    chunked=False,
+    finish_reason="stop",
+    omit_done=False,
+    omit_usage=False,
+    prompt_tokens_override=None,
+    cached_tokens=0,
+    ttft_delay_s=0.01,
+    itl_delay_s=0.005,
+    corrupt_needle=False,
+    use_reasoning_first=False,
+    empty_output=False,
+):
+    """Loopback OpenAI-compatible SSE mock returning Needle codes from the request prompt."""
+    received_headers = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/tokenize":
+                text = " ".join(m["content"] for m in body["messages"])
+                resp = json.dumps({"count": len(text.split()) + 16}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            user_content = body["messages"][0]["content"]
+            received_headers.append(user_content[:160])
+            prompt_tokens = (
+                prompt_tokens_override
+                if prompt_tokens_override is not None
+                else len(user_content.split()) + 16
+            )
+            match = re.search(
+                r"(?:confirmation code |确认码为 )([A-Z]+-\d+-[A-Z]+)",
+                user_content,
+            )
+            needle = match.group(1) if match else "UNKNOWN-0000-NONE"
+            if corrupt_needle:
+                needle = "WRONG-0000-CODE"
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+
+            def emit(raw_bytes: bytes):
+                if chunked:
+                    raw_bytes = f"{len(raw_bytes):x}\r\n".encode("ascii") + raw_bytes + b"\r\n"
+                self.wfile.write(raw_bytes)
+                self.wfile.flush()
+
+            # Role-only initial delta must NOT trigger TTFT before first non-empty token.
+            emit(
+                b"data: "
+                + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant"}}]}).encode()
+                + b"\n\n"
+            )
+            time.sleep(ttft_delay_s)
+
+            chunks = []
+            if use_reasoning_first:
+                chunks.append({"reasoning_content": "Checking archive. "})
+            if not empty_output:
+                chunks.extend(
+                    [
+                        {"content": "The confirmation code is "},
+                        {"content": needle},
+                        {"content": "."},
+                    ]
+                )
+
+            for idx, delta in enumerate(chunks):
+                if idx > 0 and itl_delay_s > 0:
+                    time.sleep(itl_delay_s)
+                emit(
+                    b"data: "
+                    + json.dumps({"choices": [{"index": 0, "delta": delta}]}).encode()
+                    + b"\n\n"
+                )
+
+            emit(
+                b"data: "
+                + json.dumps(
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
+                ).encode()
+                + b"\n\n"
+            )
+            if not omit_usage:
+                usage = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": max(1, len(chunks) * 3),
+                    "total_tokens": prompt_tokens + max(1, len(chunks) * 3),
+                }
+                if cached_tokens is not None:
+                    usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+                emit(b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n")
+            if not omit_done:
+                emit(b"data: [DONE]\n\n")
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1/chat/completions", received_headers
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def _scale_trial_timings(trial_dir, *, ttft_scale=1.0, tpot_scale=1.0):
+    doc = qwen4.read(trial_dir / "result.json")
+    for cohort in doc["cohorts"]:
+        for phase in ("warmups", "requests"):
+            for row in cohort[phase]:
+                orig_ttft_ns = row["first_token_ns"] - row["dispatch_ns"]
+                orig_decode_ns = row["last_token_ns"] - row["first_token_ns"]
+                new_ttft_ns = max(1_000, int(round(orig_ttft_ns * ttft_scale)))
+                new_decode_ns = max(1_000, int(round(orig_decode_ns * tpot_scale)))
+                row["first_token_ns"] = row["dispatch_ns"] + new_ttft_ns
+                row["last_token_ns"] = row["first_token_ns"] + new_decode_ns
+                row["ttft_ms"] = new_ttft_ns / 1e6
+                comp = row["usage"]["completion_tokens"]
+                row["tpot_ms"] = (new_decode_ns / 1e6) / (comp - 1) if comp > 1 else 0.0
+                row["chunk_itl_median_ms"] *= tpot_scale
+                row["e2e_ms"] = (new_ttft_ns + new_decode_ns) / 1e6 + 1.0
+                qwen4.write(trial_dir / (row["id"] + ".json"), row)
+        cohort["metrics"] = qwen4.summarize(cohort["requests"], cohort["wall_seconds"])
+    qwen4.write(trial_dir / "result.json", doc)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("use_reasoning_first", [False, True])
+def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_reasoning_first):
+    plan = _prepare_synthetic(tmp_path)
+    out = tmp_path / "trial"
+    with sse_service(chunked=chunked, use_reasoning_first=use_reasoning_first) as (url, headers):
+        result = qwen4.collect(
+            plan,
+            out,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            trial_nonce="unit-trial-a",
+        )
+    assert result["status"] == "collected"
+    cohort = result["cohorts"][0]
+    assert cohort["metrics"]["needle_recall"] == 1.0
+    assert cohort["metrics"]["request_count"] == 6
+    assert cohort["metrics"]["ttft_median_ms"] >= 8.0
+    # Warmup + 6 measured requests all have distinct leading prefix nonces.
+    assert len(headers) == 7
+    assert len(set(headers)) == 7
+    assert all(h.startswith("PREFIX_NONCE::c1-") for h in headers)
+
+
+def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
+    plan = _prepare_synthetic(tmp_path, tokenizer_mode="server")
+    out = tmp_path / "trial"
+    with sse_service() as (url, _):
+        result = qwen4.collect(
+            plan,
+            out,
+            endpoint=url,
+            model="qwen4-35B",
+            timeout=5,
+            trial_nonce="server-tok-trial",
+        )
+    assert result["status"] == "collected"
+    assert result["cohorts"][0]["metrics"]["needle_recall"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"finish_reason": "length"},
+        {"omit_done": True},
+        {"omit_usage": True},
+        {"prompt_tokens_override": 64},
+        {"cached_tokens": 128},
+        {"empty_output": True},
+    ],
+)
+def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
+    plan = _prepare_synthetic(tmp_path)
+    out = tmp_path / "trial"
+    with sse_service(**kwargs) as (url, _):
+        result = qwen4.collect(plan, out, endpoint=url, model="qwen4-35B", timeout=5)
+    assert result["status"] == "request_failure"
+    assert not result["cohorts"][0]["warmups"][0]["success"]
+
+
+@pytest.mark.parametrize("stream", ["heartbeats", "partial_line", "headers", "chunked", "stall"])
+def test_absolute_deadline_covers_all_sse_reads(tmp_path, stream):
+    stop = threading.Event()
+    plan = _prepare_synthetic(tmp_path)
+    policy, workload, _ = qwen4.load_prepared(plan)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            if stream == "headers":
+                chunk = b"X-Heartbeat: alive\r\n"
+            elif stream == "chunked":
+                header += b"Transfer-Encoding: chunked\r\n\r\n"
+                chunk = b"0"
+            else:
+                header += b"\r\n"
+                chunk = b": heartbeat\n\n" if stream == "heartbeats" else b":"
+            try:
+                self.wfile.write(header)
+                self.wfile.flush()
+                if stream == "stall":
+                    if stop.wait(0.25):
+                        return
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+                    stop.wait(1.0)
+                else:
+                    for _ in range(60):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                        if stop.wait(0.02):
+                            break
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        started = time.perf_counter()
+        rec = qwen4._request(
+            f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+            {"model": "qwen4-35B", "messages": [{"role": "user", "content": "x"}], "stream": True},
+            output=tmp_path,
+            request_id="deadline",
+            case_row=workload[0],
+            phase="measured",
+            prompt_meta={
+                "prefix_nonce": "n0",
+                "prompt_head_preview": "PREFIX_NONCE::n0\n",
+                "prompt_head_sha256": qwen4.sha(b"n0"),
+                "prompt_chars": 1,
+                "local_prompt_tokens": 256,
+                "paragraph_count": 8,
+                "needle_paragraph_index": 1,
+            },
+            policy=policy,
+            timeout=0.35,
+        )
+        elapsed = time.perf_counter() - started
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+    assert rec.get("error") == "TimeoutError", rec
+    assert not rec["success"]
+    assert 0.30 <= elapsed < 0.7
+
+
+@pytest.fixture
+def comparison(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "baseline", tmp_path / "candidate"
+    with sse_service() as (url, _):
+        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="base-1")
+        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="cand-1")
+    # Hand-authored 2x TTFT improvement with identical decode TPOT isolates offline math.
+    _scale_trial_timings(base, ttft_scale=1.0, tpot_scale=1.0)
+    shutil.rmtree(cand)
+    shutil.copytree(base, cand)
+    doc = qwen4.read(cand / "result.json")
+    doc["trial_nonce"] = "cand-1"
+    for cohort in doc["cohorts"]:
+        for phase in ("warmups", "requests"):
+            for row in cohort[phase]:
+                row["prefix_nonce"] = row["prefix_nonce"].replace(":base-1", ":cand-1")
+                row["prompt_head_preview"] = row["prompt_head_preview"].replace(
+                    ":base-1", ":cand-1"
+                )
+                row["prompt_head_sha256"] = qwen4.sha(
+                    (row["prefix_nonce"] + ":head").encode("utf-8")
+                )
+                qwen4.write(cand / (row["id"] + ".json"), row)
+    qwen4.write(cand / "result.json", doc)
+    _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
+    return plan, base, cand
+
+
+def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys):
+    plan, base, cand = comparison
+    code = main(
+        ["assess", "--prepared", str(plan), "--baseline", str(base), "--candidate", str(cand)]
+    )
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "PASS"
+    assert report["speedup"] == pytest.approx(2.0, rel=1e-4)
+
+
+def test_paired_abba_multi_trial_assessment_passes(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
+    with sse_service() as (url, _):
+        for path, nonce in ((b1, "b1"), (b2, "b2"), (c1, "c1"), (c2, "c2")):
+            qwen4.collect(plan, path, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce=nonce)
+    for path in (c1, c2):
+        _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
+    report = qwen4.assess(plan, [b1, b2], [c1, c2])
+    assert report["verdict"] == "PASS"
+    assert report["cases"][0]["baseline"]["trial_count"] == 2
+    assert report["cases"][0]["candidate"]["request_count"] == 12
+
+
+def test_faster_candidate_with_needle_loss_fails(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service(corrupt_needle=False) as (url, _):
+        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="b")
+    with sse_service(corrupt_needle=True) as (url, _):
+        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
+    _scale_trial_timings(cand, ttft_scale=0.4, tpot_scale=1.0)
+    report = qwen4.assess(plan, base, cand)
+    assert report["verdict"] == "FAIL"
+    assert report["speedup"] is None
+    assert any("Needle recall" in r for r in report["reasons"])
+
+
+def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
+    plan, base, cand = comparison
+    _scale_trial_timings(cand, ttft_scale=1.0, tpot_scale=2.0)
+    report = qwen4.assess(plan, base, cand)
+    assert report["verdict"] == "FAIL"
+    assert report["speedup"] is None
+    assert any("ITL/TPOT" in r for r in report["reasons"])
+
+
+def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service(corrupt_needle=True) as (url, _):
+        qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="b")
+    with sse_service(corrupt_needle=False) as (url, _):
+        qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
+    report = qwen4.assess(plan, base, cand)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "needle_lie",
+        "ttft_edit",
+        "cached_tokens_high",
+        "duplicate_prefix",
+        "duplicate_trial_nonce",
+        "prepared_launcher_drift",
+        "wrong_prompt_tokens",
+    ],
+)
+def test_tampered_evidence_is_inconclusive(comparison, tamper):
+    plan, base, cand = comparison
+    if tamper == "prepared_launcher_drift":
+        (plan / "baseline.py").write_text("tampered\n", encoding="utf-8")
+    else:
+        doc = qwen4.read(cand / "result.json")
+        row = doc["cohorts"][0]["requests"][0]
+        if tamper == "needle_lie":
+            row["output_text"] = "No code here."
+            row["output_sha256"] = qwen4.sha(row["output_text"].encode("utf-8"))
+            # Leave needle_matched=True dishonestly.
+        elif tamper == "ttft_edit":
+            row["ttft_ms"] = 0.001
+        elif tamper == "cached_tokens_high":
+            row["cached_tokens"] = 999
+        elif tamper == "duplicate_prefix":
+            row["prompt_head_sha256"] = doc["cohorts"][0]["warmups"][0]["prompt_head_sha256"]
+        elif tamper == "duplicate_trial_nonce":
+            doc["trial_nonce"] = qwen4.read(base / "result.json")["trial_nonce"]
+        elif tamper == "wrong_prompt_tokens":
+            row["usage"]["prompt_tokens"] = 10
+        qwen4.write(cand / (row["id"] + ".json"), row)
+        doc["cohorts"][0]["metrics"] = qwen4.summarize(
+            doc["cohorts"][0]["requests"], doc["cohorts"][0]["wall_seconds"]
+        )
+        qwen4.write(cand / "result.json", doc)
+
+    report = qwen4.assess(plan, base, cand)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+
+
+def test_launcher_device_resolution_and_source_tree_hash(tmp_path):
+    assert launcher.resolve_visible_devices(2, {"ASCEND_VISIBLE_DEVICES": "6,7"}) == {
+        "source": "ASCEND_VISIBLE_DEVICES",
+        "count": 2,
+        "rt_visible_devices": "0,1",
+    }
+    assert launcher.resolve_visible_devices(2, {"ASCEND_RT_VISIBLE_DEVICES": "2,3"}) == {
+        "source": "ASCEND_RT_VISIBLE_DEVICES",
+        "count": 2,
+        "rt_visible_devices": "2,3",
+    }
+    with pytest.raises(ValueError, match="requires 2"):
+        launcher.resolve_visible_devices(2, {"ASCEND_VISIBLE_DEVICES": "7"})
+    with pytest.raises(ValueError, match="Duplicate"):
+        launcher.resolve_visible_devices(2, {"ASCEND_RT_VISIBLE_DEVICES": "1,1"})
+
+    repo = tmp_path / "vllm-ascend"
+    pkg = repo / "vllm_ascend"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("# v1\n", encoding="utf-8")
+    (pkg / "__pycache__").mkdir()
+    (pkg / "__pycache__" / "ignored.pyc").write_bytes(b"pyc")
+    h1 = launcher.hash_source_tree(repo)
+    (pkg / "__init__.py").write_text("# v2\n", encoding="utf-8")
+    h2 = launcher.hash_source_tree(repo)
+    assert h1["source_tree_sha256"] != h2["source_tree_sha256"]
+    assert h1["file_count"] == 1
+
+
+def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_bytes(b'{"ok":true}')
+    (model / "weights.safetensors").write_bytes(b"12345678")
+    manifest = {
+        "model": "synthetic/qwen4",
+        "revision": "rev1",
+        "files": [
+            {
+                "path": "config.json",
+                "bytes": 11,
+                "sha256": hashlib.sha256(b'{"ok":true}').hexdigest(),
+            },
+            {
+                "path": "weights.safetensors",
+                "bytes": 8,
+                "sha256": hashlib.sha256(b"12345678").hexdigest(),
+            },
+        ],
+    }
+    meta_ok = launcher.verify_assets(model, manifest, mode="metadata")
+    assert meta_ok["verified_files"] == 2 and meta_ok["hashed_files"] == 1
+    full_ok = launcher.verify_assets(model, manifest, mode="full")
+    assert full_ok["hashed_files"] == 2
+    (model / "weights.safetensors").write_bytes(b"87654321")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        launcher.verify_assets(model, manifest, mode="full")
+
+    # Dry-run test for a2, a3, and a5 profiles without requiring real NPU or 49 GB weights.
+    candidate_dir = tmp_path / "vllm-ascend"
+    (candidate_dir / "vllm_ascend").mkdir(parents=True)
+    (candidate_dir / "vllm_ascend" / "__init__.py").write_text("", encoding="utf-8")
+
+    for profile, vis in (("a2", "6,7"), ("a3", "0,1"), ("a5", "2")):
+        plan = _prepare_synthetic(tmp_path, name=f"prepared-{profile}", profile=profile)
+        ident_path = tmp_path / f"identity-{profile}.json"
+        cmd, env_ov, ident = launcher.build_launch_spec(
+            task_root=plan,
+            model_path=str(model),
+            port=18000,
+            host="127.0.0.1",
+            profile_name=profile,
+            vllm_ascend_dir=candidate_dir,
+            verify_mode="none",
+            allow_remote_model=False,
+            extra_serve_args=[],
+            base_env={"ASCEND_VISIBLE_DEVICES": vis},
+        )
+        assert cmd[1] == "serve"
+        assert "--host" in cmd and "127.0.0.1" in cmd
+        assert env_ov["PYTHONPATH"].startswith(str(candidate_dir.resolve()))
+        assert ident["profile"] == profile
+        assert ident["vllm_ascend_source"]["file_count"] == 1
+        assert not ident_path.exists()
+
+
+def test_serve_cli_execs_verified_bundle(tmp_path, monkeypatch):
+    plan = _prepare_synthetic(tmp_path)
+
+    def fake_execv(python, command):
+        assert python == sys.executable
+        assert command[:2] == [python, str((plan / "baseline.py").resolve())]
+        assert "--profile" in command and "a2" in command
+        assert "--max-model-len" in command and "524288" in command
+        assert "--extra-serve-arg=--language-model-only" in command
+        raise SystemExit(0)
+
+    help_result = subprocess.run(
+        [sys.executable, "-I", str(plan / "benchmark.py"), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert help_result.returncode == 0, help_result.stderr
+    assert all(w in help_result.stdout for w in ("prepare", "serve", "collect", "assess"))
+
+    monkeypatch.setattr("os.execv", fake_execv)
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "serve",
+                "--prepared",
+                str(plan),
+                "--model-path",
+                str(tmp_path / "model"),
+                "--port",
+                "18091",
+                "--identity-output",
+                str(tmp_path / "identity.json"),
+                "--max-model-len",
+                "524288",
+                "--extra-serve-arg=--language-model-only",
+            ]
+        )
+    assert exc.value.code == 0
+
+
+def test_launcher_max_model_len_override_replaces_profile_value(tmp_path):
+    model = tmp_path / "model"
+    model.mkdir()
+    plan = _prepare_synthetic(tmp_path, name="prepared-max-len")
+    cmd, _, ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=18095,
+        host="127.0.0.1",
+        profile_name="a2",
+        vllm_ascend_dir=None,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=["--language-model-only"],
+        base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+        max_model_len=524288,
+    )
+    assert cmd.count("--max-model-len") == 1
+    idx = cmd.index("--max-model-len")
+    assert cmd[idx + 1] == "524288"
+    assert "--language-model-only" in ident["serve_args"]
+
+
+def test_a5_profile_rejects_mismatched_pinned_manifest_unless_none(tmp_path):
+    model = tmp_path / "mxfp-model"
+    model.mkdir()
+    plan = _prepare_synthetic(tmp_path, name="prepared-a5-manifest", profile="a5")
+    with pytest.raises(ValueError, match="Pinned model-assets.json covers"):
+        launcher.build_launch_spec(
+            task_root=plan,
+            model_path=str(model),
+            port=18092,
+            host="127.0.0.1",
+            profile_name="a5",
+            vllm_ascend_dir=None,
+            verify_mode="metadata",
+            allow_remote_model=False,
+            extra_serve_args=[],
+            base_env={"ASCEND_VISIBLE_DEVICES": "2"},
+        )
+
+
+def test_assess_checks_identity_serve_args_and_env_parity(comparison, tmp_path):
+    plan, base, cand = comparison
+    model = tmp_path / "model"
+    model.mkdir()
+    _, _, base_ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=18100,
+        host="127.0.0.1",
+        profile_name="a2",
+        vllm_ascend_dir=None,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=[],
+        base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+    )
+    _, _, cand_ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=18101,
+        host="127.0.0.1",
+        profile_name="a2",
+        vllm_ascend_dir=None,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=[],
+        base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+    )
+    bi, ci = tmp_path / "base-ident.json", tmp_path / "cand-ident.json"
+    qwen4.write(bi, base_ident)
+    qwen4.write(ci, cand_ident)
+    ok = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert ok["verdict"] == "PASS"
+
+    # Mutating serve_args on candidate arm invalidates fairness -> INCONCLUSIVE.
+    cand_ident["serve_args"].append("--disable-log-requests")
+    qwen4.write(ci, cand_ident)
+    bad = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert bad["verdict"] == "INCONCLUSIVE"
+    assert any("serve_args differ" in r for r in bad["reasons"])
