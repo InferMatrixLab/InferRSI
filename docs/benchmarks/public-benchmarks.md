@@ -237,8 +237,7 @@ or InferRSI campaign verdict. `--reasoning-effort` is passed to the chosen agent
 the harness's environment configuration. `--executor docker` is the only accepted
 executor for this suite, with isolation delegated to RSI-Harness. Φ-Bench patch,
 rootless and plugin options do not apply. Upstream submission and telemetry behavior
-has not been independently verified; this adapter makes no separate leaderboard
-upload call.
+has not been independently verified; the adapter makes no separate leaderboard upload.
 
 The adapter's command flags and `final_result.json` schema are based on
 [OpenRSI-Index revision 1223c5f3](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/1223c5f3542bc56bf853547a026d1b85e56bcb42/RSI-Harness).
