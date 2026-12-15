@@ -25,12 +25,12 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 `task.json` 通过 `hardware_profiles` 管理不同 Ascend 硬件基线，仓库内不写死私有主机名、
 IP、个人路径或默认加速比门槛：
 
-- **`a2`（默认，已验证上限 `--max-model-len 524288`）**：Ascend A2 系列，TP2 × DP1 + Expert Parallel，权重
+- **`a2`（默认，配置上限 `--max-model-len 524288`）**：Ascend A2 系列，TP2 × DP1 + Expert Parallel，权重
   `Eco-Tech/Qwen4-35B-A3B-w4a8`（基于 `Qwen/Qwen4-35B-A3B` 由 Ascend `msModelSlim 26.1.0`
   commit `7889bce0` 量化，权重许可为 Apache-2.0，与题包代码 `LICENSE` 独立），上游参考镜像标签
   `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`（及教程标签
-  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`），默认 `--max-model-len 524288`（与 2× 32 GiB
-  `Ascend 910B4` 实机基线一致；`524288` 为服务上下文上限，评测请求仍为 C1 128K Prefill）。
+  `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`），默认 `--max-model-len 524288`（适配 2× 32 GiB
+  `Ascend 910B4` 显存预算；`524288` 为服务上下文上限，评测请求仍为 C1 128K Prefill）。
   64 GiB A2 原生 `1048576` 保留为未验证显式选项：对最终解析后的 `serve_args`（含
   `--extra-serve-arg`），超过 `524288` 默认 **fail-closed**，仅在显式 `--allow-unverified-profile`
   下放行实验性联调，且 `assess` 对任何未验证 opt-in 均返回 `INCONCLUSIVE`。
@@ -127,16 +127,15 @@ identity（启动失败则不写正式 receipt，子进程退出或重启时证�
 opt-in 时一律返回 `INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回
 `FAIL`（退出码 `1`）；全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
 
-## Ascend A2 实机基线环境适配说明（非优化 Campaign 验收）
+## Ascend A2 显存适配说明与作者历史单臂观测（未独立复核，非 Qualification）
 
-在 2× Ascend 910B4（单卡 32 GiB HBM，aarch64；CANN 9.3.0，PyTorch 2.13 / `torch_npu` 2.13，`vllm` 0.35.0，`vllm-ascend` `e1ee54b6c`，镜像 digest `sha256:ac735f8b...`）上按默认 `a2` 最终采集合同完成了单臂基线全链路联调（仅证明服务就绪并预热后的单臂基线可运行与新契约闭环，非冷启动耗时，也不构成任何优化 `PASS` 或加速主张）：
+本任务文档仅说明题包设计、离线 CPU 校验与硬件配置边界，**不**主张 Ascend A2 实机基线 qualification 或任何优化 `PASS` / 加速结论。以下为作者早期在 2× 32 GiB `Ascend 910B4` 环境联调阶段的**历史单臂观测记录**（运行于旧启动路径，早于 `--verify-assets full` 默认值、`launch_mode="live"` 就绪拆分、`session_continuity` 证明及异常退出回收逻辑；该旧路径的原始 SSE 流与逐请求 receipt 未附带在公开仓库中，未经独立复核，不计入本 PR 的 qualification 证据）：
 
-- **32 GiB vs 64 GiB A2 显存适配**：TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用 64 GiB A2 的 `1048576`（需 `12.16 GiB` KV Cache）。因此默认 `a2` 使用 `--max-model-len 524288`（作为服务上下文上限，单条评测请求仍为 C1 128K Prefill），并在 `baseline.py` 与 `assess` 中对超过 `524288` 的解析结果默认 fail-closed。
-- **最终契约实测观测（默认 `a2`，`--max-model-len 524288`，`--enable-prompt-tokens-details`，1 warmup + 6 measured 128K 用例）**：
-  - 首次编译 128K kernel 的冷 warmup TTFT 约 `83.75 s`，编译缓存热态下的独立新进程 warmup TTFT 为 `17,396.25 ms`，验证了显式分离 warmup 与 measured 的必要性；
-  - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,046–131,093`（与本地 `Qwen4Tokenizer` 校准值 0 误差），每条 warmup 与实测请求均返回整型 `cached_tokens == 0`，Needle 召回 `6/6`（100%），`finish_reason == "stop"`，且全部通过 `service_identity_sha256` 绑定、干净基线 commit 校验与 TTFT/TPOT 时间戳重算；另已对同一本地权重目录独立运行 `baseline.verify_assets(..., mode="full")` 完成全部 37 个文件（48.92 GB，含 14 个 `.safetensors` 分片）逐字节 SHA-256 核验（耗时 `98.5 s`，`verified=37, hashed=37`；上述 6 条服务启动时使用了修改默认前的 `--verify-assets metadata`）。
-  - 服务就绪并预热后的单臂 C1 冷 Prefill 128K TTFT 中位数 `17,073.24 ms`（区间 `17,029.96–17,097.41 ms`，均值 `17,070.40 ms`，P95 `17,096.48 ms`），MTP-3 下 Decode TPOT 中位数 `10.74 ms/token`（chunk ITL 中位数 `30.24 ms`）。
-- **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机验证，均默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
+- **32 GiB vs 64 GiB A2 显存 sizing 参考**：作者联调观测到 TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用 64 GiB A2 的 `1048576`（需 `12.16 GiB` KV Cache）。因此默认 `a2` 使用 `--max-model-len 524288`（作为服务上下文上限，单条评测请求仍为 C1 128K Prefill），并在 `baseline.py` 与 `assess` 中对超过 `524288` 的解析结果默认 fail-closed。
+- **作者报告的历史旧启动路径单臂观测（未独立复核，不计入 qualification）**：
+  - 早期使用 `--verify-assets metadata` 与旧启动路径运行 `a2`（`--max-model-len 524288`、`--enable-prompt-tokens-details`）时，作者报告首次 kernel 编译 warmup TTFT 约 `83.75 s`，编译缓存热态下的独立新进程 warmup TTFT 约 `17.40 s`，6 条 128K 中英文请求中位数 TTFT 约 `17.07 s`、MTP-3 下 Decode TPOT 中位数约 `10.74 ms/token`，Needle 召回 6/6；另对本地 37 个权重文件（48.92 GB）单独执行 `baseline.verify_assets(..., mode="full")` 耗时约 `98.5 s`。
+  - 正式 A2 基线 qualification 与任意 A/B 对比须在当前已合入的启动与会话证明合同下重新实机采集，并将脱敏后的原始逐请求证据留存至对应 campaign 的 `evidence/<campaign-id>/`。
+- **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机运行，均默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 
 ## 对接多轮 RSI 优化（`session start project`）
 

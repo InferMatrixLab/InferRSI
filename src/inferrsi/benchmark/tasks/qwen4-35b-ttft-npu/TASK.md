@@ -17,17 +17,17 @@ connections, and a 3-token native Multi-Token Prediction (MTP) head.
 
 `task.json` defines structured `hardware_profiles`:
 
-- **`a2` (default; verified up to `--max-model-len 524288`):** Ascend A2 series, TP2 x DP1
+- **`a2` (default; context ceiling `--max-model-len 524288`):** Ascend A2 series, TP2 x DP1
   with expert parallelism (`2` allocated NPUs), `Eco-Tech/Qwen4-35B-A3B-w4a8` (Apache-2.0
   weights quantized from `Qwen/Qwen4-35B-A3B` via Ascend `msModelSlim 26.1.0` commit
   `7889bce00c5f84750a51a21c90756db6b128d716`; pinned ModelScope revision
   `2b3c63170839dd188025a5aaf96d73336fde2e49`, asset manifest in `model-assets.json`),
   upstream reference container tags `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`
-  and `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`, and `--max-model-len 524288` (matching
-  verified 2x 32 GiB `Ascend 910B4` baseline; `--max-model-len 524288` is the server
-  context ceiling while the benchmark measures C1 128K prompts). Native `1048576` context
-  on 64 GiB A2 remains unverified and **fails closed** on the final resolved `serve_args`
-  (including `--extra-serve-arg` overrides) unless `--allow-unverified-profile` is passed.
+  and `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`, and `--max-model-len 524288` (sized for
+  2x 32 GiB `Ascend 910B4` HBM; `--max-model-len 524288` is the server context ceiling
+  while the benchmark measures C1 128K prompts). Native `1048576` context on 64 GiB A2
+  remains unverified and **fails closed** on the final resolved `serve_args` (including
+  `--extra-serve-arg` overrides) unless `--allow-unverified-profile` is passed.
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series, TP2 x PP1 x DP1 with
   expert parallelism (`2` dies), `Eco-Tech/Qwen4-35B-A3B-w4a8`,
   `VLLM_USE_V2_MODEL_RUNNER=1`, `--block-size 1024`. Both `prepare` and `serve` refuse
@@ -113,7 +113,11 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    `launch_pid`, `launch_started_utc`, `ready_at_utc`, and the `/v1/models` `readiness`
    record (if the child exits or times out before ready, no live receipt is written; when
    the child exits or `serve` stops on `SIGTERM`/`SIGINT`, the attestation listener closes
-   immediately so a restarted server cannot reuse the old receipt). `--dry-run` emits a
+   immediately so a restarted server cannot reuse the old receipt; note that `session_continuity`
+   enforces process liveness and accidental-restart detection for honest launches within the
+   same operator trust boundary as the identity file and does not provide cryptographic
+   protection against a malicious operator forging both receipt and endpoint, and wildcard
+   `--host` binds rely on port, model, `reported_max_model_len`, and session binding). `--dry-run` emits a
    plan artifact marked `launch_mode="dry_run"` (no `launch_session_id`, `launch_pid`, or
    `readiness`), which both `collect` and `assess` reject. Start each arm in an independent
    fresh process; compare arms sequentially on the same allocated NPUs with paired AB/BA
