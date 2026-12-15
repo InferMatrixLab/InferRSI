@@ -118,7 +118,7 @@ def test_write_token_is_confined_to_a_no_checkout_publisher():
 
 def test_optional_notes_failure_cannot_skip_an_otherwise_valid_publication():
     job = workflow()["jobs"]["publish"]
-    assert job["needs"] == ["plan", "build", "windows-tasks", "notes"]
+    assert job["needs"] == ["plan", "build", "windows-tasks", "e2e", "notes"]
     assert "always() && !cancelled()" in job["if"]
     assert "needs.build.result == 'success'" in job["if"]
     assert "needs.notes.result" not in job["if"]
@@ -208,7 +208,8 @@ def publisher(tmp_path, request):
                    FAKE_GH_STATE=str(state_path), FAKE_GH_LOG=str(log_path),
                    RUNNER_TEMP=str(tmp_path),
                    GH_TOKEN="fake-no-access", GH_REPO="example/release", DEFAULT_BRANCH="main",
-                   RELEASE_TAG=release_tag, RELEASE_COMMIT=COMMIT, PREVIOUS_TAG=previous_tag,
+                   RELEASE_TAG=release_tag, RELEASE_COMMIT=COMMIT, E2E_COMMIT=COMMIT,
+                   PREVIOUS_TAG=previous_tag,
                    RELEASE_GENERATION=f"sha256:{'3' * 64}",
                    NOTES_START_TAG=notes_start, REVIEWED_NOTES=str(reviewed).lower(),
                    PRERELEASE="true", WEEKLY=str(release_tag == "v0.3.0").lower())
@@ -271,6 +272,7 @@ def test_unusable_notes_artifact_does_not_block_ordinary_publication(publisher, 
     {"RELEASE_TAG": "main"}, {"RELEASE_TAG": "refs/heads/main"},
     {"RELEASE_TAG": "--help"}, {"RELEASE_TAG": "v1.2.3\nrefs/heads/main"},
     {"RELEASE_COMMIT": "main"}, {"RELEASE_COMMIT": "1" * 39},
+    {"E2E_COMMIT": ""}, {"E2E_COMMIT": "2" * 40},
     {"PREVIOUS_TAG": "refs/heads/main"}, {"PRERELEASE": "yes"},
     {"WINDOWS_WHEEL_SHA256": ""}, {"WINDOWS_WHEEL_SHA256": "1" * 64},
     {"RELEASE_GENERATION": "invalid"}, {"RELEASE_GENERATION": ""},
