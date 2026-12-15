@@ -3,7 +3,7 @@
 这是一个面向真实大模型长上下文服务的优化题包，目标是在 Ascend NPU 上直接修改
 **`vllm-ascend` 源码目录**，优化 **Qwen4-35B-A3B W4A8** 在单并发（C1）**128K 冷 Prefill**
 场景下的首 Token 延迟（TTFT），同时保持确定性 Needle 召回完整、输出自然终止，且不劣化
-Decode 阶段 ITL/TPOT。
+Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标）。
 
 题包位于 [`qwen4-35b-ttft-npu`](../../src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu/TASK.md)，
 采用与 `qwen3-tts-npu` 一致的 `prepare / serve / collect / assess` 四阶段 CLI，发现与
@@ -45,13 +45,15 @@ IP、个人路径或默认加速比门槛：
   （HTTP 发出到首个非空 token delta），严格区分 warmup 与 measured 请求；同卡独立进程顺序
   执行，并支持传入多组配对目录完成 AB/BA 汇总。
 - **防 Prefix Cache 假命中**：每条 warmup 与 measured 请求在用户输入最前端注入唯一高熵
-  `PREFIX_NONCE`，并在采集和离线验收中校验 `prompt_head_sha256` 唯一性及
-  `prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens`（默认 64）。
+  `PREFIX_NONCE`，所有 profile 启动参数默认包含 `--enable-prompt-tokens-details`，并在采集
+  与离线验收中**强制要求**服务端返回非负整数 `usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens`
+  （默认 64；缺失或为 `null` 一律失败 / `INCONCLUSIVE`），同时校验 `prompt_head_sha256` 唯一性。
 - **真实 128K 长度校准**：默认使用本地 `Qwen4Tokenizer`（`--tokenizer-mode hf`）校准每条提示词
   至 `131072 ± 512` token，并与服务端返回的 `usage.prompt_tokens` 双向交叉校验。
-- **正确性与 Decode 守卫**：在 128K 上下文前（~12%）、中（~50%）、后（~88%）嵌入高熵确定性
-  Needle 确认码（`temperature=0`，关闭冗余 thinking），要求 `finish_reason == "stop"` 且召回达标，
-  同时记录并卡控 Decode TPOT/ITL 退化上限。
+- **正确性与 Decode TPOT 守卫**：在 128K 上下文前（~12%）、中（~50%）、后（~88%）嵌入高熵确定性
+  Needle 确认码（`temperature=0`，关闭冗余 thinking），要求 `finish_reason == "stop"` 且召回达标；
+  `assess` 强卡控 Decode **TPOT（`tpot_median_ms`，`--max-tpot-regression-pct`）**退化上限，
+  并保留 MTP-3 下每 chunk 间隔 `chunk_itl_median_ms` 作为信息性次级指标。
 
 ## 冻结、启动、采集与离线验收
 
@@ -63,7 +65,7 @@ inferrsi benchmarks run qwen4-35b-ttft-npu prepare \
   --target-prompt-tokens 131072 --prompt-token-tolerance 512 \
   --max-cached-prefix-tokens 64 \
   --min-improvement-pct <gain-gate> \
-  --max-itl-regression-pct <decode-itl-gate> \
+  --max-tpot-regression-pct <decode-tpot-gate> \
   --min-needle-recall 1.0
 
 # 2. 在调用方分配的 2 张空闲 Ascend NPU 上以全新进程启动基线或候选 vllm-ascend
@@ -94,8 +96,12 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
   --candidate-identity <candidate-identity.json>
 ```
 
-`assess` 在缺失/篡改证据、基线与候选启动参数/环境变量不一致、基线 Needle 召回不达标或触发前缀缓存假命中时返回 `INCONCLUSIVE`（退出码 `2`）；
-候选未满足 TTFT 加速、Needle 召回或 Decode ITL/TPOT 门槛时返回 `FAIL`（退出码 `1`）；
+`assess` 强制要求同时传入 `--baseline-identity` 与 `--candidate-identity`（校验 `serve_args`、
+`devices`、`launcher_sha256`、`allow_unverified_profile` 以及不含 `PYTHONPATH` /
+`ASCEND_RT_VISIBLE_DEVICES` 后的 `env_overrides` 一致性），在缺失/篡改证据、缺失身份文件、
+基线与候选启动参数或环境变量不一致、缺失 `cached_tokens` 字段、基线 Needle 召回不达标或触发
+前缀缓存假命中时返回 `INCONCLUSIVE`（退出码 `2`）；
+候选未满足 TTFT 加速、Needle 召回或 Decode TPOT 退化门槛时返回 `FAIL`（退出码 `1`）；
 全部通过后输出可用 `speedup` 并返回 `PASS`（退出码 `0`）。
 
 ## Ascend A2 实机基线环境适配说明（非优化 Campaign 验收）
@@ -106,7 +112,7 @@ inferrsi benchmarks run qwen4-35b-ttft-npu assess \
 - **实测基线观测（`--max-model-len 524288`，1 warmup + 6 measured 128K 用例）**：
   - Warmup 首请求含 128K 首次 kernel 编译（TTFT 约 `83.75 s`），验证了显式分离 warmup 与 measured 的必要性；
   - 6 条实测请求（中英文 × 前/中/后深度）`usage.prompt_tokens` 为 `131,058–131,096`（与本地 `Qwen4Tokenizer` 校准值 0 误差），Needle 召回 `6/6`（100%），`finish_reason == "stop"`，服务端 Prefix Cache 命中率持续为 `0.0%`；
-  - C1 冷 Prefill 128K TTFT 中位数 `17,073.15 ms`（区间 `17,035.23–17,090.76 ms`，均值 `17,070.59 ms`，P95 `17,087.98 ms`），MTP-3 下 Decode TPOT 中位数 `10.31 ms/token`（chunk ITL 中位数 `30.36 ms`）。
+  - C1 冷 Prefill 128K TTFT 中位数 `17,073.15 ms`（区间 `17,035.23–17,090.76 ms`，均值 `17,070.59 ms`，P95 `17,087.98 ms`），MTP-3 下 Decode TPOT 中位数 `10.31 ms/token`（chunk ITL 中位数 `30.36 ms`）。注：上述 6 条实机采集发生在向 `serve_args` 默认追加 `--enable-prompt-tokens-details` 之前，当时由 vLLM Engine 日志确认 Prefix Cache 命中率为 `0.0%`；随后已核验 vLLM `cli_args.py` / `chat_completion/serving.py` 与 `output_processor.py` 并在全部 profile 中默认启用 `--enable-prompt-tokens-details` 以强制返回整型 `cached_tokens`。
 - **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机验证，当前标记为 `reserved_unverified`。
 
 ## 对接多轮 RSI 优化（`session start project`）

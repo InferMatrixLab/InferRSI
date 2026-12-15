@@ -168,7 +168,7 @@ def prepare(
         raise ValueError("tokenizer_mode must be one of: hf, server, whitespace")
     required_gates = {
         "min_improvement_pct",
-        "max_itl_regression_pct",
+        "max_tpot_regression_pct",
         "min_needle_recall",
     }
     if set(gates) != required_gates or any(not nonnegative(v) for v in gates.values()):
@@ -537,14 +537,17 @@ def _make_token_counter(
     raise ValueError(f"Unsupported tokenizer mode: {mode!r}")
 
 
-def _extract_cached_tokens(usage: dict) -> int | None:
+def _extract_cached_tokens(usage: dict) -> int:
     details = usage.get("prompt_tokens_details")
-    if isinstance(details, dict) and "cached_tokens" in details:
-        value = details["cached_tokens"]
-        if value is not None and type(value) is not int:
-            raise ValueError("Invalid prompt_tokens_details.cached_tokens")
-        return value
-    return None
+    if not isinstance(details, dict) or "cached_tokens" not in details:
+        raise ValueError(
+            "Missing usage.prompt_tokens_details.cached_tokens "
+            "(launch vllm serve with --enable-prompt-tokens-details)"
+        )
+    value = details["cached_tokens"]
+    if type(value) is not int or value < 0:
+        raise ValueError("Invalid usage.prompt_tokens_details.cached_tokens")
+    return value
 
 
 def _request(
@@ -698,7 +701,7 @@ def _request(
                 f"Server prompt_tokens={prompt_tokens} diverged from local "
                 f"{prompt_meta['local_prompt_tokens']}"
             )
-        if cached_tokens is not None and cached_tokens > policy["max_cached_prefix_tokens"]:
+        if cached_tokens > policy["max_cached_prefix_tokens"]:
             raise ValueError(
                 f"Prefix cache hit detected: cached_tokens={cached_tokens} > "
                 f"{policy['max_cached_prefix_tokens']}"
@@ -741,7 +744,7 @@ def summarize(records: list[dict], wall_seconds: float) -> dict | None:
     e2es = [float(r["e2e_ms"]) for r in records]
     matched = sum(1 for r in records if r["needle_matched"])
     prompt_counts = [int(r["usage"]["prompt_tokens"]) for r in records]
-    cached_values = [int(r["cached_tokens"]) for r in records if r["cached_tokens"] is not None]
+    cached_values = [int(r["cached_tokens"]) for r in records]
     return {
         "ttft_median_ms": statistics.median(ttfts),
         "ttft_mean_ms": statistics.mean(ttfts),
@@ -754,7 +757,7 @@ def summarize(records: list[dict], wall_seconds: float) -> dict | None:
         "needle_recall": matched / len(records),
         "prompt_tokens_min": min(prompt_counts),
         "prompt_tokens_max": max(prompt_counts),
-        "cached_tokens_max": max(cached_values) if cached_values else 0,
+        "cached_tokens_max": max(cached_values),
     }
 
 
@@ -983,10 +986,8 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                     raise ValueError(f"Prompt token length out of bounds: {row['id']}")
 
                 cached = row.get("cached_tokens")
-                if cached is not None and (
-                    type(cached) is not int or cached < 0 or cached > max_cached
-                ):
-                    raise ValueError(f"Prefix cache bound exceeded: {row['id']}")
+                if type(cached) is not int or cached < 0 or cached > max_cached:
+                    raise ValueError(f"Missing or out-of-bounds cached_tokens: {row['id']}")
 
                 output_text = row["output_text"]
                 if (
@@ -1052,7 +1053,7 @@ def _aggregate_arm(documents: list[dict]) -> dict[int, dict]:
         e2es = [float(r["e2e_ms"]) for r in rows]
         matched = sum(1 for r in rows if r["needle_matched"])
         prompts = [int(r["usage"]["prompt_tokens"]) for r in rows]
-        cached = [int(r["cached_tokens"]) for r in rows if r["cached_tokens"] is not None]
+        cached = [int(r["cached_tokens"]) for r in rows]
         aggregated[conc] = {
             "trial_count": len(documents),
             "request_count": len(rows),
@@ -1066,12 +1067,28 @@ def _aggregate_arm(documents: list[dict]) -> dict[int, dict]:
             "needle_recall": matched / len(rows),
             "prompt_tokens_min": min(prompts),
             "prompt_tokens_max": max(prompts),
-            "cached_tokens_max": max(cached) if cached else 0,
+            "cached_tokens_max": max(cached),
         }
     return aggregated
 
 
-def _verify_identity(path: Path, policy: dict, expected_model: str) -> dict:
+def _parity_env(env_overrides: object) -> dict[str, str]:
+    if not isinstance(env_overrides, dict):
+        raise ValueError("Service identity missing env_overrides")
+    # Exclude caller-managed device index formatting; device count is verified separately.
+    return {
+        str(k): str(v)
+        for k, v in env_overrides.items()
+        if k != "ASCEND_RT_VISIBLE_DEVICES"
+    }
+
+
+def _verify_identity(
+    path: Path,
+    policy: dict,
+    expected_model: str,
+    expected_devices: int,
+) -> dict:
     ident = read(path)
     if (
         ident.get("task_sha256") != policy["task_sha256"]
@@ -1081,13 +1098,24 @@ def _verify_identity(path: Path, policy: dict, expected_model: str) -> dict:
         raise ValueError("Service identity does not match frozen prepared task/profile/launcher")
     if ident.get("served_model_name") != expected_model:
         raise ValueError("Service identity served_model_name does not match collected model")
+    if ident.get("devices") != expected_devices:
+        raise ValueError("Service identity device count does not match frozen profile")
+    if bool(ident.get("allow_unverified_profile", False)) != bool(
+        policy.get("allow_unverified_profile", False)
+    ):
+        raise ValueError("Service identity allow_unverified_profile mismatches frozen policy")
+    if not isinstance(ident.get("serve_args"), list):
+        raise ValueError("Service identity missing serve_args")
+    parity_env = _parity_env(ident.get("env_overrides"))
     return {
         "profile": ident["profile"],
+        "devices": ident["devices"],
         "served_model_name": ident.get("served_model_name"),
         "vllm_ascend_source": ident.get("vllm_ascend_source"),
         "model_assets": ident.get("model_assets"),
-        "serve_args": ident.get("serve_args"),
-        "env_overrides": ident.get("env_overrides"),
+        "serve_args": ident["serve_args"],
+        "env_overrides": ident["env_overrides"],
+        "parity_env": parity_env,
     }
 
 
@@ -1129,26 +1157,29 @@ def assess(
         if len(set(all_nonces)) != len(all_nonces):
             raise ValueError("Duplicate trial_nonce across compared trials")
 
+        if baseline_identity is None or candidate_identity is None:
+            raise ValueError(
+                "Both baseline_identity and candidate_identity are required for parity verification"
+            )
+        task_spec = read(Path(prepared) / "task.json")
+        expected_devices = int(task_spec["hardware_profiles"][policy["profile"]]["devices"])
         single_model = next(iter(models))
-        if baseline_identity is not None:
-            result["baseline_identity"] = _verify_identity(
-                Path(baseline_identity), policy, single_model
-            )
-        if candidate_identity is not None:
-            result["candidate_identity"] = _verify_identity(
-                Path(candidate_identity), policy, single_model
-            )
-        if baseline_identity is not None and candidate_identity is not None:
-            if (
-                result["baseline_identity"]["serve_args"]
-                != result["candidate_identity"]["serve_args"]
-            ):
-                raise ValueError("Baseline and candidate serve_args differ")
-            if (
-                result["baseline_identity"]["env_overrides"]
-                != result["candidate_identity"]["env_overrides"]
-            ):
-                raise ValueError("Baseline and candidate env_overrides differ")
+        base_ident = _verify_identity(
+            Path(baseline_identity), policy, single_model, expected_devices
+        )
+        cand_ident = _verify_identity(
+            Path(candidate_identity), policy, single_model, expected_devices
+        )
+        if base_ident["serve_args"] != cand_ident["serve_args"]:
+            raise ValueError("Baseline and candidate serve_args differ")
+        if base_ident["parity_env"] != cand_ident["parity_env"]:
+            raise ValueError("Baseline and candidate env_overrides differ")
+        result["baseline_identity"] = {
+            k: v for k, v in base_ident.items() if k != "parity_env"
+        }
+        result["candidate_identity"] = {
+            k: v for k, v in cand_ident.items() if k != "parity_env"
+        }
 
         base_agg = _aggregate_arm(base_docs)
         cand_agg = _aggregate_arm(cand_docs)
@@ -1187,11 +1218,13 @@ def assess(
                     f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
                 )
             if bm["tpot_median_ms"] > 0 and cm["tpot_median_ms"] > bm["tpot_median_ms"] * (
-                1.0 + gates["max_itl_regression_pct"] / 100.0
+                1.0 + gates["max_tpot_regression_pct"] / 100.0
             ):
-                tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_itl_regression_pct"] / 100.0)
+                tpot_limit = bm["tpot_median_ms"] * (
+                    1.0 + gates["max_tpot_regression_pct"] / 100.0
+                )
                 failed.append(
-                    f"Decode ITL/TPOT regression gate failed at concurrency {conc}: "
+                    f"Decode TPOT regression gate failed at concurrency {conc}: "
                     f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
                 )
 
@@ -1226,7 +1259,7 @@ def main(argv=None) -> int:
         default="hf",
     )
     prep_cmd.add_argument("--min-improvement-pct", type=float, required=True)
-    prep_cmd.add_argument("--max-itl-regression-pct", type=float, required=True)
+    prep_cmd.add_argument("--max-tpot-regression-pct", type=float, required=True)
     prep_cmd.add_argument("--min-needle-recall", type=float, required=True)
 
     serve_cmd = commands.add_parser(
@@ -1265,8 +1298,8 @@ def main(argv=None) -> int:
     assess_cmd.add_argument("--prepared", type=Path, required=True)
     assess_cmd.add_argument("--baseline", type=Path, nargs="+", required=True)
     assess_cmd.add_argument("--candidate", type=Path, nargs="+", required=True)
-    assess_cmd.add_argument("--baseline-identity", type=Path, default=None)
-    assess_cmd.add_argument("--candidate-identity", type=Path, default=None)
+    assess_cmd.add_argument("--baseline-identity", type=Path, required=True)
+    assess_cmd.add_argument("--candidate-identity", type=Path, required=True)
 
     args = parser.parse_args(argv)
 
@@ -1305,7 +1338,7 @@ def main(argv=None) -> int:
     if args.action == "prepare":
         gates = {
             "min_improvement_pct": args.min_improvement_pct,
-            "max_itl_regression_pct": args.max_itl_regression_pct,
+            "max_tpot_regression_pct": args.max_tpot_regression_pct,
             "min_needle_recall": args.min_needle_recall,
         }
         result = prepare(

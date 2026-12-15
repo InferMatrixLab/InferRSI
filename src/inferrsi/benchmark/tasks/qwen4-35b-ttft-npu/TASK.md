@@ -55,7 +55,8 @@ Prohibited shortcuts:
 - Inducing prefix-cache false hits across warmup or measured requests, or memoizing
   prompts/answers.
 - Altering sampling (`temperature=0.0`), disabling required Needle recall, returning
-  truncated outputs (`finish_reason != "stop"`), or severely regressing decode ITL/TPOT.
+  truncated outputs (`finish_reason != "stop"`), omitting `prompt_tokens_details` cache
+  accounting, or severely regressing decode TPOT.
 
 ## Execute and measure (`prepare / serve / collect / assess`)
 
@@ -74,7 +75,7 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --prompt-token-tolerance 512 \
      --max-cached-prefix-tokens 64 \
      --min-improvement-pct <gain-gate> \
-     --max-itl-regression-pct <decode-itl-gate> \
+     --max-tpot-regression-pct <decode-tpot-gate> \
      --min-needle-recall 1.0
    ```
 
@@ -121,8 +122,10 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    prepends a unique high-entropy `PREFIX_NONCE` at token position 0 of every warmup and
    measured request so prefix caching cannot false-hit across requests, measures TTFT with
    `time.perf_counter_ns()` from HTTP dispatch to the first non-empty SSE token delta, and
-   records `usage.prompt_tokens`, `cached_tokens`, decode TPOT/ITL, `finish_reason`, and
-   exact Needle recall.
+   requires `usage.prompt_tokens` and `usage.prompt_tokens_details.cached_tokens` (enabled
+   by `--enable-prompt-tokens-details` in every profile's `serve_args`), along with gated
+   decode TPOT (`tpot_median_ms`), informational MTP SSE chunk ITL (`chunk_itl_median_ms`),
+   `finish_reason == "stop"`, and exact Needle recall.
 
 4. **Assess retained baseline and candidate trials offline:**
 
@@ -135,11 +138,16 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --candidate-identity <candidate-identity.json>
    ```
 
-   `assess` runs offline on CPU, verifies every frozen hash (including `baseline.py` and
-   matching `serve_args` / `env_overrides` across both identity files when supplied), checks
-   prompt token bounds, unique prefix nonces, bounded `cached_tokens`,
-   `finish_reason == "stop"`, recomputes Needle recall and timing statistics, and exits `0`
-   (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
+   `assess` runs offline on CPU (no subprocess, network, or device calls). Both
+   `--baseline-identity` and `--candidate-identity` are **required**: `assess` verifies
+   every frozen hash (including `baseline.py`), requires matching `serve_args`, `devices`,
+   `allow_unverified_profile`, and `env_overrides` (excluding `PYTHONPATH` and caller
+   device-index formatting `ASCEND_RT_VISIBLE_DEVICES`), checks prompt token bounds, unique
+   prefix nonces, mandatory non-null `cached_tokens <= max_cached_prefix_tokens`,
+   `finish_reason == "stop"`, recomputes Needle recall, TTFT speedup, and decode TPOT
+   regression (`--max-tpot-regression-pct`; `chunk_itl_median_ms` is retained as an
+   informational secondary metric under MTP-3), and exits `0` (`PASS`), `1` (`FAIL`), or
+   `2` (`INCONCLUSIVE`).
 
 ## Multi-round RSI integration (`session start project`)
 

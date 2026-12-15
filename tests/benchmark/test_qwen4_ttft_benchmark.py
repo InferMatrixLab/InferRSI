@@ -36,7 +36,7 @@ def _prepare_synthetic(tmp_path, name="prepared", **overrides):
         tokenizer_mode="whitespace",
         gates={
             "min_improvement_pct": 10.0,
-            "max_itl_regression_pct": 10.0,
+            "max_tpot_regression_pct": 10.0,
             "min_needle_recall": 1.0,
         },
     )
@@ -239,6 +239,7 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
         {"omit_usage": True},
         {"prompt_tokens_override": 64},
         {"cached_tokens": 128},
+        {"cached_tokens": None},
         {"empty_output": True},
     ],
 )
@@ -326,6 +327,47 @@ def test_absolute_deadline_covers_all_sse_reads(tmp_path, stream):
     assert 0.30 <= elapsed < 0.7
 
 
+def _write_identity_pair(
+    plan,
+    tmp_path,
+    *,
+    base_env=None,
+    cand_env=None,
+    name_prefix="",
+):
+    model = tmp_path / f"{name_prefix}model"
+    model.mkdir(exist_ok=True)
+    _, _, base_ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=18100,
+        host="127.0.0.1",
+        profile_name="a2",
+        vllm_ascend_dir=None,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=[],
+        base_env=base_env or {"ASCEND_VISIBLE_DEVICES": "6,7"},
+    )
+    _, _, cand_ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        port=18101,
+        host="127.0.0.1",
+        profile_name="a2",
+        vllm_ascend_dir=None,
+        verify_mode="none",
+        allow_remote_model=False,
+        extra_serve_args=[],
+        base_env=cand_env or {"ASCEND_VISIBLE_DEVICES": "6,7"},
+    )
+    bi = tmp_path / f"{name_prefix}base-ident.json"
+    ci = tmp_path / f"{name_prefix}cand-ident.json"
+    qwen4.write(bi, base_ident)
+    qwen4.write(ci, cand_ident)
+    return bi, ci
+
+
 @pytest.fixture
 def comparison(tmp_path):
     plan = _prepare_synthetic(tmp_path)
@@ -352,13 +394,26 @@ def comparison(tmp_path):
                 qwen4.write(cand / (row["id"] + ".json"), row)
     qwen4.write(cand / "result.json", doc)
     _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
-    return plan, base, cand
+    bi, ci = _write_identity_pair(plan, tmp_path)
+    return plan, base, cand, bi, ci
 
 
 def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys):
-    plan, base, cand = comparison
+    plan, base, cand, bi, ci = comparison
     code = main(
-        ["assess", "--prepared", str(plan), "--baseline", str(base), "--candidate", str(cand)]
+        [
+            "assess",
+            "--prepared",
+            str(plan),
+            "--baseline",
+            str(base),
+            "--candidate",
+            str(cand),
+            "--baseline-identity",
+            str(bi),
+            "--candidate-identity",
+            str(ci),
+        ]
     )
     assert code == 0
     report = json.loads(capsys.readouterr().out)
@@ -374,7 +429,8 @@ def test_paired_abba_multi_trial_assessment_passes(tmp_path):
             qwen4.collect(plan, path, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce=nonce)
     for path in (c1, c2):
         _scale_trial_timings(path, ttft_scale=0.5, tpot_scale=1.0)
-    report = qwen4.assess(plan, [b1, b2], [c1, c2])
+    bi, ci = _write_identity_pair(plan, tmp_path)
+    report = qwen4.assess(plan, [b1, b2], [c1, c2], baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "PASS"
     assert report["cases"][0]["baseline"]["trial_count"] == 2
     assert report["cases"][0]["candidate"]["request_count"] == 12
@@ -388,19 +444,20 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path):
     with sse_service(corrupt_needle=True) as (url, _):
         qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
     _scale_trial_timings(cand, ttft_scale=0.4, tpot_scale=1.0)
-    report = qwen4.assess(plan, base, cand)
+    bi, ci = _write_identity_pair(plan, tmp_path)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Needle recall" in r for r in report["reasons"])
 
 
 def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
-    plan, base, cand = comparison
+    plan, base, cand, bi, ci = comparison
     _scale_trial_timings(cand, ttft_scale=1.0, tpot_scale=2.0)
-    report = qwen4.assess(plan, base, cand)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
-    assert any("ITL/TPOT" in r for r in report["reasons"])
+    assert any("Decode TPOT" in r for r in report["reasons"])
 
 
 def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
@@ -410,7 +467,8 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
         qwen4.collect(plan, base, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="b")
     with sse_service(corrupt_needle=False) as (url, _):
         qwen4.collect(plan, cand, endpoint=url, model="qwen4-35B", timeout=5, trial_nonce="c")
-    report = qwen4.assess(plan, base, cand)
+    bi, ci = _write_identity_pair(plan, tmp_path)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "INCONCLUSIVE"
     assert report["speedup"] is None
 
@@ -421,6 +479,7 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
         "needle_lie",
         "ttft_edit",
         "cached_tokens_high",
+        "cached_tokens_missing",
         "duplicate_prefix",
         "duplicate_trial_nonce",
         "prepared_launcher_drift",
@@ -428,7 +487,7 @@ def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
     ],
 )
 def test_tampered_evidence_is_inconclusive(comparison, tamper):
-    plan, base, cand = comparison
+    plan, base, cand, bi, ci = comparison
     if tamper == "prepared_launcher_drift":
         (plan / "baseline.py").write_text("tampered\n", encoding="utf-8")
     else:
@@ -442,6 +501,8 @@ def test_tampered_evidence_is_inconclusive(comparison, tamper):
             row["ttft_ms"] = 0.001
         elif tamper == "cached_tokens_high":
             row["cached_tokens"] = 999
+        elif tamper == "cached_tokens_missing":
+            row["cached_tokens"] = None
         elif tamper == "duplicate_prefix":
             row["prompt_head_sha256"] = doc["cohorts"][0]["warmups"][0]["prompt_head_sha256"]
         elif tamper == "duplicate_trial_nonce":
@@ -449,12 +510,13 @@ def test_tampered_evidence_is_inconclusive(comparison, tamper):
         elif tamper == "wrong_prompt_tokens":
             row["usage"]["prompt_tokens"] = 10
         qwen4.write(cand / (row["id"] + ".json"), row)
-        doc["cohorts"][0]["metrics"] = qwen4.summarize(
-            doc["cohorts"][0]["requests"], doc["cohorts"][0]["wall_seconds"]
-        )
+        if tamper != "cached_tokens_missing":
+            doc["cohorts"][0]["metrics"] = qwen4.summarize(
+                doc["cohorts"][0]["requests"], doc["cohorts"][0]["wall_seconds"]
+            )
         qwen4.write(cand / "result.json", doc)
 
-    report = qwen4.assess(plan, base, cand)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "INCONCLUSIVE"
     assert report["speedup"] is None
 
@@ -670,43 +732,44 @@ def test_a5_profile_rejects_mismatched_pinned_manifest_unless_none(tmp_path):
         )
 
 
+def test_assess_requires_both_service_identities_for_pass(comparison):
+    plan, base, cand, bi, ci = comparison
+    missing_both = qwen4.assess(plan, base, cand)
+    assert missing_both["verdict"] == "INCONCLUSIVE"
+    assert missing_both["speedup"] is None
+    assert any("required for parity" in r for r in missing_both["reasons"])
+
+    missing_cand = qwen4.assess(plan, base, cand, baseline_identity=bi)
+    assert missing_cand["verdict"] == "INCONCLUSIVE"
+    missing_base = qwen4.assess(plan, base, cand, candidate_identity=ci)
+    assert missing_base["verdict"] == "INCONCLUSIVE"
+
+
 def test_assess_checks_identity_serve_args_and_env_parity(comparison, tmp_path):
-    plan, base, cand = comparison
-    model = tmp_path / "model"
-    model.mkdir()
-    _, _, base_ident = launcher.build_launch_spec(
-        task_root=plan,
-        model_path=str(model),
-        port=18100,
-        host="127.0.0.1",
-        profile_name="a2",
-        vllm_ascend_dir=None,
-        verify_mode="none",
-        allow_remote_model=False,
-        extra_serve_args=[],
+    plan, base, cand, _, _ = comparison
+    # Different device-visibility env var spellings for the same 2 cards still pass parity.
+    bi, ci = _write_identity_pair(
+        plan,
+        tmp_path,
         base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
+        cand_env={"ASCEND_RT_VISIBLE_DEVICES": "6,7"},
+        name_prefix="parity-",
     )
-    _, _, cand_ident = launcher.build_launch_spec(
-        task_root=plan,
-        model_path=str(model),
-        port=18101,
-        host="127.0.0.1",
-        profile_name="a2",
-        vllm_ascend_dir=None,
-        verify_mode="none",
-        allow_remote_model=False,
-        extra_serve_args=[],
-        base_env={"ASCEND_VISIBLE_DEVICES": "6,7"},
-    )
-    bi, ci = tmp_path / "base-ident.json", tmp_path / "cand-ident.json"
-    qwen4.write(bi, base_ident)
-    qwen4.write(ci, cand_ident)
     ok = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert ok["verdict"] == "PASS"
 
+    # Mutating a runtime env override invalidates fairness -> INCONCLUSIVE.
+    cand_ident = qwen4.read(ci)
+    cand_ident["env_overrides"]["HCCL_BUFFSIZE"] = "2048"
+    qwen4.write(ci, cand_ident)
+    bad_env = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert bad_env["verdict"] == "INCONCLUSIVE"
+    assert any("env_overrides differ" in r for r in bad_env["reasons"])
+
     # Mutating serve_args on candidate arm invalidates fairness -> INCONCLUSIVE.
+    cand_ident["env_overrides"]["HCCL_BUFFSIZE"] = "1024"
     cand_ident["serve_args"].append("--disable-log-requests")
     qwen4.write(ci, cand_ident)
-    bad = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
-    assert bad["verdict"] == "INCONCLUSIVE"
-    assert any("serve_args differ" in r for r in bad["reasons"])
+    bad_args = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert bad_args["verdict"] == "INCONCLUSIVE"
+    assert any("serve_args differ" in r for r in bad_args["reasons"])

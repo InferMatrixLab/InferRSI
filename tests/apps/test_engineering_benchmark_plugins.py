@@ -51,7 +51,7 @@ def test_isolated_qwen4_ttft_entry_prepares_its_bundled_workload(distribution, t
     result = invoke(
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-ttft-npu", "prepare",
         "--output-dir", str(prepared), "--profile", "a2", "--concurrency", "1", "--warmups", "1",
-        "--min-improvement-pct", "5", "--max-itl-regression-pct", "5", "--min-needle-recall", "1",
+        "--min-improvement-pct", "5", "--max-tpot-regression-pct", "5", "--min-needle-recall", "1",
     )
     assert result.returncode == 0, result.stderr
     assert len((prepared / "workload.jsonl").read_text(encoding="utf-8").splitlines()) == 6

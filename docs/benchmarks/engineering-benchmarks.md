@@ -86,8 +86,9 @@ inputs and supplies the executor to entries that use it.
 - [Qwen4-35B-A3B 128K TTFT](qwen4-35b-ttft-benchmark.md) provides
   `prepare / serve / collect / assess` targeting direct edits to a
   `vllm-ascend` source directory. It calibrates deterministic 128K prompts with
-  unique leading prefix nonces, measures C1 cold-prefill SSE TTFT and decode
-  ITL/TPOT, and verifies early/middle/late Needle recall.
+  unique leading prefix nonces, measures C1 cold-prefill SSE TTFT and gated
+  decode TPOT, enforces mandatory prefix-cache accounting and service-identity
+  parity, and verifies early/middle/late Needle recall.
 
 ## Use the result in RSI
 

@@ -16,7 +16,8 @@
     "secondary": [
       "mean C1 cold-prefill 128K TTFT (ms)",
       "p95 C1 cold-prefill 128K TTFT (ms)",
-      "median decode inter-token latency / TPOT (ms/token)",
+      "median decode TPOT (ms/token, gated)",
+      "median SSE chunk inter-arrival latency (ms, informational under MTP)",
       "median end-to-end request latency (ms)"
     ],
     "aggregation": "geometric mean of per-concurrency baseline/candidate median TTFT ratios after all gates pass",
@@ -30,8 +31,9 @@
     "deterministic Needle recall at early, middle, and late 128K context depths (temperature=0)",
     "usage.prompt_tokens calibrated and verified near 131072 tokens",
     "complete natural termination (finish_reason == stop) and non-empty decoded response",
-    "unique per-request leading prefix nonce and bounded cached prefix tokens",
-    "decode ITL/TPOT regression within frozen campaign gate"
+    "unique per-request leading prefix nonce and mandatory usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens (via --enable-prompt-tokens-details)",
+    "decode TPOT (tpot_median_ms) regression within frozen campaign gate",
+    "mandatory baseline and candidate service identity parity (serve_args, env_overrides, devices, launcher_sha256)"
   ],
   "runtime_dependencies": [
     "PyTorch and torch_npu/CANN 9.3.0+",
@@ -88,6 +90,7 @@
         "--gpu-memory-utilization",
         "0.90",
         "--enable-prefix-caching",
+        "--enable-prompt-tokens-details",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
         "qwen4",
@@ -163,6 +166,7 @@
         "0.9",
         "--enable-chunked-prefill",
         "--enable-prefix-caching",
+        "--enable-prompt-tokens-details",
         "--engram-config",
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
         "--speculative-config",
@@ -228,6 +232,7 @@
         "--compilation-config",
         "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}",
         "--enable-prefix-caching",
+        "--enable-prompt-tokens-details",
         "--speculative-config",
         "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"
       ]
