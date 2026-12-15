@@ -18,6 +18,7 @@ from inferrsi.harness.continuous_lane import (
     mark_measure_budget_started,
     open_continuous_lane,
     recover_continuous_lane_head,
+    replay_continuous_lane_merge_evidence,
     serve_continuous_lane_ticket,
 )
 from inferrsi.harness.continuous_lane.primitives import (
@@ -475,6 +476,48 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 json.loads((camp / "budget.json").read_text())["merge_count"],
                 1,
             )
+
+    def test_missing_promote_snapshot_blocks_claim_replay_drain(self) -> None:
+        """Durable promote receipt with unreadable snapshot → no new claim/success."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("70\n")
+            serve_continuous_lane_ticket(camp, tid)
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained["promoted"], drained)
+            receipt_path = camp / "merges" / f"m{drained['receipt']['merge_seq']:04d}.json"
+            receipt = json.loads(receipt_path.read_text())
+            snap = Path(receipt["snapshot"])
+            self.assertTrue(snap.is_dir(), snap)
+            shutil.rmtree(snap)
+            tickets_before = sorted(p.name for p in (camp / "tickets").glob("*.json"))
+            budget_before = json.loads((camp / "budget.json").read_text())
+
+            recovered = recover_continuous_lane_head(camp)
+            self.assertFalse(recovered.get("ok"), recovered)
+            self.assertEqual(recovered.get("reason"), "snapshot missing")
+
+            claimed_b = claim_continuous_lane_ticket(camp, "L_b")
+            self.assertFalse(claimed_b.get("ok"), claimed_b)
+            self.assertEqual(claimed_b.get("reason"), "snapshot missing")
+            tickets_after = sorted(p.name for p in (camp / "tickets").glob("*.json"))
+            self.assertEqual(tickets_after, tickets_before)
+            budget_after = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget_after.get("attempt_count"), budget_before.get("attempt_count"))
+            self.assertEqual(budget_after.get("attempts"), budget_before.get("attempts"))
+
+            replayed = replay_continuous_lane_merge_evidence(camp)
+            self.assertFalse(replayed.get("ok"), replayed)
+            self.assertEqual(replayed.get("reason"), "snapshot missing")
+
+            refused_drain = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertFalse(refused_drain.get("ok"), refused_drain)
+            self.assertEqual(refused_drain.get("reason"), "snapshot missing")
 
     def test_cancel_sees_durable_attempt_without_ticket_flag(self) -> None:
         """Budget attempt written, ticket flag missing → cancel reports charged."""

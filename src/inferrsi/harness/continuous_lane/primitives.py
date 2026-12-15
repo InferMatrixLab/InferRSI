@@ -647,6 +647,8 @@ def replay_continuous_lane_merge_evidence(campaign_dir: Path) -> dict:
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
     recovered = recover_continuous_lane_head(campaign_dir)
+    if not recovered.get("ok"):
+        return recovered
     receipts = _list_merge_receipts(campaign_dir)
     return {
         "ok": True,
@@ -759,7 +761,9 @@ def open_continuous_lane(
 def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     """Fork current HEAD for an idle lane; bind base_digest at claim time."""
     campaign_dir = campaign_dir.resolve()
-    recover_continuous_lane_head(campaign_dir)
+    recovered = recover_continuous_lane_head(campaign_dir)
+    if not recovered.get("ok"):
+        return recovered
     plan = _load_plan(campaign_dir)
     head = _load_head(campaign_dir)
     lane = _lane(plan, lane_id)
