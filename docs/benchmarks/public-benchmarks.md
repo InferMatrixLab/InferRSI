@@ -242,5 +242,4 @@ has not been independently verified; the adapter makes no separate leaderboard u
 The adapter's command flags and `final_result.json` schema are based on
 [OpenRSI-Index revision 1223c5f3](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/1223c5f3542bc56bf853547a026d1b85e56bcb42/RSI-Harness).
 The adapter reads the completed run's agent, score, round, total rounds and
-`timed_out` fields. Upstream submission and telemetry behavior has not been
-independently verified; the adapter makes no separate leaderboard upload.
+`timed_out` fields.
