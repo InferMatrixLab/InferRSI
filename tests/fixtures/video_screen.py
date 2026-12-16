@@ -23,10 +23,11 @@ def main():
         raise ValueError("Bad fixture baseline")
     defects = video_rules.observation_errors(observations[1], contract, gates)
     config = vbench.read(args.candidate) if args.candidate.is_file() else {}
-    similar = config.get("quality") == 1
+    similar = config.get("pixel_match", config.get("quality") == 1)
     frames = [{"index": i, "psnr_db": "inf" if similar else 25,
                "ssim": 1 if similar else 0.95, "sharpness_ratio": config.get("sharpness", 1),
-               "style_distance": config.get("style", 0), "black": config.get("black", False)}
+               "style_distance": config.get("style", 0),
+               "black": config.get("black", False) or i == config.get("black_at")}
               for i in range(contract.frames)]
     write_json(args.result, {"version": video_rules.VERSION, "contract_errors": defects,
                              "frames": [] if defects else frames,

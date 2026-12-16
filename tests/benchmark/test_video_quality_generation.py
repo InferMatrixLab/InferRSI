@@ -38,6 +38,7 @@ def open_generator(source):
             if config.get('raise_at')==request['ordinal']:raise RuntimeError('generation failed')
             if config.get('sleep'):time.sleep(config['sleep'])
             value=dict(config)
+            if config.get('black_request')==request['ordinal']:value['black']=True
             if config.get('defect_at')==request['ordinal']:value['style']=1
             Path(request['output']).write_text(json.dumps(value))
             return {'identity':request['identity'],
@@ -52,7 +53,7 @@ if __name__=='__main__':raise SystemExit(generation_main(open_generator))
 
 
 @pytest.fixture
-def shared_fixture(quality_fixture, monkeypatch):  # noqa: F811
+def shared_fixture(quality_fixture, monkeypatch, request):  # noqa: F811
     old, baseline, candidate, cache, output = quality_fixture
     adapter = old.parent / "adapter"
     (adapter / "generate.py").write_text(GENERATOR)
@@ -76,6 +77,7 @@ def shared_fixture(quality_fixture, monkeypatch):  # noqa: F811
             scorer_python=Path(sys.executable),
             scorer_runtime_root=[],
             quality_mode="gates",
+            review_proxy_defects=getattr(request, "param", None) == "review",
             generation_mode="per_side",
             min_psnr_db=45,
             min_ssim=0.995,
@@ -90,6 +92,20 @@ def shared_fixture(quality_fixture, monkeypatch):  # noqa: F811
 def events(source):
     path = source.parent / (source.name + "-generation-events.jsonl")
     return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("shared_fixture", ["review"], indirect=True)
+def test_later_black_video_stops_shared_generation_after_proxy_alert(shared_fixture):
+    write_json(shared_fixture[2] / "config.json", {"quality": 1, "defect_at": 0,
+                                                   "black_request": 1})
+    result = run_fixture(shared_fixture)
+    assert result["verdict"] == "FAIL" and "black_video" in result["defects"]
+    assert len(result["proxy_alerts"]) == 1
+    assert result["completed"] == {"videos": 2, "dimensions": 0}
+    assert [row["event"] for row in events(shared_fixture[2])] == [
+        "open", "generate", "generate", "close"]
+    assert not list(shared_fixture[4].rglob("steps/score"))
+    assert assessment(shared_fixture, result)["verdict"] == "FAIL"
 
 
 def test_one_context_for_all_six_requests_and_actual_receipt(shared_fixture):
@@ -125,6 +141,17 @@ def test_defect_stops_before_fourth_request_and_closes_context(shared_fixture):
     assert [r["event"] for r in recorded] == ["open", "generate", "generate", "generate", "close"]
     assert not list(shared_fixture[4].rglob("steps/score"))
     assert assessment(shared_fixture, result)["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("shared_fixture", ["review"], indirect=True)
+def test_shared_proxy_review_keeps_context_open_and_scores_all_requests(shared_fixture):
+    write_json(shared_fixture[2] / "config.json", {"quality": 1, "defect_at": 2})
+    result = run_fixture(shared_fixture)
+    assert result["verdict"] == "INCONCLUSIVE" and result["vbench_verdict"] == "PASS"
+    assert result["completed"] == {"videos": 6, "dimensions": 16}
+    assert result["proxy_alerts"] == {"000002": [f"appearance_shift_frame:{i}" for i in range(8)]}
+    assert [r["event"] for r in events(shared_fixture[2])] == ["open", *(["generate"] * 6), "close"]
+    assert assessment(shared_fixture, result)["reason"] == "proxy_review_required"
 
 
 def test_vbench_fallback_does_not_reopen_model_and_relocated_evidence_is_offline(

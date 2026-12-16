@@ -124,6 +124,9 @@ def quality_budget(profile, *, required):
         raise ValueError("The complete quality chain exceeds the finite time range") from exc
     if profile["worker_timeout_seconds"] < quality:
         raise ValueError("worker_timeout_seconds does not cover the complete quality chain")
+    if work_deadline({"validation_budget": value}, value["preflight_seconds"]) <= 0:
+        raise ValueError("validation_budget requires preflight_seconds to exceed "
+                         "two cleanup windows (2/3 of cleanup_seconds)")
     return {**value, "quality_seconds": profile["worker_timeout_seconds"],
             "estimated_quality_seconds": quality}
 

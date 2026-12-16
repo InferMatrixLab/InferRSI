@@ -280,22 +280,24 @@ def canonical_observations(plan, directory, identity):
         rows = results[dimension][1]
         if not isinstance(rows, list):
             raise ValueError("Invalid dimension observation list")
+        expected = expected_dimension_requests(plan, dimension)
+        if not expected and results[dimension] != [None, []]:
+            raise ValueError("Score outside the selected target: " + dimension)
         if (dimension == "color" and plan.get("missing_dimension_policy")
                 and "color" in scored.get("conditional_coverage", {})):
             from . import vbench_color
 
-            expected = expected_dimension_requests(plan, dimension)
             values = vbench_color.validate(results[dimension], scored["conditional_coverage"][
                 "color"], outputs, expected)
             dimensions[dimension] = [key for key, _, _ in values]
             continue
-        if results[dimension][0] is None and expected_dimension_requests(plan, dimension):
+        if results[dimension][0] is None and expected:
             raise ValueError("Missing required observations for undefined dimension")
         try:
             ids = [outputs[row["video_path"]] for row in rows]
         except (KeyError, TypeError) as error:
             raise ValueError("Scoring observation has no matching frozen request") from error
-        if Counter(ids) != expected_dimension_requests(plan, dimension):
+        if Counter(ids) != expected:
             raise ValueError("Missing, duplicated or unexpected dimension observations")
         dimensions[dimension] = ids
     return {"schema_version": 1, "identity": identity, "raw_result_sha256": sha256(raw_path),

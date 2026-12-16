@@ -13,7 +13,7 @@ selected target; it does not claim a confidence level about unselected prompts.
 The existing project session still owns real performance measurements and the
 candidate retention rule. A direct `video-quality run` judges quality only.
 
-The ordered rules are:
+By default the gates run in this order:
 
 1. Measure the candidate against its comparison reference. In the default sequential
    project session this is the currently retained parent, before the attempt.
@@ -40,6 +40,30 @@ normalized RGB Wasserstein distance across channels in a fixed 2×2 spatial grid
 This is a palette/layout proxy, **not a complete semantic style detector**.
 VBench fallback assesses its applicable appearance/temporal-style dimensions.
 Pixel passing is a task-authorized similarity rule, not proof of perceptual equivalence.
+
+For a diagnostic run, freeze `--review-proxy-defects` at preparation in gates
+mode. This option applies only to candidate blur and appearance alerts. They
+disable pixel acceptance and force VBench on both sides of the entire selected
+target, unless a hard defect stops generation. Baseline checks, contract errors,
+whole-black videos and other hard failures keep their existing behavior.
+An alert on a video containing even one black frame still rejects that video.
+Inspect `proxy_alerts` by request and frame. A VBench failure still fails.
+An aggregate pass with alerts returns `INCONCLUSIVE` with
+`reason=proxy_review_required` and `vbench_verdict=PASS`. It cannot promote
+the candidate. Missing evidence remains inconclusive. Neither `run` nor
+offline assessment can switch policies on an existing protocol.
+
+Project sessions record a pending review as `quality_status=review_required`,
+`quality_passed=null` and `eligible=false`. The adapter requires the alert list,
+a completed VBench comparison and both hash-verified evidence manifests.
+A missing quality result cannot stand in for a review. In an AB/BA search the
+round keeps its performance data and the next candidate can be tried. A
+sequential session keeps its existing rule for inconclusive attempts and
+blocks pending retry. Neither path offers a manual override.
+
+In gates mode, `run --full-target` bypasses the pixel shortcut. Hard defects
+can still stop generation. A study of rejected candidates needs an independent
+complete scoring run for each such candidate.
 
 ## Migrating previous prepare commands
 
@@ -164,8 +188,13 @@ controller finalization. Computation stops before these windows. Insufficient bu
 before expensive work and require a new approved plan. Infrastructure timeouts
 remain INCONCLUSIVE and cannot become a quality FAIL or acceptance PASS.
 
-The preflight bound also limits protocol preparation's managed qualification;
-source/asset freezing in preparation consumes that bound. Session budgets begin
+Preflight must leave positive working time after two of the three cleanup
+windows. Set `preflight_seconds` strictly above two thirds of `cleanup_seconds`
+and allow for preparation and the probe. An invalid split is rejected before
+creating the output directory. Correct the profile and retry the same path.
+
+The preflight bound also limits protocol preparation's managed qualification.
+Freezing sources and assets consumes that bound. Session budgets begin
 at session initialization; preparation/calibration time is reported separately
 and must also fit the operator's overall task deadline.
 
@@ -423,7 +452,7 @@ Project commands expand `{session}`, `{attempt_dir}`, `{side}` and
 This applies to measurement and quality argv alike; these spellings are reserved
 for substitution, including when they occur inside a longer argument.
 
-The quality admission field is Boolean (`unit: boolean`); its supporting
+A definitive quality result uses a Boolean admission field (`unit: boolean`). Its supporting
 `relative_loss_pct` is reported in percent. The frozen quality command decides
 that Boolean from the explicitly chosen loss tolerance. The existing intake's
 Boolean bound must not reinterpret the percentage as an absolute quality score.

@@ -1,6 +1,7 @@
 """Managed rule gates, immutable baseline media, and pure retained-evidence replay."""
 
 import os
+import re
 import shutil
 import uuid
 from dataclasses import asdict
@@ -106,7 +107,23 @@ def _pair(plan, reference, candidate, binding, request, *, baseline=False):
             raise ValueError("Screen result omits a pre-encoding contract defect")
     elif not report.get("contract_errors") and len(report.get("frames", [])) != contract.frames:
         raise ValueError("Incomplete frame coverage")
-    return video_rules.assess_pair(report, gates)
+    return _assess_screen(plan, report, gates, baseline=baseline)
+
+
+def _assess_screen(plan, report, gates, *, baseline):
+    """Apply the frozen policy during both generator lifecycles and offline replay."""
+    result = video_rules.assess_pair(report, gates)
+    # A decoder/contract error can contain an arbitrary message.
+    if (baseline or plan.get("review_proxy_defects") is not True
+            or report.get("contract_errors") or result["verdict"] != "FAIL"):
+        return result
+    if any(frame["black"] for frame in report["frames"]):
+        return result
+    alerts = result["defects"]
+    if not alerts or not all(re.fullmatch(r"(blurred_frame|appearance_shift_frame):[0-9]+", x)
+                             for x in alerts):
+        return result
+    return {**result, "verdict": "CONTINUE", "reason": "requires_proxy_review"}
 
 
 def _screen(plan, protocol, source, reference, candidate, binding, request, *, launch,
@@ -164,6 +181,10 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
         results = [_pair(plan, baseline, candidate, candidate_binding, request)
                    for request in plan["requests"][:len(ids)]]
         failures = [i for i, result in enumerate(results) if result["verdict"] == "FAIL"]
+        alerts = {key: result["defects"] for key, result in zip(ids, results)
+                  if result["reason"] == "requires_proxy_review"}
+        if alerts:
+            base["proxy_alerts"] = alerts
         coverage = {"videos": len(ids), "dimensions": 0}
         if completion["route"] == "reject":
             if not failures or failures != [len(ids) - 1]:
@@ -174,6 +195,10 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
         if failures or len(ids) != len(plan["requests"]):
             raise ValueError("Pixel/VBench acceptance requires every selected request")
         if completion["route"] == "pixels":
+            if any(name in completion["evidence"] or (candidate / name).exists()
+                   for name in ("observations.json", "steps/score/result.json",
+                                "steps/score/execution.json")):
+                raise ValueError("Pixel route conflicts with retained VBench scoring evidence")
             if any(result["verdict"] != "PASS" for result in results):
                 raise ValueError("Incomplete pixel-similarity acceptance")
             return {**base, "verdict": "PASS", "quality_passed": True,
@@ -185,6 +210,11 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
         reference = vbench.inspect_run(plan, baseline, baseline_binding)
         measured = vbench.inspect_run(plan, candidate, candidate_binding)
         result = vbench.compare_aggregates(plan, reference, measured)
+        if alerts:
+            result["vbench_verdict"] = result["verdict"]
+            if result["verdict"] == "PASS":
+                result.update(verdict="INCONCLUSIVE", quality_passed=None,
+                              reason="proxy_review_required")
         return {**base, **result, "vbench_status": "performed",
                 "completed": {"videos": len(ids),
                               "dimensions": len(measured["available_dimensions"])}}

@@ -297,6 +297,26 @@ def test_incomplete_prepare_budget_rejects_before_probe(quality_fixture, monkeyp
 
 
 
+def test_preflight_needs_work_time_before_creating_the_protocol(runtime_fixture):
+    root = runtime_fixture[0][0].parent
+    output = root / "retry-preflight"
+    profile = vbench.read(root / "profile.json")
+    args = Namespace(output=output, adapter=root / "adapter", vbench_root=root / "upstream",
+                     profile=root / "profile.json", metadata=None, prompt_count=2, seed_count=1,
+                     first_seed=42, selection_seed=19, max_loss_pct=1, scorer_python=sys.executable,
+                     scorer_runtime_root=[], project_runtime_contract=True)
+    for seconds in (3, 4):
+        profile["validation_budget"].update(preflight_seconds=seconds, cleanup_seconds=6)
+        write_json(args.profile, profile)
+        with pytest.raises(ValueError, match="preflight_seconds"):
+            prepare(args)
+        assert not output.exists()
+    profile["validation_budget"]["preflight_seconds"] = 20
+    write_json(args.profile, profile)
+    prepare(args)
+    assert vbench.read(output / "quality.json")["validation_budget"]["preflight_seconds"] == 20
+
+
 def test_managed_deadlines_leave_time_for_nested_cleanup(runtime_fixture, monkeypatch):
     import time
 

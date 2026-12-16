@@ -35,6 +35,9 @@ def prepare(args):
     mode = getattr(args, "quality_mode", "full")
     if mode not in ("gates", "full"):
         raise ValueError("Unknown video quality mode")
+    review = getattr(args, "review_proxy_defects", False)
+    if type(review) is not bool or (review and mode != "gates"):
+        raise ValueError("--review-proxy-defects requires --quality-mode gates")
     loss = getattr(args, "max_loss_pct", None)
     if loss is None:
         raise ValueError("An explicit --max-loss-pct is required")
@@ -95,6 +98,8 @@ def prepare(args):
         plan["generation_mode"] = generation_mode
     if gates is not None:
         plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION)
+        if review:
+            plan["review_proxy_defects"] = True
     if getattr(args, "risk_pct", None) is not None:
         from ...benchmark.validators.vbench_sequential import configure
 
@@ -123,6 +128,9 @@ def prepare(args):
     inputs = {"adapter": vbench.executable_files_identity(adapter),
               "scorer": vbench.executable_files_identity(upstream / "vbench")}
     plan["source_files"] = inputs
+    if (budget is not None
+            and project_runtime.qualification_deadline(plan, prepared_at) <= time.monotonic()):
+        raise ValueError("Preflight budget exhausted before creating the protocol")
     output.mkdir(parents=True)
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(adapter, output / "adapter", ignore=ignore)
@@ -182,6 +190,7 @@ def prepare(args):
             "seed_count": plan["seed_count"], "videos": len(plan["requests"]),
             "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
             "quality_mode": mode, "output_gates": gates, "generation_mode": generation_mode,
+            **({"review_proxy_defects": True} if review else {}),
             "quality_order": "after_performance", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
             "quality_command": quality_command, "validation_budget": budget,
@@ -199,7 +208,8 @@ def _arguments(parser):
     parser.add_argument("--timeout-seconds", type=float)
     parser.add_argument("--deadline-utc", type=float)
     parser.add_argument("--full-target", action="store_true",
-                        help="Generate complete results for exact assessment and offline replay")
+                        help="Force scoring instead of pixel or sequential shortcuts. "
+                             "Hard output defects still stop generation.")
 
 
 def run(args, protocol):
@@ -323,6 +333,9 @@ def register(commands):
     freeze.add_argument("--first-seed", type=int, default=0)
     freeze.add_argument("--selection-seed", type=int, required=True)
     freeze.add_argument("--quality-mode", choices=("gates", "full"), default="gates")
+    freeze.add_argument("--review-proxy-defects", action="store_true",
+                        help="Score blur or appearance alerts on the complete target. "
+                             "An aggregate pass still requires review.")
     freeze.add_argument("--generation-mode", choices=("per_side", "per_request"),
                         default="per_side",
                         help="One generator context per source (default); per_request is legacy")

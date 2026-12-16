@@ -82,6 +82,20 @@ def test_gates_require_explicit_valid_task_bounds(gates, field, value):
         replace(gates, **{field: value})
 
 
+def test_flat_reference_requires_explicit_null_and_exact_frame_index(gates):
+    frame = {"index": 0, "black": False, "psnr_db": "inf", "ssim": 1,
+             "style_distance": 0, "sharpness_ratio": None}
+    report = {"version": rules.VERSION, "frames": [frame], "black_video": False}
+    assert rules.assess_pair(report, gates)["verdict"] == "PASS"
+    frame["index"] = False
+    with pytest.raises(ValueError, match="unordered"):
+        rules.assess_pair(report, gates)
+    frame["index"] = 0
+    del frame["sharpness_ratio"]
+    with pytest.raises(ValueError, match="Missing"):
+        rules.assess_pair(report, gates)
+
+
 def test_malformed_measurements_cannot_pass(gates):
     with pytest.raises(ValueError):
         rules.assess_pair({"version": rules.VERSION, "frames": [None]}, gates)

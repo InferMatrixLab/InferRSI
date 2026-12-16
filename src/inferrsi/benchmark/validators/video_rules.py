@@ -167,7 +167,8 @@ def assess_pair(report, gates):
     defects = []
     similar = True
     for index, frame in enumerate(frames):
-        if (not isinstance(frame, dict) or frame.get("index") != index
+        if (not isinstance(frame, dict) or type(frame.get("index")) is not int
+                or frame["index"] != index or "sharpness_ratio" not in frame
                 or type(frame.get("black")) is not bool):
             raise ValueError("Missing or unordered frame measurements")
         for name in ("ssim", "style_distance"):
