@@ -2521,7 +2521,7 @@ def assess(
 
         if (
             policy.get("allow_unverified_profile")
-            or profile_spec.get("status") not in {"default_profile", "verified"}
+            or profile_spec.get("status") != "default_profile"
         ):
             raise ValueError(
                 "Unverified hardware profile or context override opt-in cannot yield a PASS verdict"
