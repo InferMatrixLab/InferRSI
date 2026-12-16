@@ -304,7 +304,7 @@
       "description": "Run a fixed-budget optimization campaign of Tests, Rounds, and disjoint Lanes. Use when the user says Test, Round, Lane, campaign, outer round, incumbent, successor, joint close, or asks to repeat a measured edit-and-compare flow, watch it, or record latency. Guides the operator through assignment, measurement, close, and the pitfalls that waste a baseline or corrupt the next test."
     },
     "files": {
-      "SKILL.md": "bce516bc62cb90123ad471ca56e57d7840aef053ba17d0e40be461c052d94aa4"
+      "SKILL.md": "84da9fbe7fa74ab7a4845ab89fed46f265e6411e212ffd13ab8c1e1b496be2a7"
     }
   },
   "cann-attribution-overlap": {
@@ -961,7 +961,7 @@
       "description": "Use when one optimization campaign splits a model tree into disjoint lanes, then jointly accepts or retains the base. Reject a direction that names code absent from its glob, re-dispatch a lane that does not edit, measure the stacked tree once on every device group that fits, and count every closed outer round toward a fixed budget."
     },
     "files": {
-      "SKILL.md": "b4ec2979819d00bef6d42ca11b32c00c88f05303a50e11bddff046869cc0794d"
+      "SKILL.md": "ce0b38a2a83686abbea3544e70477d860b7de71f9c0a46f7a1a181b512d46e0f"
     }
   },
   "performance-ceiling-analysis": {
