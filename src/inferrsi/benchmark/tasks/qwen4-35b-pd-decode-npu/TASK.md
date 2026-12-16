@@ -183,6 +183,21 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    Prefill generation tokens, Decode generation tokens), and checking full SHA-256
    `model_assets`, clean `baseline_vllm_ascend_commit`, frozen `proxy_script_sha256` across
    arms, and cross-arm P-to-P / D-to-D flag and env parity.
+   Each trial starts a fresh counter history after warmup. Both scrapes must match the
+   launched role and its readiness endpoint. The collector uses HTTP and the exact
+   probe host (case-insensitive), including `127.0.0.1` for wildcard binds. Loopback
+   aliases cannot replace that address. From quality through each cohort in order,
+   required prompt and generation counters on both roles and external hits on Decode
+   may advance between windows but cannot decrease. Each retained `pd_summary` must
+   match the deltas recomputed for its own window. A contradiction on either arm
+   yields `INCONCLUSIVE` with no speedup. Raw scrapes are not retained, so this check
+   cannot detect a consistent rewrite of the whole history. A role total can also
+   hide a reset of one worker when another worker advances. These checks apply when
+   replaying older bundles with the current evaluator. Contradictory evidence can
+   change a previous verdict without changing any saved files. Replay old trials with
+   their original prepared plan. Preparing again with a changed evaluator produces
+   a different policy hash and requires fresh trials.
+
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
 ## Multi-round RSI integration (`session start project`)

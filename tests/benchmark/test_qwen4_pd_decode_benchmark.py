@@ -611,7 +611,11 @@ def _rewrite_copied_trial(trial_dir, new_nonce: str, ident_path):
 
 @pytest.fixture
 def comparison(tmp_path):
-    plan = _prepare_synthetic(tmp_path)
+    return _comparison(tmp_path)
+
+
+def _comparison(tmp_path, **overrides):
+    plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
     cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
@@ -726,6 +730,34 @@ def test_paired_abba_multi_trial_assessment_passes(tmp_path):
     assert report["speedup"] == pytest.approx(2.0, rel=1e-4)
     assert [c["concurrency"] for c in report["cases"]] == [2, 4]
     assert report["cases"][0]["baseline"]["trial_count"] == 2
+
+
+@pytest.mark.parametrize("arm", ["Baseline", "Candidate"])
+def test_assess_checks_the_second_cohort_in_policy_order(tmp_path, arm):
+    plan, base, cand, bi, ci = _comparison(tmp_path, concurrencies=[2, 1])
+    path = (base if arm == "Baseline" else cand) / "result.json"
+
+    def replay_with_gap(gap):
+        doc = qwen4_pd.read(path)
+        first, second = (c["pd_metrics"]["prefill"] for c in doc["cohorts"])
+        key = "prompt_tokens_total"
+        # Move both ends equally so the delta and summary stay valid.
+        shift = first["after"]["counters"][key] + gap - second["before"]["counters"][key]
+        for snapshot in second.values():
+            snapshot["counters"][key] += shift
+        qwen4_pd.write(path, doc)
+        return qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+
+    valid = replay_with_gap(5)
+    assert valid["verdict"] == "PASS", valid["reasons"]
+    assert valid["speedup"] == pytest.approx(2.0)
+
+    invalid = replay_with_gap(-1)
+    assert invalid["verdict"] == "INCONCLUSIVE"
+    assert invalid["speedup"] is None
+    assert invalid["cases"] == []
+    reason = invalid["reasons"][0]
+    assert all(k in reason for k in (arm, "C=2 -> C=1", "prefill", "prompt_tokens_total"))
 
 
 def test_repetition_ratio_helper():
@@ -867,6 +899,128 @@ def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):
         )
         assert doc["status"] == "request_failure"
         assert "finish_reason" in doc["warmups"][0]["error_detail"]
+
+
+@pytest.mark.parametrize(
+    ("role", "counter"),
+    [
+        ("prefill", "prompt_tokens_total"),
+        ("prefill", "generation_tokens_total"),
+        ("decode", "prompt_tokens_total"),
+        ("decode", "generation_tokens_total"),
+        ("decode", "external_prefix_cache_hits_total"),
+    ],
+)
+def test_assess_checks_counters_between_quality_and_throughput(comparison, role, counter):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    pair = doc["cohorts"][0]["pd_metrics"][role]
+    # A reset between phases leaves the per-cohort delta and summary intact.
+    offset = pair["before"]["counters"][counter]
+    assert offset == doc["quality_probe"]["pd_metrics"][role]["after"]["counters"][counter] > 0
+    for snapshot in pair.values():
+        snapshot["counters"][counter] -= offset
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any(role in r and counter in r and "C=2" in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize(
+    ("phase", "role", "sides", "change"),
+    [
+        ("quality", "prefill", ("before",), "scheme"),
+        ("quality", "decode", ("after",), "host"),
+        ("cohort", "prefill", ("before", "after"), "host"),
+        ("cohort", "decode", ("before",), "query"),
+    ],
+)
+def test_assess_binds_each_scrape_to_the_launched_role(comparison, phase, role, sides, change):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(base / "result.json")
+    section = doc["quality_probe"] if phase == "quality" else doc["cohorts"][0]
+    for side in sides:
+        snapshot = section["pd_metrics"][role][side]
+        url = urllib.parse.urlsplit(snapshot["metrics_url"])
+        if change == "host":
+            url = url._replace(netloc=f"other.invalid:{url.port}")
+        elif change == "scheme":
+            url = url._replace(scheme="https")
+        else:
+            url = url._replace(query="other=1")
+        snapshot["metrics_url"] = url.geturl()
+    qwen4_pd.write(base / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any(role in r and "/metrics" in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize("defect", ["missing", "ratio", "bool", "nonfinite"])
+def test_assess_requires_replayed_pd_summary(comparison, defect):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    if defect == "missing":
+        del doc["quality_probe"]["pd_summary"]
+    elif defect == "ratio":
+        doc["cohorts"][0]["pd_summary"]["external_kv_hit_ratio"] = 0.0
+    elif defect == "bool":
+        # False compares equal to a numeric zero in a plain dict comparison.
+        doc["quality_probe"]["pd_summary"]["decode_preemptions"] = False
+    if defect == "nonfinite":
+        # An out-of-range JSON number overflows on read, before comparison.
+        raw = json.dumps(doc).replace('"decode_preemptions": 0.0', '"decode_preemptions": 1e999', 1)
+        (cand / "result.json").write_text(raw, encoding="utf-8")
+    else:
+        qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("pd_summary" in r for r in report["reasons"])
+
+
+def _wildcard_candidate(cand, ci):
+    ident = qwen4_pd.read(ci)
+    ident["bind_host"] = "0.0.0.0"
+    qwen4_pd.write(ci, ident)
+    doc = qwen4_pd.read(cand / "result.json")
+    doc["service_identity_sha256"] = qwen4_pd.sha(ci.read_bytes())
+    return doc
+
+
+@pytest.mark.parametrize("host", ["other.invalid", "localhost"])
+def test_assess_binds_wildcard_scrapes_to_exact_probe_host(comparison, host):
+    plan, base, cand, bi, ci = comparison
+    doc = _wildcard_candidate(cand, ci)
+    # Make readiness agree with the substitution. Only the launch probe can disprove it.
+    readiness = doc["endpoint_readiness"]["decode"]
+    readiness["models_url"] = readiness["models_url"].replace("127.0.0.1", host)
+    for phase in (doc["quality_probe"], *doc["cohorts"]):
+        for snapshot in phase["pd_metrics"]["decode"].values():
+            snapshot["metrics_url"] = snapshot["metrics_url"].replace("127.0.0.1", host)
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("decode before metrics_url" in r for r in report["reasons"])
+
+
+def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = _wildcard_candidate(cand, ci)
+    for snapshot in doc["cohorts"][0]["pd_metrics"]["decode"].values():
+        snapshot["counters"]["generation_tokens_total"] += 5
+        snapshot["present_metrics"].remove("num_preemptions_total")
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
 
 
 def test_assess_rejects_missing_prometheus_counter_as_inconclusive(comparison):
