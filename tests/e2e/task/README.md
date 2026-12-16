@@ -109,8 +109,8 @@ Direct Codex runs three independent baseline/candidate pairs in AB/BA/AB
 order. It compares the median per-sweep metrics. Baseline spread is the range
 divided by the median for each scenario's primary metric. If the largest
 spread exceeds the improvement floor, every scenario must beat that spread
-or the verdict is INCONCLUSIVE. See `direct-final.json` for the samples or
-interruption reason and `optimization-metrics.json` for the shared summary.
+or the verdict is INCONCLUSIVE. See `*_direct-final.json` for the samples or
+interruption reason and `*_optimization-metrics.json` for the shared summary.
 
 ```bash
 export INFERRSI_TEST_AGENT_TASK=tests/e2e/task/qwen-image-21-turbo-agent.json
@@ -268,13 +268,18 @@ The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
 measurement, upstream pytest collection and the diagnostic replay. The task
 keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
 
-The Buildkite test job uploads `optimization-metrics.json` after campaign export.
+Metric JSON filenames use `<task>_<YYYYMMDD>_<step>_<report>.json`. The task
+is the JSON filename without its extension. The date is fixed at test start
+in Beijing time (UTC+8). Local runs without a Buildkite step key omit the
+step segment. The publication manifest keeps its fixed name `publication.json`.
+
+The Buildkite test job uploads `*_optimization-metrics.json` after campaign export.
 It contains hash-verified upstream scalar measurements from the baseline, rounds
 and final retest, along with per-scenario percentage changes and ratios. The final
 speedup is the smallest primary metric ratio across verified accepted retest
 samples. A latency ratio divides baseline time by candidate time. The report
 also includes the Benchmark step-acceptance summary.
-`agent-usage.json` records observed Codex input, cached input and output tokens
+`*_agent-usage.json` records observed Codex input, cached input and output tokens
 across completed turns. It reports partial coverage and leaves the complete
 session total unset when a started turn has no usage. The raw agent log still
 goes through the existing redaction path.

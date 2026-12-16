@@ -14,7 +14,7 @@ from threading import Event, Thread
 
 import pytest
 from agent_measurement import codex_usage, run_agent
-from optimization_artifacts import write_optimization_metrics
+from optimization_artifacts import metric_prefix, write_optimization_metrics
 
 from inferrsi.benchmark.omni_http.trial import performance_gate
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
@@ -86,10 +86,10 @@ def _save_agent_log(log, artifact_directory, *, private_values=None):
             destination.write(_redact_log_line(line, private_values))
 
 
-def _save_codex_usage(log, artifact_directory):
+def _save_codex_usage(log, artifact_directory, prefix):
     usage = codex_usage(log)
     usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
-    (artifact_directory / "agent-usage.json").write_text(
+    (artifact_directory / f"{prefix}agent-usage.json").write_text(
         json.dumps(usage, indent=2) + "\n", encoding="utf-8",
     )
     return usage
@@ -289,6 +289,7 @@ def test_agent_optimization(tmp_path):
     if not config_path:
         pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
     config_path = Path(config_path).resolve(strict=True)
+    metrics_prefix = metric_prefix(config_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     artifacts = ("buildkite-artifacts" if os.environ.get("BUILDKITE_BUILD_ID")
                  else os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY"))
@@ -500,10 +501,10 @@ def test_agent_optimization(tmp_path):
         summary_text = json.dumps(summary, indent=2) + "\n"
         if artifacts:
             artifact_directory = Path(artifacts)
-            (artifact_directory / f"round-profile-{evidence_id}.json").write_text(
+            (artifact_directory / f"{metrics_prefix}round-profile-{evidence_id}.json").write_text(
                 summary_text, encoding="utf-8",
             )
-            baseline_profile = artifact_directory / "baseline-profile-summary.json"
+            baseline_profile = artifact_directory / f"{metrics_prefix}baseline-profile-summary.json"
             if retained["kind"] == "baseline" and not baseline_profile.exists():
                 baseline_profile.write_text(summary_text, encoding="utf-8")
         return summary
@@ -596,7 +597,7 @@ def test_agent_optimization(tmp_path):
             artifact_directory = Path(artifacts)
             _save_agent_log(agent_log, artifact_directory)
             if using_codex and agent_log.is_file():
-                usage = _save_codex_usage(agent_log, artifact_directory)
+                usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
 
     try:
         subprocess.run(
@@ -616,7 +617,7 @@ def test_agent_optimization(tmp_path):
     initiator = final_initiators.get(final_id)
     if artifacts:
         artifact_directory = Path(artifacts)
-        (artifact_directory / "final-retest.json").write_text(
+        (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
             json.dumps({
                 "baseline_revision": source_revision,
                 "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
@@ -629,7 +630,7 @@ def test_agent_optimization(tmp_path):
             encoding="utf-8",
         )
         write_optimization_metrics(
-            artifact_directory / "optimization-metrics.json", campaign, report,
+            artifact_directory / f"{metrics_prefix}optimization-metrics.json", campaign, report,
             source_revision=source_revision, dataset=omni_config["dataset_id"],
             primary_metric=primary_metric, usage=usage,
         )

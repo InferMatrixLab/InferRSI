@@ -3,16 +3,26 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_direct_codex_optimization as direct
 from agent_measurement import _ready_for_retest
+from optimization_artifacts import metric_prefix
 from test_direct_codex_optimization import _authorized_ci_revision, _retest_verdict
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
+
+def test_metric_prefix_uses_beijing_start_date_and_step(monkeypatch):
+    started = datetime(2026, 12, 16, 16, 0, tzinfo=timezone.utc)
+    monkeypatch.delenv("BUILDKITE_STEP_KEY", raising=False)
+    assert metric_prefix("task/model.json", started=started) == "model_20261217_"
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", "direct")
+    assert metric_prefix("task/model.json", started=started) == "model_20261217_direct_"
 
 
 @pytest.mark.parametrize("failure", ["missing", "partial", "persistent"])
@@ -88,7 +98,14 @@ def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monk
     assert len(prompts) == 2 + direct.MAX_AGENT_ATTEMPTS
     assert "idea-1" in prompts[1] and "private-marker" not in prompts[1]
     assert "idea-2" in prompts[2] and '"outcome": "retained"' in prompts[2]
-    result = json.loads((tmp_path / "optimization-metrics.json").read_text())
+    summaries = list(tmp_path.glob(f"{direct.TASK.stem}_????????_*optimization-metrics.json"))
+    assert len(summaries) == 1
+    prefix = summaries[0].name.removesuffix("optimization-metrics.json")
+    for name in (
+        "agent-usage", "direct-final", "direct-metrics-initial-baseline", "round-profile-1",
+    ):
+        assert (tmp_path / f"{prefix}{name}.json").is_file()
+    result = json.loads(summaries[0].read_text())
     assert result["benchmark_summary"]["submitted_steps"] == 1
 
 

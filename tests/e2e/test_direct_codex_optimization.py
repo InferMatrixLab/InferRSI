@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import median
 
 import pytest
-from optimization_artifacts import measurement, write_benchmark_summary
+from optimization_artifacts import measurement, metric_prefix, write_benchmark_summary
 from test_agent_optimization import (
     OPTIMIZATION_GUIDANCE,
     _codex_command,
@@ -128,6 +128,7 @@ def _authorized_ci_revision(environment, checkout_commit):
 
 def test_direct_codex_optimization(tmp_path, monkeypatch):
     """Run only when an operator supplies the exact upstream revision."""
+    metrics_prefix = metric_prefix(TASK)
     ci = bool(os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID"))
     ci_source = {}
     if ci:
@@ -209,7 +210,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     rounds = []
     usage = None
     receipts = {}
-    final_path = output / "direct-final.json"
+    final_path = output / f"{metrics_prefix}direct-final.json"
 
     def incomplete(reason):
         final_path.write_text(json.dumps({
@@ -219,7 +220,8 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
 
     def summarize(verdict="INCONCLUSIVE", final_id=None):
         write_benchmark_summary(
-            output / "optimization-metrics.json", trials, rounds, source_revision=revision,
+            output / f"{metrics_prefix}optimization-metrics.json", trials, rounds,
+            source_revision=revision,
             dataset=bench["dataset_id"], primary_metric=primary, usage=usage,
             final_id=final_id, accepted=verdict == "PASS", verdict=verdict,
             wall_seconds=time.monotonic() - started,
@@ -262,7 +264,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         raw = result.read_bytes()
         observation = json.loads(raw)
         if phase == "observe-snapshot":
-            path = output / f"direct-metrics-{name}.json"
+            path = output / f"{metrics_prefix}direct-metrics-{name}.json"
             path.write_bytes(raw)
             receipts[name] = path, hashlib.sha256(raw).hexdigest()
         return observation
@@ -298,7 +300,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             with agent_log.open("ab") as log:
                 log.write(f"\n--- {label} {status} ---\n".encode())
             _save_agent_log(agent_log, output, private_values=private_log_values)
-            usage = _save_codex_usage(agent_log, output)
+            usage = _save_codex_usage(agent_log, output, metrics_prefix)
             summarize()
         return _turn_summary(agent_log, offset, private_log_values)
 
@@ -318,7 +320,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         evidence = measure(candidate, profile_name, search_deadline, phase="profile-snapshot")
         evidence["retained_patch_sha256"] = hashlib.sha256(best_patch).hexdigest()
         evidence["retained_metrics"] = _aggregate([retained_metrics], directions)
-        (output / f"{profile_name}.json").write_text(json.dumps(evidence), encoding="utf-8")
+        (output / f"{metrics_prefix}{profile_name}.json").write_text(
+            json.dumps(evidence), encoding="utf-8",
+        )
         prompt = (
             f"{config['prompt']}\n"
             f"Improve {primary} by at least {limits['min_improvement_pct']:g}% in each scenario. "
