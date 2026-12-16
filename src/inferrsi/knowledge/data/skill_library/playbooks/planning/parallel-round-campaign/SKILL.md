@@ -24,7 +24,7 @@ metadata:
       "applicability": {
         "scope": "A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes into one tree and measures a copy of that tree on every device group that fits.",
         "input_contract": "The outer-round budget, one glob per lane, the incumbent tree, a direction for each lane, the campaign metric, the gate sample count N, the gate request size when it matters, and the list of boot-breaking keys.",
-        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict pools the samples from every replica of the stacked tree and either promotes a successor or retains the incumbent.",
+        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict pairs incumbent and candidate samples by replica, workload, and repetition, requires at least the frozen minimum_pairs complete pairs, compares paired medians with the frozen min_improvement_pct, and either promotes a successor or retains the incumbent.",
         "failure_modes": [
           "A direction names a file or symbol that is absent from the incumbent or outside the lane glob",
           "A hypothesis note or an edit outside the glob is submitted as the lane change",
@@ -32,7 +32,9 @@ metadata:
           "A lane starts the server or edits the measure script",
           "One unsettled lane refuses the whole round",
           "The stacked tree is measured on one device group while other groups that fit sit idle",
-          "Samples from the replicas are judged as separate verdicts instead of one pooled median",
+          "Unpaired joint samples or each replica judged as its own promote verdict",
+          "Fewer complete pairs than the frozen minimum_pairs still promotes",
+          "Joint close ignores the frozen min_improvement_pct or reuses Lane means instead of AB pairs",
           "An extra outer round replaces a round that retained the incumbent",
           "A direction lands on a sibling product or device branch the gate request never runs",
           "A win measured on a smaller request size is treated as the contest metric"
@@ -40,16 +42,16 @@ metadata:
         "refusal_point": "Refuse a direction whose named file or symbol is not inside that lane's glob. Refuse a glob that matches no file. Do not submit a boot-breaking edit or an unchanged tree. Do not open an extra outer round to replace a round that retained the base."
       },
       "recommendations": [
-        "Freeze the outer-round budget, the lane globs, the gate metric, the sample count N, the request size when it is part of the metric, and the boot-breaking keys before round 1.",
+        "Freeze the outer-round budget, the lane globs, the gate metric, the sample count N, minimum_pairs, min_improvement_pct, the request size when it is part of the metric, and the boot-breaking keys before round 1.",
         "Reject a direction whose named file or symbol is not inside its glob, and re-dispatch once a lane that does not edit inside its glob.",
         "Send a boot-breaking edit back once in the same round; drop the lane if the key is still changed.",
-        "At joint close, run one copy of the stacked tree on every device group that fits, pool the samples, and decide on one median.",
+        "At joint close, run one copy of the stacked tree on every device group that fits, pair AB samples per replica, and promote only when complete pairs, paired medians, and min_improvement_pct clear.",
         "Count every closed round, whether the successor was promoted or the incumbent was retained.",
         "Name the served model path and the device branch the gate actually runs before assigning globs."
       ],
       "limitations": [
         "The procedure states how a declared lane campaign is assigned, measured, and counted. It does not choose a hardware resource layer.",
-        "When more than one replica runs, cross-device variation is part of the pooled median."
+        "When more than one replica runs, cross-device variation is part of the paired median gate."
       ],
       "provenance_readsets": []
     }
@@ -182,20 +184,32 @@ that fails to start is finished only after the boot-debug budget above is
 spent. An unsettled lane is that lane's negative result. It does not refuse the
 whole round.
 
+Freeze `minimum_pairs` and `min_improvement_pct` before round 1. The joint gate
+uses the same `min_improvement_pct` threshold as each lane assess.
+
 Close stacks only the lanes that passed their own measurement. Copy that one
 stacked tree onto every device group the round can hold. A group is the device
 count one lane used. Three lanes that each took two devices, with six devices
-free, means three servers. Each server runs the same stacked tree against the
-incumbent, alternating the two sides. Pool every finished sample. The gate is
-one median of the pooled candidate samples compared with one median of the
-pooled incumbent samples. A replica that does not become ready is left out. If
-every replica fails, retain the incumbent and do not invent a joint number. A
-joint result that is not strictly faster retains the incumbent. Write the
-round record either way. When the number of closed rounds reaches the budget,
-stop.
+free, means three replicas in parallel. Each replica boots the stacked tree once
+and alternates incumbent and candidate trials on the same process against a
+frozen incumbent snapshot—not the mean of lane baselines measured on other
+devices. Collect every finished sample from replicas whose lane assess passed.
 
-When only one device group fits, the close is that one server. That is the
-same rule with one replica.
+Enter the joint gate only through **complete pairs**: same replica, workload,
+and repetition must have both an incumbent arm and a candidate arm. Drop
+incomplete or conflicting pairs; an unpaired pool is not a verdict. Promote only
+when at least `minimum_pairs` complete pairs remain, the median of paired
+incumbent values is strictly worse than the median of paired candidate values
+on the gate metric (lower is better when the metric is latency), and the
+percent improvement clears `min_improvement_pct`. A replica that does not
+become ready, whose assess did not PASS, or that finishes with unreadable trials
+is left out of the promote pool. If every replica fails, pairing falls below
+`minimum_pairs`, or the threshold fails, retain the incumbent and do not invent
+a joint number. Write the round record either way. When the number of closed
+rounds reaches the budget, stop.
+
+When only one device group fits, the close is that one replica. That is the
+same pairing rule with `minimum_pairs` often 1.
 
 ## Continuous Lane (#1333) is not this playbook
 
@@ -208,7 +222,7 @@ campaigns onto Test / Round / joint-close steps above.
 | Progress unit | One **closed Round** (plan → all Lanes → joint close) | One **charged attempt** per claimed ticket (edit → serve → measure) |
 | Budget | Fixed **Round** count; promote and retain both count | Fixed **attempt** count; set `no_refill` when the budget must not extend after promote |
 | Stack close | Stacked tree + joint gate after each Round | **M0** merge queue promotes one winner at a time; no per-round stack measure |
-| Incumbent | Frozen per Round; joint uses pooled or averaged Lane baselines per harness mode | Lineage tree moves on promote; orphans need explicit adopt |
+| Incumbent | Frozen per Round; joint AB pairs against a frozen incumbent snapshot per replica (`joint_pairs`) | Lineage tree moves on promote; orphans need explicit adopt |
 | Gate examples | Image median latency, duplex clips | CannBench `official_score` (higher better), kernel eval jobs—**lanes never edit measure** |
 | Babysit | Watch closed-round count | Stage **watchdog** (+ optional multi-operator **chain** supervisor), relay health, cancel stale tickets |
 

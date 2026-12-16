@@ -22,12 +22,14 @@ metadata:
       "applicability": {
         "scope": "Operating one Test directory with a fixed Round budget, disjoint Lanes, a frozen gate metric, and promote-or-retain joint closes.",
         "input_contract": "Test name and directory, Round budget, Lane ids, gate metric and sample count N, fixed gate request, start tree, device and serve mapping, boot-breaking keys.",
-        "produced_artifact": "Per-Round records with Lane and joint medians, promote-or-retain decisions, history lines, and a successor only when the joint is strictly faster.",
+        "produced_artifact": "Per-Round records with Lane medians, joint paired medians, promote-or-retain decisions, history lines, and a successor only when the joint gate clears minimum_pairs, strict improvement, and min_improvement_pct.",
         "failure_modes": [
           "A second Test starts on Lanes or devices a live Test still holds",
           "A Round edits without booting, sampling, and closing",
           "A Lane starts the server or edits the measure script",
-          "The joint remeasures the incumbent instead of averaging finished Lane baselines",
+          "The joint substitutes Lane baseline means instead of pairing AB samples per replica",
+          "Joint close promotes with unpaired samples or fewer than minimum_pairs complete pairs",
+          "Joint close ignores the frozen min_improvement_pct",
           "A smaller-canvas win is treated as a larger-canvas contest result"
         ],
         "refusal_point": "Refuse edit-only Rounds as campaign progress. Refuse to open an extra Round to replace one that retained the incumbent. Refuse to continue from a prior successor unless the user names it."
@@ -35,7 +37,7 @@ metadata:
       "recommendations": [
         "Agree the Test name, Round budget, Lane ids, gate metric, N, request size, start tree, and devices before Round 1.",
         "Start incumbent samples as the Round opens, in parallel with planning and editing.",
-        "Close stacks only passing Lanes, measures the joint once, and counts promote and retain alike."
+        "Freeze minimum_pairs and min_improvement_pct before Round 1; close stacks passing Lanes, runs every fitting device group, pairs joint samples, and counts promote and retain alike."
       ],
       "limitations": [
         "Product-specific boot keys and serve scripts belong in the campaign record, not in this skill.",
@@ -58,7 +60,7 @@ keys in the campaign record. Do not copy product-specific keys into a new campai
 - **Round**: one outer cycle. Plan, edit, measure each Lane, then one joint close.
 - **Lane**: one editor with a glob that does not overlap the other Lanes.
 - **Incumbent**: the tree a Round diffs and measures against. Round 1's incumbent is the Test start tree.
-- **Successor**: the tree written when the joint measurement is strictly better. The next Round uses it. Any other close keeps the incumbent.
+- **Successor**: the tree written when the joint gate promotes: enough complete pairs, paired medians strictly better on the gate metric, and improvement at least the frozen `min_improvement_pct`. The next Round uses it. Any other close keeps the incumbent.
 
 A Test that asks for five Rounds closes five Rounds. Promoting and retaining both count. Do not open a sixth Round to replace a Round that kept the incumbent.
 
@@ -87,6 +89,8 @@ Write it down where the next operator will see it:
 - Which live servers and devices boot the candidate trees, and how the edited tree is mounted into those servers. Renaming containers for privacy does not remove this requirement.
 - The served model / entry path the gate actually exercises. Planner directions must aim there, not at sibling products in the same monorepo.
 - Boot-breaking keys for this service. A change to those keys is not a latency result.
+- Frozen `minimum_pairs` for joint close (how many complete replica/workload/repetition pairs must survive pairing to promote).
+- Frozen `min_improvement_pct` on the gate metric (same percent bar each Lane assess and the joint gate use).
 - Who may use which devices. A Lane never starts the server. The harness does.
 
 A config file handed over only as a secret source contributes that secret and nothing else. Do not copy its tools, memory, debug, or team settings into the agent config.
@@ -106,9 +110,9 @@ Each image comparison is the median of N end-to-end requests on the same process
 3. Refuse a boot-breaking edit before submit. Send that Lane back once and tell it to restore the key and edit the named bottleneck. A second failure stays rejected.
 4. Boot the candidate once. Readiness is that same boot. When the server is ready, take the candidate samples on that process. Do not stop it and boot it again for a clean measure. If the candidate does not become ready, hand the error message (ready-probe reason and serve log tail) back to that Lane's editing agent, let it debug inside the same Round, then boot and measure again. Repeat up to 30 times. After 30 failures, reject the Lane with no candidate samples.
 5. Compare that Lane's candidate samples with the incumbent samples taken on the same devices.
-6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree once and, when it is ready, take its samples on that process. That one measurement is the joint candidate. Do not measure the incumbent again. Its number is the mean of the Lane incumbent samples already taken this Round. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend the joint samples.
+6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree on every device group the Round can use in parallel (each group is one replica). On each replica, alternate incumbent and candidate trials on the same process against a frozen incumbent snapshot—do not reuse the mean of Lane incumbent samples as the joint incumbent. Pair samples by replica, workload, and repetition; drop incomplete pairs. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend joint samples.
 7. An unsettled Lane is that Lane's negative result. Rewrite it to rejected and still close the Round. One unsettled Lane does not refuse the Round.
-8. A joint result that is not strictly faster on the gate metric keeps the incumbent. Write the Round record either way. Stop when the closed count reaches the budget.
+8. Promote only when at least `minimum_pairs` complete pairs remain, the paired medians are strictly better on the gate metric, and the percent improvement clears `min_improvement_pct`. Any other joint result keeps the incumbent. Write the Round record either way. Stop when the closed count reaches the budget.
 
 ## Measurement schedule
 
@@ -116,9 +120,9 @@ The incumbent tree is frozen when the Round opens. Lane edits do not change it, 
 
 - As the Round opens, start the incumbent samples on each Lane's own devices. That runs at the same time as planning and editing.
 - A Lane's candidate is compared only with the incumbent samples from those same devices. Do not reuse another Lane's baseline.
-- The joint close runs on one named device pair after the Lane serves have released it. Boot the stacked tree once, and take the candidate samples on that same process. One joint candidate measurement is enough.
-- Do not take another incumbent measurement at close. Average the incumbent samples the Lanes already finished this Round. A Lane that did not finish its incumbent samples is left out of the mean. The Lane count varies, so the mean is over the Lanes that finished, not over a fixed five.
-- Record the joint incumbent as that mean, and say how many Lane baselines went into it. The candidate number is from the joint device. The incumbent number mixes the Lane devices. That is the chosen comparison.
+- After Lane serves release devices, run joint close on every device group that fits, in parallel. Each replica boots the stacked tree once and measures incumbent and candidate together on that process.
+- Pair joint samples by replica, workload, and repetition. An unpaired arm does not count toward `minimum_pairs`. The joint gate is the median of paired incumbent values versus the median of paired candidate values, with the same `min_improvement_pct` frozen before Round 1.
+- Record how many complete pairs entered the gate, how many replicas contributed, and the paired medians. Lane incumbent samples on other devices are not substituted for joint incumbent arms.
 - A Lane that never becomes ready has still spent its incumbent samples. That cost sits under the editing, and it is accepted. Do not measure the incumbent a second time after the failure.
 
 One sample is one full request that runs until the service finishes the reply. The gate metric may cover only the first tokens of each reply inside that request. Fix the input before Round 1 and use it for every incumbent sample, every Lane candidate, and the joint candidate. Do not repeat a long input just to enlarge the sample count.
@@ -142,7 +146,9 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 - Do not let a Lane start the server, edit the measure script, or submit a tree that only changed outside its glob.
 - Do not wait until editing finishes to start the incumbent samples. Do not boot a tree, confirm that it is ready, stop it, and boot it again for the samples.
 - Do not measure the incumbent a second time for a Lane that never became ready. The samples started at Round open are the only incumbent measurement for that device pair.
-- Do not measure the incumbent again at joint close. Use the mean of the Lane baselines already finished in that Round.
+- Do not promote from unpaired joint samples or from fewer than `minimum_pairs` complete pairs.
+- Do not treat a thin joint win as promote when improvement is below the frozen `min_improvement_pct`.
+- Do not substitute the mean of Lane incumbent samples for joint incumbent arms; the harness pairs AB trials per replica.
 - Do not change startup concurrency, batch shape, or device placement and assume the configured memory budget is the only thing that matters. Concurrent startup can exhaust memory even when the steady-state budget is unchanged. Leave the known-safe startup mode unless the user asks.
 - Do not refuse a whole Round because one Lane is unsettled.
 - Do not repeat the joint measurement N times because the Test has N Rounds. Each Round closes once.
@@ -155,10 +161,10 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 - Do not treat HTTP 429 and `401 Key is blocked` the same way. 429: wait about one minute and resume that call. Key blocked: stop hammering, poll `/v1/models` until that key is 200 again, then resume. Do not re-dispatch as if it were a normal edit failure.
 - Do not drop a Lane on the first boot failure during measure. Return the error to the editing agent and retry up to 30 times in the same Round.
 - Do not judge an image lane on 3 samples. Take 30 requests and use the median. Do not treat the max-min of those 30 as the pass bar.
-- Do not read one Lane's median as the campaign speed. Judge a Lane only against its own incumbent samples. Promotion is the joint on the lead server.
+- Do not read one Lane's median as the campaign speed. Judge a Lane only against its own incumbent samples. Promotion is the paired joint gate across every fitting replica, not a single Lane pass.
 - Do not assign or keep an edit the author placed on a CUDA-only or CPU-only branch while the gate runs on NPU. Do not treat a cached boolean, a hoisted import, or a shorter idle timeout as a latency result.
 - The hypothesis file is `/traces/hypothesis.txt`. A note written under `/work/traces/` does not enter the round record.
-- Do not treat three Lane passes as a joint win. Promotion is only the stacked median on the lead server. Several thin Lane passes can still retain.
+- Do not treat three Lane passes as a joint win. Promotion is only the stacked joint gate with enough complete pairs and a clearing `min_improvement_pct`. Several thin Lane passes can still retain.
 - Do not assign sibling-product or dead-code symbols while the gate exercises a different served model path. A Lane that only reports "not on this path" still burned the Round.
 - Do not equate a smaller-canvas campaign median with a contest metric that freezes a larger size. Start a new Test with the contest size if that is the goal.
 - After a structural win of about a second (for example batched VAE tiles), prefer the next Round to attack another large stage. Do not burn the remaining budget on init-once selectors and 0.01 s stacks.
