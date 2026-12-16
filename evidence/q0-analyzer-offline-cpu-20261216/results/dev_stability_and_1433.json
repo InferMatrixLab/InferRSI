@@ -1,0 +1,29 @@
+{
+  "contract_1433": {
+    "dev_insufficient_notes": [
+      "raw.note='At least 6 pairs are needed at this confidence'",
+      "{\"observed\": \"insufficient_pairs\"}"
+    ],
+    "dev_min_dups": [],
+    "dev_rank_dups": [],
+    "heldout_insufficient_notes": [
+      "raw.note='At least 6 pairs are needed at this confidence'",
+      "{\"observed\": \"insufficient_pairs\"}"
+    ],
+    "heldout_min_dups": [],
+    "heldout_rank_dups": []
+  },
+  "dev_grid_plateau": {
+    "improved_zero_reg": 162,
+    "max_margin_weights_dev_only": {
+      "min_share": 0.0,
+      "paired_candidate_share": 1.5,
+      "paired_confirmed_regression": 2.5,
+      "paired_uncertain_share": 0.0
+    },
+    "max_min_hit_margin_on_dev": 0.405457,
+    "perfect_zero_reg": 153,
+    "regressed_points": 0,
+    "total": 189
+  }
+}

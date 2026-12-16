@@ -1,0 +1,36 @@
+{
+  "base": {
+    "id": "default",
+    "version": 1,
+    "weights": {
+      "min_share": 0.0,
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.0,
+      "paired_uncertain_share": 0.0
+    }
+  },
+  "bounds": {
+    "min_share": [
+      0.0,
+      0.1,
+      0.05
+    ],
+    "paired_candidate_share": [
+      0.5,
+      1.5,
+      0.5
+    ],
+    "paired_confirmed_regression": [
+      0.0,
+      3.0,
+      0.5
+    ],
+    "paired_uncertain_share": [
+      0.0,
+      1.0,
+      0.5
+    ]
+  },
+  "fixed": {},
+  "version": 1
+}
