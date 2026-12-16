@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from optimization import (
     SPEC,
     evaluate,
     inspect_ci,
+    invalid_patch_result,
     parser,
     read_patch,
     sha,
@@ -82,11 +84,17 @@ def run(args):
     settings = validate_arguments(["--repo", str(repo), "--model", str(model),
                                    "--reference", str(args.reference)])
     output.mkdir(parents=True)
+    try:
+        patch = read_patch(args.candidate)
+    except ValueError as error:
+        result = invalid_patch_result(args.candidate)
+        (output / "result.json").write_text(json.dumps(result) + "\n", encoding="utf-8")
+        print(error, file=sys.stderr)
+        raise SystemExit(2) from None
     for name in FILES:
         target = output / "baseline" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.reference / name, target)
-    patch = read_patch(args.candidate)
     (output / "engine.patch").write_bytes(patch)
     proc = measure(repo, model, output / "ci", patch)
     result = evaluate(output, args.candidate, settings)

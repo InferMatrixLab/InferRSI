@@ -19,10 +19,18 @@ def sha(path):
 
 
 def read_patch(path):
-    patch = ast.literal_eval(path.read_text(encoding="utf-8"))
-    if not isinstance(patch, str) or (patch and not patch.startswith("diff --git ")):
-        raise ValueError("Expected a Git patch encoded as one string literal")
-    return patch.encode("utf-8")
+    try:
+        patch = ast.literal_eval(path.read_text(encoding="utf-8"))
+        if isinstance(patch, str) and (not patch or patch.startswith("diff --git ")):
+            return patch.encode("utf-8")
+    except (SyntaxError, ValueError, RecursionError):
+        pass
+    raise ValueError("Expected a Git patch encoded as one string literal")
+
+
+def invalid_patch_result(candidate):
+    return {"status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_patch_encoding",
+            "candidate_sha256": sha(candidate), "eligible": False, "score": None}
 
 
 def parser(*, require_reference=True):
@@ -171,8 +179,20 @@ def assess(directory, settings, execution):
     if not result.is_file():
         return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
                 "reason": "missing_or_failed_ci", "score": None}
-    data = evaluate(output, directory / "candidate.py", settings)
-    if (json.loads(result.read_bytes()) != data or execution["returncode"] != 0
+    candidate = directory / "candidate.py"
+    recorded = json.loads(result.read_bytes())
+    if recorded.get("status") == "candidate_failure":
+        # Only accept a rejection that can be reproduced from the exact submission.
+        if (recorded != invalid_patch_result(candidate) or execution["status"] != "failed"
+                or execution["returncode"] != 2):
+            raise ValueError("Invalid patch rejection or process status mismatch")
+        try:
+            read_patch(candidate)
+        except ValueError:
+            return {**recorded, "evidence_files": {"measurement/result.json": sha(result)}}
+        raise ValueError("Valid patch encoding was rejected")
+    data = evaluate(output, candidate, settings)
+    if (recorded != data or execution["returncode"] != 0
             or execution["status"] != "completed"):
         raise ValueError("CI result or process status mismatch")
     files = ["result.json", "engine.patch",

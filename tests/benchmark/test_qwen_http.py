@@ -5,6 +5,7 @@ import json
 import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -167,7 +168,7 @@ def test_baseline_retest_and_swapped_measurement(tmp_path, protocol):
         mod["evaluate"](out, candidate, settings)
 
 
-def test_skipped_incomplete_and_injected_code(tmp_path, protocol):
+def test_skipped_and_incomplete_evidence(tmp_path, protocol):
     mod, args = protocol
     fixture_ci(tmp_path / "skip", tmp_path / "model", skip=True)
     with pytest.raises(ValueError, match="Skipped"):
@@ -176,10 +177,40 @@ def test_skipped_incomplete_and_injected_code(tmp_path, protocol):
         "completed_requests": 1, "failed_requests": 1})
     with pytest.raises(ValueError, match="measured checkout"):
         mod["validate_arguments"](args)
+
+
+@pytest.mark.parametrize("source", ['"""', "print('should not execute')", "123", "'not a patch'"])
+def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
     candidate = tmp_path / "candidate.py"
-    candidate.write_text("print('should not execute')", encoding="utf-8")
-    with pytest.raises(ValueError):
+    candidate.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected a Git patch"):
         mod["read_patch"](candidate)
+    output = tmp_path / "measurement"
+    execution = {"status": "failed", "returncode": 2}
+    assert mod["assess"](tmp_path, settings, execution)["status"] == "infrastructure_failure"
+    proc = subprocess.run([sys.executable, str(TASK / "benchmark.py"), *args,
+                           "--output-dir", output, "--candidate", candidate],
+                          capture_output=True, text=True)
+    assert proc.returncode == 2 and "Expected a Git patch" in proc.stderr
+    assert "should not execute" not in proc.stdout
+    assert not (output / "ci").exists()
+    assessment = run_task_protocol(
+        TASK, digest(TASK / "optimization.py"), "assess",
+        directory=tmp_path, settings=settings, execution=execution,
+    )
+    assert assessment["status"] == "candidate_failure" and assessment["score"] is None
+    assert assessment["reason"] == "invalid_patch_encoding" and not assessment["eligible"]
+    assert assessment["candidate_sha256"] == digest(candidate)
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tmp_path, settings, {"status": "failed", "returncode": 1})
+    candidate.write_text('""', encoding="utf-8")
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tmp_path, settings, execution)
+    put(output, "result.json", mod["invalid_patch_result"](candidate))
+    with pytest.raises(ValueError, match="Valid patch encoding"):
+        mod["assess"](tmp_path, settings, execution)
 
 
 def test_model_integrity(tmp_path, monkeypatch):
@@ -191,6 +222,18 @@ def test_model_integrity(tmp_path, monkeypatch):
     (tmp_path / "test").write_bytes(b"changed")
     with pytest.raises(ValueError, match="digest mismatch"):
         bench["verify_model"](tmp_path)
+
+
+def test_container_deadline_requires_run_id(tmp_path, monkeypatch):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash unavailable")
+    monkeypatch.setenv("QWEN_DEADLINE", "1")
+    monkeypatch.delenv("QWEN_RUN_ID", raising=False)
+    script = TASK.parents[4] / "tools/experiments/qwen_http_container.sh"
+    proc = subprocess.run([bash, str(script), "run"], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 2 and "32 lowercase hex digits in QWEN_RUN_ID" in proc.stderr
+    assert not (tmp_path / "run").exists()
 
 
 @pytest.mark.parametrize("mode,copy_rc", [

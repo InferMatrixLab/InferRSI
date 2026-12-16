@@ -234,7 +234,8 @@ offline with `python -m pytest tests/benchmark/test_indexer_replay.py`.
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
-outputs cannot replace device evidence. The Realtime probe requires an authorized service.
+outputs cannot replace device evidence. The Realtime probe requires a designated service and
+explicit permission to use it.
 Benchmark maintainers own the [Qwen HTTP container](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
 It provides a disposable Ascend environment for an individual evaluation or a standard
 benchmark session. Results are copied out before cleanup. Run

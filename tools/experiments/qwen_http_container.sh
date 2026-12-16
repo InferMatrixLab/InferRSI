@@ -4,7 +4,10 @@
 set -euo pipefail
 if [[ -n ${QWEN_DEADLINE:-} ]]; then
     # Keep a device-side deadline even if a remote controller disconnects.
-    [[ $QWEN_DEADLINE =~ ^[0-9]+$ && $QWEN_RUN_ID =~ ^[0-9a-f]{32}$ ]]
+    if [[ ! $QWEN_DEADLINE =~ ^[0-9]+$ || ! ${QWEN_RUN_ID:-} =~ ^[0-9a-f]{32}$ ]]; then
+        echo 'Expected a Unix timestamp in QWEN_DEADLINE and 32 lowercase hex digits in QWEN_RUN_ID' >&2
+        exit 2
+    fi
     remaining=$((QWEN_DEADLINE - $(date +%s)))
     (( remaining > 0 )) || exit 124
     unset QWEN_DEADLINE
