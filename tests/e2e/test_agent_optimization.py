@@ -13,8 +13,11 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-from agent_measurement import run_agent
-from upstream_omni import freeze_runner
+from agent_measurement import codex_usage, run_agent
+from optimization_artifacts import write_optimization_metrics
+
+from inferrsi.benchmark.omni_http.trial import performance_gate
+from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
@@ -38,11 +41,14 @@ def _redact_log_line(text, private_values):
     return sanitized_text(text, default="", limit=None)
 
 
-def _save_agent_log(log, artifact_directory):
+def _save_agent_log(log, artifact_directory, *, private_values=None):
     if log.is_symlink() or not log.is_file():
         return
     artifact_directory.mkdir(parents=True, exist_ok=True)
-    private_values = _private_log_values()
+    if private_values is None:
+        private_values = _private_log_values()
+        encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
+        private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
     with log.open(encoding="utf-8", errors="replace") as source, (
         artifact_directory / "agent.log"
     ).open("w", encoding="utf-8") as destination:
@@ -50,17 +56,33 @@ def _save_agent_log(log, artifact_directory):
             destination.write(_redact_log_line(line, private_values))
 
 
-@contextmanager
+def _save_codex_usage(log, artifact_directory):
+    usage = codex_usage(log)
+    usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
+    (artifact_directory / "agent-usage.json").write_text(
+        json.dumps(usage, indent=2) + "\n", encoding="utf-8",
+    )
+    return usage
+
+
 def _stream_upstream_logs(campaign, *attempt_patterns):
-    private_values = _private_log_values()
+    patterns = [
+        f"{pattern}/execution/{suffix}"
+        for pattern in attempt_patterns
+        for suffix in ("*/*/pytest.log", "*/stderr.log")
+    ]
+    return _stream_measurement_logs(campaign, patterns, _private_log_values())
+
+
+@contextmanager
+def _stream_measurement_logs(campaign, patterns, private_values):
+    campaign = campaign.resolve()
     offsets = {}
     stop = Event()
 
     def drain(*, complete=False):
-        for pattern in attempt_patterns:
-            logs = sorted(campaign.glob(f"{pattern}/execution/*/*/pytest.log"))
-            logs.extend(sorted(campaign.glob(f"{pattern}/execution/*/stderr.log")))
-            for log in logs:
+        for pattern in patterns:
+            for log in sorted(campaign.glob(pattern)):
                 try:
                     if (log.is_symlink() or not log.is_file()
                             or not log.resolve().is_relative_to(campaign)):
@@ -166,6 +188,7 @@ def _managed_session_options(config):
         "--scope": f"{session['workload']} C{config['omni_bench']['concurrency']}",
         "--repetitions": session["repetitions"],
         "--warmups": session.get("warmups", 0),
+        # Exploratory mode requires strict progress over the parent, with no step floor.
         "--min-improvement-pct": 0,
         "--rounds": session["rounds"],
         "--max-minutes": session["max_minutes"],
@@ -199,7 +222,7 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
         "environment.device_model": config["device"]["model"].strip(),
         "protocol.comparison": options["--comparison"],
         "protocol.execution_protocol": "task_protocol",
-        "protocol.profiling": "no",
+        "protocol.profiling": "yes" if config.get("profiling") is not None else "no",
         "protocol.target_kind": "relative_improvement_pct",
         "protocol.quality_comparator": "at_least",
         "protocol.quality_limit": 1,
@@ -209,7 +232,7 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
         "protocol.quality_benchmark": config["omni_bench"]["dataset_id"],
         "protocol.quality_metric": options["--quality-key"],
         "protocol.timing_boundary": options["--scope"],
-        "protocol.target_value": acceptance["min_improvement_pct"],
+        "protocol.target_value": config["omni_bench"]["performance_gate"]["min_improvement_pct"],
         "environment.repetitions": options["--repetitions"],
         "environment.rounds": options["--rounds"],
         "environment.max_minutes": options["--max-minutes"],
@@ -275,7 +298,12 @@ def test_agent_optimization(tmp_path):
     assert type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
     omni_config = config["omni_bench"]
     assert omni_config["dataset_id"], "Set omni_bench.dataset_id to the approved dataset ID"
-    tolerance = omni_config["performance_gate"]["max_regression_pct"]
+    gate_config = omni_config["performance_gate"]
+    tolerance = gate_config["max_regression_pct"]
+    primary_metric = gate_config["primary_metric"]
+    minimum_gain = gate_config["min_improvement_pct"]
+    assert primary_metric in omni_config["metrics"]
+    assert type(minimum_gain) in (int, float) and math.isfinite(minimum_gain) and minimum_gain >= 0
     assert type(tolerance) in (float, int) and math.isfinite(tolerance) and tolerance >= 0
     assert omni_config["metrics"] and set(omni_config["metrics"].values()) <= {
         "minimize", "maximize",
@@ -290,11 +318,23 @@ def test_agent_optimization(tmp_path):
     task_prompt = (
         f"Optimize {config['model']['repo_id']} on {device_scope}. "
         f"Run {options['--scope']}. {objective}. "
+        f"Final retest requires at least {minimum_gain:g}% improvement in {primary_metric} "
+        "in every scenario. Smaller gains can be retained during search. Keep improving "
+        "the retained version until the target is reached or the search budget runs out. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
     )
+    profiling = config.get("profiling")
+    if profiling is not None:
+        assert isinstance(profiling, dict), "Set profiling to an object"
+        requests = profiling.get("requests")
+        assert type(requests) is int and requests > 0, "profiling.requests must be positive"
     guard = tmp_path / "reference-guard.json"
     guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
     staged.mkdir(exist_ok=True)
+    if profiling is not None:
+        (staged / "diagnostic-profiling.json").write_text(
+            json.dumps({**profiling, "cadence": "before_each_round"}), encoding="utf-8",
+        )
     if contributor_intent:
         (staged / "contributor-intent.md").write_text(
             contributor_intent.strip() + "\n", encoding="utf-8",
@@ -331,7 +371,7 @@ def test_agent_optimization(tmp_path):
         } | agent_keys},
         "PYTHONPATH": os.pathsep.join(pythonpath),
     }
-    benchmark = [sys.executable, str(Path(__file__).with_name("omni_bench_trial.py"))]
+    benchmark = [*cli, "benchmarks", "run", "omni-http-e2e"]
     benchmark_options = ["--campaign", str(campaign)]
     measure = shlex.join([
         *benchmark, "measure-snapshot", "{result}", "--snapshot", "{candidate}",
@@ -400,6 +440,34 @@ def test_agent_optimization(tmp_path):
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
         )
+    def profile_retained(evidence_id, remaining):
+        from inferrsi.harness.manager import read_session_records
+
+        _, state, _ = read_session_records(campaign)
+        retained = state["comparison_parent"]
+        snapshot = (campaign / retained["path"]).resolve(strict=True)
+        assert snapshot.is_relative_to(campaign.resolve())
+        output = tmp_path / "round-profiling" / evidence_id
+        output.mkdir(parents=True)
+        profile_result = output / "summary.json"
+        subprocess.run(
+            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
+             "--protocol", str(staged)],
+            cwd=config_path.parent, env=environment, check=True, timeout=remaining,
+        )
+        summary = json.loads(profile_result.read_text(encoding="utf-8"))
+        summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
+                       retained_score=retained["score"])
+        summary_text = json.dumps(summary, indent=2) + "\n"
+        if artifacts:
+            artifact_directory = Path(artifacts)
+            (artifact_directory / f"round-profile-{evidence_id}.json").write_text(
+                summary_text, encoding="utf-8",
+            )
+            baseline_profile = artifact_directory / "baseline-profile-summary.json"
+            if retained["kind"] == "baseline" and not baseline_profile.exists():
+                baseline_profile.write_text(summary_text, encoding="utf-8")
+        return summary
     prompt = (
         f"{task_prompt.strip()}\n\n"
         f"Campaign directory: {campaign}\n"
@@ -416,7 +484,10 @@ def test_agent_optimization(tmp_path):
         )
     agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
                                           if key in os.environ}}
-    if Path(agent_command[0]).stem == "codex":
+    using_codex = Path(agent_command[0]).stem == "codex"
+    if using_codex:
+        if "--json" not in agent_command:
+            agent_command.insert(agent_command.index("exec") + 1, "--json")
         runtime_home = tmp_path / "agent-home"
         runtime_home.mkdir(exist_ok=True)
         agent_environment.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
@@ -445,6 +516,14 @@ def test_agent_optimization(tmp_path):
         )
     relay = shlex.join([sys.executable, str(Path(__file__).with_name("agent_measurement.py")),
                         str(tmp_path / "agent-measurement")])
+    if profiling is not None:
+        prompt += (
+            f"Before editing in every round, restore the retained source and run {relay} profile. "
+            "Use the fresh diagnostic trace and settled measurements to analyze the retained "
+            "version's bottleneck. Record the diagnosis before editing. Cite the returned "
+            "evidence ID and a measured hotspot with its time or count in your round hypothesis, "
+            "and explain the expected effect. Profile replay is separate from scored timing.\n"
+        )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
         f"Request independent retesting with {relay} final --reason '<why search stopped>'. "
@@ -452,6 +531,9 @@ def test_agent_optimization(tmp_path):
     )
     (tmp_path / "agent-prompt.txt").write_text(prompt, encoding="utf-8")
     agent_log = tmp_path / "agent.log"
+    usage = None
+    agent_failure = None
+    final_initiators = {}
     try:
         with _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
@@ -459,20 +541,33 @@ def test_agent_optimization(tmp_path):
             search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
+                profile=profile_retained if profiling is not None else None,
+                minimum_score=1 + minimum_gain / 100,
             )
-    except subprocess.TimeoutExpired:
-        print("Optimization search stopped: agent or measurement command timed out.", flush=True)
-        raise
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
+        agent_failure = failure
+        if isinstance(failure, subprocess.TimeoutExpired):
+            print("Optimization search stopped: agent or measurement timed out.", flush=True)
+        if not artifacts:
+            raise
     finally:
         if artifacts:
-            _save_agent_log(agent_log, Path(artifacts))
+            artifact_directory = Path(artifacts)
+            _save_agent_log(agent_log, artifact_directory)
+            if using_codex and agent_log.is_file():
+                usage = _save_codex_usage(agent_log, artifact_directory)
 
-    subprocess.run(
-        [*cli, "export", "--input", str(campaign), "--output", str(export)],
-        cwd=config_path.parent,
-        env=environment,
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [*cli, "export", "--input", str(campaign), "--output", str(export)],
+            cwd=config_path.parent,
+            env=environment,
+            check=True,
+        )
+    except subprocess.CalledProcessError as export_error:
+        if agent_failure is not None:
+            raise agent_failure from export_error
+        raise
     report_bytes = (export / "campaign-result.json").read_bytes()
     report = json.loads(report_bytes)
     final = report["final"]
@@ -492,6 +587,13 @@ def test_agent_optimization(tmp_path):
             }, indent=2) + "\n",
             encoding="utf-8",
         )
+        write_optimization_metrics(
+            artifact_directory / "optimization-metrics.json", campaign, report,
+            source_revision=source_revision, dataset=omni_config["dataset_id"],
+            primary_metric=primary_metric, usage=usage,
+        )
+    if agent_failure is not None:
+        raise agent_failure
     selected = report["selected_candidate"]
     assert selected and selected.get("kind") == "candidate", (
         search_summary or "No optimized candidate was selected.", report["acceptance"],
@@ -521,7 +623,11 @@ def test_agent_optimization(tmp_path):
         assert hashlib.sha256(raw).hexdigest() == digest
         measurement = json.loads(raw)
         gate = measurement["performance_gate"]
-        assert gate["max_regression_pct"] == tolerance and gate["passed"], gate
+        checked_gate = performance_gate(
+            measurement["comparison"], tolerance,
+            primary_metric=primary_metric, min_improvement_pct=minimum_gain,
+        )
+        assert gate == checked_gate and checked_gate["passed"], checked_gate
         final_measurements.append({
             "receipt_sha256": digest,
             "comparison": measurement["comparison"],

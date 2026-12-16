@@ -1,8 +1,8 @@
 # Engineering benchmark tasks
 
-The library contains five executable optimization workloads. Each package
-includes its task definition, baseline, input/model requirements, validation
-protocol and license. All packages live directly under
+The library contains executable optimization workloads. Each package
+defines its inputs, measurement and validation protocol, and license.
+All packages live directly under
 `src/inferrsi/benchmark/tasks/`.
 
 For a complete optimization benchmark driven by the current Agent, use the
@@ -18,6 +18,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | Package | Optimization target | Execution entry |
 | --- | --- | --- |
 | `minimax-h3-dit-cuda` | MiniMax-H3 FL2VA dense 50-block forward on two B300s | `inferrsi benchmarks run minimax-h3-dit-cuda` |
+| `omni-http-e2e` | Frozen upstream vLLM-Omni HTTP workloads against a project snapshot | `inferrsi benchmarks run omni-http-e2e` |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
@@ -32,6 +33,7 @@ Discovery reads packaged resources and works without device libraries.
 inferrsi benchmarks list
 inferrsi benchmarks list --iterative
 inferrsi benchmarks show minimax-h3-dit-cuda
+inferrsi benchmarks show omni-http-e2e
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
@@ -58,6 +60,7 @@ arguments. Examples below display the task's own supported arguments.
 
 ```bash
 inferrsi benchmarks run minimax-h3-dit-cuda --help
+inferrsi benchmarks run omni-http-e2e --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help

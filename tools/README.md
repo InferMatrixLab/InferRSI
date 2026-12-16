@@ -239,10 +239,11 @@ explicit permission to use it.
 Benchmark maintainers own the [Qwen HTTP container](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
 It provides a disposable Ascend environment for an individual evaluation or a standard
 benchmark session. Results are copied out before cleanup. Run
-`python -m pytest tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py tests/benchmark/test_qwen_http.py`.
+`python -m pytest tests/apps/test_direction_alpha_replay.py tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py tests/benchmark/test_qwen_http.py`.
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |

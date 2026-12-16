@@ -8,6 +8,20 @@ cache_image="$INFERRSI_E2E_IMAGE_REPOSITORY:build-cache-arm64"
 omni_git_url=${INFERRSI_E2E_OMNI_GIT_URL:-https://github.com/vllm-project/vllm-omni.git}
 
 revision=${INFERRSI_E2E_OMNI_COMMIT:-}
+base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}
+rsi_test=0
+if [[ ${1:-} == --rsi-test ]]; then
+    rsi_test=1
+    suffix=${INFERRSI_E2E_IMAGE_SUFFIX:?Set a separate image suffix for RSI Test}
+    [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2
+    image="$image$suffix"
+    cache_image="$cache_image$suffix"
+    base_image=quay.io/atlas-ci/vllm-ascend:v0.34.0
+    if [[ ! $revision =~ ^[0-9a-f]{40}$ ]]; then
+        echo "RSI Test requires INFERRSI_E2E_OMNI_COMMIT to be a full SHA." >&2
+        exit 2
+    fi
+fi
 track_main=0
 if [[ -z $revision ]]; then
   main_ref=$(git -c http.version=HTTP/1.1 ls-remote --exit-code "$omni_git_url" refs/heads/main)
@@ -22,7 +36,8 @@ fi
 printf 'vLLM-Omni baseline: %s\n' "$revision"
 
 args=(
-  --build-arg "ASCEND_BASE_IMAGE=${ASCEND_BASE_IMAGE:-quay.io/ascend/vllm-omni:v0.34.0}"
+  --build-arg "ASCEND_BASE_IMAGE=$base_image"
+  --build-arg "RSI_TEST_IMAGE=$rsi_test"
   --build-arg "VLLM_OMNI_COMMIT=$revision"
   --build-arg "VLLM_OMNI_TRACK_MAIN=$track_main"
   --build-arg "VLLM_OMNI_GIT_URL=$omni_git_url"

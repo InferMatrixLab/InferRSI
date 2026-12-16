@@ -3,6 +3,7 @@
   "packages": [
     "minimax-h3-dit-cuda",
     "moe-forward-npu",
+    "omni-http-e2e",
     "qwen21-denoise-npu",
     "qwen3-tts-npu",
     "qwen4-35b-ttft-npu",
