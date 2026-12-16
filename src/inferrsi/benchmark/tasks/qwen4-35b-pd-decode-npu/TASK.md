@@ -128,7 +128,8 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    (`--verify-assets full` default), hashes both the `vllm-ascend` source tree and the PD
    proxy script, refuses to attach if any target API or KV port already has a listener,
    launches Prefill (`0,1`) and Decode (`2,3`), waits for both `/v1/models` endpoints,
-   launches the PD Proxy, waits for Proxy `/v1/models`, and only then starts an ephemeral
+   launches the PD Proxy, waits for Proxy `/v1/models` and `/healthcheck` (`status == "ok"`,
+   `prefill_instances >= 1`, `decode_instances >= 1`), and only then starts an ephemeral
    loopback session-attestation listener bound to **all three** child processes and atomically
    writes `<new-identity.json>` with `launch_mode="live"`, `launch_session_id`, `launch_pids`,
    and per-role `readiness`. On POSIX, each child (`prefill`, `decode`, `proxy`) runs in its
@@ -157,7 +158,7 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
 
    `collect` verifies the live 3-process identity, performs challenge-response session
    attestation before and after collection, live-probes `/v1/models` on Proxy, Prefill, and
-   Decode, runs warmups, executes the 6-case EN/ZH deterministic `temperature=0` Needle
+   Decode plus Proxy `/healthcheck`, runs warmups, executes the 6-case EN/ZH deterministic `temperature=0` Needle
    quality probe (`ignore_eos=false`, `finish_reason == "stop"`), and then runs each
    configured throughput concurrency cohort (`4096 -> 1024`, `ignore_eos=true`) with unique
    per-request `PREFIX_NONCE` headers, mandatory integer `cached_tokens`, and before/after

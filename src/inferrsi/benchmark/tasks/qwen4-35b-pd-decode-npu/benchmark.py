@@ -979,11 +979,49 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
+def _validate_healthcheck_record(
+    record: object,
+    *,
+    expected_port: int | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live proxy /healthcheck readiness record")
+    if record.get("http_status") != 200 or record.get("status") != "ok":
+        raise ValueError("Proxy /healthcheck record does not verify status='ok'")
+    prefill_n = record.get("prefill_instances")
+    decode_n = record.get("decode_instances")
+    if type(prefill_n) is not int or prefill_n < 1 or type(decode_n) is not int or decode_n < 1:
+        raise ValueError("Proxy /healthcheck must confirm >= 1 prefill and >= 1 decode instance")
+    digest = record.get("healthcheck_response_sha256")
+    if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Proxy /healthcheck record missing valid healthcheck_response_sha256")
+    hc_url = record.get("healthcheck_url")
+    if not isinstance(hc_url, str) or not hc_url:
+        raise ValueError("Proxy /healthcheck record missing healthcheck_url")
+    parsed = urllib.parse.urlsplit(hc_url)
+    port = _endpoint_port(parsed)
+    if parsed.path != "/healthcheck" or port is None:
+        raise ValueError(
+            "Proxy /healthcheck healthcheck_url must target /healthcheck with a valid port"
+        )
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Proxy /healthcheck port does not match service identity proxy port")
+    return {
+        "healthcheck_url": hc_url,
+        "http_status": 200,
+        "status": "ok",
+        "prefill_instances": prefill_n,
+        "decode_instances": decode_n,
+        "healthcheck_response_sha256": digest,
+    }
+
+
 def _validate_readiness_record(
     record: object,
     *,
     expected_model: str,
     expected_port: int | None = None,
+    require_healthcheck: bool = False,
 ) -> dict:
     if not isinstance(record, dict):
         raise ValueError("Missing live /v1/models readiness record")
@@ -1004,13 +1042,19 @@ def _validate_readiness_record(
     max_len = record.get("reported_max_model_len")
     if max_len is not None and (type(max_len) is not int or max_len < 128):
         raise ValueError("Invalid reported_max_model_len in readiness record")
-    return {
+    validated: dict = {
         "models_url": models_url,
         "http_status": 200,
         "served_model_id": expected_model,
         "reported_max_model_len": max_len,
         "models_response_sha256": digest,
     }
+    if require_healthcheck:
+        validated["healthcheck"] = _validate_healthcheck_record(
+            record.get("healthcheck"),
+            expected_port=expected_port or port,
+        )
+    return validated
 
 
 def _session_attestation_digest(
@@ -1175,6 +1219,31 @@ def _probe_models_endpoint(models_url: str, expected_model: str, timeout: float)
                 expected_port=_endpoint_port(parsed),
             )
     raise ValueError(f"Expected model {expected_model!r} not served by {models_url}")
+
+
+def _probe_proxy_healthcheck(healthcheck_url: str, timeout: float) -> dict:
+    parsed = urllib.parse.urlsplit(healthcheck_url)
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(healthcheck_url, headers={"Accept": "application/json"})
+    opener = _opener_for_url(healthcheck_url, deadline)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        if resp.status != 200:
+            raise ValueError(f"{healthcheck_url} returned HTTP {resp.status}")
+        raw = resp.read()
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"Invalid /healthcheck payload from {healthcheck_url}")
+    return _validate_healthcheck_record(
+        {
+            "healthcheck_url": healthcheck_url,
+            "http_status": 200,
+            "status": payload.get("status"),
+            "prefill_instances": payload.get("prefill_instances"),
+            "decode_instances": payload.get("decode_instances"),
+            "healthcheck_response_sha256": sha(raw),
+        },
+        expected_port=_endpoint_port(parsed),
+    )
 
 
 _PREFILL_REQUIRED_METRICS = ("prompt_tokens_total", "generation_tokens_total")
@@ -1455,6 +1524,7 @@ def _verify_identity(
             readiness_block.get("proxy"),
             expected_model=expected_model,
             expected_port=ports["proxy_port"],
+            require_healthcheck=True,
         ),
     }
 
@@ -1577,13 +1647,18 @@ def collect(
     proxy_models_url = urllib.parse.urlunsplit(
         (parsed_endpoint.scheme, parsed_endpoint.netloc, "/v1/models", "", "")
     )
+    proxy_healthcheck_url = urllib.parse.urlunsplit(
+        (parsed_endpoint.scheme, parsed_endpoint.netloc, "/healthcheck", "", "")
+    )
     prefill_models_url = f"http://{probe}:{verified_ident['prefill_port']}/v1/models"
     decode_models_url = f"http://{probe}:{verified_ident['decode_port']}/v1/models"
     prefill_metrics_url = f"http://{probe}:{verified_ident['prefill_port']}/metrics"
     decode_metrics_url = f"http://{probe}:{verified_ident['decode_port']}/metrics"
 
+    proxy_ep = _probe_models_endpoint(proxy_models_url, model, timeout)
+    proxy_ep["healthcheck"] = _probe_proxy_healthcheck(proxy_healthcheck_url, timeout)
     endpoint_readiness = {
-        "proxy": _probe_models_endpoint(proxy_models_url, model, timeout),
+        "proxy": proxy_ep,
         "prefill": _probe_models_endpoint(prefill_models_url, model, timeout),
         "decode": _probe_models_endpoint(decode_models_url, model, timeout),
     }
@@ -1737,17 +1812,29 @@ def collect(
         "decode": {"before": q_d_before, "after": q_d_after},
     }
     q_metrics = summarize_quality(q_records)
-    q_pd_summary = (
-        _compute_and_verify_pd_metrics(
-            q_pd_raw,
-            records=q_records,
-            min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-            prefill_port=verified_ident["prefill_port"],
-            decode_port=verified_ident["decode_port"],
+    try:
+        q_pd_summary = (
+            _compute_and_verify_pd_metrics(
+                q_pd_raw,
+                records=q_records,
+                min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
+                prefill_port=verified_ident["prefill_port"],
+                decode_port=verified_ident["decode_port"],
+            )
+            if q_metrics is not None
+            else None
         )
-        if q_metrics is not None
-        else None
-    )
+    except ValueError as error:
+        document["quality_probe"] = {
+            "requests": q_records,
+            "metrics": q_metrics,
+            "pd_metrics": q_pd_raw,
+            "pd_summary": None,
+        }
+        document["status"] = "anti_bypass_failure"
+        document["error_detail"] = str(error)[:240]
+        write(output / "result.json", document)
+        raise
     document["quality_probe"] = {
         "requests": q_records,
         "metrics": q_metrics,
@@ -1808,17 +1895,34 @@ def collect(
         c_metrics = summarize_throughput_cohort(
             c_records, wall_seconds, verified_ident["decode_devices"]
         )
-        c_pd_summary = (
-            _compute_and_verify_pd_metrics(
-                c_pd_raw,
-                records=c_records,
-                min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-                prefill_port=verified_ident["prefill_port"],
-                decode_port=verified_ident["decode_port"],
+        try:
+            c_pd_summary = (
+                _compute_and_verify_pd_metrics(
+                    c_pd_raw,
+                    records=c_records,
+                    min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
+                    prefill_port=verified_ident["prefill_port"],
+                    decode_port=verified_ident["decode_port"],
+                )
+                if c_metrics is not None
+                else None
             )
-            if c_metrics is not None
-            else None
-        )
+        except ValueError as error:
+            document["cohorts"].append(
+                {
+                    "concurrency": concurrency,
+                    "request_count": n_reqs,
+                    "wall_seconds": wall_seconds,
+                    "requests": c_records,
+                    "metrics": c_metrics,
+                    "pd_metrics": c_pd_raw,
+                    "pd_summary": None,
+                }
+            )
+            document["status"] = "anti_bypass_failure"
+            document["error_detail"] = str(error)[:240]
+            write(output / "result.json", document)
+            raise
         cohort = {
             "concurrency": concurrency,
             "request_count": n_reqs,
@@ -2010,7 +2114,11 @@ def _verify_trial(
         raise ValueError("Missing endpoint_readiness block")
     model_name = str(document.get("model", ""))
     for role in ("proxy", "prefill", "decode"):
-        _validate_readiness_record(ep_ready.get(role), expected_model=model_name)
+        _validate_readiness_record(
+            ep_ready.get(role),
+            expected_model=model_name,
+            require_healthcheck=(role == "proxy"),
+        )
 
     continuity = document.get("session_continuity")
     if not isinstance(continuity, dict):

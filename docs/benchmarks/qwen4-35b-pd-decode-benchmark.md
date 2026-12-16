@@ -47,7 +47,7 @@
   - **并发吞吐队列**：输入校准至 `4096 ± 256` token，输出固定 `1024 ± 16` token（`ignore_eos=true`，严格要求 `finish_reason == "length"`），每条请求注入唯一 `PREFIX_NONCE` 并要求整数 `usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens`（工作负载卫生常量，默认 `64` 并冻结在 `prepare`）。
   - **确定性质量探针**：全部 6 条中英文 4K 用例以 `temperature=0, ignore_eos=false` 经由 Proxy 执行，严格要求 `finish_reason == "stop"`、早/中/晚 Needle 精确召回（验证 P→D 混合 GDN+QSA 状态传输无损），并对质量探针与吞吐输出统一重算 5-gram 重复率（`max_repetition_ratio`）。
 - **真 1P1D 防绕过校验与指标语义**：`collect` 在质量探针与每个并发档位前后抓取 Prefill 与 Decode 各自的 `/metrics`；在 vLLM V1/V2 + `MooncakeConnectorV2` 下，Decode 通过外部 KV connector 加载**同一请求**自 Prefill 传来的 KV 块，即使每条请求均有唯一 `PREFIX_NONCE` 且本地 `cached_tokens == 0`，Decode 侧 `vllm:external_prefix_cache_hits_total` 仍按 `prompt_tokens - 1` 递增。`--min-external-kv-hit-ratio` 为 `prepare` 必填参数（仓库内无默认门槛），若必需指标缺失或改名则直接 fail-closed 返回 `INCONCLUSIVE`。同时 `assess` 要求基线与候选的 `proxy_script_sha256` 一致（冻结 PD Proxy 脚本），以及 P-to-P / D-to-D 参数与环境变量严格一致。
-- **三进程实时会话证明与进程组回收**：`serve` 先检全部 5 个 API/KV 端口空闲，再依次启动 Prefill/Decode 与 Proxy（POSIX 下 `start_new_session=True`），全部就绪后启动绑定**三进程共同存活状态**的本地会话证明端点并原子落盘 `launch_mode="live"` identity；任意角色退出/重启或启动后抛异常均按进程组 `_terminate_and_reap` 回收全部三进程及其 `vllm` worker 子孙进程。
+- **三进程实时会话证明与进程组回收**：`serve` 先检全部 5 个 API/KV 端口空闲，再依次启动 Prefill/Decode 与 Proxy（POSIX 下 `start_new_session=True`），确认三角色 `/v1/models` 与 Proxy `/healthcheck`（`status=="ok"` 且 Prefill/Decode 实例均 `>=1`）均就绪后，启动绑定**三进程共同存活状态**的本地会话证明端点并原子落盘 `launch_mode="live"` identity；任意角色退出/重启或启动后抛异常均按进程组 `_terminate_and_reap` 回收全部三进程及其 `vllm` worker 子孙进程。
 
 ## 冻结、启动、采集与离线验收
 

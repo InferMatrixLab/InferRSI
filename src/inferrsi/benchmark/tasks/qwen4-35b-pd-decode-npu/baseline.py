@@ -496,6 +496,38 @@ def probe_models_endpoint(
     return None
 
 
+def probe_proxy_healthcheck(
+    healthcheck_url: str, timeout: float = 5.0
+) -> dict | None:
+    try:
+        req = urllib.request.Request(healthcheck_url, headers={"Accept": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            raw = resp.read()
+    except (OSError, urllib.error.URLError, ValueError):
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        return None
+    prefill_n = payload.get("prefill_instances")
+    decode_n = payload.get("decode_instances")
+    if type(prefill_n) is not int or prefill_n < 1 or type(decode_n) is not int or decode_n < 1:
+        return None
+    return {
+        "healthcheck_url": healthcheck_url,
+        "http_status": 200,
+        "status": "ok",
+        "prefill_instances": prefill_n,
+        "decode_instances": decode_n,
+        "healthcheck_response_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
 def _build_kv_transfer_json(
     profile: dict, role_name: str, kv_port: int, *, comm_res_path: str | None = None
 ) -> str:
@@ -1035,6 +1067,7 @@ def main(argv=None):
         prefill_models_url = f"http://{url_host}:{args.prefill_port}/v1/models"
         decode_models_url = f"http://{url_host}:{args.decode_port}/v1/models"
         proxy_models_url = f"http://{url_host}:{args.proxy_port}/v1/models"
+        proxy_healthcheck_url = f"http://{url_host}:{args.proxy_port}/healthcheck"
 
         prefill_ready = None
         decode_ready = None
@@ -1082,12 +1115,26 @@ def main(argv=None):
             if any(p.poll() is not None for p in procs.values()):
                 break
             remaining = max(0.2, deadline - time.monotonic())
-            proxy_ready = probe_models_endpoint(
+            models_ok = probe_models_endpoint(
                 proxy_models_url,
                 identity["served_model_name"],
                 timeout=min(5.0, remaining),
             )
-            if proxy_ready is not None and all(p.poll() is None for p in procs.values()):
+            health_ok = (
+                probe_proxy_healthcheck(
+                    proxy_healthcheck_url,
+                    timeout=min(5.0, max(0.2, deadline - time.monotonic())),
+                )
+                if models_ok is not None
+                else None
+            )
+            if (
+                models_ok is not None
+                and health_ok is not None
+                and all(p.poll() is None for p in procs.values())
+            ):
+                proxy_ready = dict(models_ok)
+                proxy_ready["healthcheck"] = health_ok
                 break
             proxy_ready = None
             elapsed = time.monotonic() - started_mono

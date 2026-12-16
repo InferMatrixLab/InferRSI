@@ -207,6 +207,16 @@ def _write_identity(
                 "served_model_id": ident["served_model_name"],
                 "reported_max_model_len": d_len,
                 "models_response_sha256": qwen4_pd.sha(f"x:{proxy_port}:{d_len}".encode()),
+                "healthcheck": {
+                    "healthcheck_url": f"http://127.0.0.1:{proxy_port}/healthcheck",
+                    "http_status": 200,
+                    "status": "ok",
+                    "prefill_instances": 1,
+                    "decode_instances": 1,
+                    "healthcheck_response_sha256": qwen4_pd.sha(
+                        f"hc:{proxy_port}".encode()
+                    ),
+                },
             },
         }
     out = tmp_path / filename
@@ -838,6 +848,9 @@ def test_1p1d_anti_bypass_rejects_non_disaggregated_execution(tmp_path, bypass_m
                 plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
                 timeout=5, service_identity=ident, trial_nonce="byp",
             )
+        retained = qwen4_pd.read(tmp_path / "trial" / "result.json")
+        assert retained["status"] == "anti_bypass_failure"
+        assert expected_msg in retained["error_detail"]
 
 
 def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):
@@ -1318,7 +1331,7 @@ server.server_close()
 """
 
 _MOCK_PROXY_SCRIPT = """
-import json, re, signal, sys, threading, time, urllib.request
+import json, os, re, signal, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 args = sys.argv[1:]
@@ -1354,9 +1367,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path == "/healthcheck":
-            payload = {"status": "ok", "prefill_instances": 1, "decode_instances": 1}
-            body = json.dumps(payload).encode()
-            self.send_response(200)
+            mode = os.environ.get("MOCK_PROXY_HEALTHCHECK_MODE", "ok")
+            if mode == "503":
+                body = json.dumps({"status": "error"}).encode()
+                self.send_response(503)
+            elif mode == "missing_decode":
+                payload = {"status": "ok", "prefill_instances": 1, "decode_instances": 0}
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+            else:
+                payload = {"status": "ok", "prefill_instances": 1, "decode_instances": 1}
+                body = json.dumps(payload).encode()
+                self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -2033,3 +2055,75 @@ def test_terminate_and_reap_raises_when_process_group_cannot_be_confirmed_empty(
     finally:
         monkeypatch.setattr(launcher, "_pgroup_exists", real_pgroup_exists)
         launcher._terminate_and_reap(proc, timeout=0.5, kill_timeout=1.0)
+
+
+@pytest.mark.parametrize("hc_mode", ["503", "missing_decode"])
+def test_live_1p1d_launch_rejects_unhealthy_proxy_healthcheck(tmp_path, hc_mode):
+    plan = _prepare_synthetic(tmp_path, name=f"bad-hc-{hc_mode}")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, f"hc-src-{hc_mode}")
+    ports = _free_loopback_ports(5)
+    ident_path = tmp_path / "no-hc-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "4,5,6,7"
+    env["MOCK_PROXY_HEALTHCHECK_MODE"] = hc_mode
+    rc = subprocess.run(
+        [
+            sys.executable,
+            str(plan / "baseline.py"),
+            "--model-path", str(model),
+            "--host", "127.0.0.1",
+            "--proxy-port", str(ports[0]),
+            "--prefill-port", str(ports[1]),
+            "--decode-port", str(ports[2]),
+            "--prefill-kv-port", str(ports[3]),
+            "--decode-kv-port", str(ports[4]),
+            "--vllm-ascend-dir", str(src_dir),
+            "--image-digest", _TEST_IMAGE_DIGEST,
+            "--verify-assets", "none",
+            "--ready-timeout-seconds", "1.5",
+            "--identity-output", str(ident_path),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert rc.returncode != 0
+    assert not ident_path.exists()
+    if os.name != "nt":
+        for port in ports[:3]:
+            assert not launcher._port_is_listening("127.0.0.1", port)
+
+
+@pytest.mark.parametrize("defect", ["missing", "missing_decode", "bad_port"])
+def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
+    comparison, tmp_path, defect
+):
+    plan, base, cand, bi, ci = comparison
+    ci_copy = tmp_path / f"ci-hc-{defect}.json"
+    c_copy = tmp_path / f"cand-hc-{defect}"
+    shutil.copyfile(ci, ci_copy)
+    shutil.copytree(cand, c_copy)
+    ci_data = qwen4_pd.read(ci_copy)
+    if defect == "missing":
+        ci_data["readiness"]["proxy"].pop("healthcheck", None)
+    elif defect == "missing_decode":
+        ci_data["readiness"]["proxy"]["healthcheck"]["decode_instances"] = 0
+    elif defect == "bad_port":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            "http://127.0.0.1:9999/healthcheck"
+        )
+    qwen4_pd.write(ci_copy, ci_data)
+    c_doc = qwen4_pd.read(c_copy / "result.json")
+    c_doc["service_identity_sha256"] = qwen4_pd.sha(ci_copy.read_bytes())
+    qwen4_pd.write(c_copy / "result.json", c_doc)
+    report = qwen4_pd.assess(
+        plan, base, c_copy, baseline_identity=bi, candidate_identity=ci_copy
+    )
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("/healthcheck" in r for r in report["reasons"])
