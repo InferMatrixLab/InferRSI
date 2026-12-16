@@ -812,8 +812,18 @@ def build_launch_spec(
     return commands, envs, identity
 
 
+def _pgroup_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def _signal_process_tree(proc: subprocess.Popen, signum: int) -> None:
-    if os.name == "posix":
+    if os.name == "posix" and proc.pid != os.getpgrp():
         try:
             os.killpg(proc.pid, signum)
             return
@@ -828,25 +838,66 @@ def _signal_process_tree(proc: subprocess.Popen, signum: int) -> None:
             pass
 
 
-def _terminate_and_reap(proc: subprocess.Popen, timeout: float = 15.0) -> None:
+def _terminate_and_reap(
+    proc: subprocess.Popen,
+    timeout: float = 15.0,
+    *,
+    kill_timeout: float | None = None,
+) -> None:
+    use_pgroup = os.name == "posix" and proc.pid != os.getpgrp()
+    pgid = proc.pid
+
+    def _alive() -> bool:
+        if proc.poll() is None:
+            return True
+        return use_pgroup and _pgroup_exists(pgid)
+
+    if not _alive():
+        return
+
+    if use_pgroup:
+        _signal_process_tree(proc, signal.SIGTERM)
+    elif proc.poll() is None:
+        proc.terminate()
+
+    deadline = time.monotonic() + max(0.05, timeout)
     if proc.poll() is None:
-        if os.name == "posix":
-            _signal_process_tree(proc, signal.SIGTERM)
-        else:
-            proc.terminate()
         try:
-            proc.wait(timeout=timeout)
+            proc.wait(timeout=max(0.01, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                _signal_process_tree(proc, signal.SIGKILL)
-            else:
-                proc.kill()
-            proc.wait()
-    elif os.name == "posix":
+            pass
+    while _alive() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    if not _alive():
+        return
+
+    if use_pgroup:
+        _signal_process_tree(proc, signal.SIGKILL)
+    if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            proc.kill()
         except OSError:
             pass
+
+    kill_grace = (
+        max(0.05, kill_timeout)
+        if kill_timeout is not None
+        else min(5.0, max(1.0, timeout))
+    )
+    kill_deadline = time.monotonic() + kill_grace
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=max(0.01, kill_deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    while _alive() and time.monotonic() < kill_deadline:
+        time.sleep(0.02)
+
+    if _alive():
+        raise RuntimeError(
+            f"Failed to confirm cleanup of 1P1D process group {pgid} after SIGKILL"
+        )
 
 
 def _child_env(base: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
@@ -1087,11 +1138,15 @@ def main(argv=None):
                 return rc or 1
         return 1
     finally:
+        cleanup_errors: list[str] = []
         try:
             for role in ("proxy", "decode", "prefill"):
                 child = procs.get(role)
                 if child is not None:
-                    _terminate_and_reap(child)
+                    try:
+                        _terminate_and_reap(child)
+                    except RuntimeError as err:
+                        cleanup_errors.append(f"{role}: {err}")
         finally:
             if session_server is not None:
                 session_server.shutdown()
@@ -1100,6 +1155,8 @@ def main(argv=None):
                 session_thread.join(timeout=2)
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+        if cleanup_errors:
+            raise RuntimeError("1P1D cleanup failed: " + "; ".join(cleanup_errors))
 
 
 if __name__ == "__main__":

@@ -1948,3 +1948,88 @@ def test_terminate_and_reap_reaps_posix_grandchild_worker(tmp_path):
                 os.kill(grandchild_pid, signal.SIGKILL)
             except OSError:
                 pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group escalation checks")
+@pytest.mark.parametrize("leader_exited_before_cleanup", [False, True])
+def test_terminate_and_reap_escalates_sigkill_for_lingering_worker_after_leader_exit(
+    tmp_path, leader_exited_before_cleanup
+):
+    pid_file = tmp_path / "stubborn-worker.pid"
+    worker_code = (
+        "import os, pathlib, signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8'); "
+        "time.sleep(60)"
+    )
+    if leader_exited_before_cleanup:
+        leader_code = (
+            "import subprocess, sys; "
+            f"subprocess.Popen([sys.executable, '-c', {worker_code!r}])"
+        )
+    else:
+        leader_code = (
+            "import signal, subprocess, sys, time; "
+            f"subprocess.Popen([sys.executable, '-c', {worker_code!r}]); "
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+            "time.sleep(60)"
+        )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", leader_code],
+        start_new_session=True,
+    )
+    grandchild_pid = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.02)
+        assert pid_file.exists()
+        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if leader_exited_before_cleanup:
+            proc.wait(timeout=5.0)
+            assert proc.poll() is not None
+        assert _pid_alive(grandchild_pid)
+
+        launcher._terminate_and_reap(proc, timeout=0.25, kill_timeout=2.0)
+
+        assert proc.poll() is not None
+        assert not _pid_alive(grandchild_pid)
+        assert not launcher._pgroup_exists(proc.pid)
+    finally:
+        if grandchild_pid is not None:
+            try:
+                os.kill(grandchild_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait(timeout=5.0)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup failure check")
+def test_terminate_and_reap_raises_when_process_group_cannot_be_confirmed_empty(monkeypatch):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    real_pgroup_exists = launcher._pgroup_exists
+    try:
+        monkeypatch.setattr(launcher, "_pgroup_exists", lambda _pgid: True)
+        with pytest.raises(RuntimeError, match="Failed to confirm cleanup"):
+            launcher._terminate_and_reap(proc, timeout=0.05, kill_timeout=0.05)
+    finally:
+        monkeypatch.setattr(launcher, "_pgroup_exists", real_pgroup_exists)
+        launcher._terminate_and_reap(proc, timeout=0.5, kill_timeout=1.0)
