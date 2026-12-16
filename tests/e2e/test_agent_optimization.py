@@ -188,6 +188,7 @@ def _managed_session_options(config):
         "--scope": f"{session['workload']} C{config['omni_bench']['concurrency']}",
         "--repetitions": session["repetitions"],
         "--warmups": session.get("warmups", 0),
+        # Exploratory mode requires strict progress over the parent, with no step floor.
         "--min-improvement-pct": 0,
         "--rounds": session["rounds"],
         "--max-minutes": session["max_minutes"],
@@ -221,7 +222,7 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
         "environment.device_model": config["device"]["model"].strip(),
         "protocol.comparison": options["--comparison"],
         "protocol.execution_protocol": "task_protocol",
-        "protocol.profiling": "no",
+        "protocol.profiling": "yes" if config.get("profiling") is not None else "no",
         "protocol.target_kind": "relative_improvement_pct",
         "protocol.quality_comparator": "at_least",
         "protocol.quality_limit": 1,
@@ -231,7 +232,7 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
         "protocol.quality_benchmark": config["omni_bench"]["dataset_id"],
         "protocol.quality_metric": options["--quality-key"],
         "protocol.timing_boundary": options["--scope"],
-        "protocol.target_value": acceptance["min_improvement_pct"],
+        "protocol.target_value": config["omni_bench"]["performance_gate"]["min_improvement_pct"],
         "environment.repetitions": options["--repetitions"],
         "environment.rounds": options["--rounds"],
         "environment.max_minutes": options["--max-minutes"],
@@ -300,7 +301,7 @@ def test_agent_optimization(tmp_path):
     gate_config = omni_config["performance_gate"]
     tolerance = gate_config["max_regression_pct"]
     primary_metric = gate_config["primary_metric"]
-    minimum_gain = gate_config.get("min_improvement_pct", 0)
+    minimum_gain = gate_config["min_improvement_pct"]
     assert primary_metric in omni_config["metrics"]
     assert type(minimum_gain) in (int, float) and math.isfinite(minimum_gain) and minimum_gain >= 0
     assert type(tolerance) in (float, int) and math.isfinite(tolerance) and tolerance >= 0
@@ -317,7 +318,9 @@ def test_agent_optimization(tmp_path):
     task_prompt = (
         f"Optimize {config['model']['repo_id']} on {device_scope}. "
         f"Run {options['--scope']}. {objective}. "
-        f"Every scenario must improve {primary_metric}, with a minimum gain of {minimum_gain:g}%. "
+        f"Final retest requires at least {minimum_gain:g}% improvement in {primary_metric} "
+        "in every scenario. Smaller gains can be retained during search. Keep improving "
+        "the retained version until the target is reached or the search budget runs out. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
     )
     profiling = config.get("profiling")
@@ -539,6 +542,7 @@ def test_agent_optimization(tmp_path):
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
                 profile=profile_retained if profiling is not None else None,
+                minimum_score=1 + minimum_gain / 100,
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure

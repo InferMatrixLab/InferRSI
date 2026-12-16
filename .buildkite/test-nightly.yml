@@ -57,21 +57,21 @@ steps:
     if: build.env("NIGHTLY") == "1"
     steps:
       - label: "Build image · Ascend A2"
-        key: build-qwen-image-direct-codex-a2
+        key: build-qwen-image-rsi-test-a2
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
         timeout_in_minutes: 90
-        env: &direct_codex_omni
+        env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
           INFERRSI_E2E_OMNI_COMMIT: "ea2941630adf462f69211c8e1f440ef07421057f"
-        command: bash .buildkite/build_image.sh --direct-codex
+        command: bash .buildkite/build_image.sh --rsi-test
       - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
         key: qwen-image-direct-codex-a2
-        depends_on: build-qwen-image-direct-codex-a2
+        depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
         env:
-          <<: *direct_codex_omni
+          <<: *rsi_test_omni
           DIRECT_CODEX: "1"
         secrets:
           HF_TOKEN: HF_TOKEN
@@ -84,7 +84,7 @@ steps:
           - "buildkite-artifacts/*"
       - label: "Qwen-Image 2.1 Turbo · InferRSI · Ascend A2"
         key: qwen-image-rsi-test-a2
-        depends_on: build-qwen-image-direct-codex-a2
+        depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
         secrets: &rsi_test_secrets
@@ -92,7 +92,7 @@ steps:
           YIBU_API_KEY: YIBU_API_KEY
           INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
         env: &rsi_test_env
-          <<: *direct_codex_omni
+          <<: *rsi_test_omni
           INFERRSI_E2E_CI_RULE: qwen-a2-nightly
           INFERRSI_TEST_AGENT_TASK: *qwen_task
         command: >-
@@ -102,7 +102,7 @@ steps:
           - "buildkite-artifacts/*"
       - label: "Qwen-Image 2.1 Turbo · InferRSI with weak model · Ascend A2"
         key: qwen-image-rsi-test-weak-a2
-        depends_on: build-qwen-image-direct-codex-a2
+        depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
         secrets: *rsi_test_secrets

@@ -27,8 +27,6 @@ from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
-PRIMARY = "mean_e2el_ms"
-MINIMUM_GAIN = 5
 FINAL_REPEATS = 3
 
 
@@ -72,6 +70,23 @@ def _aggregate(sweeps, directions):
         load: {name: median(sweep[load][name] for sweep in sweeps) for name in directions}
         for load in sweeps[0]
     }
+
+
+def _retest_verdict(baselines, gate):
+    primary = gate["primary_metric"]
+    spread = {}
+    for scenario in baselines[0]:
+        values = [row[scenario][primary] for row in baselines]
+        center = median(values)
+        if center <= 0:
+            return "INCONCLUSIVE", {}
+        spread[scenario] = 100 * (max(values) - min(values)) / center
+    worst = max(spread.values())
+    gains = gate["primary_improvement_pct"]
+    if (worst > gate["min_improvement_pct"]
+            and any(gains.get(scenario, 0) <= worst for scenario in spread)):
+        return "INCONCLUSIVE", spread
+    return ("PASS" if gate["passed"] else "FAIL"), spread
 
 
 def _authorized_ci_revision(environment, checkout_commit):
@@ -135,9 +150,16 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     assert isinstance(intent, str) and intent.strip(), "Set upstream_pr.contributor_intent"
     bench = config["omni_bench"]
     directions = bench["metrics"]
+    limits = bench["performance_gate"]
+    primary = limits["primary_metric"]
+    assert primary in directions
+    profiling = config["profiling"]
+    assert type(profiling["requests"]) is int and profiling["requests"] > 0
     project = _find_omni_checkout()
     if ci and _git(project, "rev-parse", "HEAD").decode().strip() != revision:
-        raise ValueError("The image does not contain the authorized vLLM-Omni checkout")
+        raise ValueError("The image checkout does not match INFERRSI_E2E_OMNI_COMMIT")
+    if ci:
+        _git(project, "merge-base", "--is-ancestor", revision, "refs/remotes/origin/main")
     baseline = _checkout(project, revision, tmp_path / "baseline")
     protocol = tmp_path / "protocol"
     frozen = protocol / "upstream-omni"
@@ -147,7 +169,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     )
     (protocol / "omni-bench.json").write_text(json.dumps(bench), encoding="utf-8")
     (protocol / "diagnostic-profiling.json").write_text(
-        json.dumps({"requests": 2}), encoding="utf-8",
+        json.dumps({**profiling, "cadence": "before_each_round"}), encoding="utf-8",
     )
     agent_env = {
         key: value for key, value in os.environ.items()
@@ -184,11 +206,18 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     rounds = []
     usage = None
     receipts = {}
+    final_path = output / "direct-final.json"
+
+    def incomplete(reason):
+        final_path.write_text(json.dumps({
+            **ci_source, "baseline_revision": revision, "verdict": "INCONCLUSIVE",
+            "passed": False, "reason": reason, "measurements": list(receipts),
+        }, indent=2), encoding="utf-8")
 
     def summarize(verdict="INCONCLUSIVE", final_id=None):
         write_benchmark_summary(
             output / "optimization-metrics.json", trials, rounds, source_revision=revision,
-            dataset=bench["dataset_id"], primary_metric=PRIMARY, usage=usage,
+            dataset=bench["dataset_id"], primary_metric=primary, usage=usage,
             final_id=final_id, accepted=verdict == "PASS", verdict=verdict,
             wall_seconds=time.monotonic() - started,
         )
@@ -210,6 +239,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         })
 
     def measure(snapshot, name, cutoff, *, phase="observe-snapshot"):
+        incomplete(f"Measurement did not complete: {name}")
         directory = tmp_path / name
         directory.mkdir()
         result = directory / "result.json"
@@ -249,9 +279,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         evidence["retained_metrics"] = _aggregate([retained_metrics], directions)
         (output / f"{profile_name}.json").write_text(json.dumps(evidence), encoding="utf-8")
         prompt = (
-            "Optimize Qwen-Image 2.1 Turbo on Ascend A2. Aim for 2x speed (100% faster): "
-            "halve mean HTTP E2E latency in each scenario. The acceptance floor is a 5% "
-            "latency reduction in each scenario with no regression in other configured metrics. "
+            f"{config['prompt']}\n"
+            f"Improve {primary} by at least {limits['min_improvement_pct']:g}% in each scenario. "
+            f"No metric may regress by more than {limits['max_regression_pct']:g}%. "
             "Edit only tracked vllm_omni files and leave the patch uncommitted. Preserve the "
             "model weights, output resolution, native eight-step schedule and request settings. "
             "The driver measures changes. Do not run or change the benchmark. "
@@ -268,6 +298,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         )
         agent_log = tmp_path / "codex-raw.log"
         label = f"Direct Codex round {index + 1}"
+        incomplete(f"{label} did not complete")
         print(f"{label} started", flush=True)
         status = "interrupted"
         try:
@@ -305,9 +336,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         measured = measure(snapshot, name, search_deadline)
         metrics = measured["metrics"]
         feedback = _compare(baseline_metrics, metrics, directions)
-        screening = performance_gate(feedback, 0, primary_metric=PRIMARY)
+        screening = performance_gate(feedback, **limits)
         gain = screening["score"] - 1
-        retained = screening["passed"] and gain > best_gain
+        retained = gain > best_gain
         if retained:
             best_gain, best_patch = gain, patch
             retained_metrics = metrics
@@ -315,7 +346,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         else:
             print(f"{label} rejected: gate failed or no better score", flush=True)
         record(name, "candidate", [sample(name, feedback, screening)],
-               "PASS" if screening["passed"] else "FAIL", retained, index + 1)
+               "PASS" if gain > 0 else "FAIL", retained, index + 1)
         # measure() checks the exit status and sample() verifies the archived receipt.
         step.update({
             "record_verified": True, "execution_state": "completed", "execution_returncode": 0,
@@ -324,8 +355,11 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "best_candidate": {"candidate_id": hashlib.sha256(best_patch).hexdigest()},
         })
         summarize()
-    assert rounds, "No candidate patch submitted for measurement. See agent.log for blockers."
-    assert best_patch, "No candidate improved both scenarios without metric regression"
+    if not best_patch:
+        reason = ("No candidate improved every scenario within the regression limits"
+                  if rounds else "No candidate patch submitted for measurement. See agent.log")
+        incomplete(reason)
+        pytest.fail(reason)
 
     final_baselines = []
     final_candidates = []
@@ -343,21 +377,21 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         _aggregate([sweep["metrics"] for sweep in final_candidates], directions),
         directions,
     )
-    gate = performance_gate(
-        comparison, 0, primary_metric=PRIMARY, min_improvement_pct=MINIMUM_GAIN,
-    )
+    gate = performance_gate(comparison, **limits)
     samples = []
     for index, (base, candidate) in enumerate(zip(final_baselines, final_candidates, strict=True)):
         paired = _compare(base["metrics"], candidate["metrics"], directions)
         samples.append(sample(f"final-{index}-baseline"))
-        samples.append(sample(f"final-{index}-candidate", paired, performance_gate(
-            paired, 0, primary_metric=PRIMARY, min_improvement_pct=MINIMUM_GAIN,
-        )))
-    verdict = "PASS" if gate["passed"] else "FAIL"
-    record("final", "final", samples, verdict, gate["passed"])
+        paired_gate = performance_gate(paired, **limits)
+        samples.append(sample(f"final-{index}-candidate", paired, paired_gate))
+    verdict, spread = _retest_verdict([sweep["metrics"] for sweep in final_baselines], gate)
+    record("final", "final", samples, verdict, verdict == "PASS")
     summarize(verdict, "final")
-    (output / "direct-final.json").write_text(json.dumps({
+    final_path.write_text(json.dumps({
         **ci_source,
+        "verdict": verdict,
+        "baseline_spread_pct": spread,
+        "measurements": samples,
         "baseline_revision": revision,
         "patch_sha256": hashlib.sha256(best_patch).hexdigest(),
         "comparison": comparison,
@@ -367,6 +401,6 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "final_baselines": [sweep["benchmark_metrics"] for sweep in final_baselines],
             "final_candidates": [sweep["benchmark_metrics"] for sweep in final_candidates],
         },
-        "passed": gate["passed"],
+        "passed": verdict == "PASS",
     }, indent=2), encoding="utf-8")
-    assert gate["passed"], gate
+    assert verdict == "PASS", (verdict, spread, gate)

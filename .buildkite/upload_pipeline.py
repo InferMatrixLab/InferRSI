@@ -1,5 +1,6 @@
 """Expand hardware presets before sending test steps to Buildkite."""
 
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -18,7 +19,9 @@ def expand(steps, presets):
         if hardware is not None:
             preset = presets[hardware].copy()
             suffix = step.get("env", {}).get("INFERRSI_E2E_IMAGE_SUFFIX")
-            if suffix and hardware == "910B4_1":
+            if suffix:
+                if not re.fullmatch(r"-[a-z0-9][a-z0-9._-]{0,90}", suffix):
+                    raise ValueError("Invalid image suffix")
                 preset["plugins"] = deepcopy(preset["plugins"])
                 for plugin in preset["plugins"]:
                     for name, config in plugin.items():

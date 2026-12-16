@@ -7,8 +7,65 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from agent_measurement import _ready_for_retest
+from test_direct_codex_optimization import _authorized_ci_revision, _retest_verdict
 
 from inferrsi.benchmark.omni_http import omni_profile, upstream_omni
+from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
+
+@pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [
+    (100, 100, 1.0, False), (96, 100, 1.04, False),
+    (95, 100, 1.05, True), (90, 99, 1.0, False),
+])
+def test_search_score_and_final_gate(latency, throughput, score, passed):
+    def scenario(ms, rate):
+        return compare_metrics(
+            {"ms": ms, "rate": rate}, {"ms": 100, "rate": 100},
+            {"ms": "minimize", "rate": "maximize"},
+        )
+
+    gate = performance_gate(
+        {"generation": scenario(90, 100), "edit": scenario(latency, throughput)},
+        0, primary_metric="ms", min_improvement_pct=5,
+    )
+    assert gate["score"] == pytest.approx(score)
+    assert gate["passed"] is passed
+    status = {"no_candidate_selected": score == 1, "best": {"score": score},
+              "allocated_rounds": 1, "round_limit": 4, "remaining_search_seconds": 10}
+    assert _ready_for_retest(status, 1.05) is passed
+    status["allocated_rounds"] = 4
+    assert _ready_for_retest(status, 1.05) is (score > 1)
+
+
+def test_retest_requires_both_gains_to_exceed_large_baseline_spread():
+    rows = [{"edit": {"ms": n}, "generation": {"ms": 100}} for n in [97, 100, 103]]
+    gains = {"generation": 6, "edit": 8}
+    gate = {"primary_metric": "ms", "min_improvement_pct": 5,
+            "primary_improvement_pct": gains, "passed": True}
+    assert _retest_verdict(rows, gate) == ("INCONCLUSIVE", {"edit": 6, "generation": 0})
+    gains["generation"] = 7
+    assert _retest_verdict(rows, gate)[0] == "PASS"
+
+
+def test_direct_policy_authorizes_branch_and_job_selects_upstream():
+    head, upstream = "a" * 40, "b" * 40
+    env = {"BUILDKITE_COMMIT": head, "BUILDKITE_BRANCH": "main",
+           "INFERRSI_E2E_OMNI_COMMIT": upstream,
+           "INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON": json.dumps({
+               "schema_version": 1, "enabled": True, "expires_at": None,
+               "inferrsi_branch": "main",
+           })}
+    assert _authorized_ci_revision(env, head) == upstream
+    env["INFERRSI_E2E_OMNI_COMMIT"] = "c" * 40
+    assert _authorized_ci_revision(env, head) == "c" * 40
+    env["BUILDKITE_BRANCH"] = "unapproved"
+    with pytest.raises(ValueError, match="authorization"):
+        _authorized_ci_revision(env, head)
+    env["BUILDKITE_BRANCH"] = "main"
+    env["INFERRSI_E2E_OMNI_COMMIT"] = "main"
+    with pytest.raises(ValueError, match="fixed vLLM-Omni commit"):
+        _authorized_ci_revision(env, head)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")

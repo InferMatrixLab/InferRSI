@@ -9,7 +9,7 @@
     exit 0
   fi
 
-  if [[ -n $suffix && $suffix != -rsi-test ]]; then
+  if [[ -n $suffix && ! $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]]; then
     exit 0
   fi
   image="$repository:$build_id$suffix"

@@ -33,13 +33,13 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
 
 WORKDIR /workspace/inferrsi
 ARG PIP_INDEX_URL
-ARG DIRECT_CODEX_IMAGE=0
+ARG RSI_TEST_IMAGE=0
 COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
 RUN set -eu; \
     set --; \
-    if [ "${DIRECT_CODEX_IMAGE}" = 1 ]; then \
+    if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
         set -- --constraint /opt/inferrsi/direct-codex-constraints.txt transformers; \
     fi; \
     python3 -m pip install --no-cache-dir "$@" \

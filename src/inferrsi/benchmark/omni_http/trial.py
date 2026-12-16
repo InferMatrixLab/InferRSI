@@ -77,8 +77,10 @@ def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_imp
         or primary_gains[load] < min_improvement_pct
     ]
     passed = not regressions and not unmet
+    # Keep the measured gain visible below the acceptance threshold.
+    rankable = not regressions and len(primary_gains) == len(comparisons)
     return {
-        "score": 1.0 + min(primary_gains.values()) / 100 if passed else 1.0,
+        "score": 1.0 + max(0, min(primary_gains.values())) / 100 if rankable else 1.0,
         "passed": passed,
         "primary_metric": primary_metric,
         "primary_improvement_pct": primary_gains,

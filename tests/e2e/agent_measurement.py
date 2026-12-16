@@ -69,8 +69,16 @@ def _measurement_args(request, project):
     raise ValueError("Invalid measurement action or missing declaration")
 
 
+def _ready_for_retest(status, minimum_score):
+    if status["no_candidate_selected"]:
+        return False
+    return (minimum_score is None or status["best"]["score"] >= minimum_score
+            or status["allocated_rounds"] >= status["round_limit"]
+            or status["remaining_search_seconds"] <= 0)
+
+
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
-              *, profile=None):
+              *, profile=None, minimum_score=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
     deadline = time.monotonic() + timeout
@@ -85,7 +93,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, timeout, cli, campaign, mailbox, final_initiators,
-                profile, profile_evidence,
+                profile, profile_evidence, minimum_score,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -98,7 +106,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             if status["remaining_seconds"] <= 0:
                 stop_reason = "session time budget exhausted"
                 break
-            if status["can_finalize"] and not status["no_candidate_selected"]:
+            if status["can_finalize"] and _ready_for_retest(status, minimum_score):
                 completed = subprocess.run(
                     [*cli, "session", "final", "--directory", str(campaign),
                      "--reason=Independently retest the selected candidate after the agent exited"],
@@ -199,6 +207,7 @@ def _unchanged_candidate(campaign, project):
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
     cli, campaign, mailbox, final_initiators, profile=None, profile_evidence=None,
+    minimum_score=None,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
@@ -246,12 +255,13 @@ def _run_agent_turn(
                         ):
                             result = {"returncode": 2, "stdout": "", "stderr":
                                       "Run profile before editing and cite its evidence ID."}
-                        elif action == "final" and _session_status(
-                            cli, campaign, project, environment, deadline, timeout,
-                        )["no_candidate_selected"]:
+                        elif action == "final" and not _ready_for_retest(
+                            _session_status(cli, campaign, project, environment, deadline, timeout),
+                            minimum_score,
+                        ):
                             result = {
                                 "returncode": 2, "stdout": "",
-                                "stderr": "No optimized candidate selected. "
+                                "stderr": "No selected candidate has reached the target. "
                                           "Continue searching while budget permits.",
                             }
                         else:
