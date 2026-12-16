@@ -118,6 +118,68 @@ def _score(report, final, seed):
     return score
 
 
+def _check_stages(events, mode, digest, reason):
+    """Require the specific execution path that produced this assessment."""
+    stages = [e["event"] for e in events[1:-1]]
+    if reason == "static_rejection":
+        _require(not stages, "Unexpected execution after static rejection")
+        return
+    if mode == "cold":
+        _require(stages == ["static_pass", "cold_start"] and reason in (None, "numerical_gate"),
+                 "Missing or inconsistent cold execution")
+        return
+
+    _require(stages[:2] == ["static_pass", "queued"] and stages[-1:] == ["resident_job"],
+             "Missing resident execution")
+    queued = events[2]
+    job_pattern = r"[0-9]+-[0-9a-f]{32}"
+    _require(queued.get("sha256") == digest
+             and isinstance(queued.get("job"), str) and re.fullmatch(job_pattern, queued["job"])
+             and isinstance(queued.get("epoch"), str)
+             and re.fullmatch("[0-9a-f]{32}", queued["epoch"]),
+             "Unbound resident request")
+    if stages[2:-1] == ["result_reused"]:
+        # Cross-job identity and equality with the original report are audited
+        # by the campaign replay, which has access to the entire job history.
+        origin = events[3].get("origin")
+        _require(reason is None and isinstance(origin, str) and re.fullmatch(job_pattern, origin)
+                 and origin != queued["job"], "Invalid reuse receipt")
+        return
+
+    _require(stages[2:3] == ["block_gate"] and stages[-2] == "rollback",
+             "Missing dispatch or rollback")
+    gate = events[3]
+    witnesses = gate.get("witnesses")
+    _require(isinstance(witnesses, list) and len(witnesses) == 2, "Missing dispatch witnesses")
+    for rank, witness in enumerate(witnesses):
+        _require(isinstance(witness, dict) and type(witness.get("rank")) is int
+                 and witness["rank"] == rank
+                 and witness.get("sha256") == digest and witness.get("hit") is True
+                 and witness.get("scope") == "dispatch"
+                 and type(witness.get("calls")) is int and witness["calls"] == 1
+                 and type(witness.get("generation")) is int and witness["generation"] == 1,
+                 "Wrong dispatch witness")
+    restored = events[-3].get("ranks")
+    _require(isinstance(restored, list) and len(restored) == 2
+             and all(v is True for v in restored), "Incomplete rollback")
+    passed = (_finite(gate.get("rel_l2")) and 0 <= gate["rel_l2"] <= 0.02
+              and _finite(gate.get("cosine")) and 0.9998 <= gate["cosine"] <= 1.00001)
+    _require(passed == (reason != "block_gate"), "Inconsistent block gate")
+    sweep = events[4:-3]
+    if reason == "numerical_gate":
+        _require(sweep and len(sweep) <= len(LENGTHS)
+                 and sweep[-1]["event"] == "numerical_gate"
+                 and sweep[-1].get("size") == LENGTHS[len(sweep) - 1]
+                 and sweep[-1].get("trial") in (0, 1), "Missing full-output rejection")
+        sweep = sweep[:-1]
+    else:
+        _require(reason in (None, "block_gate") and len(sweep) == (0 if reason else len(LENGTHS)),
+                 "Incomplete sweep receipts")
+    for length, step in zip(LENGTHS, sweep):
+        _require(step["event"] == "sweep_size" and step.get("size") == length
+                 and step.get("pairs") == 2, "Invalid sweep receipt")
+
+
 def assess(directory: Path, settings, execution):
     """Recompute outcomes from the retained trial file and the actual launch argv."""
     output = directory / "measurement"
@@ -157,10 +219,9 @@ def assess(directory: Path, settings, execution):
     _require(events[0]["event"] == "snapshot" and all(
         events[0][k] == end[k] for k in ("candidate_sha256", "mode", "seed", "final")
     ), "Missing or inconsistent snapshot receipt")
-    if not rejected:
-        names = [e["event"] for e in events]
-        _require("static_pass" in names and ("cold_start" if mode == "cold" else "queued") in names,
-                 "Missing execution stage")
+    _require((bool(end.get("reason")) if rejected else end.get("reason") is None),
+             "Inconsistent terminal reason")
+    _check_stages(events, mode, digest, end.get("reason"))
     _require(end["event"] == ("rejected" if rejected else "completed")
              and end["candidate_sha256"] == digest and end["final"] is final
              and end["mode"] == mode

@@ -5,6 +5,7 @@ import inspect
 import json
 import shlex
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,16 @@ def _fixture_runner(argv=None):
     if not rejected:
         events.extend([{"event": "static_pass", "at": 1.1},
                        {"event": "cold_start" if mode == "cold" else "queued", "at": 1.2}])
+    if mode == "resident" and not rejected:
+        events[-1].update(sha256=digest, job="1-" + "a" * 32, epoch="b" * 32)
+        witnesses = [dict(rank=i, hit=True, scope="dispatch", sha256=digest,
+                          generation=1, calls=1) for i in (0, 1)]
+        events.append(dict(event="block_gate", at=1.3, witnesses=witnesses,
+                           rel_l2=0.0, cosine=1.0))
+        events.extend(dict(event="sweep_size", at=1.4, size=n, pairs=2)
+                      for n in (1024, 4096, 8192, 16384))
+        events.append(dict(event="rollback", at=1.5, ranks=[True, True]))
+        events.append(dict(event="resident_job", at=1.6, elapsed_s=0.4))
     events.append({"event": "rejected" if rejected else "completed", "at": 2.0,
                    "reason": reason, "elapsed_s": 1.0, **request})
     (out / "trace.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
@@ -218,3 +229,52 @@ def test_duplicate_fields_cannot_override_rejection(trial):
     report.write_bytes(b'{"score": null,' + original[1:])
     with pytest.raises(ValueError, match="Duplicate JSON field"):
         protocol.assess(*trial)
+
+
+def test_session_stage_checks_accept_all_recorded_trials():
+    results = Path(__file__).resolve().parents[2] / "evidence/h3-dit-iteration-b300/results"
+    rows = (results / "trials.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 40
+    for row in map(json.loads, rows):
+        mode = "cold" if row["label"] == "final" else row["mode"]
+        protocol._check_stages(row["events"], mode, row["candidate_sha256"], row["reason"])
+
+
+def test_completed_resident_session_requires_dispatch_or_reuse(tmp_path):
+    path = tmp_path / "rounds/round-01/attempt"
+    path.mkdir(parents=True)
+    src = path / "candidate.py"
+    src.write_bytes(b"# original\n")
+    settings = protocol.validate_arguments([
+        *_settings(tmp_path), "--mode", "resident", "--queue", str(tmp_path / "queue")
+    ])
+    output = path / "measurement"
+    argv = protocol.arguments(src, output, settings)
+    assert _fixture_runner(argv) == 0
+    execution = {"status": "completed", "returncode": 0, "argv": argv}
+    trace = output / "trace.jsonl"
+    events = list(map(json.loads, trace.read_bytes().splitlines()))
+
+    def check(items):
+        trace.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+        return protocol.assess(path, settings, execution)["score"]
+
+    assert check(events) == 2.0
+    reused = dict(event="result_reused", at=1.3, origin="0-" + "c" * 32)
+    assert check(events[:3] + [reused] + events[-2:]) == 2.0
+    for broken in (
+        events[:3] + events[-1:],
+        events[:3] + events[-2:],
+        events[:3] + [dict(reused, origin=events[2]["job"])] + events[-2:],
+        events[:3] + [reused] + events[3:],
+        events[:3] + [dict(events[3], witnesses=[])] + events[4:],
+        events[:3] + [dict(events[3], cosine=0.2)] + events[4:],
+        events[:4] + events[5:],
+        events[:-3] + events[-2:],
+        events[:-3] + [dict(events[-3], ranks=[True, False])] + events[-2:],
+    ):
+        with pytest.raises(ValueError):
+            check(broken)
+    events[3]["witnesses"][1]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="dispatch witness"):
+        check(events)
