@@ -263,6 +263,7 @@
       "docs/architecture.md",
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/benchmark_compare.py",
       "src/inferrsi/apps/workflows/session.py",
       "tests/repository/_gate_policy_support.py",
       "tests/repository/check_installed.py",
@@ -374,6 +375,7 @@
       "tests/apps/test_session_scoped_records.py",
       "tests/benchmark/test_benchmark_compare.py",
       "tests/benchmark/test_benchmark_compare_indexer.py",
+      "tests/benchmark/test_qwen_http.py",
       "tests/harness/test_analyzer_manager_wiring.py"
     ],
     "status": "retired",
@@ -593,6 +595,7 @@
       "close_round"
     ],
     "consumers": [
+      "tests/apps/test_ascend_confinement.py",
       "tests/apps/test_ascend_qualification.py",
       "tests/apps/test_ascend_topology_groups.py",
       "tests/harness/test_parallel_round.py",

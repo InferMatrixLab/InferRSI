@@ -1,12 +1,13 @@
 # Engineering benchmark tasks
 
 The library contains executable optimization workloads. Each package
-defines its inputs, measurement and validation protocol, and license. All packages live directly under
+defines its inputs, measurement and validation protocol, and license.
+All packages live directly under
 `src/inferrsi/benchmark/tasks/`.
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
 The entries in the table below are the individual task measurement operations.
@@ -19,6 +20,8 @@ the [public benchmark adapter](public-benchmarks.md).
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
+| `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
+| `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
 ## Discover the tasks
 
@@ -31,6 +34,8 @@ inferrsi benchmarks show omni-http-e2e
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
+inferrsi benchmarks show qwen4-35b-ttft-npu
+inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
 
 The library's `index.json` registers the packages. Common Python reads this
@@ -55,6 +60,8 @@ inferrsi benchmarks run omni-http-e2e --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
+inferrsi benchmarks run qwen4-35b-ttft-npu --help
+inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
 
 MoE owns `benchmark.py` (which holds its torchrun cleanup helper) and `grader.py`. The
@@ -82,6 +89,12 @@ inputs and supplies the executor to entries that use it.
 - [Qwen3-TTS](tts-benchmark.md) provides `prepare / serve / collect / assess`.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
+- [Qwen4-35B-A3B 128K TTFT](qwen4-35b-ttft-benchmark.md) provides
+  `prepare / serve / collect / assess` targeting direct edits to a
+  `vllm-ascend` source directory. It calibrates deterministic 128K prompts with
+  unique leading prefix nonces, measures C1 cold-prefill SSE TTFT and gated
+  decode TPOT, enforces mandatory prefix-cache accounting and service-identity
+  parity, and verifies early/middle/late Needle recall.
 
 ## Use the result in RSI
 
@@ -96,7 +109,7 @@ policy. The task owns input semantics, measurement and correctness requirements.
 The application supplies Harness execution and retained records to the task.
 Profiling is available as a separate diagnostic when useful.
 
-`benchmarks session` supplies the executable current-Agent handoff for both
+`session start benchmark` supplies the executable current-Agent handoff for the
 iterative tasks. It enforces the declared number of rounds and an independent
 final. It retains negative attempts and lets the caller collect a completed
 attempt after an interrupted coordinator. Automatic launch of a separate Agent
@@ -108,3 +121,133 @@ The task packages ship as resources under `benchmark/tasks`, and
 `apps/cli/` to `apps/workflows/benchmark_operations.py`, which launches it through
 Harness. Each task documents the device and quality qualification for its entry
 point.
+
+## Qwen-Image 2.1 Turbo HTTP
+
+The built-in task measures changes to `vllm_omni/` on a single Ascend 910B1.
+The [Apache-2.0 engine and CI](https://github.com/Bounty-hunter/vllm-omni/tree/7b509700456d6e58bd5bebd61dd150de287458ba/tests/e2e/accuracy/qwen_image_21)
+are pinned to the task owner's fork, tree `54e3cd4d4ae754a9fdce8112924c8b3ba2d1b6b8`.
+Keep that commit available in a local clone or mirror. The
+[task manifest](../../src/inferrsi/benchmark/tasks/vllm-omni-qwen-image-npu/task.json)
+pins the [checkpoint](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/tree/fc13ba1986fcb905854dc8de2f52eee395f49b5b)
+and SHA-256 digests for all 14 required assets. Each measurement verifies them before
+loading the model. Use a 64 GiB card. The model alone uses about 30.2 GiB.
+
+### Prepare the ARM64 Docker host
+
+Use a trusted host with the Ascend driver, Docker, canhazgpu and its host socket,
+Python 3.12 and Git. Run from an InferRSI checkout. Stage the
+build inputs on a connected machine if the device host is offline.
+
+```bash
+work=$(mktemp -d)
+mkdir -p "$work/build/wheels"
+cp tests/e2e/qwen_http/{Dockerfile,SHA256SUMS} "$work/build/"
+curl -fL https://codeload.github.com/vllm-project/vllm/tar.gz/db9527a46873454610df6dbedf79a36d6bf1a7f6 \
+    -o "$work/build/vllm.tar.gz"
+python -m pip download --no-deps --only-binary=:all: --python-version 312 \
+    --implementation cp --abi cp312 --platform manylinux_2_34_aarch64 \
+    -d "$work/build/wheels" vllm-ascend==0.31.0rc1 torchmetrics==1.8.2 \
+    lightning-utilities==0.15.2 pytest-asyncio==1.3.0
+(cd "$work/build" && sha256sum -c SHA256SUMS)
+docker build --network=none -t inferrsi-qwen-http:local "$work/build"
+```
+
+The [Dockerfile](../../tests/e2e/qwen_http/Dockerfile) pins the official
+`quay.io/ascend/vllm-omni:v0.34.0` image by digest. Its CANN 9.3.0,
+torch 2.10 and Diffusers 0.42.0 support the pinned reference. The branch needs
+vLLM 0.31.0 and vLLM-Ascend 0.31.0rc1 with a keyword-only dataclass field.
+Those dependencies live under `/opt/qwen`. Installed vLLM-Omni version metadata
+can still say 0.34.0. The CI records the actual import path and Git revision.
+
+### Run one optimization session
+
+Prepare the pinned engine on the host. For offline use, supply a standalone
+clone with the same commit. Keep the output directory outside both repositories.
+
+```bash
+git clone --single-branch --branch baseline/qwen-image-2.1-turbo-basic-1024 \
+    https://github.com/Bounty-hunter/vllm-omni.git "$work/engine"
+git -C "$work/engine" switch --detach 7b509700456d6e58bd5bebd61dd150de287458ba
+export QWEN_REPO="$work/engine" QWEN_RUNTIME="$PWD/src"
+export QWEN_IMAGE=inferrsi-qwen-http:local
+export QWEN_MODEL=/dataset/models/Qwen-Image-2.1-Turbo
+runner=tools/experiments/qwen_http_container.sh
+bash "$runner" "$work/base"
+bash "$runner" "$work/run" --shell "$work/base/result"
+```
+
+The [container runner](../../tools/experiments/qwen_http_container.sh) creates
+a disposable offline environment. It mounts the model, engine and InferRSI
+sources read-only. The first command measures a clean baseline and copies its
+CI output to the host. The second opens a shell with that baseline mounted
+read-only. On A2 installations that require driver capabilities, set
+`QWEN_PRIVILEGED=1` before both calls. This grants container root broad host
+device access. Use only trusted images, code and patches.
+
+In the container shell, start a regular [optimization session](optimization-benchmarks.md).
+The example requests four candidate rounds. Knowledge is enabled by default.
+The scheduler prefix reserves one card for each evaluation, including the
+independent final. Its 60-minute queue limit and 20-minute run limit fit within
+the per-evaluation timeout. The total budget allows for five allocations.
+
+```bash
+ir=(python -B -m inferrsi)
+session=/work/result/session
+"${ir[@]}" session start benchmark vllm-omni-qwen-image-npu \
+    --rounds 4 --session "$session" --condition current-agent-with-rsi \
+    --max-minutes 480 --evaluation-timeout-seconds 4950 \
+    --evaluation-prefix "$QWEN_EVAL_PREFIX" \
+    --evaluation-args '--repo /opt/source --model /weights --reference /input/baseline'
+cat "$session/frozen/TASK.md"
+git clone --quiet --no-local /opt/source /work/engine
+git -C /work/engine switch --detach 7b509700456d6e58bd5bebd61dd150de287458ba
+```
+
+The current Agent drives the session. Inspect the baseline under
+`/input/baseline`, including `performance/server.log` and
+`performance/summary.json`. Follow the [diagnosis and knowledge workflow](optimization-benchmarks.md#diagnose-the-bottleneck-and-propose-a-change).
+Use the measured evidence to choose the next change. Keep any diagnostic
+measurements separate from the scored requests.
+
+Edit the writable clone under `/work/engine`. Package each cumulative change
+against the pinned revision. Run these commands from `/work/result`, using
+the hypothesis, approach, alternative and selection reason for this round.
+
+```bash
+git -C /work/engine add -A -- vllm_omni
+git -C /work/engine diff --cached --no-renames HEAD -- vllm_omni > engine.patch
+python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < engine.patch \
+    > "$session/work/candidate.py"
+"${ir[@]}" session round --session "$session" --candidate "$session/work/candidate.py" \
+    --hypothesis "$hypothesis" --strategy "$strategy" \
+    --alternative "$alternative" --selection-reason "$reason"
+```
+
+When a retrieved item informed the change, include its `--knowledge-ref`
+receipt. Inspect the returned observation and best candidate before editing
+again. After the requested rounds, independently retest the selected change.
+
+```bash
+"${ir[@]}" session final --session "$session"
+exit
+```
+
+Exiting the shell exports `/work/result` to `$work/run/result` before removing
+the container. Inspect `session/summary.json` and the retained round evidence
+there. An incomplete copy leaves the container and its ID for recovery.
+The runner also accepts `OUTPUT CANDIDATE.py BASELINE_CI` to measure one
+existing patch in a fresh container.
+
+### Measurement protocol
+
+The pinned CI runs two warmups and six serial 1024×1024 BF16 requests with
+eight native sampling steps. The client timer includes request construction,
+queueing, inference, PNG encoding, transport and full JSON parsing. It excludes
+startup, warmup, client image decoding and disk writes. A fresh server handles
+the independent seed-42 image. Its prompt differs even from timed seed 42.
+The quality gate covers that single case. The six timed PNGs receive format,
+count and size checks. After shutdown a separate Diffusers
+`QwenImage21Pipeline` process runs the same weights, sigmas and CPU seed on the
+same card. Compare the decoded RGBA image using SSIM ≥ 0.99 and PSNR ≥ 40 dB.
+A valid speedup below the 50% median latency reduction goal remains measurable.

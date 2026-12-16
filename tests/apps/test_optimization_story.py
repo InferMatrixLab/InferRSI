@@ -21,6 +21,7 @@ from inferrsi.harness.records.campaign_records import (
 from inferrsi.harness.records.optimization_log import LogError, parse_optimization_log, record_log
 from inferrsi.knowledge._skill_selection import FIND_RELEVANCE
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.apps.dashboard.test_dashboard_external import assemble, record
 
 COLLECT_REFS = (
     "package:inferrsi.common.skills.assess_serving_preemption",
@@ -289,6 +290,71 @@ def test_story_keeps_candidate_but_flags_its_missing_run(tmp_path):
     assert "evidence candidate:b has no recorded run" in messages
 
 
+def external_campaign(root, *, decision="adopted", summary="successes", log_round=1):
+    assemble(root, {**record(), "events": []})
+    document = {
+        "schema_version": 2, "reviewed_by_caller": True, "campaign_id": "example",
+        "goal": {"statement": "Reduce latency", "metric": "ms/token"}, "knowledge": [],
+        "search_space": {"state": "complete", "missing_reason": "", "dimensions": []},
+        "iterations": [{
+            "round": log_round, "hypothesis": "Lower latency", "rationale": "Comparison",
+            "knowledge_refs": [], "candidates": [
+                {"candidate_id": "example", "option_ids": [], "why": "External measurement"}],
+            "decision": {"outcome": decision, "candidate_id": "example", "reason": "Review"}}],
+        "summary": {"state": "complete", "missing_reason": "", "successes": [], "failures": [],
+                    "lessons": [], "limitations": []},
+    }
+    document["summary"][summary].append({"text": "Comparison", "evidence": ["candidate:example"]})
+    write_log(root, document)
+
+
+@pytest.mark.parametrize("decision,summary,warnings", [
+    ("adopted", "successes", 1), ("adopted", "failures", 1),
+    ("rejected", "successes", 1), ("rejected", "failures", 0),
+])
+def test_story_links_external_evidence_without_promoting_it(tmp_path, decision, summary, warnings):
+    external_campaign(tmp_path, decision=decision, summary=summary)
+    data = load_dashboard(tmp_path)
+    assert data["overview"]["best_improvement_pct"] is None
+    story = data["story"]
+    for result in (story["iterations"][0]["candidates"][0]["measured"],
+                   story["summary"][summary][0]["links"][0]):
+        assert result["state"] == "external_recorded"
+        assert result["round"] == 1 and result["outcome"] == "unverified"
+        assert "run_id" not in result
+    assert len(story["checks"]) == warnings
+    for check in story["checks"]:
+        assert check["severity"] == "warning"
+        assert "external record" in check["message"] and "external.json" in check["message"]
+
+
+def test_external_evidence_keeps_round_mismatch_warning(tmp_path):
+    external_campaign(tmp_path, decision="rejected", summary="failures", log_round=2)
+    assert load_dashboard(tmp_path)["story"]["checks"] == [
+        {"severity": "warning", "where": "round 2",
+         "message": "candidate example is recorded in round 1"}]
+
+
+@pytest.mark.parametrize("change", ["withheld", "corrupt", "conflicting_run"])
+def test_invalid_external_evidence_still_warns(tmp_path, change):
+    external_campaign(tmp_path)
+    path = tmp_path / "candidates/example/candidate.json"
+    candidate = json.loads(path.read_text())
+    if change == "withheld":
+        candidate["external_record_ref"] = {"state": "missing", "missing_reason": "redacted"}
+    elif change == "corrupt":
+        (tmp_path / "external.json").write_bytes(b"{")
+        candidate["external_record_ref"]["sha256"] = hashlib.sha256(b"{").hexdigest()
+    else:
+        candidate["run_id"] = "native-run"
+    write_json(path, candidate)
+    story = load_dashboard(tmp_path)["story"]
+    assert story["iterations"][0]["candidates"][0]["measured"]["state"] == "not_recorded"
+    assert story["summary"]["successes"][0]["links"][0]["state"] == "not_recorded"
+    assert [check["message"] for check in story["checks"]] == [
+        "candidate example has no recorded run", "evidence candidate:example has no recorded run"]
+
+
 def test_story_marks_corrupt_run_evidence_as_unavailable(tmp_path):
     digest = campaign(tmp_path)
     write_log(tmp_path, log_document(digest))
@@ -343,6 +409,13 @@ def test_summary_navigates_to_run_without_outcome_but_not_missing_runs(tmp_path)
         {"ref": "candidate:corrupt", "state": "unavailable"},
         {"ref": "candidate:duplicate", "state": "ambiguous"},
     ])
+    external = tmp_path / "external"
+    external.mkdir()
+    external_campaign(external)
+    extra = load_dashboard(external)
+    data["candidates"].extend(extra["candidates"])
+    story["iterations"].extend(extra["story"]["iterations"])
+    story["summary"]["successes"].extend(extra["story"]["summary"]["successes"])
 
     template = Path(__file__).parents[2] / "src/inferrsi/apps/views/template.html"
     script = r"""
@@ -350,7 +423,7 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
 const data = JSON.parse(fs.readFileSync(0, 'utf8'));
 const html = fs.readFileSync(process.argv[1], 'utf8');
 const selectStart = html.indexOf('  function focusRunReview(');
-const selectEnd = html.indexOf('  function renderIterations(', selectStart);
+const selectEnd = html.indexOf('  function renderKnowledge(', selectStart);
 const summaryStart = html.indexOf('  function renderSummary(');
 const summaryEnd = html.indexOf('  function renderStory(', summaryStart);
 assert(selectStart >= 0 && selectEnd > selectStart);
@@ -367,12 +440,14 @@ const target = {setAttribute(name, value) { this[name] = value; },
 const runSelect = {value: 'old'}, stageSelect = {value: 'old'}, candidateSelect = {value: 'old'};
 const api = new Function('data', 'node', 'narrativeNode', 'translatedNarrative',
   'stageNames', 'runSelect', 'stageSelect', 'candidateSelect', 'byId', 'render', 'detailLine',
-  'let selected = -1;\n' + source +
-  '\nreturn {renderSummary, selected: () => selected};')(
+  'let selected = -1; const pill = node, chips = () => {};\n' + source +
+  '\nreturn {renderSummary, renderIterations, selected: () => selected};')(
   data, node, node, value => value, {search: 'Search'}, runSelect, stageSelect,
   candidateSelect, id => { assert.equal(id, 'run-review'); return target; },
   () => {}, () => {});
-const root = node('div'); api.renderSummary(root, data.story);
+const root = node('div');
+api.renderSummary(root, data.story);
+api.renderIterations(root, data.story);
 const buttons = [];
 function visit(element) {
   if (element.tag === 'button') buttons.push(element);
@@ -380,6 +455,14 @@ function visit(element) {
 }
 visit(root);
 const button = id => buttons.find(b => b.text.startsWith(id + ' · '));
+const candidate = buttons.find(b => b.text === 'example');
+const summary = button('example');
+assert.equal(summary.text, 'example · External record · Unverified');
+for (const link of [candidate, summary]) {
+  button('a').click();
+  assert.equal(link.disabled, false); link.click();
+  assert.equal(data.candidates[api.selected()].candidate_id, 'example');
+}
 assert.equal(button('a').disabled, false);
 assert.equal(button('b').text, 'b · No recorded outcome');
 assert.equal(button('b').disabled, false);
