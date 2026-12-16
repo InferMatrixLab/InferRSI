@@ -7,7 +7,11 @@ import pytest
 
 from tests.knowledge.test_lifecycle_inputs import commit, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
-from tests.repository.test_optimization_records import FACTS, export_for_record
+from tests.repository.test_optimization_records import (
+    FACTS,
+    export_for_record,
+    make_campaign_trace,
+)
 from tools.evidence import optimization_records
 from tools.knowledge.lifecycle_inputs import DATA, INVENTORIES, Tree
 from tools.knowledge.lifecycle_submission import proposal
@@ -159,3 +163,17 @@ def test_feedback_must_still_pass_the_existing_redacted_record_validator(repo, t
     damaged = Tree.load(commit(before.revision))
     with pytest.raises(ValueError):
         proposal(before, damaged, decision(before, damaged, **scope))
+
+
+def test_feedback_record_scope_accepts_campaign_trace_record(repo):
+    put("README.md", b"old")
+    before = Tree.load(commit())
+    root = Path("evidence/records")
+    root.mkdir(parents=True)
+    prepared = make_campaign_trace(root)
+    after = Tree.load(commit(before.revision))
+    files = sorted(p for p in after.files if p.startswith("evidence/"))
+    scope = dict(purpose="feedback", object=(root / prepared.name).as_posix(),
+                 trials=[prepared.name], files=files)
+    checked = proposal(before, after, decision(before, after, **scope))
+    assert not checked["review"] and not checked["ordinary"]
