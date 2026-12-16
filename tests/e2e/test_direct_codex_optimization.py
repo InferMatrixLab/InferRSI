@@ -97,23 +97,24 @@ def _authorized_ci_revision(environment, checkout_commit):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Direct Codex CI requires a fixed vLLM-Omni commit")
     try:
-        policy = json.loads(environment["INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON"])
+        policy = json.loads(environment["INFERRSI_E2E_CI_POLICY_JSON"])
+        rule = policy["rules"][environment["INFERRSI_E2E_CI_RULE"]]
         build_commit = environment["BUILDKITE_COMMIT"]
-        if "inferrsi_branch" in policy:
+        if "inferrsi_branch" in rule:
             branch = environment["BUILDKITE_BRANCH"]
             source_allowed = (
-                bool(branch) and policy["inferrsi_branch"] == branch
-                and "inferrsi_commit" not in policy
+                bool(branch) and rule["inferrsi_branch"] == branch
+                and "inferrsi_commit" not in rule
             )
         else:
-            source_allowed = policy["inferrsi_commit"] == build_commit
-        expiry = policy["expires_at"]
+            source_allowed = rule["inferrsi_commit"] == build_commit
+        expiry = rule["expires_at"]
         active = expiry is None or (
             datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(timezone.utc)
         )
         authorized = (
             policy["schema_version"] == 1
-            and policy["enabled"] is True
+            and rule["enabled"] is True
             and source_allowed
             and re.fullmatch(r"[0-9a-f]{40}", build_commit)
             and build_commit == checkout_commit

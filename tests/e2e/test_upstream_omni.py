@@ -143,13 +143,41 @@ def test_retest_requires_both_gains_to_exceed_large_baseline_spread():
     assert _retest_verdict(rows, gate)[0] == "PASS"
 
 
+def test_direct_policy_only_authorizes_the_selected_rule():
+    head, upstream = "a" * 40, "b" * 40
+    direct = {"enabled": True, "expires_at": None, "inferrsi_commit": head}
+    rules = {
+        "direct": direct,
+        "disabled": {**direct, "enabled": False},
+        "expired": {**direct, "expires_at": "2020-01-01T00:00:00Z"},
+        "rsi": {"enabled": True, "expires_at": None, "launch_scope_sha256": "a" * 64},
+    }
+    env = {
+        "BUILDKITE_COMMIT": head,
+        "INFERRSI_E2E_OMNI_COMMIT": upstream,
+        "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({"schema_version": 1, "rules": rules}),
+    }
+    with pytest.raises(ValueError, match="authorization"):
+        _authorized_ci_revision(env, head)
+    for key in ("disabled", "expired", "rsi", "missing"):
+        env["INFERRSI_E2E_CI_RULE"] = key
+        with pytest.raises(ValueError, match="authorization"):
+            _authorized_ci_revision(env, head)
+    env["INFERRSI_E2E_CI_RULE"] = "direct"
+    assert _authorized_ci_revision(env, head) == upstream
+    with pytest.raises(ValueError, match="authorization"):
+        _authorized_ci_revision(env, "c" * 40)
+
+
 def test_direct_policy_authorizes_branch_and_job_selects_upstream():
     head, upstream = "a" * 40, "b" * 40
     env = {"BUILDKITE_COMMIT": head, "BUILDKITE_BRANCH": "main",
            "INFERRSI_E2E_OMNI_COMMIT": upstream,
-           "INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON": json.dumps({
-               "schema_version": 1, "enabled": True, "expires_at": None,
-               "inferrsi_branch": "main",
+           "INFERRSI_E2E_CI_RULE": "direct",
+           "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({
+               "schema_version": 1, "rules": {"direct": {
+                   "enabled": True, "expires_at": None, "inferrsi_branch": "main",
+               }},
            })}
     assert _authorized_ci_revision(env, head) == upstream
     env["INFERRSI_E2E_OMNI_COMMIT"] = "c" * 40

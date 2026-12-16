@@ -95,8 +95,9 @@ image. The three RSI Test jobs share a pinned checkout and the compatible
 0.34 image. Each job requests one card. The runner reserves distinct cards
 and waits when none are available. The four jobs may run concurrently.
 
-Set `INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON` with `schema_version` 1, `enabled`
-and `expires_at`.
+All four jobs read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+Direct Codex selects `rules.qwen-a2-direct-codex` via `INFERRSI_E2E_CI_RULE`.
+Set `enabled` and `expires_at` on that rule.
 Choose exactly one of `inferrsi_branch` (all commits on that trusted branch)
 or `inferrsi_commit` (one revision). Restrict build sources and creators
 through Buildkite Secret access policies. The RSI Test jobs share the full
@@ -262,7 +263,7 @@ same host cache path.
 | `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
 | `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main`. For a pinned commit the build also fetches upstream main's commit history for authorization. |
 | `INFERRSI_E2E_OMNI_GIT_URL` | Optional trusted vLLM-Omni Git mirror URL reachable from the build worker and Docker build network. It must support fetching the selected commit by SHA. |
-| `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection used by the Qwen job. Grant access through Buildkite Secret access policies. |
+| `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection shared by all four Qwen jobs. Grant access through Buildkite Secret access policies. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
 | `YIBU_API_KEY` | Buildkite Secret used by the Codex agent's Yibu provider. |
