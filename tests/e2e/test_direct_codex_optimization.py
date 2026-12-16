@@ -13,6 +13,7 @@ from statistics import median
 
 import pytest
 from omni_bench_trial import compare_metrics
+from omni_profile import kernel_summary
 from test_agent_optimization import (
     _codex_command,
     _find_omni_checkout,
@@ -167,10 +168,12 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     deadline = time.monotonic() + config["session"]["max_minutes"] * 60
     search_deadline = deadline - config["session"]["final_reserve_seconds"]
 
-    def measure(snapshot, name, cutoff):
+    def measure(snapshot, name, cutoff, *, profile=None):
         directory = tmp_path / name
         try:
-            return run_upstream(snapshot, directory, frozen, collect_only=False, deadline=cutoff)
+            return run_upstream(
+                snapshot, directory, frozen, collect_only=False, deadline=cutoff, profile=profile,
+            )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             for log in sorted(directory.glob("*/pytest.log")):
                 with log.open(encoding="utf-8", errors="replace") as stream:
@@ -184,10 +187,19 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     feedback = {}
     best_patch = b""
     best_gain = 0
+    retained_metrics = baseline_metrics
+    output = Path("buildkite-artifacts") if ci else tmp_path
+    output.mkdir(exist_ok=True)
     for index in range(config["session"]["rounds"]):
         if time.monotonic() >= search_deadline:
             break
         candidate = _checkout(project, revision, tmp_path / f"candidate-{index}", best_patch)
+        profile_name = f"round-profile-{index + 1}"
+        measure(candidate, profile_name, search_deadline, profile={"requests": 2})
+        evidence = kernel_summary(tmp_path / profile_name)
+        evidence["retained_patch_sha256"] = hashlib.sha256(best_patch).hexdigest()
+        evidence["retained_metrics"] = _aggregate([retained_metrics], directions)
+        (output / f"{profile_name}.json").write_text(json.dumps(evidence), encoding="utf-8")
         prompt = (
             "Optimize Qwen-Image 2.1 Turbo on Ascend A2. Aim for 2x speed (100% faster): "
             "halve mean HTTP E2E latency in each scenario. The acceptance floor is a 5% "
@@ -195,6 +207,10 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "Edit only tracked vllm_omni files and leave the patch uncommitted. Preserve the "
             "model weights, output resolution, native eight-step schedule and request settings. "
             "The driver measures changes. Do not run or change the benchmark. "
+            "Before editing, analyze the bottleneck of this retained checkout using the fresh "
+            "profiler trace and measured metrics below. Record your diagnosis and hypothesis "
+            "with the profile name, a kernel duration or call count, and the expected effect. "
+            f"Diagnostic evidence ({profile_name}): {json.dumps(evidence)}. "
             f"Baseline metrics: {json.dumps(_aggregate([baseline_metrics], directions))}. "
             f"Last measured feedback: {json.dumps(feedback)}."
         )
@@ -212,6 +228,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         gain, guards, feedback = _compare(baseline_metrics, metrics, directions)
         if guards and gain > best_gain:
             best_gain, best_patch = gain, patch
+            retained_metrics = metrics
     assert best_patch, "No candidate improved both scenarios without metric regression"
 
     final_baselines = []
@@ -230,8 +247,6 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         _aggregate(final_candidates, directions),
         directions,
     )
-    output = Path("buildkite-artifacts") if ci else tmp_path
-    output.mkdir(exist_ok=True)
     (output / "direct-final.json").write_text(json.dumps({
         **ci_source,
         "baseline_revision": revision,

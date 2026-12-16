@@ -30,3 +30,4 @@ steps:
           --basetemp=/tmp/inferrsi-direct-codex tests/e2e/test_direct_codex_optimization.py
         artifact_paths:
           - "buildkite-artifacts/direct-final.json"
+          - "buildkite-artifacts/round-profile-*.json"

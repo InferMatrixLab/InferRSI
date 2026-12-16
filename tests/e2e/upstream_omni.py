@@ -88,7 +88,7 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only, deadline=None):
+def run_upstream(snapshot, output, frozen, *, collect_only, deadline=None, profile=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
     runner = output / "upstream-runner"
     shutil.copytree(frozen / "tests", runner / "tests")
@@ -114,6 +114,21 @@ def run_upstream(snapshot, output, frozen, *, collect_only, deadline=None):
         directory.mkdir()
         model = os.environ["INFERRSI_E2E_MODEL_SNAPSHOT"]
         case["server_params"]["model"] = model
+        profile_args = []
+        if profile is not None:
+            traces = directory / "traces"
+            case["server_params"].setdefault("extra_cli_args", []).extend([
+                "--profiler-config",
+                json.dumps({"profiler": "torch", "torch_profiler_dir": str(traces),
+                            "torch_profiler_record_shapes": True}),
+            ])
+            for params in case["benchmark_params"]:
+                params["num_prompts"] = [min(count, profile["requests"])
+                                         for count in params["num_prompts"]]
+                params["num_warmups"] = 0
+                params.pop("baseline", None)
+            shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
+            profile_args = ["-p", "omni_profile"]
         config = directory / "case.json"
         config.write_text(json.dumps([case]), encoding="utf-8")
         environment = {
@@ -134,7 +149,8 @@ def run_upstream(snapshot, output, frozen, *, collect_only, deadline=None):
         with (directory / "pytest.log").open("wb") as log:
             subprocess.run(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
-                 "-sv", RUNNER, "--test-config-file", str(config), "--run-level", "full_model",
+                 "-sv", *profile_args, RUNNER, "--test-config-file", str(config),
+                 "--run-level", "full_model",
                  "--junitxml", str(junit),
                  *(["--collect-only"] if collect_only else [])],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
