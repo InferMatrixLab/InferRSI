@@ -1,5 +1,5 @@
 {
-  "README.md": "a06aa81cff3c7c314a15139910e7420038f25e038bae3a1d2ac9fbc12a349f59",
+  "README.md": "72a4f23cb07506a6c7361af125fd706e484eb05827a15897f0acccdb5794b5a0",
   "patch/README.md": "9cbedcb9f92f417a592376d997d48903a920001ca2584eee6d354a105ac9d0bf",
   "patch/cold-round-1.py.txt": "415191e7c7ecff8bcb553105e1a62759da13d1b2a04ee3fc8c7f6a5c723b5f39",
   "patch/cold-round-2.py.txt": "26b50a5e8fabf123e8b07be69a0ab5d1a3135d68ad978003fb3cdd924bbd2bd8",
@@ -27,5 +27,6 @@
   "validator/README.md": "22814b68b34f4c0410bd493749e9671b4d5e7609e676e5dcf4efe85ae358a922",
   "validator/check.py": "ddc508bcf4b4b9b11f7feccf07c9f1ed4f2ffbaf25a3148c2e0e0bce1533a20c",
   "validator/replay.py": "999232f1c4cc13a524c8d1c24712d5a6b35ee636f90ea9e2a15787bc86c91035",
+  "validator/sensitivity.py": "6d4246957c9c6fc4c01c3641cc22d47bae816cfa31b6fe2d5b8ae5fc41381e43",
   "validator/sha256.json": "0bb2dabf7a2ca9120618fd859d44068b200237523ac2be7dd5eebace0084b338"
 }

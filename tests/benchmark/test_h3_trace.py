@@ -184,3 +184,31 @@ def test_replay_checks_retained_bytes(tmp_path):
         file.write(b" ")
     with pytest.raises(ValueError, match="changed file"):
         REPLAY["check"](root)
+
+
+def test_paired_timing_sensitivity():
+    sensitivity = runpy.run_path(str(BUNDLE / "validator/sensitivity.py"))["sensitivity"]
+    swap = read("results/crossover.json")
+    reports = {mode: entry["report"] for mode, entry in swap.items()}
+    result = sensitivity(reports)
+    assert result["observed_pct"] == pytest.approx(
+        100 * (reports["resident"]["score"] / reports["cold"]["score"] - 1)
+    )
+    assert result["p2_5_pct"] == pytest.approx(-0.59, abs=0.005)
+    assert result["p97_5_pct"] == pytest.approx(2.10, abs=0.005)
+
+    # Index resampling must retain the same pairs across both arms.
+    identical = sensitivity({"cold": reports["cold"], "resident": reports["cold"]}, draws=200)
+    assert all(delta == 0 for delta in identical.values())
+
+
+@pytest.mark.parametrize("field", ["seed", "order", "trial", "n", "missing"])
+def test_sensitivity_refuses_unpaired_or_partial_finals(field):
+    sensitivity = runpy.run_path(str(BUNDLE / "validator/sensitivity.py"))["sensitivity"]
+    reports = {mode: v["report"] for mode, v in read("results/crossover.json").items()}
+    if field == "missing":
+        reports["resident"]["rows"].pop()
+    else:
+        reports["resident"]["rows"][0][field] = None
+    with pytest.raises(ValueError, match="unpaired|incomplete"):
+        sensitivity(reports)

@@ -19,6 +19,8 @@ Each full forward runs all 50 dense blocks, batch one, BF16 and cuDNN attention 
 | 1 | 0,1 | 2,7 | 255.98 s | 87.08 s | 59.56 s | 2.94× |
 | 2 | 2,7 | 0,1 | 239.34 s | 64.54 s | 36.93 s | 3.71× |
 
+Across visits the cold path served 14 requests in 495.32 s and the resident path served 14 in 151.62 s (3.27×). Sustained rates were 1.70 and 5.54 requests/min respectively. The best complete seven-request visits achieved 1.75 and 6.51 requests/min. These rates include rejected requests and the explicit duplicate. They describe developer throughput, not inference tokens per second.
+
 The visits start each arm's clock before launch and stop after the last reply and cleanup. The cold arm pays startup inside each request, so it has no separate readiness stage. Up to two clients enqueue on the accelerated path. All GPU jobs execute serially on their own pair. The workload includes a deliberate duplicate to test reuse. Removing the final duplicate's observed request duration from each total gives approximate ratios of 2.50× and 3.11×. This subtraction is a sensitivity check, not a cache ablation.
 
 | Request | Cold 1 / 2 (s) | Resident 1 / 2 (s) | Observed disposition |
@@ -75,13 +77,24 @@ Both sessions selected from eligible trials and finalized cold with common seed 
 
 The primary final used 0,1 for the cold finalist and 2,7 for the resident finalist. In a **supplementary** [replay](results/crossover.json) we used the same sources and seed, interchanged device pairs, and evaluated the resident finalist first. Scores were 1.3048× and 1.3148× respectively, a **0.77% advantage** for the resident finalist. The direction changed. This replay tests two frozen files, so it adds no independent search. There is no stable evidence here of an inference advantage.
 
+### How sensitive are the final scores to individual measurements?
+
+Following the [Ultrafast-Bench A/B analysis](https://github.com/ultrafast-bench/ultrafast-bench/tree/386cc8265c97b4a910caaf94bc313f7ede6aea7a/starter/runtime/dev), we added a [paired bootstrap diagnostic](validator/sensitivity.py) **after the experiment**. We independently resample each length with replacement, retaining three AB and three BA trials. The same indices select both candidates and their respective reference timings. Each draw recomputes the original medians and geometric means. We report 100 × (resident-selected score / cold-selected score − 1).
+
+| Frozen evaluation | Observed | 2.5th percentile | 97.5th percentile |
+| --- | ---: | ---: | ---: |
+| Primary | −1.86% | −3.56% | +0.80% |
+| Crossover | +0.77% | −0.59% | +2.10% |
+
+Both ranges include zero (20,000 draws per evaluation, seed 20261216). These are within-run timing sensitivity ranges. Six paired trials per length cannot characterize between-run variance, GPU assignment, seed generalization or the distribution of independent agent searches. The diagnostic leaves the frozen score and acceptance criteria unchanged.
+
 ## Which capabilities ran?
 
 | Capability | Evidence and limitation |
 | --- | --- |
 | Native task, Harness and final | `session start benchmark`, diagnosis, immutable round snapshots and fresh Session Final ran in both searches. The default control uses the same external CUDA judge on every call. |
 | Resident execution and Box | Three distinct measured epochs. Thirteen real two-rank witnessed probes and thirteen rollbacks, including rejected candidates. Box replaces the dispatch function pointing to a private JIT module. The workload is an offline block task. HTTP service integration remains separate. |
-| Queue and overlap | Two pending clients at most, one active GPU job per pair. The treatment started generating round two during round one. No concurrent writes to session state. No multi-cluster scheduling. |
+| Queue and overlap | Two pending clients at most, one active GPU job per pair. The treatment started generating round two during round one. No concurrent writes to session state. No multi-cluster scheduling, automatic three-way variant combination or leave-one-change-out attribution. |
 | Reuse and invalidation | Two identical public cache hits across the fixed panel, one per visit. Zero hits in the fresh search. Captured source, epoch, job and receipt identities. Every final ran uncached. The Triton cache directory is configured, but compilation hit counts were not measured. |
 | Fast gate and negative controls | Two forbidden imports per arm were rejected statically. The resident path rejected zero output at block level. A variant that only behaves at the probe length reached full validation and failed in both visits. This is a small regression set, insufficient to estimate a population false-negative rate. |
 | FP32 reference | Single untimed 128-row block, separately gathered TP parameters, explicit FP32 attention and RMSNorm. Rank-wise p50, p95, p99 and max errors are in `block_gate` records. Absolute FP32 distances are diagnostic. Scores still use the frozen v1 oracle. |
@@ -99,6 +112,7 @@ The [trial index](results/trials.jsonl) holds all 40 primary records, including 
 
 ```bash
 python evidence/h3-dit-iteration-b300/validator/replay.py
+python evidence/h3-dit-iteration-b300/validator/sensitivity.py
 python tools/evidence/validate_evidence.py
 python -m pytest tests/benchmark/test_h3_trace.py
 ```
