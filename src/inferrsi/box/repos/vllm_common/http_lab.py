@@ -944,7 +944,7 @@ class _HttpWorkerGroup:
             replies = self.lab._collective_rpc(
                 "box_group_rpc_json",
                 [payload_json],
-                deadline=command.deadline,
+                deadline=min(command.deadline, getattr(self.lab, "phase_deadline", math.inf)),
                 cancellation=cancellation,
             )
         except (OSError, BoxError, http.client.HTTPException) as error:
@@ -1067,6 +1067,7 @@ class NativeHttpVllmLab(OwnedLab):
         executable: str = "vllm",
         serve_args: tuple[str, ...] = (),
         wait_timeout: float = 10.0,
+        private_only: bool = False,
         abort_timeout: float = 5.0,
     ):
         super().__init__(config, lease_id, launch)
@@ -1089,6 +1090,7 @@ class NativeHttpVllmLab(OwnedLab):
         self.port = port
         self.executable = executable
         self.serve_args = tuple(serve_args)
+        self.private_only = private_only
         self.wait_timeout = float(wait_timeout)
         self.abort_timeout = float(abort_timeout)
         self.base_url: str | None = None
@@ -1568,10 +1570,13 @@ class NativeHttpVllmLab(OwnedLab):
                 raise BoxError("in_doubt", "native vLLM frontend failed to prove readiness")
 
             self._verify_uds_boundary()
-            self._proxy = _InferenceProxy(self._uds_path, self.port or 0, lambda: self._isolated)
-            self._port = self._proxy.port
-            self.base_url = f"http://127.0.0.1:{self._port}"
-            self._verify_inference_isolation(deadline)
+            if not self.private_only:
+                self._proxy = _InferenceProxy(
+                    self._uds_path, self.port or 0, lambda: self._isolated,
+                )
+                self._port = self._proxy.port
+                self.base_url = f"http://127.0.0.1:{self._port}"
+                self._verify_inference_isolation(deadline)
 
             if self.is_paused(deadline) is not False:
                 raise BoxError("in_doubt", "native vLLM server started in paused state")

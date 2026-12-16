@@ -293,6 +293,112 @@ an independent cold service. vLLM-Omni is not part of this Zygote path. Zygote
 cleanup receipts (`zygote/cleanup-receipt.json`) gate `DeviceLease` quarantine
 release on teardown, retirement, and `session recover`.
 
+### Single-node prefill and decode screening
+
+Use this experimental path only for a dedicated pair of Ascend services on
+one host. It runs one prefill (P) and one decode (D) instance, both eager,
+with DP, PP and context parallelism set to one. Each role owns its own
+tensor-parallel workers. The result is **search_only**. Keep formal
+`round` qualification separate and run `final` from a fresh cold start.
+
+The runtime needs the [Mooncake pull receipt interface](https://github.com/vllm-project/vllm-ascend/pull/26592)
+on both roles, including the scheduler cache-manager binding. Check the
+runtime source in the image before starting. A model-compatible image alone
+does not establish this capability. A missing capability, an ambiguous
+worker binding or a failed preflight rejects the pair. The normal single
+service continues to reject KV transfer.
+
+Before freezing the evaluation settings, enroll the **complete** set of
+editable worker modules and explicit Python targets. Replace the illustrative
+module, device IDs, ports, model and prompt below with the authorized values.
+Use a prompt long enough to transfer at least one real block, deterministic
+sampling and a stage timeout that covers both service launches. The local
+profile is part of the existing service configuration.
+
+```json
+{
+  "box_enrollment_mode": "ad_hoc_local_search_only",
+  "box_local_spec": {
+    "device": "local-pair",
+    "participant": "pd",
+    "adapter": "native_vllm_serve",
+    "modules": [
+      {
+        "module": "vllm_ascend.example",
+        "module_path": "vllm_ascend/example.py",
+        "role": "worker",
+        "targets": ["forward"]
+      }
+    ],
+    "reset_items": ["requests", "prefix_cache", "connector"],
+    "workload": "generate",
+    "workload_input": {
+      "prompt": "<fixed-probe-prompt>",
+      "sampling_params": {"temperature": 0, "max_tokens": 2},
+      "witness_policy": "all_ranks"
+    },
+    "warmup_requests": 1,
+    "native_serve": {
+      "backend": "vllm_ascend",
+      "model": "<local-model-directory>",
+      "engine_args": {"enforce_eager": true, "enable_expert_parallel": true},
+      "pd": {
+        "kv_lease_duration": 120,
+        "prefill": {"devices": [0, 1], "kv_port": 33610},
+        "decode": {"devices": [2, 3], "kv_port": 33630, "prefix_caching": false}
+      }
+    }
+  }
+}
+```
+
+The device lists must be disjoint and together match the host allocation
+after mapping runtime indices to physical devices. Set
+`INFERRSI_BOX_LEASE_DIR` to the shared absolute lease directory. The executor
+locks each device before launching either process, derives each role's TP
+from its list and supplies the Mooncake pull configuration. Each role may
+specify its own `env` entries beginning with `HCCL_`, for example separate
+socket port ranges. Leave visibility to the allocator. Disable decode
+prefix caching for repeated prompts that would otherwise skip the READ.
+Do not use graph recapture, speculative decode, persistent services,
+Zygote or a registered round profile for this path.
+
+After the independent baseline and diagnosis, run the
+`session screen-candidates` command above. Only the loopback proxy receives
+inference traffic. Use one completion or chat completion per request and
+let the proxy assign request IDs and transfer parameters. The private
+service sockets and development routes stay under executor control.
+
+- The full checkout diff and worker bindings determine which roles prepare
+  the edit. Shared bindings require both roles. An unchanged role reattests
+  its original bindings. Check `install.details.participants` for
+  `<side>/workers/rank<dp>:<tp>`, activation and `abstain`.
+- Admission closes before a mutation. An already admitted request retains
+  both legs through the end of its response. The controller waits for D,
+  then P, with `clear_cache=false` and an explicit
+  `/reset_prefix_cache?reset_external=true`. Every reset needs a fresh
+  scheduler receipt, including release of the producer blocks. A successful
+  HTTP response alone cannot authorize a commit.
+- Both commit receipts must arrive before finalization. Inspect
+  `pd_processes`, `pd_group`, `drain`, `phase_seconds` and the probe's
+  `kv_handoff_witness`. A probe needs a matching transfer and positive
+  READ bytes on each decode rank, successful consumption and execution of
+  the changed code. A failed probe gets no score. The parent must recover
+  its original bindings and output before the next candidate.
+- An expired lease, missing commit receipt or uncertain restoration isolates
+  the pair. A failed cleanup leaves the entire device set quarantined.
+  Inspect `pd_cleanup` for both process domains, sockets, port release and
+  HBM recovery. Follow [failure and recovery](#failure-and-recovery)
+  before reusing any device.
+
+For device qualification, record the exact image, driver, connector and
+source revisions, weights, topology, inputs and sampling in the authorized
+acceptance record. Compare each hot P-only, D-only and shared change
+against its own cold pair, and each restored parent against its cold
+parent. Retain token IDs, execution and transfer witnesses, process
+continuity, phase times and failure cleanup. Missing evidence leaves device
+qualification `INCONCLUSIVE`.
+
 ## Native managed rounds
 
 For opt-in formal rounds, the evaluation configuration can declare a qualified

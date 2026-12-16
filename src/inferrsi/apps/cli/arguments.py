@@ -364,7 +364,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             )
             stage.add_argument(
                 "--box-lease-dir", type=Path,
-                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                help="Shared host-local Box locks, including every frozen PD device "
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
         if name in ("round", "exclude-mechanism") and not (historical and project):
