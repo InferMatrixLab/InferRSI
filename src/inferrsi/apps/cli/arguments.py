@@ -697,6 +697,36 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _benchmark_acceleration(actions):
+    variants = actions.add_parser(
+        "variants", help="Derive editable sources or merge candidates from one base",
+        description="Create editable copies with --new or combine named edits with --edit. "
+                    "Edits from a previous variants directory must match its recorded base. "
+                    "For external files the caller declares the base.",
+    )
+    variants.add_argument("--base", type=Path, required=True, help="Common source file")
+    variants.add_argument("--out", type=Path, required=True, help="New output directory")
+    mode = variants.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--new", dest="names", action="append", metavar="NAME",
+                      help="Make an editable copy of the base (repeatable)")
+    mode.add_argument("--edit", dest="edits", action="append", metavar="NAME=FILE",
+                      help="Merge this candidate with the other named edits (repeatable)")
+    variants.add_argument("--leave-one-out", action="store_true",
+                          help="Also produce one candidate omitting each edit")
+
+    ab = actions.add_parser("ab", help="Run a panel of named benchmark candidates")
+    ab.add_argument("task", help="Packaged benchmark task")
+    ab.add_argument("--candidate", dest="candidates", metavar="NAME=PATH",
+                    action="append", required=True, help="Candidate source (repeatable)")
+    ab.add_argument("--out", type=Path, required=True, help="New output directory")
+    ab.add_argument("--evaluation-args", required=True, help="Task evaluation arguments")
+    ab.add_argument("--capacity", type=int, default=2, help="Maximum pending requests (default 2)")
+    ab.add_argument("--timeout", type=float, default=300.0,
+                    help="Maximum seconds per public attempt (default 300)")
+    ab.add_argument("--fresh", action="store_true", help="Disable result reuse")
+    ab.add_argument("--reverse", action="store_true", help="Repeat in reverse order without reuse")
+
+
 def parser(*, parser_class=argparse.ArgumentParser, historical=False,
            entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
@@ -786,6 +816,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
             action.add_argument("--artifact", type=Path, action="append", default=[])
     benchmarks = commands.add_parser("benchmarks", help="Discover packaged engineering tasks")
     actions = benchmarks.add_subparsers(dest="benchmark_action", required=True)
+    _benchmark_acceleration(actions)
     listing = actions.add_parser("list")
     listing.add_argument(
         "--iterative", action="store_true",

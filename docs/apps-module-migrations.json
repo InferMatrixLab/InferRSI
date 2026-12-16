@@ -263,6 +263,7 @@
       "docs/architecture.md",
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/benchmark_ab.py",
       "src/inferrsi/apps/workflows/benchmark_compare.py",
       "src/inferrsi/apps/workflows/session.py",
       "tests/repository/_gate_policy_support.py",

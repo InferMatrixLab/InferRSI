@@ -1104,6 +1104,17 @@ def main(
             _print(search_command(args))
             return 0
         if args.command == "benchmarks":
+            if args.benchmark_action == "variants":
+                from ..workflows.benchmark_variants import run_variants
+
+                _print(run_variants(args))
+                return 0
+            if args.benchmark_action == "ab":
+                from ..workflows.benchmark_ab import run_ab
+
+                result, status = run_ab(args)
+                _print(result)
+                return status
             if args.benchmark_action == "compare":
                 from ..workflows.benchmark_compare import compare_command
 

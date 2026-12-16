@@ -29,6 +29,7 @@ def validate_arguments(arguments):
     parser.add_argument("--gpus", required=True)
     parser.add_argument("--mode", choices=("cold", "resident"), default="cold")
     parser.add_argument("--queue")
+    parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--final-seed-file")
     settings = vars(parser.parse_args(arguments))
     for key in ("model", "omni", "queue", "final_seed_file"):
@@ -39,6 +40,8 @@ def validate_arguments(arguments):
              and int(ids[0]) != int(ids[1]), "Select two distinct GPU indices")
     _require(bool(settings["queue"]) == (settings["mode"] == "resident"),
              "Supply --queue only and always in resident mode")
+    _require(not settings["fresh"] or settings["mode"] == "resident",
+             "Supply --fresh only in resident mode")
     if settings["final_seed_file"]:
         path = Path(settings["final_seed_file"])
         _require(not path.is_symlink() and not path.exists(), "Final seed already available")
@@ -53,6 +56,8 @@ def _argv(candidate, output, settings, final, seed):
     cmd.extend(["--mode", settings["mode"]])
     if settings["queue"]:
         cmd.extend(["--queue", settings["queue"]])
+    if settings["mode"] == "resident" and settings.get("fresh"):
+        cmd.append("--fresh")
     return cmd
 
 
@@ -118,8 +123,8 @@ def _score(report, final, seed):
     return score
 
 
-def _check_stages(events, mode, digest, reason):
-    """Require the specific execution path that produced this assessment."""
+def _check_stages(events, mode, digest, reason) -> str | None:
+    """Check the execution path and return the original job ID for a reuse hit."""
     stages = [e["event"] for e in events[1:-1]]
     if reason == "static_rejection":
         _require(not stages, "Unexpected execution after static rejection")
@@ -139,12 +144,11 @@ def _check_stages(events, mode, digest, reason):
              and re.fullmatch("[0-9a-f]{32}", queued["epoch"]),
              "Unbound resident request")
     if stages[2:-1] == ["result_reused"]:
-        # Cross-job identity and equality with the original report are audited
-        # by the campaign replay, which has access to the entire job history.
         origin = events[3].get("origin")
-        _require(reason is None and isinstance(origin, str) and re.fullmatch(job_pattern, origin)
+        _require(reason is None and "fresh" not in queued
+                 and isinstance(origin, str) and re.fullmatch(job_pattern, origin)
                  and origin != queued["job"], "Invalid reuse receipt")
-        return
+        return origin
 
     _require(stages[2:3] == ["block_gate"] and stages[-2] == "rollback",
              "Missing dispatch or rollback")
@@ -178,6 +182,39 @@ def _check_stages(events, mode, digest, reason):
     for length, step in zip(LENGTHS, sweep):
         _require(step["event"] == "sweep_size" and step.get("size") == length
                  and step.get("pairs") == 2, "Invalid sweep receipt")
+
+
+def _check_origin(proof, job, events, digest, result):
+    """Require the worker's original measured success before admitting a cache hit."""
+    _require(isinstance(proof, dict) and set(proof) == {"request", "events", "report"},
+             "Invalid reuse proof")
+    queued = events[2]
+    binding = queued.get("binding")
+    _require(isinstance(binding, str) and re.fullmatch("[0-9a-f]{64}", binding)
+             and proof["request"] == dict(job=job, sha256=digest, epoch=queued["epoch"],
+                                          binding=binding), "Misbound reuse origin")
+    # The cached events have no client timestamps or envelope. Replay the original
+    # dispatch under its own job ID, never another reuse receipt.
+    measured = proof["events"]
+    _require(isinstance(measured, list) and measured
+             and all(isinstance(e, dict) and "at" not in e and isinstance(e.get("event"), str)
+                     for e in measured)
+             and measured[0]["event"] == "block_gate", "Invalid reuse dispatch")
+    original = [*events[:2], dict(queued, job=job), *measured, *events[-2:]]
+    _check_stages(original, "resident", digest, None)
+    metrics = measured[0].get("fp32")
+    _require(isinstance(metrics, list) and len(metrics) == 2, "Missing reuse FP32 ranks")
+    for rank in metrics:
+        _require(isinstance(rank, dict) and rank.get("finite") is True, "Invalid reuse FP32 rank")
+        errors = [rank.get(key) for key in ("abs_p50", "abs_p95", "abs_p99", "abs_max")]
+        _require(all(_finite(v) and v >= 0 for v in errors) and errors == sorted(errors)
+                 and _finite(rank.get("rel_l2")) and rank["rel_l2"] >= 0
+                 and _finite(rank.get("cosine")) and abs(rank["cosine"]) <= 1.00001,
+                 "Invalid reuse FP32 diagnostics")
+    # Python equality alone treats True, 1 and 1.0 as interchangeable. The
+    # identical result is then graded by the usual public sweep checks.
+    _require(json.dumps(proof["report"], sort_keys=True, allow_nan=False)
+             == json.dumps(result, sort_keys=True, allow_nan=False), "Changed reuse report")
 
 
 def assess(directory: Path, settings, execution):
@@ -221,7 +258,7 @@ def assess(directory: Path, settings, execution):
     ), "Missing or inconsistent snapshot receipt")
     _require((bool(end.get("reason")) if rejected else end.get("reason") is None),
              "Inconsistent terminal reason")
-    _check_stages(events, mode, digest, end.get("reason"))
+    origin = _check_stages(events, mode, digest, end.get("reason"))
     _require(end["event"] == ("rejected" if rejected else "completed")
              and end["candidate_sha256"] == digest and end["final"] is final
              and end["mode"] == mode
@@ -230,6 +267,13 @@ def assess(directory: Path, settings, execution):
     result = json.loads(retained("rejection.json" if rejected else "report.json"),
                         object_pairs_hook=_unique_object)
     _require(result["candidate_sha256"] == digest, "Candidate digest mismatch")
+    if origin is not None:
+        _require(not settings.get("fresh"), "Fresh assessment cannot reuse results")
+        proof = json.loads(retained("reuse-origin.json"), object_pairs_hook=_unique_object)
+        _check_origin(proof, origin, events, digest, result)
+    else:
+        path = output / "reuse-origin.json"
+        _require(not path.exists() and not path.is_symlink(), "Unexpected reuse origin")
     if rejected:
         _require(not (output / "report.json").exists() and result["reason"]
                  and result["reason"] == end["reason"],

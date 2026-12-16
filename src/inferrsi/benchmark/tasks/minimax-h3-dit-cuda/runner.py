@@ -89,6 +89,12 @@ def submit(args, src):
     signature = digest(src)
     (stage / "candidate.py").write_bytes(src.read_bytes())
     request = dict(job=job, epoch=ready["epoch"], sha256=signature, binding=ready["binding"])
+    if getattr(args, "block_only", False):
+        if not all(rank.get("block_layer") is not None for rank in ready["ranks"]):
+            raise ValueError("start the server with --block-layer first")
+        request["block_only"] = True
+    if getattr(args, "fresh", False):
+        request["fresh"] = True
     write(stage / "request.json", request)
     target = queue / job
     stage.rename(target)
@@ -112,9 +118,27 @@ def submit(args, src):
         log(args.out, item["event"], **{k: v for k, v in item.items() if k != "event"})
     if reply.get("reason"):
         return reply["reason"]
+    if request.get("block_only"):
+        if "report" in reply or reply["diagnostic"]["timing"]["ok"] is not True:
+            raise ValueError("invalid block diagnostic")
+        write(args.out / "diagnostic.json", reply["diagnostic"])
+        return None
     report = reply["report"]
     if report["candidate_sha256"] != signature:
         raise ValueError("mismatched measurement")
+    reused = [item for item in reply["events"] if item["event"] == "result_reused"]
+    if reused:
+        proof = reply.get("origin")
+        if (
+            len(reused) != 1
+            or request.get("fresh")
+            or not proof
+            or proof.get("request") != dict(request, job=reused[0]["origin"])
+            or proof["request"]["job"] == job
+            or proof.get("report") != report
+        ):
+            raise ValueError("unverified origin for result reuse")
+        write(args.out / "reuse-origin.json", proof)
     write(args.out / "report.json", report)
     return None
 
@@ -154,6 +178,8 @@ def serve(args, host):
     ]
     if args.profile:
         cmd.append("--profile")
+    if getattr(args, "block_layer", None) is not None:
+        cmd.extend(["--block-layer", str(args.block_layer), "--block-size", str(args.block_size)])
     with host.idle_pair(args.gpus, time.monotonic() + args.timeout) as pair:
         if pair != args.gpus:
             raise ValueError("dedicated resident requires the requested GPU pair")
@@ -177,6 +203,12 @@ def main(argv=None):
     p.add_argument("--serve", action="store_true")
     p.add_argument("--stop", action="store_true")
     p.add_argument("--profile", action="store_true")
+    p.add_argument(
+        "--block-only", action="store_true", help="time only the selected block without scoring"
+    )
+    p.add_argument("--fresh", action="store_true", help="bypass public result reuse")
+    p.add_argument("--block-layer", type=int, help="also time this zero-based block in isolation")
+    p.add_argument("--block-size", type=int, choices=(128, 1024, 4096, 8192, 16384))
     p.add_argument("--idle", type=int, default=600)
     p.add_argument("--timeout", type=int, default=3600)
     args = p.parse_args(argv)
@@ -196,6 +228,15 @@ def main(argv=None):
         p.error("public seed is fixed")
     if args.profile and not args.serve:
         p.error("--profile is a worker startup option")
+    if args.block_only and (args.mode != "resident" or args.serve or args.final):
+        p.error("--block-only requires a resident client")
+    if args.fresh and (args.mode != "resident" or args.serve):
+        p.error("--fresh requires a resident screen")
+    if args.block_layer is not None and (not args.serve or not 0 <= args.block_layer < 50):
+        p.error("--block-layer requires --serve and an index from 0 through 49")
+    if args.block_size and args.block_layer is None:
+        p.error("--block-size requires --block-layer")
+    args.block_size = args.block_size or 1024
     if args.timeout <= 0 or args.idle <= 0:
         p.error("invalid timeout")
     verify_source(args.omni)
@@ -210,7 +251,14 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     if any(
         (args.out / x).exists()
-        for x in ("trace.jsonl", "report.json", "rejection.json", "candidate.py")
+        for x in (
+            "trace.jsonl",
+            "diagnostic.json",
+            "report.json",
+            "rejection.json",
+            "candidate.py",
+            "reuse-origin.json",
+        )
     ):
         raise FileExistsError("refusing to overwrite trial")
     src = args.out / "candidate.py"
@@ -253,13 +301,16 @@ def main(argv=None):
         write(args.out / "rejection.json", dict(candidate_sha256=signature, reason=reason))
     log(
         args.out,
-        "rejected" if reason else "completed",
+        "rejected" if reason else ("diagnostic" if args.block_only else "completed"),
         **facts,
         reason=reason,
         elapsed_s=time.monotonic() - start,
     )
     if not reason:
-        print(json.dumps({"score": read(args.out / "report.json")["score"], **facts}))
+        if args.block_only:
+            print(json.dumps(read(args.out / "diagnostic.json")["timing"]))
+        else:
+            print(json.dumps({"score": read(args.out / "report.json")["score"], **facts}))
     return 2 if reason else 0
 
 

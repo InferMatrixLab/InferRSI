@@ -46,11 +46,15 @@ def _fixture_runner(argv=None):
         events.extend([{"event": "static_pass", "at": 1.1},
                        {"event": "cold_start" if mode == "cold" else "queued", "at": 1.2}])
     if mode == "resident" and not rejected:
-        events[-1].update(sha256=digest, job="1-" + "a" * 32, epoch="b" * 32)
+        events[-1].update(sha256=digest, job="1-" + "a" * 32, epoch="b" * 32, binding="c" * 64)
+        if "--fresh" in argv:
+            events[-1]["fresh"] = True
         witnesses = [dict(rank=i, hit=True, scope="dispatch", sha256=digest,
                           generation=1, calls=1) for i in (0, 1)]
+        fp32 = dict(finite=True, rel_l2=0.1, cosine=0.99, abs_p50=0.1,
+                    abs_p95=0.2, abs_p99=0.3, abs_max=0.4)
         events.append(dict(event="block_gate", at=1.3, witnesses=witnesses,
-                           rel_l2=0.0, cosine=1.0))
+                           fp32=[fp32, fp32], rel_l2=0.0, cosine=1.0))
         events.extend(dict(event="sweep_size", at=1.4, size=n, pairs=2)
                       for n in (1024, 4096, 8192, 16384))
         events.append(dict(event="rollback", at=1.5, ranks=[True, True]))
@@ -201,7 +205,7 @@ def test_protocol_bundle_and_original_starter_digest():
 
 def test_final_never_reuses_public_seed_queue_or_reporting_scope(tmp_path):
     argv = _settings(tmp_path)
-    settings = protocol.validate_arguments([*argv, "--mode", "resident",
+    settings = protocol.validate_arguments([*argv, "--mode", "resident", "--fresh",
                                             "--queue", str(tmp_path / "queue")])
     directory = tmp_path / "session/final/attempt"
     directory.mkdir(parents=True)
@@ -210,7 +214,7 @@ def test_final_never_reuses_public_seed_queue_or_reporting_scope(tmp_path):
     output = directory / "measurement"
     command = protocol.arguments(candidate, output, settings)
     assert command[-5:-1] == ["--mode", "cold", "--final", "--seed"]
-    assert "--queue" not in command and int(command[-1]) >= 100000
+    assert "--queue" not in command and "--fresh" not in command and int(command[-1]) >= 100000
     execution = {"status": "completed", "returncode": 0, "argv": command}
     assert _fixture_runner(command) == 0
     assert protocol.assess(directory, settings, execution)["score"] == 2.0
@@ -240,7 +244,8 @@ def test_session_stage_checks_accept_all_recorded_trials():
         protocol._check_stages(row["events"], mode, row["candidate_sha256"], row["reason"])
 
 
-def test_completed_resident_session_requires_dispatch_or_reuse(tmp_path):
+@pytest.fixture
+def resident_trial(tmp_path):
     path = tmp_path / "rounds/round-01/attempt"
     path.mkdir(parents=True)
     src = path / "candidate.py"
@@ -252,6 +257,12 @@ def test_completed_resident_session_requires_dispatch_or_reuse(tmp_path):
     argv = protocol.arguments(src, output, settings)
     assert _fixture_runner(argv) == 0
     execution = {"status": "completed", "returncode": 0, "argv": argv}
+    return path, settings, execution
+
+
+def test_completed_resident_session_requires_dispatch_or_reuse(resident_trial):
+    path, settings, execution = resident_trial
+    output = path / "measurement"
     trace = output / "trace.jsonl"
     events = list(map(json.loads, trace.read_bytes().splitlines()))
 
@@ -261,7 +272,8 @@ def test_completed_resident_session_requires_dispatch_or_reuse(tmp_path):
 
     assert check(events) == 2.0
     reused = dict(event="result_reused", at=1.3, origin="0-" + "c" * 32)
-    assert check(events[:3] + [reused] + events[-2:]) == 2.0
+    with pytest.raises(ValueError, match="Missing or linked evidence"):
+        check(events[:3] + [reused] + events[-2:])
     for broken in (
         events[:3] + events[-1:],
         events[:3] + events[-2:],
@@ -278,3 +290,98 @@ def test_completed_resident_session_requires_dispatch_or_reuse(tmp_path):
     events[3]["witnesses"][1]["sha256"] = "0" * 64
     with pytest.raises(ValueError, match="dispatch witness"):
         check(events)
+
+
+@pytest.fixture
+def reused_trial(resident_trial):
+    output = resident_trial[0] / "measurement"
+    trace = output / "trace.jsonl"
+    events = list(map(json.loads, trace.read_bytes().splitlines()))
+    origin = "0-" + "c" * 32
+    request = {key: events[2][key] for key in ("sha256", "epoch", "binding")}
+    measured = events[3:-2]
+    for event in measured:
+        event.pop("at")
+    proof = dict(request=dict(request, job=origin), events=measured,
+                 report=json.loads((output / "report.json").read_bytes()))
+    (output / "reuse-origin.json").write_text(json.dumps(proof))
+    receipt = dict(event="result_reused", at=1.3, origin=origin)
+    trace.write_text("".join(json.dumps(e) + "\n" for e in [*events[:3], receipt, *events[-2:]]))
+    return resident_trial
+
+
+def test_origin_proof_is_retained_and_graded(reused_trial):
+    result = protocol.assess(*reused_trial)
+    origin = reused_trial[0] / "measurement/reuse-origin.json"
+    assert result["score"] == 2.0
+    assert result["evidence_files"]["measurement/reuse-origin.json"] == hashlib.sha256(
+        origin.read_bytes()).hexdigest()
+    proof = json.loads(origin.read_bytes())
+    proof["report"]["score"] = 10.0
+    (origin.parent / "report.json").write_text(json.dumps(proof["report"]))
+    origin.write_text(json.dumps(proof))
+    with pytest.raises(ValueError, match="Score mismatch"):
+        protocol.assess(*reused_trial)
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: p["request"].update(job="0-" + "f" * 32),
+    lambda p: p["request"].update(sha256="a" * 64),
+    lambda p: p["request"].update(epoch="a" * 32),
+    lambda p: p["request"].update(binding="a" * 64),
+    lambda p: p["request"].update(fresh=True),
+    lambda p: p.update(events=[dict(event="result_reused", origin="0-" + "d" * 32)]),
+    lambda p: p["events"][0]["witnesses"][0].update(hit=False),
+    lambda p: p["events"][0]["fp32"].pop(),
+    lambda p: p["events"][0]["fp32"][0].update(abs_p99=42),
+    lambda p: p["events"][1].update(pairs=1),
+    lambda p: p["events"][-1].update(ranks=[True, False]),
+    lambda p: p["events"].pop(),
+    lambda p: p["report"]["rows"][0].update(candidate_ms=5),  # 5.0 and 5 compare equal.
+    lambda p: p["report"]["rows"][0].update(cosine=True),
+    lambda p: p["report"].update(score=3.0),
+])
+def test_invalid_reuse_proof_never_scores(reused_trial, change):
+    origin = reused_trial[0] / "measurement/reuse-origin.json"
+    proof = json.loads(origin.read_bytes())
+    change(proof)
+    origin.write_text(json.dumps(proof))
+    with pytest.raises(ValueError):
+        protocol.assess(*reused_trial)
+
+
+def test_unexpected_origin_on_freshly_measured_job(resident_trial):
+    (resident_trial[0] / "measurement/reuse-origin.json").write_text("{}")
+    with pytest.raises(ValueError, match="Unexpected reuse origin"):
+        protocol.assess(*resident_trial)
+
+
+def test_fresh_requires_residency_and_bypasses_hits(tmp_path, reused_trial):
+    with pytest.raises(ValueError, match="only in resident"):
+        protocol.validate_arguments([*_settings(tmp_path), "--fresh"])
+    path, settings, execution = reused_trial
+    fresh = protocol.validate_arguments([
+        *_settings(tmp_path), "--mode", "resident", "--queue", settings["queue"], "--fresh",
+    ])
+    output = path / "measurement"
+    command = protocol.arguments(path / "candidate.py", output, fresh)
+    assert "--fresh" in command
+    with pytest.raises(ValueError, match="Fresh assessment"):
+        protocol.assess(path, fresh, dict(execution, argv=command))
+    trace = output / "trace.jsonl"
+    events = list(map(json.loads, trace.read_bytes().splitlines()))
+    events[2]["fresh"] = True
+    trace.write_text("".join(json.dumps(e) + "\n" for e in events))
+    with pytest.raises(ValueError, match="Invalid reuse receipt"):
+        protocol.assess(*reused_trial)
+
+    # A real dispatch with the same candidate is still eligible when forced.
+    repeated = tmp_path / "rounds/round-02/attempt"
+    repeated.mkdir(parents=True)
+    candidate = repeated / "candidate.py"
+    candidate.write_bytes((path / "candidate.py").read_bytes())
+    command = protocol.arguments(candidate, repeated / "measurement", fresh)
+    assert _fixture_runner(command) == 0
+    result = protocol.assess(repeated, fresh, dict(execution, argv=command))
+    assert result["score"] == 2.0
+    assert "measurement/reuse-origin.json" not in result["evidence_files"]

@@ -3,6 +3,7 @@
   "id": "minimax-h3-dit-cuda-v1",
   "title": "MiniMax-H3 FL2VA dense transformer forward",
   "backend": "cuda",
+  "public_ab": true,
   "devices": 2,
   "world_size": 2,
   "model": "MiniMaxAI/MiniMax-H3",

@@ -319,3 +319,70 @@ count and size checks. After shutdown a separate Diffusers
 `QwenImage21Pipeline` process runs the same weights, sigmas and CPU seed on the
 same card. Compare the decoded RGBA image using SSIM ≥ 0.99 and PSNR ≥ 40 dB.
 A valid speedup below the 50% median latency reduction goal remains measurable.
+
+## Candidate iteration tools
+
+The [Harness modules](../../src/inferrsi/harness/README.md#accelerating-candidate-iteration)
+support reusable A/B development screens. A packaged task opts in with
+`public_ab: true`, a file baseline and the ordinary iterative evaluation protocol.
+The CLI freezes the task, invokes its existing executor and assessor and records
+each attempt. A screen has no authority to publish a leaderboard result.
+
+Start a resident H3 server using the setup above. One process group owns two
+idle GPUs, with no other writers in the private run directory. Add independent
+block timing and kernel diagnostics outside full-model CUDA event intervals.
+
+```bash
+inferrsi benchmarks run minimax-h3-dit-cuda --serve --profile \
+  --block-layer 7 --block-size 1024 --omni "$OMNI" --model "$MODEL_ROOT" \
+  --gpus 0,1 --queue "$RUN/queue" --out "$RUN/server"
+```
+
+After readiness, use a second terminal. A block-only diagnostic replays the
+selected zero-based layer on its actual input from the starter prefix. It
+reports reference and candidate medians and per-rank samples. It bypasses both
+full sweeps and result reuse and never returns a score.
+
+```bash
+inferrsi benchmarks run minimax-h3-dit-cuda --mode resident --block-only \
+  --candidate "$OMNI/evidence/pilot/astra/blocks.py" --omni "$OMNI" \
+  --model "$MODEL_ROOT" --gpus 0,1 --queue "$RUN/queue" --out "$RUN/block"
+inferrsi benchmarks ab minimax-h3-dit-cuda \
+  --candidate "A=$OMNI/evidence/pilot/astra/blocks.py" \
+  --candidate "B=$OMNI/evidence/pilot/inferrsi/blocks.py" \
+  --reverse --out "$RUN/ab" \
+  --evaluation-args "--mode resident --queue '$RUN/queue' --omni '$OMNI' --model '$MODEL_ROOT' --gpus 0,1"
+```
+
+`--reverse` visits A, B, B, A. It forces fresh measurements. A one-way
+panel permits reuse unless `--fresh` is set. Each repeat must retain the
+complete earlier proof with the same epoch, protocol, digest, dispatch,
+sweeps, rollback and report. Rejections cannot seed reuse. The queue bounds
+admitted work. `summary.json` lists all attempts and the per-attempt folders
+hold the measurement and assessment. The diagnostic under `block_gate`
+includes anonymous per-symbol kernel times and differences against the
+preloaded starter. A calibrated roofline is an estimate. Supply link traffic
+and bandwidth to the Analyzer when modeling communication. The current H3
+adapter supplies per-rank FLOPs and weight bytes.
+
+For an ablation, derive two editable copies, make independent changes, then
+combine. Reuse the same base for both operations. The merge is textual and
+rejects ambiguous or overlapping edits. A raw edit outside a recorded variant
+directory has only the caller's declaration of its base.
+
+```bash
+base="$OMNI/starter/runtime/blocks.py"
+inferrsi benchmarks variants --base "$base" --new alpha --new beta --out "$RUN/work"
+# Make separate source edits in work/alpha.py and work/beta.py before continuing.
+inferrsi benchmarks variants --base "$base" --edit "alpha=$RUN/work/alpha.py" \
+  --edit "beta=$RUN/work/beta.py" --leave-one-out --out "$RUN/combined"
+inferrsi benchmarks ab minimax-h3-dit-cuda --out "$RUN/ablation" --fresh \
+  --candidate "all=$RUN/combined/all.py" --candidate "alpha_off=$RUN/combined/minus-alpha.py" \
+  --candidate "beta_off=$RUN/combined/minus-beta.py" \
+  --evaluation-args "--mode resident --queue '$RUN/queue' --omni '$OMNI' --model '$MODEL_ROOT' --gpus 0,1"
+inferrsi benchmarks run minimax-h3-dit-cuda --stop --queue "$RUN/queue"
+```
+
+Review each source before running it. For an independent final, use the native
+session workflow above. Keep only the trusted judge, frozen inputs and selected
+source in that new process.

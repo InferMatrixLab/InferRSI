@@ -239,14 +239,14 @@ def run_arm(args, mode, gpus, shared):
         material = {1: lookup(env, output, 1), 2: lookup(env, output, 2)}
         original = (session / "work/candidate.py").read_text()
         previous = original
-        feedback = []
-        pending = None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            for i in range(1, 4):
-                if i == 3:
-                    material[i] = lookup(env, output, i)
-                text, ref = material[i]
-                prompt = f"""{rules}
+        from inferrsi.harness.manager.ab import iterate
+
+        def generate(i, feedback):
+            nonlocal previous
+            if i == 3:
+                material[i] = lookup(env, output, i)
+            text, ref = material[i]
+            prompt = f"""{rules}
 Autonomous H3 optimization. Round {i} of 3. No tools. Return the complete Python replacement,
 a short hypothesis and a truthful used_material boolean for the supplied knowledge excerpt.
 Runtime Python 3.12, torch 2.11+cu130, vLLM 0.26, Triton 3.6, two B300s.
@@ -265,18 +265,17 @@ Original starter:
 Previous proposal:
 {previous}
 """
-                data = propose(args, output, i, prompt, deadline)
-                previous = data["source"]
-                if pending:
-                    feedback.append(pending.result())
-                    pending = None
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("search window ended")
-                if mode == "resident" and i == 1:
-                    pending = pool.submit(submit, output, env, i, data, ref)
-                else:
-                    feedback.append(submit(output, env, i, data, ref))
-            write(output / "feedback.json", feedback)
+            data = propose(args, output, i, prompt, deadline)
+            previous = data["source"]
+            return data, ref
+
+        def evaluate(i, proposal):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("search window ended")
+            return submit(output, env, i, *proposal)
+
+        feedback = iterate(3, generate, evaluate, overlap=mode == "resident")
+        write(output / "feedback.json", feedback)
     finally:
         if server:
             stop(output, server)

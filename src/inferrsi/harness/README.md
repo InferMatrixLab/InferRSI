@@ -312,3 +312,29 @@ The [RunStore tests](../../../tests/harness/test_harness_run_store.py) and
 the storage and execution boundaries.
 
 The [pre-migration session fixtures and replay instructions](../../../tests/fixtures/optimization-session/component-freeze/README.md) record the ordinary and service-reuse contracts at the start of the component migration.
+
+## Accelerating candidate iteration
+
+An application can assemble these ports for another task without importing a
+model or a GPU library in the controller. The [H3 worker assembly](../apps/workflows/benchmark_worker.py)
+is one example. The [CLI walkthrough](../../../docs/benchmarks/engineering-benchmarks.md#candidate-iteration-tools)
+covers the public screen and separate final.
+
+| Operation | Reusable implementation | Caller supplies |
+| --- | --- | --- |
+| Live A/B trials | [ResidentStudy and paired_sweep](manager/resident.py), [Box activation](executor/variant_box.py) | Preloaded model, source loader, input and scoring callbacks |
+| Derive, merge, omit one edit | [derive and combine](manager/variants.py) | A common UTF-8 base and named single-file edits |
+| Profile reference vs candidate | [capture_summary and compare_kernels](profiler/inproc.py) | Untimed work and the worker's profiler runtime |
+| Compute, memory and communication bounds | [calibrate_cuda and estimate_roofline](analyzer/roofline.py) | Per-rank work, bytes and rates for the same scope |
+| Stop on cheap failures | [fast_gate](evaluator/block.py) | Ordered checks returning booleans on each rank |
+| Time one block | [block_bench](evaluator/block.py) | Restored inputs, device events, rank collection and a trusted output check |
+| Overlap proposals with measurements | [GPUQueue and serve_jobs](executor/gpu_queue.py), [iterate and screen_candidates](manager/ab.py) | Immutable submissions and one device group per worker |
+| Reuse a complete success | [VerifiedResults](records/verified_results.py) | Worker epoch, protocol binding, source identity and original measurement receipts |
+
+For Python callers, `iterate(steps, propose, evaluate, overlap=True)` prepares
+the second edit in each pair while the first is evaluated. The proposal callback
+receives the one-based step and a tuple of settled observations. The evaluation
+callback receives the step and the proposal. Only one evaluation writes session
+state at any time. For a sequential, feedback-dependent policy use `overlap=False`.
+A task still owns the final verification policy. Box and private directories
+assume trusted source and do not sandbox a candidate.

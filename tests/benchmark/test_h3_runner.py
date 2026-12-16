@@ -9,7 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from inferrsi.harness.executor.variant_box import activate
+from inferrsi.apps.workflows.benchmark_worker import _worker_tools
+from inferrsi.harness.executor import gpu_queue
 from tests.benchmark.engineering_task_support import load_task_module
 
 TASK = "minimax-h3-dit-cuda"
@@ -151,9 +152,9 @@ def test_refuses_shared_queue_and_ignores_staging_directories(worker, runner, qu
     (args.queue / ("." + name)).mkdir(mode=0o700)
     (args.queue / "unrelated").mkdir(mode=0o700)
     (args.queue / name).mkdir(mode=0o700)
-    assert worker.next_job(args.queue, set(), 1) == name
+    assert gpu_queue.next_job(args.queue, set(), 1, runner.private_queue) == name
     (args.queue / "stop").touch()
-    assert worker.next_job(args.queue, set(), 1) is None
+    assert gpu_queue.next_job(args.queue, set(), 1, runner.private_queue) is None
 
 
 @pytest.mark.parametrize(
@@ -201,11 +202,19 @@ def test_server_cleanup_after_failed_launch(runner, settings):
 
 
 @pytest.fixture
-def engine(worker):
+def engine(worker, runner, settings):
     result = worker.Engine.__new__(worker.Engine)
     result.rank = 0
-    result.activate = activate
-    result.cache = {}
+    result.tools = _worker_tools()
+    result.diagnostic = None
+    result.study = result.tools.study(
+        epoch="epoch",
+        binding=runner.binding(settings),
+        activate=result.tools.activate,
+        rank=0,
+        gather=worker.gather,
+        world_size=2,
+    )
     result.backend = "fixture"
     result.layers = [SimpleNamespace(parameters=lambda: [])]
     result.guard = []
@@ -228,7 +237,9 @@ def engine(worker):
 
 def test_real_box_probe_rollback_and_reuse_preserve_job_binding(engine, runner, queued):
     args, src = queued
-    request = {"job": "first", "sha256": runner.digest(src)}
+    request = dict(
+        job="first", sha256=runner.digest(src), epoch="epoch", binding=runner.binding(args)
+    )
     first = engine.evaluate(args.out, request)
     assert first["reason"] is None
     events = {row["event"]: row for row in first["events"]}
@@ -249,19 +260,30 @@ def test_fast_rejection_restores_dispatch_but_never_caches(engine, runner, queue
     args, src = queued
     engine.ev.module.return_value.block = lambda *_: 0
     engine.ev.measure = Mock(side_effect=AssertionError("measured rejected candidate"))
-    result = engine.evaluate(args.out, {"job": "reject", "sha256": runner.digest(src)})
+    result = engine.evaluate(
+        args.out,
+        dict(job="reject", sha256=runner.digest(src), epoch="epoch", binding=runner.binding(args)),
+    )
     assert result["reason"] == "block_gate"
     assert "report" not in result
     assert result["events"][-1] == {"event": "rollback", "ranks": [True, True]}
-    assert not engine.cache
+    assert not engine.study.results
 
 
 def test_changed_reference_stops_measurement_before_caching(engine, runner, queued):
     args, src = queued
     engine.expected[1024, 0] = 99
     with pytest.raises(RuntimeError, match="reference changed"):
-        engine.evaluate(args.out, {"job": "polluted", "sha256": runner.digest(src)})
-    assert not engine.cache
+        engine.evaluate(
+            args.out,
+            dict(
+                job="polluted",
+                sha256=runner.digest(src),
+                epoch="epoch",
+                binding=runner.binding(args),
+            ),
+        )
+    assert not engine.study.results
 
 
 def test_successful_submit_preserves_stage_order_and_job_identity(
@@ -287,11 +309,14 @@ def test_successful_submit_preserves_stage_order_and_job_identity(
 def test_full_gate_rejects_wrong_output_after_passing_probe(engine, runner, queued):
     args, src = queued
     engine.ev.measure = lambda fn, *_: (1 if fn is engine.ref else 0, 1.0)
-    result = engine.evaluate(args.out, {"job": "reject", "sha256": runner.digest(src)})
+    result = engine.evaluate(
+        args.out,
+        dict(job="reject", sha256=runner.digest(src), epoch="epoch", binding=runner.binding(args)),
+    )
     assert result["reason"] == "numerical_gate"
     assert result["events"][-2] == {"event": "numerical_gate", "size": 1024, "trial": 0}
     assert result["events"][-1] == {"event": "rollback", "ranks": [True, True]}
-    assert not engine.cache and "report" not in result
+    assert not engine.study.results and "report" not in result
 
 
 @pytest.mark.parametrize("outcome", ["job", "timeout", "stop"])
@@ -313,9 +338,8 @@ def test_idle_heartbeats_bound_collective_waits(worker, queued, monkeypatch, out
         assert src == 0
         sent.append((now, message[0]))
 
-    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
-    monkeypatch.setattr(worker.dist, "broadcast_object_list", broadcast, raising=False)
-    result = worker.wait_for_job(args.queue, set(), 12, 0)
+    monkeypatch.setattr(gpu_queue, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    result = gpu_queue.wait_for_job(args.queue, set(), 12, 0, broadcast, worker.private_queue)
     assert result == (job if outcome == "job" else None)
     assert [item for _, item in sent] == [""] * (2 if outcome == "timeout" else 1) + [result]
     assert now == pytest.approx(12 if outcome == "timeout" else 7, abs=0.1)
@@ -324,6 +348,50 @@ def test_idle_heartbeats_bound_collective_waits(worker, queued, monkeypatch, out
     def receive(message, src):
         message[0] = sent.pop(0)[1]
 
-    monkeypatch.setattr(worker.dist, "broadcast_object_list", receive)
-    assert worker.wait_for_job(None, set(), 12, 1) == result
+    assert gpu_queue.wait_for_job(None, set(), 12, 1, receive, worker.private_queue) == result
     assert not sent
+
+
+def test_block_only_is_independent_and_never_reuses_a_full_score(engine, queued, runner):
+    args, src = queued
+    request = dict(
+        job="first", sha256=runner.digest(src), epoch="epoch", binding=runner.binding(args)
+    )
+    engine.evaluate(args.out, request)
+    engine.ev.measure = Mock(side_effect=AssertionError("full model measured during block replay"))
+    engine.args = SimpleNamespace(block_layer=2)
+    engine.diagnostic = True
+    engine.diagnostics = lambda _: dict(layer=2, timing=dict(ok=True, baseline_ms=1.2))
+    result = engine.evaluate(args.out, dict(request, job="block", block_only=True))
+    assert result["diagnostic"]["layer"] == 2 and "report" not in result
+    assert [e["event"] for e in result["events"]] == ["block_gate", "rollback"]
+    assert len(engine.study.results) == 1
+    engine.diagnostics = lambda _: dict(layer=2, timing=dict(ok=False))
+    result = engine.evaluate(args.out, dict(request, job="invalid", block_only=True))
+    assert result["reason"] == "block_validation"
+    assert "report" not in result and len(engine.study.results) == 1
+
+
+def test_client_retains_original_dispatch_for_offline_reuse(runner, queued, engine, monkeypatch):
+    args, src = queued
+    original_job = None
+
+    def respond(_):
+        nonlocal original_job
+        (folder,) = [
+            p for p in args.queue.iterdir() if p.is_dir() and not (p / "reply.json").exists()
+        ]
+        req = runner.read(folder / "request.json")
+        if original_job is None:
+            original_job = req["job"]
+        runner.write(folder / "reply.json", engine.evaluate(folder, req))
+
+    monkeypatch.setattr(runner.time, "sleep", respond)
+    assert runner.submit(args, src) is None
+    args.out = args.out.parent / "repeat"
+    args.out.mkdir()
+    assert runner.submit(args, src) is None
+    proof = runner.read(args.out / "reuse-origin.json")
+    assert proof["request"]["job"] == original_job
+    assert proof["report"] == runner.read(args.out / "report.json")
+    assert proof["events"][-1]["event"] == "rollback"
