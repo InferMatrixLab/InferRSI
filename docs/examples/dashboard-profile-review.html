@@ -1333,6 +1333,7 @@ function profileTable(box,d){
     d.components.map(c=>[recorded(c.name),range(c.samples),fmt(median(c.samples))]));
 }
 function status(state){
+  if(state==='external_recorded')return tr('外部记录 · 未经验证','External record · Unverified');
   const zh={completed:'已完成',running:'运行中',cancelled:'已中止',failed:'失败',crashed:'异常退出',queued:'已排队',
     passed:'通过',not_recorded:'未记录',pending:'待决策',adopted:'已采纳',rejected:'未采纳',rolled_back:'已回滚',
     no_gain:'未见收益',noise:'噪声范围内',noise_not_recorded:'未记录噪声范围',unverified:'未经验证',
@@ -1372,6 +1373,7 @@ function checkText(text){
     [/^capture (.+) is (.+); its text is not shown$/,(_,path,reason)=>'采集 '+path+' 不可用（'+checkText(reason)+'），正文已隐藏'],
     [/^(candidate|evidence) (.+) has (.+)$/,(_,kind,id,why)=>(kind==='candidate'?'候选方案 ':'证据 ')+id+'：'+checkText(why)],
     [/^candidate (.+) is recorded in round (\d+)$/,(_,id,num)=>'候选方案 '+id+' 记录在第 '+num+' 轮'],
+    [/^external record (.+) does not verify an improvement for candidate (.+)$/,(_,path,id)=>'外部记录 '+path+' 无法证实候选方案 '+id+' 有提升'],
     [/^the decision names (.+), which is not a candidate of this round$/,(_,id)=>'决定中指定的 '+id+' 不在本轮候选方案中'],
     [/^(.+) is adopted but its recorded outcome is (.+)$/,(_,id,outcome)=>'已采纳 '+id+'，其运行结果为'+label(outcome)],
     [/^marked (.+), but round (\d+) tried it$/,(_,state,num)=>'标记为'+checkText(state)+'，第 '+num+' 轮已尝试'],

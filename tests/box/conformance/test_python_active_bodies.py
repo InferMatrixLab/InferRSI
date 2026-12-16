@@ -12,7 +12,9 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from inferrsi.box.control import Box
+from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.kernel.witness import snapshot
+from inferrsi.box.patch import CompoundPatchSpec
 from inferrsi.box.protocol import Identity, decode
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
@@ -346,3 +348,227 @@ def test_optional_parameter_and_new_local_capture_share_the_journal(worker):
         assert bound(3) == 9 and bound(3, bias=3) == 12
         assert box.uninstall()["code"] == "ok"
         assert bound(3) == 3 and bound.__func__.__kwdefaults__ is None
+
+
+CLASS_GUARD_SOURCE = """\
+FLAG = True
+FALLBACK = False
+PLATFORM = "fixture"
+
+class Runner:
+    if FLAG and PLATFORM == "fixture":
+        def count(self, x):
+            return x + 1
+    elif FALLBACK:
+        def count(self, x):
+            return x + 1
+    else:
+        def count(self, x):
+            return x + 1
+
+def factory(x):
+    return lambda: x
+"""
+
+
+@pytest.mark.parametrize(
+    "flag,fallback,active", [(True, False, 0), (False, True, 1), (False, False, 2)],
+)
+def test_class_guard_round_trip(worker, flag, fallback, active):
+    source = CLASS_GUARD_SOURCE.replace("FLAG = True", f"FLAG = {flag}").replace(
+        "FALLBACK = False", f"FALLBACK = {fallback}"
+    )
+    module, _, box, _, _ = worker(source=source)
+    owner = module.Runner
+    bound = owner().count
+    original = bound.__func__.__code__
+    with closing(box):
+        for slot in range(3):
+            parts = source.split("return x + 1")
+            candidate = "return x + 1".join(parts[:slot + 1]) + "return x + 9" + (
+                "return x + 1".join(parts[slot + 1:])
+            )
+            if slot != active:
+                result = box.install(patch(box, module.__name__, candidate))
+                assert result["code"] == "restart_required"
+                assert bound(2) == 3 and bound.__func__.__code__ is original
+            else:
+                result = box.install(patch(box, module.__name__, candidate))
+                assert result["code"] == "ok", result
+                evidence = result["details"]["class_branches"][module.__name__]["Runner.count"]
+                assert evidence["line"] == original.co_firstlineno
+                assert owner is module.Runner and bound.__func__ is owner.count and bound(2) == 11
+                assert box.uninstall()["code"] == "ok"
+                assert bound(2) == 3 and bound.__func__.__code__ is original
+
+
+def test_class_guard_drift_after_prepare(worker):
+    module, endpoint, box, _, _ = worker(source=CLASS_GUARD_SOURCE)
+    code = module.Runner.count.__code__
+    with closing(box):
+        candidate = CLASS_GUARD_SOURCE.replace("return x + 1", "return x + 9", 1)
+        wire = command(box, "install", patch(box, module.__name__, candidate).payload())
+        prepared = endpoint.preflight_mutation(wire)
+        module.FLAG = False
+        result = decode(endpoint.apply_prepared(wire, prepared))
+        assert result["code"] == "binding_mismatch", result
+        assert module.Runner.count.__code__ is code and module.Runner().count(2) == 3
+
+
+@pytest.mark.parametrize("version", ["0.27.1", "0.27.1+local"])
+def test_class_version_guard_does_not_rerun_the_predicate(worker, monkeypatch, version):
+    utils = ModuleType("vllm_ascend.utils")
+    calls = []
+
+    def vllm_version_is(version):
+        calls.append(version)
+        return os.environ["VLLM_VERSION"] == version
+
+    utils.vllm_version_is = vllm_version_is
+    monkeypatch.setitem(sys.modules, utils.__name__, utils)
+    monkeypatch.setenv("VLLM_VERSION", version)
+    source = "from vllm_ascend.utils import vllm_version_is\n" + CLASS_GUARD_SOURCE.replace(
+        'if FLAG and PLATFORM == "fixture":', 'if vllm_version_is("0.27.1"):',
+    )
+    module, _, box, _, _ = worker(source=source)
+    with closing(box):
+        candidate = source.replace("return x + 1", "return x + 9", 1)
+        if version == "0.27.1":
+            installed = box.install(patch(box, module.__name__, candidate))
+            assert installed["code"] == "ok", installed
+            assert module.Runner().count(2) == 11
+            assert box.uninstall()["code"] == "ok"
+        else:
+            first, last = source.rsplit("return x + 1", 1)
+            candidate = first + "return x + 9" + last
+            assert box.install(patch(box, module.__name__, candidate))["code"] == "restart_required"
+            unrelated = source.replace("return lambda: x", "return lambda: x + 9")
+            assert box.install(patch(box, module.__name__, unrelated))["code"] == "ok"
+            assert module.factory(2)() == 11
+        assert module.Runner().count(2) == 3 and calls == ["0.27.1"]
+
+
+
+@pytest.mark.parametrize("stacked", [False, True])
+def test_class_guard_input_edits_are_rejected_without_writes(worker, stacked):
+    source = CLASS_GUARD_SOURCE.replace(
+        "    else:\n        def count(self, x):\n            return x + 1",
+        "    else:\n        def count(self, x):\n            return x + 2",
+    )
+    module, _, box, _, _ = worker(source=source)
+    with closing(box):
+        if stacked:
+            source = source.replace("return x + 1", "return x + 9", 1)
+            assert box.install(patch(box, module.__name__, source, name="body"))["code"] == "ok"
+        old = module.Runner.count.__code__
+        candidate = patch(
+            box, module.__name__, source.replace("FLAG = True", "FLAG = False"), name="flag",
+        )
+        result = box.install(candidate)
+        assert (result["code"], result["phase"]) == ("restart_required", "rejected")
+        assert module.FLAG is True and module.Runner.count.__code__ is old
+        assert module.Runner().count(2) == (11 if stacked else 3)
+
+
+@pytest.mark.parametrize("from_import", [False, True])
+def test_class_guard_provider_is_protected_in_a_compound_patch(worker, tmp_path, from_import):
+    provider_name = "box_class_guard_provider"
+    provider_source = "FLAG = True\n"
+    (tmp_path / (provider_name + ".py")).write_text(provider_source, encoding="utf-8")
+    if from_import:
+        imports, predicate = f"from {provider_name} import FLAG", "FLAG"
+    else:
+        imports, predicate = f"import {provider_name}", f"{provider_name}.FLAG"
+    source = CLASS_GUARD_SOURCE.replace("FLAG = True", imports).replace(
+        'if FLAG and PLATFORM == "fixture":', f"if {predicate}:",
+    )
+    module, endpoint, box, _, _ = worker(source=source)
+    provider = sys.modules[provider_name]
+    endpoint.log.register_module(
+        ManagedModule(tmp_path, provider, discover_targets(tmp_path, provider))
+    )
+    try:
+        with closing(box):
+            primary = patch(
+                box, module.__name__, source + "\nUNRELATED = 4\n", name="primary",
+            )
+            edits = (primary, patch(box, provider_name, "FLAG = False\n", name="provider"))
+            result = box.install(CompoundPatchSpec("compound", edits))
+            assert (result["code"], result["phase"]) == ("restart_required", "rejected")
+            assert provider.FLAG is True and "UNRELATED" not in vars(module)
+            assert box.install(primary)["code"] == "ok"
+            assert module.UNRELATED == 4
+    finally:
+        sys.modules.pop(provider_name, None)
+
+
+def test_distinct_methods_can_share_a_class_guard_predicate(worker):
+    predicate = '    if FLAG and PLATFORM == "fixture":\n'
+    source = CLASS_GUARD_SOURCE.replace(
+        "\ndef factory(x):", predicate + "        def other(self, x):\n"
+        "            return x + 2\n\ndef factory(x):",
+    )
+    module, _, box, _, _ = worker(source=source)
+    with closing(box):
+        runner = module.Runner()
+        original = runner.other.__func__.__code__
+        candidate = source.replace("return x + 2", "return x + 6")
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert (runner.count(2), runner.other(2)) == (3, 8)
+        assert box.uninstall()["code"] == "ok"
+        assert runner.other(2) == 4 and runner.other.__func__.__code__ is original
+
+
+
+def test_class_local_guard_shadows_the_module_adapter(worker):
+    source = CLASS_GUARD_SOURCE.replace(
+        '    if FLAG and PLATFORM == "fixture":',
+        "    HAS_TRITON = False\n    if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT:",
+    ).replace(
+        "    else:\n        def count(self, x):\n            return x + 1",
+        "    else:\n        def count(self, x):\n            return x + 4",
+    )
+    module, _, box, _, _ = worker(source=source, triton=True)
+    with closing(box):
+        runner = module.Runner()
+        assert runner.count(2) == 6
+        assert box.install(patch(box, module.__name__, source.replace(
+            "return x + 4", "return x + 9",
+        )))["code"] == "ok"
+        assert runner.count(2) == 11
+        assert box.uninstall()["code"] == "ok"
+        assert runner.count(2) == 6
+
+
+def test_unattested_class_guard_does_not_hide_ordinary_methods(worker):
+    source = CLASS_GUARD_SOURCE.replace(
+        "FLAG = True", "HAS_TRITON = False",
+    ).replace(
+        'if FLAG and PLATFORM == "fixture":', "if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT:",
+    )
+    module, _, box, _, _ = worker(source=source, triton=True)
+    with closing(box):
+        candidate = source.replace("return lambda: x", "return lambda: x + 9")
+        assert box.install(patch(box, module.__name__, candidate))["code"] == "ok"
+        assert module.factory(2)() == 11
+        assert box.uninstall()["code"] == "ok"
+        assert module.factory(2)() == 2
+
+
+
+def test_class_guard_uses_the_original_class_docstring(worker):
+    source = CLASS_GUARD_SOURCE.replace(
+        '    if FLAG and PLATFORM == "fixture":',
+        '    """first"""\n    if __doc__ == "first":',
+    ).replace(
+        "    else:\n        def count(self, x):\n            return x + 1",
+        "    else:\n        def count(self, x):\n            return x + 2",
+    )
+    module, _, box, _, _ = worker(source=source)
+    with closing(box):
+        old = module.Runner.count.__code__
+        candidate = patch(box, module.__name__, source.replace('"""first"""', '"""second"""'))
+        receipt = box.install(candidate)
+        assert (receipt["code"], receipt["phase"]) == ("restart_required", "rejected")
+        assert module.Runner.__doc__ == "first" and module.Runner.count.__code__ is old
+        assert module.Runner().count(2) == 3

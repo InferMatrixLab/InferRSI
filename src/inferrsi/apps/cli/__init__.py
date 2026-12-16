@@ -17,8 +17,6 @@ from ...harness.records.knowledge_capture import empty_collect_summary
 from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_knowledge
 from ..host.prepared_environment import inspect_environment
-from ..legacy.reporting import write_report
-from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
 from .arguments import (
@@ -30,6 +28,24 @@ from .arguments import (
     make_spec,
     parser,
 )
+
+
+# Keep the CLI hooks patchable without loading execution or rendering for other commands.
+def create_campaign(root: Path, campaign_id: str, *, target: float | None = None,
+                    noise: float | None = None, synthetic: bool = False,
+                    backend: str | None = None, profile_first: bool = False) -> Path:
+    from ..workflows.campaign import create_campaign as create
+
+    return create(
+        root, campaign_id, target=target, noise=noise, synthetic=synthetic,
+        backend=backend, profile_first=profile_first,
+    )
+
+
+def write_report(run_dir: Path) -> Path:
+    from ..legacy.reporting import write_report as render
+
+    return render(run_dir)
 
 
 def _print(value: object, *, compact: bool = False, canonical: bool = False) -> None:
@@ -299,7 +315,8 @@ def _session_request(args):
                      else manager.StartBenchmarkSession)
     else:
         operations = (
-            manager.BaselineSession, manager.DiagnoseSession, manager.EvaluateSessionRound,
+            manager.BaselineSession, manager.DiagnoseSession,
+            manager.EvaluateSessionRound, manager.ExcludeSessionMechanism,
             manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
             manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,

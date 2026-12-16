@@ -1,6 +1,9 @@
 {
   "platform": "linux",
-  "prompt": "Keep the model weights, output resolution, native Turbo schedule and request settings fixed. Limit edits to the vLLM-Omni engine scope. Use the measured feedback to try a different hypothesis if a round misses the objective. If an unchanged submission is rejected, edit within the frozen scope and resubmit while the budget permits.",
+  "profiling": {
+    "requests": 2
+  },
+  "prompt": "Aim for a 2x speedup in every scenario: reduce mean HTTP end-to-end latency to at most half of the measured baseline (100% higher speed). Use the profiling evidence to identify the largest opportunities. Keep the model weights, output resolution, native Turbo schedule and request settings fixed. Limit edits to the vLLM-Omni engine scope. Use the measured feedback to try a different hypothesis if a round misses the objective. If an unchanged submission is rejected, edit within the frozen scope and resubmit while the budget permits.",
   "device": {
     "model": "Ascend 910B4",
     "count": 1
@@ -35,7 +38,7 @@
     "max_age_seconds": 43200
   },
   "intake": {
-    "optimization.objective": "Improve end-to-end latency or request throughput",
+    "optimization.objective": "Reduce mean HTTP end-to-end latency in every configured scenario",
     "optimization.framework": "vllm",
     "optimization.plane": "model",
     "environment.backend": "ascend"
@@ -51,7 +54,9 @@
       "request_throughput": "maximize"
     },
     "performance_gate": {
-      "max_regression_pct": 5
+      "primary_metric": "mean_e2el_ms",
+      "min_improvement_pct": 5,
+      "max_regression_pct": 0
     },
     "upstream_cases": [
       "test_qwen_image_21_turbo_t2i_single_device_a3",

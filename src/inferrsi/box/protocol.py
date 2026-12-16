@@ -51,6 +51,7 @@ DIAGNOSTIC_FIELDS = frozenset({
     "rank", "pid", "device", "role", "authorized", "capture_plan", "release_old", "result", "error",
     "restored_request_state", "patch_stack", "reset_items", "source_hashes", "bindings",
     "structure_hashes", "graphs", "runtime_targets", "first_bindings", "late_rpc",
+    "class_branches", "annotation_writes", "class_witness",
 })
 MAX_DIAGNOSTIC_ENTRIES = 32
 MAX_DIAGNOSTIC_BYTES = 16 * 1024
@@ -271,6 +272,21 @@ class Command:
         if not isinstance(value["payload"], dict):
             raise BoxError("invalid_request", "operation payload must be an object")
         return cls(**{**value, "expected": Identity.parse(value["expected"])})
+
+
+def valid_annotation_writes(value):
+    return isinstance(value, dict) and all(
+        isinstance(module, str) and isinstance(fields, dict) and fields and all(
+            isinstance(name, str) and name.count(".") == 1
+            and all(part.isidentifier() for part in name.split("."))
+            and slots in (["class"], ["class", "cache"], ["class", "field"],
+                          ["class", "field", "cache"], ["class", "field", "constructor"],
+                          ["class", "field", "constructor", "cache"])
+            for name, slots in fields.items()
+        )
+        for module, fields in value.items()
+    )
+
 
 
 def receipt(command, current, code, *, phase="rejected", details=None) -> dict:
@@ -533,6 +549,8 @@ def _validate_proof(
             _require(
                 all(details.get(key) == value for key, value in install_summary(payload).items())
             )
+            annotations = details.get("annotation_writes", {})
+            _require(valid_annotation_writes(annotations) and annotations.keys() <= changed)
             if "first_bindings" in details or "runtime_targets" in details:
                 first = details.get("first_bindings")
                 runtime_targets = details.get("runtime_targets")
@@ -547,7 +565,7 @@ def _validate_proof(
                     and runtime_targets.keys() == changed
                     and all(
                         isinstance(targets, list)
-                        and targets
+                        and (targets or module in annotations)
                         and all(isinstance(target, str) for target in targets)
                         and targets == sorted(set(targets))
                         and set(targets) <= bindings[module].keys()

@@ -30,6 +30,7 @@ from ._requests import (
     BaselineSession,
     DiagnoseSession,
     EvaluateSessionRound,
+    ExcludeSessionMechanism,
     FinalizeSession,
     ProfileSession,
     ReadSessionKnowledge,
@@ -58,7 +59,7 @@ from .search.engine import EngineSearchPlan, read_engine_search, run_engine_sear
 
 __all__ = [
     "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
-    "FinalizeSession", "ProfileSession",
+    "ExcludeSessionMechanism", "FinalizeSession", "ProfileSession",
     "ReadSessionKnowledge", "RecoverSession", "RefreshSessionReferences",
     "ResumeSession", "ScreenServiceCandidates", "SelectSessionKnowledge", "SessionRequest",
     "SessionStatus",

@@ -37,8 +37,10 @@ from weakref import ref
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import context_managers, jit, syntax
-from .branches import ActiveBranch
+from .branches import ActiveBranch, ClassBranch, class_branch_changes, class_branches
+from .buffer_repair import BufferRepair, verify_buffer_constructor
 from .dataclass_repair import DataclassRepair
+from .field_annotations import FieldAnnotations, annotation_binding_lines, check_immediate_bindings
 from .journal import MISSING, Journal, Slot
 from .repair import InstanceRepair, added_keyword_stub
 from .repair_subclasses import enrolled_classes
@@ -76,7 +78,10 @@ def _compile(tree: ast.Module, filename: str, flags: int = 0) -> CodeType:
         raise BoxError("restart_required", "module cannot be compiled") from exc
 
 
-def _node(tree: ast.Module, name: str, branch=None) -> list[ast.ClassDef | ast.FunctionDef]:
+def _node(
+    tree: ast.Module, name: str, branch=None, class_branches=None,
+) -> list[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
+    class_branch = class_branches.get(name) if class_branches else None
     parts = name.split(".")
     path = []
     parent = tree
@@ -85,6 +90,10 @@ def _node(tree: ast.Module, name: str, branch=None) -> list[ast.ClassDef | ast.F
         matches = [node for node in parent.body if isinstance(node, kind) and node.name == part]
         if branch is not None and len(parts) == 1:
             matches.extend(node for node in branch.definitions(tree) if node.name == part)
+        if class_branch is not None and i == len(parts) - 1:
+            guarded = class_branch.definition(parent, part)
+            if guarded is not None:
+                matches.append(guarded)
         if len(matches) != 1:
             raise BoxError("restart_required", "target has no unique direct source definition")
         parent = matches[0]
@@ -476,7 +485,8 @@ def validate_method_removals(entries):
                 owner, name = _location(module.module, target, namespace=namespace)
                 if isinstance(owner, (type, ClassPlan)):
                     planned.setdefault(id(owner), {})[name] = _prospective_method_shape(
-                        module, plan, target, _node(tree, target, module.branch)[-1], namespace
+                        module, plan, target,
+                        _node(tree, target, module.branch, module.class_branches)[-1], namespace,
                     )
         classes.update(
             (id(value), value)
@@ -513,7 +523,7 @@ def validate_method_removals(entries):
             if isinstance(owner, (type, ClassPlan)):
                 shape = planned.get(id(owner), {}).get(name)
                 descriptor = shape[1] if shape else type(syntax.raw_namespace(owner)[name])
-            code = _code(compiled, _node(tree, target, module.branch))
+            code = _code(compiled, _node(tree, target, module.branch, module.class_branches))
             if _reads_removed_method(
                 code,
                 owner,
@@ -677,7 +687,9 @@ def _context_decorators_match(module, name, value, decorators):
     )
 
 
-def _source_binding(module, name, path, parsed, *, constructor=False, branch=None):
+def _source_binding(
+    module, name, path, parsed, *, constructor=False, branch=None, class_branches=None,
+):
     value = _resolve(module, name, unwrap=False)
     generator = context_managers.wrapped_generator(value)
     if generator is None:
@@ -694,7 +706,13 @@ def _source_binding(module, name, path, parsed, *, constructor=False, branch=Non
     if Path(code.co_filename).resolve() != path:
         raise BoxError("binding_mismatch", "target code was loaded outside the source file")
     tree, compiled = parsed(code.co_filename)
-    ast_path = _node(tree, name, branch)
+    ast_path = _node(tree, name, branch, class_branches)
+    if class_branches and name in class_branches:
+        class_branches[name].verify(module, name)
+        if code.co_firstlineno != min(
+            [ast_path[-1].lineno, *(d.lineno for d in ast_path[-1].decorator_list)]
+        ):
+            raise BoxError("binding_mismatch", "loaded method is from a different class branch")
     if branch is not None and ast_path[0] not in tree.body:
         branch.verify(module)
     if _code(compiled, ast_path) != code:
@@ -708,12 +726,24 @@ def _source_binding(module, name, path, parsed, *, constructor=False, branch=Non
     return value, function, ast_path
 
 
+def has_annotated_target(module, allow):
+    return any(
+        allow(f"{name}.{leaf}")
+        for name, cls in vars(module).items()
+        if type(cls) is type and syntax.raw_namespace(cls).get("__module__") == module.__name__
+        for annotations in (syntax.raw_namespace(cls).get("__annotations__"),)
+        if type(annotations) is dict
+        for leaf in annotations if isinstance(leaf, str)
+    )
+
+
 def discover_targets(
     source_root: Path,
     module: ModuleType,
     *,
     allow_target: Callable[[str], bool] | None = None,
     branch=None,
+    read_class_guard=None,
 ) -> dict[str, tuple[Callable[[], object], ...]]:
     """Discover patchable synchronous functions, methods, and context manager bodies."""
     resolved_root = source_root.resolve(strict=True)
@@ -723,7 +753,10 @@ def discover_targets(
     source = _read_source(path)
     parsed = _source_parser(source)
     tree, _ = parsed(str(path))
-    candidates = [node.name for node in branch.definitions(tree)] if branch else []
+    guarded = class_branches(tree, module, read_class_guard, branch)
+    candidates = list(guarded)
+    if branch:
+        candidates.extend(node.name for node in branch.definitions(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
             candidates.append(node.name)
@@ -740,7 +773,9 @@ def discover_targets(
         if allow_target is not None and not allow_target(name):
             continue
         try:
-            _, function, _ = _source_binding(module, name, path, parsed, branch=branch)
+            _, function, _ = _source_binding(
+                module, name, path, parsed, branch=branch, class_branches=guarded,
+            )
         except (OSError, RuntimeError, BoxError):
             continue
         code = function.__code__
@@ -794,11 +829,25 @@ class SourcePlan:
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
     repairs: dict = field(default_factory=dict)
+    buffer_repairs: dict[str, tuple[BufferRepair, _Binding]] = field(default_factory=dict)
     created_code: CodeType | None = None
     reversals: list = field(default_factory=list)
     captures: dict = field(default_factory=dict)
     guarded: dict = field(default_factory=dict)
     branch: ActiveBranch | None = None
+    class_guards: dict[str, ClassBranch] = field(default_factory=dict)
+    field_annotations: dict[str, FieldAnnotations] = field(default_factory=dict)
+
+    @property
+    def global_writes(self):
+        writes = self.deleted | self.classes.keys() | self.imports.keys()
+        for key, _ in self.units:
+            if key[0] == "constant":
+                writes.update(key[1])
+            elif key[0] == "doc":
+                writes.add("__doc__")
+        writes.update(name for name in (*self.additions, *self.removals) if "." not in name)
+        return writes
 
     @property
     def runtime_targets(self):
@@ -1410,7 +1459,10 @@ class _Binding:
 
 
 class ManagedModule:
-    """A fixed source module and explicit direct bindings and retained aliases."""
+    """A source module with enrolled bindings, aliases, and optional field reader caches.
+
+    Each annotation cache accessor returns the stable dict whose class-keyed entry it owns.
+    """
 
     def __init__(
         self,
@@ -1421,9 +1473,12 @@ class ManagedModule:
         instrument: bool = True,
         allow_target=None,
         branch=None,
+        read_class_guard=None,
+        annotation_caches=None,
         class_witnesses: Mapping[str, type] | None = None,
     ):
         self._init_bindings(module, allow_target, class_witnesses)
+        self.annotation_caches = annotation_caches or {}
         self.branch = branch
         self.ephemeral = False
         self.source_root = source_root.resolve(strict=True)
@@ -1434,9 +1489,28 @@ class ManagedModule:
         by_filename: dict[str, list[str]] = {}
         seen_codes: list[CodeType] = []
         parsed = _source_parser(self.source)
+        tree, _ = parsed(str(self.path))
+        guarded = class_branches(tree, module, read_class_guard, branch)
+        self.class_branches = {name: guarded[name] for name in targets if name in guarded}
+        self.class_guard_inputs = {
+            item for name, witness in self.class_branches.items()
+            for item in witness.inputs(module, name)
+        }
+        if self.class_guard_inputs:
+            declarations = syntax.declarations(tree.body)
+            for node in tree.body:
+                for binding in syntax._ordinary_imports(node):
+                    if (
+                        binding.member is not None
+                        and (module.__name__, binding.local) in self.class_guard_inputs
+                        and declarations[binding.local] == 1
+                        and (origin := _import_identity(binding, vars(module), module.__package__))
+                        is not None
+                    ):
+                        self.class_guard_inputs.add((origin[0].__name__, binding.member))
         for name, aliases in targets.items():
             value, function, ast_path = _source_binding(
-                module, name, self.path, parsed, branch=branch
+                module, name, self.path, parsed, branch=branch, class_branches=self.class_branches,
             )
             kernel, _ = jit.unwrap(value)
             code = function.__code__
@@ -1465,7 +1539,7 @@ class ManagedModule:
         # Compile in memory and attach to functions only on activation.
         for filename, names in by_filename.items():
             tree, _ = parsed(filename)
-            paths = {name: _node(tree, name, branch) for name in names}
+            paths = {name: _node(tree, name, branch, self.class_branches) for name in names}
             for name, code in _compile_witnesses(tree, filename, module.__name__, paths).items():
                 self.bindings[name].live_code = code
         if instrument:
@@ -1475,6 +1549,9 @@ class ManagedModule:
         self.module = module
         self.repair_classes = enrolled_classes(module, class_witnesses or {})
         self.branch = None
+        self.class_branches = {}
+        self.class_guard_inputs = set()
+        self.annotation_caches = {}
         self.allow_target = allow_target or (lambda _: True)
         self.bindings: dict[str, _Binding] = {}
         self._declarations = {}
@@ -1728,6 +1805,10 @@ class ManagedModule:
         compiled = _compile(new, filename)
         flags = compiled.co_flags & _FUTURES
 
+        @cache
+        def module_binding_lines():
+            return annotation_binding_lines(compiled)
+
         def differences(before, after):
             if self.branch:
                 return self.branch.differences(old, new, self.bindings, before.body, after.body)
@@ -1856,7 +1937,38 @@ class ManagedModule:
                         and after.body[0].name == "__init__"
                     ):
                         body = []
-                    added_fields, members = syntax.class_changes(before, after, old_body=body)
+                    new_body, guarded_members = class_branch_changes(
+                        before, after, self.class_branches, self.bindings,
+                    )
+                    added_fields, annotations, members = syntax.class_changes(
+                        before, after, old_body=body, new_body=new_body,
+                    )
+                    members = list(members)
+                    if annotations:
+                        if patch.targets:
+                            syntax.reject("class annotation edits require structural discovery")
+                        if any(
+                            not self.allow_target(f"{after.name}.{name}") for name in annotations
+                        ):
+                            syntax.reject("class annotation is outside the enrolled target policy")
+                        deferred = bool(flags & __future__.annotations.compiler_flag)
+                        if not deferred:
+                            check_immediate_bindings(
+                                after, annotations, module_binding_lines(),
+                                _code(compiled, [after]),
+                                syntax.raw_namespace(owner),
+                            )
+                        plan.field_annotations[after.name] = FieldAnnotations(
+                            self.module, owner, before, annotations, deferred=deferred,
+                            caches=self.annotation_caches.get(after.name, ()),
+                        )
+                    for (_, leaf), _, _ in guarded_members:
+                        target = f"{after.name}.{leaf}"
+                        witness = self.class_branches[target]
+                        witness.verify(self.module, target)
+                        plan.class_guards[target] = witness
+                        plan.guarded[target] = self.bindings[target].source_identity()
+                    members = chain(members, guarded_members)
                     if added_fields:
                         target = f"{after.name}.__init__"
                         enrolled_class = self.repair_classes.get(after.name)
@@ -1932,7 +2044,20 @@ class ManagedModule:
             if not self.allow_target(target):
                 syntax.reject("target is outside the enrolled target policy")
             binding = self.bindings.get(target)
-            if (
+            if member == "__init__" and top in patch.attach_buffers and top not in plan.classes:
+                if binding is not None:
+                    syntax.reject("buffer attachment requires an unmodified direct constructor")
+                rules = verify_buffer_constructor(before, after, patch.attach_buffers[top])
+                value, function, _ = _source_binding(
+                    self.module, target, self.path, _source_parser(self.source), constructor=True,
+                )
+                owner = _resolve(self.module, top)
+                if syntax.raw_namespace(owner).get(member) is not function:
+                    syntax.reject("buffer attachment requires an enrolled direct method")
+                binding = _Binding.from_function(target, function, function.__code__, value, None)
+                repair = BufferRepair(owner, namespace, top, rules, repair_root)
+                plan.buffer_repairs[target] = repair, binding
+            elif (
                 member == "__init__"
                 and top in patch.repairs
                 and top not in plan.classes
@@ -2012,7 +2137,7 @@ class ManagedModule:
                 removals.append(target)
                 continue
 
-            path = _node(new, target, self.branch)
+            path = _node(new, target, self.branch, self.class_branches)
             canonical = _code(compiled, path)
             _check_body(after, canonical, binding.canonical_code if binding else None)
             if before is None:
@@ -2083,6 +2208,10 @@ class ManagedModule:
             for name, (repair, _) in plan.repairs.items() if isinstance(repair, InstanceRepair)
         }:
             syntax.reject("repair needs a changed constructor of a live source class")
+        if patch.attach_buffers.keys() != {
+            name.partition(".")[0] for name in plan.buffer_repairs
+        }:
+            syntax.reject("buffer attachment needs a changed constructor of a live source class")
         plan.removals = tuple(removals)
         missing = plan.deleted | {target for target in removals if "." not in target}
         if missing:
@@ -2124,6 +2253,8 @@ class ManagedModule:
                         for value in replacement.co_consts
                     ))
                 previous = self.bindings.get(target)
+                if target in plan.buffer_repairs:
+                    previous = plan.buffer_repairs[target][1]
                 if previous is not None and previous.context_decorators:
                     context_managers.verify_code(canonical, replacement)
                 if target in plan.repairs:
@@ -2342,6 +2473,13 @@ class ManagedModule:
         namespace = vars(self.module)
         for target in plan.captures:
             journal.attr(self.bindings[target], "capture_checked", True)
+        for target, (repair, binding) in plan.buffer_repairs.items():
+            mark = journal.mark()
+            repair.apply(journal)
+            # The committed repair keeps weak ownership proof. Journal entries retain
+            # strong references only until this transaction settles.
+            journal.checkpoint_only(mark)
+            journal.mapping(self.bindings, target, binding)
         for target, (repair, binding) in plan.repairs.items():
             fields_mark = journal.mark()
             for obj, name, value in repair.resolve(applying=True):

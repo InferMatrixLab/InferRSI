@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from itertools import islice
 
 from ...patch import module_key, module_role
 from ...protocol import (
     DIAGNOSTIC_CODES,
     BoxError,
+    decode,
     encode,
     pack_failure_diagnostics,
     receipt,
@@ -21,10 +23,49 @@ _MAX_FINISH_DIAGNOSTIC_CHARS = 2048
 _MAX_COMMIT_ERROR_ENTRIES = 16
 
 
+def valid_class_witness(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        c in "0123456789abcdef" for c in value
+    )
+
+
+def class_witness_disagrees(prepared, rejected, refusal):
+    witnesses = {}
+    for label, frame in prepared.items():
+        if label not in rejected:
+            witnesses.setdefault(frame["role"], set()).add(frame["result"].get("class_witness"))
+    return any(len(group) > 1 for group in witnesses.values()) or (
+        refusal is not None and decode(refusal)["code"] == "restart_required"
+        and any(witnesses.get(frame["role"], set()) - {None} for frame in rejected.values())
+    )
+
+
+def class_witness_rejection(command, rejected):
+    details = {"reason": "participants did not agree on the class update witness"}
+    refusals = {}
+    for label, frame in islice(rejected.items(), _MAX_COMMIT_ERROR_ENTRIES):
+        refusal_details = decode(frame["result"]["rejection"]).get("details")
+        reason = bounded_participant_reason(
+            refusal_details.get("reason") if isinstance(refusal_details, dict) else None
+        )
+        if reason:
+            refusals[label] = reason
+    if refusals:
+        details["prepare_refusals"] = refusals
+    return encode(receipt(command, command.expected, "binding_mismatch", details=details))
+
+
 def _truncate_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 3]}..."
+
+
+def bounded_participant_reason(value: object) -> str:
+    return (
+        _truncate_text(" ".join(value.split()), _MAX_PARTICIPANT_REASON_CHARS)
+        if isinstance(value, str) else ""
+    )
 
 
 def _collect_commit_errors(committed, replies) -> dict[str, str]:
@@ -225,17 +266,23 @@ class Participants:
             else:
                 if result.get("authorized") != command.transaction_id:
                     fields.append("authorized")
-                if set(result) - {"authorized", "capture_plan", "release_old"}:
+                if set(result) - {"authorized", "capture_plan", "release_old", "class_witness"}:
                     fields.append("result")
                 if type(result.get("release_old", False)) is not bool:
                     fields.append("release_old")
+                if "class_witness" in result and not valid_class_witness(result["class_witness"]):
+                    fields.append("class_witness")
             if fields:
                 failures.append(failure_entry(
                     command, "prepare", frame, "field_mismatch", "conflict", fields,
                 ))
         _require_settled("participant did not authorize this transaction", failures)
-        if rejected:
-            result = self._rejection(command, "prepare", rejected, field="rejection")
+        result = (
+            self._rejection(command, "prepare", rejected, field="rejection") if rejected else None
+        )
+        if class_witness_disagrees(prepared, rejected, result):
+            result = class_witness_rejection(command, rejected)
+        if result is not None:
             cancelled = self.call("cancel_prepare", command)
             _require_settled(
                 "preflight cancellation was not verified by all participants",
@@ -316,6 +363,7 @@ class Participants:
 
     def _mutation_receipt(self, command, frames, replies, code, settled):
         canonical, groups, bindings, hashes, structures = None, {}, {}, {}, {}
+        class_proofs = {"class_branches": {}, "annotation_writes": {}}
         participants = self._evidence(frames, replies)
         expected_identity = asdict(settled)
         phase = "commit" if code == "ok" else "rollback"
@@ -342,7 +390,7 @@ class Participants:
                                if proof.get(key) != canonical.get(key)]:
                 mismatch("participant stack or reset items disagree", differences)
             graph = proof.get("graphs")
-            for extra in ("graphs", "triton", "instance_repairs"):
+            for extra in ("graphs", "triton", "instance_repairs", "buffer_attachments"):
                 if proof.get(extra) is not None:
                     participants[label][extra] = proof[extra]
             managed_sig: tuple[tuple[str, tuple[int, ...], tuple[int, ...]], ...] = ()
@@ -388,6 +436,8 @@ class Participants:
                 proof.get("structure_hashes", {}),
                 proof.get("runtime_targets"),
                 proof.get("first_bindings"),
+                proof.get("class_branches", {}),
+                proof.get("annotation_writes", {}),
             )
             participants[label].update(
                 source_hashes=sig[0],
@@ -397,7 +447,7 @@ class Participants:
             )
             if role in groups:
                 names = ("source_hashes", "graphs", "bindings", "structure_hashes",
-                         "runtime_targets", "first_bindings")
+                         "runtime_targets", "first_bindings", "class_branches", "annotation_writes")
                 if differences := [key for key, value, expected in zip(names, sig, groups[role])
                                    if value != expected]:
                     mismatch("workers disagree on source or code fingerprint", differences)
@@ -409,13 +459,25 @@ class Participants:
                     hashes[module_key(role, name)] = item
                 for name, item in sig[3].items():
                     structures[module_key(role, name)] = item
+                for key, proofs in class_proofs.items():
+                    proofs.update({module_key(role, name): item
+                                   for name, item in proof.get(key, {}).items()})
         details = {
             **canonical,
             "bindings": bindings,
             "source_hashes": hashes,
             **({"structure_hashes": structures} if structures else {}),
+            **{key: proof for key, proof in class_proofs.items() if proof},
             "participants": participants,
         }
+        if any(sig[4] is not None for sig in groups.values()):
+            details["runtime_targets"] = {
+                module_key(role, name): targets
+                for role, sig in groups.items() for name, targets in (sig[4] or {}).items()
+            }
+            details["first_bindings"] = sorted({
+                module_key(role, name) for role, sig in groups.items() for name in (sig[5] or ())
+            })
         details.pop("abstain", None)
         details.pop("instance_repairs", None)  # Each participant owns its own instance census.
         phase = "committed" if code == "ok" else "rolled_back"
