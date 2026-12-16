@@ -1595,27 +1595,56 @@ def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path
     (repo / "vllm_ascend" / "_version.py").write_text("__version__ = '0.34.0'\n", encoding="utf-8")
     (repo / "vllm_ascend" / "libkernels.so").write_bytes(b"\x7fELFprebuilt")
     (repo / "vllm_ascend" / "_custom" / "lib").mkdir(parents=True)
-    (repo / "vllm_ascend" / "_custom" / "lib" / "real.so").write_bytes(b"so")
+    real_so = repo / "vllm_ascend" / "_custom" / "lib" / "real.so"
+    real_so.write_bytes(b"so-body")
+    if os.name == "posix":
+        os.symlink("real.so", repo / "vllm_ascend" / "_custom" / "lib" / "alias.so")
     (repo / "vllm_ascend" / "__pycache__").mkdir()
     (repo / "vllm_ascend" / "__pycache__" / "junk.pyc").write_bytes(b"pyc")
     (repo / "csrc" / "build").mkdir(parents=True)
     (repo / "csrc" / "build" / "cmake.cache").write_text("cached\n", encoding="utf-8")
 
     for name, bench in (("ttft", ttft_bench), ("pd", pd_bench)):
+        with pytest.raises(ValueError, match="Invalid pinned commit SHA"):
+            bench._checkout_and_patch(repo, "not-a-sha", b"", tmp_path / f"bad-sha-{name}")
+
         eng = tmp_path / f"staged-{name}"
         tree, status = bench._checkout_and_patch(repo, commit, b"", eng)
-        bench._stage_gitignored_build_artifacts(repo, eng)
+        staged_sha = bench._stage_gitignored_build_artifacts(repo, eng)
+        assert staged_sha == bench._hash_gitignored_build_artifacts(repo)
+        assert staged_sha == bench._hash_gitignored_build_artifacts(eng)
         assert status == ""
         assert (eng / "vllm_ascend" / "_version.py").read_text(encoding="utf-8") == (
             "__version__ = '0.34.0'\n"
         )
         assert (eng / "vllm_ascend" / "libkernels.so").read_bytes() == b"\x7fELFprebuilt"
         assert (eng / "vllm_ascend" / "_custom" / "lib" / "real.so").is_file()
+        if os.name == "posix":
+            alias = eng / "vllm_ascend" / "_custom" / "lib" / "alias.so"
+            assert alias.is_file() and not alias.is_symlink()
+            assert alias.read_bytes() == b"so-body"
         assert not (eng / "vllm_ascend" / "__pycache__").exists()
         assert not (eng / "csrc" / "build").exists()
         post_tree = subprocess.check_output(["git", "write-tree"], cwd=eng, text=True).strip()
         assert post_tree == tree
         assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+
+    if os.name == "posix":
+        outside = tmp_path / "outside-secret.so"
+        outside.write_bytes(b"outside")
+        escape = repo / "vllm_ascend" / "_custom" / "escape.so"
+        os.symlink(str(outside), escape)
+        for bench in (ttft_bench, pd_bench):
+            with pytest.raises(ValueError, match="Out-of-scope symlink"):
+                bench._hash_gitignored_build_artifacts(repo)
+        escape.unlink()
+
+        dangling = repo / "vllm_ascend" / "_custom" / "dangling.so"
+        os.symlink("does-not-exist.so", dangling)
+        for bench in (ttft_bench, pd_bench):
+            with pytest.raises(ValueError, match="Dangling symlink"):
+                bench._hash_gitignored_build_artifacts(repo)
+        dangling.unlink()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
@@ -1836,7 +1865,8 @@ def test_ttft_early_server_exit_reaps_port_holding_grandchild_and_cleanup_failur
     assert reuse.returncode == 0, reuse.stderr
     receipt = json.loads((out_reuse / "checkout-receipt.json").read_bytes())
     assert receipt["cleanup_confirmed"] is True
-    assert receipt["launcher_exit_code"] != 86
+    assert receipt["launcher_exit_code"] == 0
+    assert re.fullmatch(r"[0-9a-f]{64}", receipt["staged_artifacts_sha256"])
     cand_ident = json.loads((out_reuse / "candidate-identity.json").read_bytes())
     assert cand_ident["bind_port"] == fixed_port
 
@@ -1868,6 +1898,28 @@ def test_ttft_early_server_exit_reaps_port_holding_grandchild_and_cleanup_failur
     with pytest.raises(ValueError, match="Unconfirmed launcher cleanup"):
         mod["assess"](unconfirmed_dir, settings, {"status": "completed", "returncode": 0})
 
+    sigkill_receipt_dir = tmp_path / "sigkill-launcher-receipt"
+    sigkill_receipt_dir.mkdir()
+    shutil.copyfile(cand, sigkill_receipt_dir / "candidate.py")
+    shutil.copytree(out_reuse, sigkill_receipt_dir / "measurement")
+    bad_rc = json.loads((sigkill_receipt_dir / "measurement/checkout-receipt.json").read_bytes())
+    bad_rc["launcher_exit_code"] = -9
+    _write_json(sigkill_receipt_dir / "measurement/checkout-receipt.json", bad_rc)
+    with pytest.raises(ValueError, match="Unconfirmed launcher cleanup"):
+        mod["assess"](sigkill_receipt_dir, settings, {"status": "completed", "returncode": 0})
+
+    tampered_staged_dir = tmp_path / "tampered-staged-receipt"
+    tampered_staged_dir.mkdir()
+    shutil.copyfile(cand, tampered_staged_dir / "candidate.py")
+    shutil.copytree(out_reuse, tampered_staged_dir / "measurement")
+    bad_staged = json.loads(
+        (tampered_staged_dir / "measurement/checkout-receipt.json").read_bytes()
+    )
+    bad_staged["staged_artifacts_sha256"] = "0" * 64
+    _write_json(tampered_staged_dir / "measurement/checkout-receipt.json", bad_staged)
+    with pytest.raises(ValueError, match="Checkout receipt does not match"):
+        mod["assess"](tampered_staged_dir, settings, {"status": "completed", "returncode": 0})
+
     exit86_dir = tmp_path / "exit86-cleanup"
     exit86_dir.mkdir()
     shutil.copyfile(cand, exit86_dir / "candidate.py")
@@ -1881,8 +1933,8 @@ def test_ttft_early_server_exit_reaps_port_holding_grandchild_and_cleanup_failur
     ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
     orig_stop = ttft_bench._stop_launcher_process
 
-    def _fail_cleanup_after_collect(proc, timeout=30.0):
-        orig_stop(proc, timeout=timeout)
+    def _fail_cleanup_after_collect(proc, timeout=30.0, **kwargs):
+        orig_stop(proc, timeout=timeout, **kwargs)
         raise ttft_bench._CleanupFailureError("simulated unconfirmed cleanup")
 
     monkeypatch.setattr(ttft_bench, "_stop_launcher_process", _fail_cleanup_after_collect)
@@ -1983,3 +2035,118 @@ def test_real_protocol_subprocess_empty_patch_parity_and_120s_budget(tmp_path, m
         assert verdict["reason"] == "no_change"
         assert verdict["speedup"] == 1.0
         assert verdict["eligible"] is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup semantics")
+def test_abrupt_launcher_exit_and_surviving_serving_pgroup_rejected_as_non_promotable(
+    tmp_path, monkeypatch
+):
+    ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    pd_bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+
+    class StubProc:
+        def __init__(self, pid: int, rc: int):
+            self.pid = pid
+            self.returncode = rc
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            return None
+
+        def kill(self):
+            return None
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    for bench in (ttft_bench, pd_bench):
+        monkeypatch.setattr(bench, "_pgroup_exists", lambda _pgid: False)
+        assert bench._stop_launcher_process(
+            StubProc(os.getpgrp() + 1001, 0),
+            serving_pgids=(os.getpgrp() + 2001,),
+            require_zero_exit=True,
+        ) == 0
+
+        for bad_rc in (-9, -15, 1, 86):
+            with pytest.raises(bench._CleanupFailureError):
+                bench._stop_launcher_process(
+                    StubProc(os.getpgrp() + 1002, bad_rc),
+                    serving_pgids=(os.getpgrp() + 2002,),
+                    require_zero_exit=True,
+                )
+
+        assert bench._stop_launcher_process(
+            StubProc(os.getpgrp() + 1003, 1),
+            serving_pgids=(os.getpgrp() + 2003,),
+            require_zero_exit=False,
+        ) == 1
+        with pytest.raises(bench._CleanupFailureError):
+            bench._stop_launcher_process(
+                StubProc(os.getpgrp() + 1004, 86),
+                serving_pgids=(os.getpgrp() + 2004,),
+                require_zero_exit=False,
+            )
+
+        stray_pgid = os.getpgrp() + 3001
+        reaped: list[int] = []
+        monkeypatch.setattr(bench, "_pgroup_exists", lambda pgid, sp=stray_pgid: pgid == sp)
+        monkeypatch.setattr(bench, "_reap_stray_pgroup", lambda pgid, acc=reaped: acc.append(pgid))
+        with pytest.raises(bench._CleanupFailureError, match="survived launcher exit"):
+            bench._stop_launcher_process(
+                StubProc(os.getpgrp() + 1005, 0),
+                serving_pgids=(stray_pgid,),
+                require_zero_exit=True,
+            )
+        assert reaped == [stray_pgid]
+
+    monkeypatch.undo()
+    fx = _build_ttft_fixture(tmp_path / "sigkill-e2e", monkeypatch)
+    ttft_mod = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    real_popen = ttft_mod.subprocess.Popen
+    real_collect = ttft_mod.collect
+    launched: list[subprocess.Popen] = []
+
+    def _capture_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        launched.append(proc)
+        return proc
+
+    def _collect_then_sigkill_launcher(*args, **kwargs):
+        res = real_collect(*args, **kwargs)
+        assert launched
+        launched[-1].kill()
+        launched[-1].wait(timeout=5)
+        return res
+
+    monkeypatch.setattr(ttft_mod.subprocess, "Popen", _capture_popen)
+    monkeypatch.setattr(ttft_mod, "collect", _collect_then_sigkill_launcher)
+    cand = tmp_path / "sigkill-e2e" / "cand.py"
+    shutil.copyfile(fx["prepared"] / "baseline.py", cand)
+    out_sigkill = tmp_path / "sigkill-e2e" / "eval-out"
+    rc = ttft_mod.main(
+        [
+            "evaluate",
+            "--candidate",
+            str(cand),
+            "--output-dir",
+            str(out_sigkill),
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+    )
+    assert rc == 86
+    assert (out_sigkill / "candidate" / "result.json").is_file()
+    assert not (out_sigkill / "result.json").exists()
+    assert not (out_sigkill / "checkout-receipt.json").exists()
+    ident = json.loads((out_sigkill / "candidate-identity.json").read_bytes())
+    assert ttft_mod._pgroup_exists(ident["launch_pid"]) is False

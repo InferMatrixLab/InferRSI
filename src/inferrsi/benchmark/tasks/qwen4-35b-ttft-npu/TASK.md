@@ -228,18 +228,26 @@ inferrsi session round --session <session-dir> --candidate <session-dir>/work/ca
 ```
 
 On each `session round` and independent `session final`, `benchmark.py evaluate` clones
-`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout, applies the
-`vllm_ascend/`-only patch, launches `prepared/baseline.py` in a fresh process, collects
-the 128K trial, reaps the launcher's POSIX process group, verifies the checkout remained
-unchanged, and runs offline `assess`. If launcher process-group cleanup cannot be confirmed,
-`baseline.py` and `benchmark.py evaluate` exit with `86` (`CLEANUP_FAILURE_EXIT_CODE`)
-without writing a promotable result, and `optimization.py:assess` rejects unconfirmed
-cleanup (`cleanup_confirmed != true` or exit `86`) as non-promotable `INCONCLUSIVE`
-(`launcher_cleanup_failed`). `optimization.py:assess` re-verifies all frozen
-`prepared` and baseline hashes, reproduces patch application and tree identity, replays
-offline `benchmark.py assess`, maximizes `speedup` (`base_ttft / cand_ttft`) across valid
-rounds, and keeps partial valid improvements (`speedup > 1.0`) eligible while rejecting
-quality/TPOT regressions as `candidate_failure`.
+`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout (`git clone --shared`),
+applies the `vllm_ascend/`-only patch, stages any gitignored prebuilt artifacts under
+`vllm_ascend/` as regular files (materializing in-scope symlinks, rejecting out-of-scope or
+dangling symlinks, and binding their digest as `staged_artifacts_sha256` in
+`checkout-receipt.json`), launches `prepared/baseline.py` in a fresh process, collects
+the 128K trial, confirms orderly launcher exit (`0`) plus empty launcher and serving POSIX
+process groups, verifies neither git tree nor staged prebuilt artifacts changed during
+measurement, and runs offline `assess`. Dynamic port selection (`--port 0`) probes an
+ephemeral socket before launch and fails closed via `baseline.py`'s pre-launch listener
+check if another process claims the port in between; pass an explicit `--port` on shared
+hosts if needed. If orderly cleanup cannot be confirmed (exit `86`, abrupt launcher exit
+such as `-9` after collection, or any surviving launcher/serving process group),
+`benchmark.py evaluate` exits with `86` (`CLEANUP_FAILURE_EXIT_CODE`) without writing a
+promotable result, and `optimization.py:assess` rejects exit `86` or any receipt missing
+`cleanup_confirmed == true` and `launcher_exit_code == 0` as non-promotable `INCONCLUSIVE`
+(`launcher_cleanup_failed`). `optimization.py:assess` re-verifies all frozen `prepared`,
+baseline, and `staged_artifacts_sha256` digests, reproduces patch application and tree
+identity, replays offline `benchmark.py assess`, maximizes `speedup` (`base_ttft / cand_ttft`)
+across valid rounds, and keeps partial valid improvements (`speedup > 1.0`) eligible while
+rejecting quality/TPOT regressions as `candidate_failure`.
 
 Operators running a custom external protocol can still plug directly into
 `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba`

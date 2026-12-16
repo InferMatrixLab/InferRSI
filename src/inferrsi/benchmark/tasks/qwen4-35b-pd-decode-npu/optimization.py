@@ -110,7 +110,7 @@ def checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> t
     if not _GIT_SHA_RE.fullmatch(commit):
         raise ValueError("Invalid pinned commit SHA")
     clone = subprocess.run(
-        ["git", "clone", "-q", "--no-local", "--no-checkout", "--", str(repo), str(engine)],
+        ["git", "clone", "-q", "--shared", "--no-checkout", "--", str(repo), str(engine)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -182,6 +182,75 @@ def checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> t
     if bool(patch) != bool(status):
         raise PatchApplyError("Checkout dirty status disagrees with submitted patch")
     return tree, status
+
+
+def _is_skipped_build_part(part: str) -> bool:
+    return part in {"..", "__pycache__"} or part.endswith((".pyc", ".pyo", ".egg-info"))
+
+
+def _resolve_in_scope_build_file(entry: Path, scope_root: Path, rel: str) -> Path:
+    if entry.is_symlink():
+        try:
+            target = entry.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"Dangling symlink in staged prebuilt artifact: {rel}") from exc
+        if not target.is_relative_to(scope_root) or not target.is_file():
+            raise ValueError(f"Out-of-scope symlink in staged prebuilt artifact: {rel}")
+        return target
+    if not entry.is_file():
+        raise ValueError(f"Unsupported staged prebuilt artifact entry: {rel}")
+    return entry
+
+
+def _hash_gitignored_build_artifacts(repo: Path) -> str:
+    repo = Path(repo).resolve()
+    scope_root = (repo / "vllm_ascend").resolve()
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "status", "--ignored", "--porcelain", "-z", "--", "vllm_ascend"],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git status --ignored failed: {proc.stderr.decode('utf-8', 'replace').strip()}"
+        )
+    manifest: dict[str, str] = {}
+    for raw_entry in proc.stdout.split(b"\0"):
+        if not raw_entry.startswith(b"!! "):
+            continue
+        rel = os.fsdecode(raw_entry[3:]).rstrip("/")
+        if not rel.startswith(ALLOWED_SCOPE):
+            continue
+        if any(_is_skipped_build_part(part) for part in Path(rel).parts):
+            continue
+        src = repo / rel
+        if not (src.exists() or src.is_symlink()):
+            continue
+        if src.is_symlink():
+            manifest[rel] = sha_file(_resolve_in_scope_build_file(src, scope_root, rel))
+        elif src.is_dir():
+            for current, dirs, files in os.walk(src, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not _is_skipped_build_part(d))
+                cur_path = Path(current)
+                for dname in dirs:
+                    dpath = cur_path / dname
+                    if dpath.is_symlink():
+                        drel = dpath.relative_to(repo).as_posix()
+                        raise ValueError(
+                            f"Directory symlink not permitted in staged prebuilt artifacts: {drel}"
+                        )
+                for fname in sorted(files):
+                    if _is_skipped_build_part(fname):
+                        continue
+                    fpath = cur_path / fname
+                    frel = fpath.relative_to(repo).as_posix()
+                    manifest[frel] = sha_file(
+                        _resolve_in_scope_build_file(fpath, scope_root, frel)
+                    )
+        elif src.is_file():
+            manifest[rel] = sha_file(src)
+    return sha_bytes(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
 def _validate_patch_offline(repo: Path, commit: str, patch: bytes) -> tuple[str, str]:
@@ -337,6 +406,7 @@ def validate_arguments(arguments: list[str]) -> dict:
     }:
         raise ValueError("--max-model-len must match the verified baseline identity")
 
+    staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
     reference_files = {
         "baseline-identity.json": sha_file(ref_identity),
         **_collect_tree_hashes(ref_trial, prefix="baseline/"),
@@ -369,6 +439,7 @@ def validate_arguments(arguments: list[str]) -> dict:
         "collect_timeout_seconds": float(args.collect_timeout_seconds),
         "prepared_files": prepared_files,
         "reference_files": reference_files,
+        "staged_artifacts_sha256": staged_artifacts_sha,
     }
 
 
@@ -549,12 +620,17 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
     cand_src = cand_ident.get("vllm_ascend_source") or {}
     base_src = base_ident.get("vllm_ascend_source") or {}
 
+    expected_staged = _hash_gitignored_build_artifacts(Path(settings["repo"]))
+    if expected_staged != settings["staged_artifacts_sha256"]:
+        raise ValueError("Staged prebuilt vllm_ascend artifacts in --repo changed after freeze")
+
     if (
         receipt.get("schema_version") != 1
         or receipt.get("commit") != commit
         or receipt.get("tree") != expected_tree
         or receipt.get("status") != expected_status
         or receipt.get("patch_sha256") != sha_bytes(patch)
+        or receipt.get("staged_artifacts_sha256") != expected_staged
         or receipt.get("candidate_identity_sha256") != sha_file(cand_ident_path)
         or receipt.get("source_tree_sha256") != cand_src.get("source_tree_sha256")
     ):
@@ -562,7 +638,7 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
     if (
         receipt.get("cleanup_confirmed") is not True
         or type(receipt.get("launcher_exit_code")) is not int
-        or receipt.get("launcher_exit_code") == CLEANUP_FAILURE_EXIT_CODE
+        or receipt.get("launcher_exit_code") != 0
     ):
         raise ValueError("Unconfirmed launcher cleanup; measurement is not promotable")
 

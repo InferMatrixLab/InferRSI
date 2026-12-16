@@ -157,9 +157,12 @@ inferrsi session start benchmark qwen4-35b-ttft-npu \
 每轮候选以相对钉死基线提交的累积 Git 补丁提交至 `work/candidate.py`（编码为单个 Python 字符串字面量
 `repr(patch_text)`，评测器仅以 `ast.literal_eval` 按数据解析，永不执行其中代码），且补丁严格限定于
 `vllm_ascend/` 目录内（禁止符号链接、子模块及编译产物）。每轮 `session round` 与 `session final`
-会在隔离临时克隆中打补丁、启动全新进程、采集 128K 指标并按 POSIX 进程组回收全部子孙进程，再由
-`optimization.py:assess` 离线复核冻结哈希、树摘要与 `benchmark.py assess` 全量门禁。若进程组回收无法确认，
-launcher 与 `evaluate` 返回退出码 `86` 且不产出可晋级结果，`assess` 将其（或缺失 `cleanup_confirmed=true`
-的回执）拒收为不可晋级 `INCONCLUSIVE`（`launcher_cleanup_failed`）。
+会在隔离临时克隆（`git clone --shared`）中打补丁、将 `vllm_ascend/` 下被 gitignore 的预编译产物以普通文件
+方式暂存并把其摘要 `staged_artifacts_sha256` 写入 `checkout-receipt.json`（拒绝越界或悬空符号链接）、
+启动全新进程、采集 128K 指标并确认 launcher 以退出码 `0` 有序退出且 launcher 与服务进程组均已清空，再由
+`optimization.py:assess` 离线复核冻结哈希、预编译产物摘要、树摘要与 `benchmark.py assess` 全量门禁。
+若有序回收无法确认（如退出码 `86`、采集后 launcher 被异常杀死如 `-9`，或任意服务进程组残留），
+`evaluate` 返回退出码 `86` 且不产出可晋级结果，`assess` 将其（或缺失 `cleanup_confirmed=true` 与
+`launcher_exit_code=0` 的回执）拒收为不可晋级 `INCONCLUSIVE`（`launcher_cleanup_failed`）。
 
 若使用自定义外部协议，仍可通过 `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba` 直接调用 `prepare / serve / collect / assess`。

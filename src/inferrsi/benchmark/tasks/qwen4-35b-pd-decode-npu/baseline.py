@@ -1198,7 +1198,7 @@ def main(argv=None):
         }
         _write_json_atomic_new(args.identity_output, identity)
 
-        while all(p.poll() is None for p in procs.values()):
+        while all(p.poll() is None for p in procs.values()) and not stop_requested[0]:
             time.sleep(0.1)
 
         if stop_requested[0]:

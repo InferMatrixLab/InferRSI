@@ -2735,8 +2735,10 @@ def _has_disallowed_patch_path(rel: str) -> bool:
 
 
 def _checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> tuple[str, str]:
+    if not _GIT_SHA_RE.fullmatch(commit):
+        raise ValueError("Invalid pinned commit SHA")
     clone = subprocess.run(
-        ["git", "clone", "-q", "--no-local", "--no-checkout", "--", str(repo), str(engine)],
+        ["git", "clone", "-q", "--shared", "--no-checkout", "--", str(repo), str(engine)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -2810,7 +2812,27 @@ def _checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> 
     return tree, status
 
 
-def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> None:
+def _is_skipped_build_part(part: str) -> bool:
+    return part in {"..", "__pycache__"} or part.endswith((".pyc", ".pyo", ".egg-info"))
+
+
+def _resolve_in_scope_build_file(entry: Path, scope_root: Path, rel: str) -> Path:
+    if entry.is_symlink():
+        try:
+            target = entry.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"Dangling symlink in staged prebuilt artifact: {rel}") from exc
+        if not target.is_relative_to(scope_root) or not target.is_file():
+            raise ValueError(f"Out-of-scope symlink in staged prebuilt artifact: {rel}")
+        return target
+    if not entry.is_file():
+        raise ValueError(f"Unsupported staged prebuilt artifact entry: {rel}")
+    return entry
+
+
+def _discover_gitignored_build_files(repo: Path) -> dict[str, Path]:
+    repo = Path(repo).resolve()
+    scope_root = (repo / "vllm_ascend").resolve()
     proc = subprocess.run(
         ["git", "-C", str(repo), "status", "--ignored", "--porcelain", "-z", "--", "vllm_ascend"],
         capture_output=True,
@@ -2818,35 +2840,60 @@ def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> None:
         check=False,
     )
     if proc.returncode != 0:
-        return
+        raise RuntimeError(
+            f"git status --ignored failed: {proc.stderr.decode('utf-8', 'replace').strip()}"
+        )
+    discovered: dict[str, Path] = {}
     for raw_entry in proc.stdout.split(b"\0"):
         if not raw_entry.startswith(b"!! "):
             continue
         rel = os.fsdecode(raw_entry[3:]).rstrip("/")
         if not rel.startswith(_PATCH_ALLOWED_SCOPE):
             continue
-        parts = Path(rel).parts
-        if any(
-            part in {"..", "__pycache__"} or part.endswith((".pyc", ".pyo", ".egg-info"))
-            for part in parts
-        ):
+        if any(_is_skipped_build_part(part) for part in Path(rel).parts):
             continue
         src = repo / rel
+        if not (src.exists() or src.is_symlink()):
+            continue
+        if src.is_symlink():
+            discovered[rel] = _resolve_in_scope_build_file(src, scope_root, rel)
+        elif src.is_dir():
+            for current, dirs, files in os.walk(src, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not _is_skipped_build_part(d))
+                cur_path = Path(current)
+                for dname in dirs:
+                    dpath = cur_path / dname
+                    if dpath.is_symlink():
+                        drel = dpath.relative_to(repo).as_posix()
+                        raise ValueError(
+                            f"Directory symlink not permitted in staged prebuilt artifacts: {drel}"
+                        )
+                for fname in sorted(files):
+                    if _is_skipped_build_part(fname):
+                        continue
+                    fpath = cur_path / fname
+                    frel = fpath.relative_to(repo).as_posix()
+                    discovered[frel] = _resolve_in_scope_build_file(fpath, scope_root, frel)
+        elif src.is_file():
+            discovered[rel] = src
+    return dict(sorted(discovered.items()))
+
+
+def _hash_gitignored_build_artifacts(repo: Path) -> str:
+    discovered = _discover_gitignored_build_files(repo)
+    manifest = {rel: _sha_file(path) for rel, path in discovered.items()}
+    return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> str:
+    discovered = _discover_gitignored_build_files(repo)
+    for rel, src in discovered.items():
         dst = engine / rel
-        if dst.exists() or dst.is_symlink() or not (src.exists() or src.is_symlink()):
+        if dst.exists() or dst.is_symlink():
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.is_symlink():
-            os.symlink(os.readlink(src), dst)
-        elif src.is_dir():
-            shutil.copytree(
-                src,
-                dst,
-                symlinks=True,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
-            )
-        elif src.is_file():
-            shutil.copy2(src, dst)
+        shutil.copy2(src, dst)
+    return _hash_gitignored_build_artifacts(engine)
 
 
 def _copy_regular_tree(src: Path, dst: Path) -> None:
@@ -2938,7 +2985,28 @@ def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
         return True
 
 
-def _stop_launcher_process(proc: subprocess.Popen, timeout: float = 35.0) -> int:
+def _reap_stray_pgroup(pgid: int) -> None:
+    if os.name != "posix" or pgid <= 0 or pgid == os.getpgrp():
+        return
+    for signum, wait_s in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)):
+        if not _pgroup_exists(pgid):
+            return
+        try:
+            os.killpg(pgid, signum)
+        except OSError:
+            pass
+        deadline = time.monotonic() + wait_s
+        while _pgroup_exists(pgid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def _stop_launcher_process(
+    proc: subprocess.Popen,
+    timeout: float = 35.0,
+    *,
+    serving_pgids: tuple[int, ...] = (),
+    require_zero_exit: bool = True,
+) -> int:
     use_pgroup = os.name == "posix" and proc.pid != os.getpgrp()
     pgid = proc.pid
     if proc.poll() is None:
@@ -2976,15 +3044,31 @@ def _stop_launcher_process(proc: subprocess.Popen, timeout: float = 35.0) -> int
         deadline = time.monotonic() + 5.0
         while use_pgroup and _pgroup_exists(pgid) and time.monotonic() < deadline:
             time.sleep(0.05)
+
+    stray_serving: list[int] = []
+    if os.name == "posix":
+        for spgid in dict.fromkeys(int(p) for p in serving_pgids if isinstance(p, int) and p > 0):
+            if spgid != os.getpgrp() and _pgroup_exists(spgid):
+                stray_serving.append(spgid)
+                _reap_stray_pgroup(spgid)
+
     if proc.poll() is None or (use_pgroup and _pgroup_exists(pgid)):
         raise _CleanupFailureError(
             f"Failed to confirm cleanup of 1P1D launcher process group {pgid}"
+        )
+    if stray_serving:
+        raise _CleanupFailureError(
+            f"1P1D serving process groups survived launcher exit: {stray_serving}"
         )
     rc = int(proc.returncode)
     if rc == CLEANUP_FAILURE_EXIT_CODE:
         raise _CleanupFailureError(
             "1P1D launcher reported unconfirmed process-group cleanup "
             f"(exit {CLEANUP_FAILURE_EXIT_CODE})"
+        )
+    if require_zero_exit and rc != 0:
+        raise _CleanupFailureError(
+            f"1P1D launcher exited without confirming orderly cleanup (exit {rc})"
         )
     return rc
 
@@ -3202,7 +3286,7 @@ def evaluate(
         except _PatchSyntaxError as exc:
             return _reject("patch_syntax_error", str(exc))
 
-        _stage_gitignored_build_artifacts(repo, engine)
+        staged_artifacts_sha = _stage_gitignored_build_artifacts(repo, engine)
 
         _copy_regular_tree(reference_trial, output / "baseline")
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
@@ -3285,6 +3369,8 @@ def evaluate(
                 stderr=subprocess.STDOUT,
                 **popen_kwargs,
             )
+            serving_pgids: tuple[int, ...] = ()
+            collected_ok = False
             try:
                 started = time.monotonic()
                 deadline = started + ready_timeout_seconds + 60.0
@@ -3305,6 +3391,11 @@ def evaluate(
                     time.sleep(0.1 if elapsed < 5.0 else 0.5)
                 if ready_ident is None:
                     raise TimeoutError("Timed out waiting for candidate 1P1D launch identity")
+                lpids = ready_ident.get("launch_pids")
+                if isinstance(lpids, dict):
+                    serving_pgids = tuple(
+                        int(v) for v in lpids.values() if isinstance(v, int) and v > 0
+                    )
 
                 probe = _probe_host(host)
                 endpoint = (
@@ -3324,8 +3415,13 @@ def evaluate(
                         "Candidate 1P1D collection failed: "
                         + str(collected.get("error") or collected.get("status"))
                     )
+                collected_ok = True
             finally:
-                launcher_rc = _stop_launcher_process(proc)
+                launcher_rc = _stop_launcher_process(
+                    proc,
+                    serving_pgids=serving_pgids,
+                    require_zero_exit=collected_ok,
+                )
 
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30
@@ -3337,6 +3433,8 @@ def evaluate(
         )
         if diff_check.returncode != 0:
             raise RuntimeError("Candidate vllm-ascend working tree changed during measurement")
+        if _hash_gitignored_build_artifacts(engine) != staged_artifacts_sha:
+            raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
 
         cand_ident = read(cand_identity_path)
         receipt = {
@@ -3345,6 +3443,7 @@ def evaluate(
             "tree": tree,
             "status": status,
             "patch_sha256": sha(patch),
+            "staged_artifacts_sha256": staged_artifacts_sha,
             "source_tree_sha256": cand_ident["vllm_ascend_source"]["source_tree_sha256"],
             "candidate_identity_sha256": _sha_file(cand_identity_path),
             "cleanup_confirmed": True,
