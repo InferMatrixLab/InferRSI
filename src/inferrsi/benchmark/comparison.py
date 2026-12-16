@@ -330,7 +330,7 @@ def _device_accounting(attempts, reasons):
         subtotal = math.fsum(known) if known else None
     except OverflowError:
         subtotal = None
-        missing.append("device_seconds_overflow")
+        missing.append("arm total: device_seconds_overflow")
     if missing:
         reasons["device_seconds"] = missing
     return {

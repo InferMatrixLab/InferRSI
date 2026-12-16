@@ -321,5 +321,9 @@ def test_device_seconds_overflow_never_enters_the_report():
         None, "device_seconds_overflow")
     result = attempt_accounting([{**_attempt(n), "device_seconds": 1e308} for n in (1, 2)])
     assert result["device_seconds"] is None and result["observed_device_seconds"] is None
-    assert result["missing_reasons"]["device_seconds"] == ["device_seconds_overflow"]
+    assert result["missing_reasons"]["device_seconds"] == ["arm total: device_seconds_overflow"]
     json.dumps(result, allow_nan=False)
+
+    single = attempt_accounting([{**_attempt(), "device_seconds": None,
+                                  "device_seconds_missing": "device_seconds_overflow"}])
+    assert single["missing_reasons"]["device_seconds"] == ["attempt 1: device_seconds_overflow"]
