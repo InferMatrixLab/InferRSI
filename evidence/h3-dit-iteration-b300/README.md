@@ -4,6 +4,8 @@
 
 **Resident evaluation processed the same seven requests 2.94× and 3.71× as fast across the two visits. Both paths selected the same patch.** The first comparison measures developer iteration, including time to load weights. It does not imply that a model forward became three times faster. A separate comparison below measures code produced in fresh searches.
 
+**Additional experiment.** [Three search policies, 20 decisions each](results/selection-20/) replays a shared pool of archived B300 measurements. It measures model usage and selection order separately from the live study below.
+
 ## Controls
 
 Both arms ran on a shared Linux host with exclusive two-device allocations for measurements. The base commit had no H3 packaged case. The [control overlay](patch/README.md) adds that same task and registry entry to the base. The control starts a fresh TP2 process per executable request. The treatment serves the same task through a resident worker, queue, Box dispatch, profiler, staged numerical checks and content reuse. The resident screen runs under `torch.no_grad()` to retain weight version counters. The cold screen uses `torch.inference_mode()`. Both finalists use the same cold path. The treatment bundles changes, so a difference cannot be assigned to any one of them.
