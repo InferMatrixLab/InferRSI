@@ -874,7 +874,7 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
     }
     known_cids = {a.get("candidate_id") for a in attempts} | set(controls_by_id)
     _validate_campaign_trace_metrics(res_doc, known_cids, controls_by_id)
-    if manifest["provenance_mode"] == "reconstructed_multi_session":
+    if manifest["provenance_mode"] in CAMPAIGN_TRACE_PROVENANCE_MODES:
         if (res_doc["verification"] != "unverified"
                 or res_doc["delivery_accepted"] is not False
                 or "EVIDENCE_UNVERIFIED" not in res_doc["gap_codes"]):

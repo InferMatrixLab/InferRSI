@@ -42,8 +42,8 @@
     {
       "role": "result",
       "path": "trace/02-result.json",
-      "sha256": "425eda719abd1f3e042160eeb894195b09273b11294d65560182247fc45508f1",
-      "bytes": 32337,
+      "sha256": "b5b93d4ad1e3d7b5203bf13d120ca9726db83d4f49be8399444ae418ed794d7e",
+      "bytes": 32394,
       "availability": "included"
     },
     {

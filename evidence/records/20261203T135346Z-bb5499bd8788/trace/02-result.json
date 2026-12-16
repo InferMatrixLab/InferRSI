@@ -20,7 +20,7 @@
       "verdict": "FAIL",
       "quality_verdict": "PASS",
       "lossy": false,
-      "summary": "Best verified lossless BF16 stack (cand14-u4 YUV420p) reached 8-step interleaved 6-run mean 26.9551 s (-4.45% vs steady S0_b 28.2110 s, gap +154.7 ms to 26.8004 s; single-arm R41b 26.9407 s / -4.50%) and 50-step R44 mean 70.4628 s (-3.74% vs S0 73.2010 s, gap +921.9 ms), within the 80 GB deployment memory gate (68.28 / 66.82 GiB)."
+      "summary": "Best verified lossless BF16 stack (cand14-u4 YUV420p) reached 8-step interleaved 6-run mean 26.9551 s (-4.45% vs unverified historical S0_b reference 28.2110 s, gap +154.7 ms to 26.8004 s; single-arm R41b 26.9407 s / -4.50%) and 50-step R44 mean 70.4628 s (-3.74% vs unverified historical S0 reference 73.2010 s, gap +921.9 ms), within the 80 GB deployment memory gate (68.28 / 66.82 GiB)."
     },
     "lossy_fp8_path_a": {
       "best_candidate_id": "R46_R48_cand15_fp8_r12",

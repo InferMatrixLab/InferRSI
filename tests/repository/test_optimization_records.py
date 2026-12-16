@@ -493,8 +493,18 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
                            "cache_read_input_tokens": 7, "cache_creation_input_tokens": 0},
             },
         },
-        "total_candidates": 2,
-        "baseline_and_control_runs": [{"candidate_id": "B0", "role": "baseline"}],
+        "total_candidates": 4,
+        "baseline_and_control_runs": [
+            {"candidate_id": "B0", "role": "baseline"},
+            {
+                "candidate_id": "S0_8step", "role": "competitor_reference",
+                "metrics": [{"id": "e2e-8step", "mean_s": 10.5}],
+            },
+            {
+                "candidate_id": "S0_50step", "role": "competitor_reference",
+                "metrics": [{"id": "e2e-50step", "mean_s": 30.0}],
+            },
+        ],
         "attempts": [
             {
                 "ordinal": 1, "campaign_round": 1, "phase": "search",
@@ -524,7 +534,10 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
                 "candidate_id": "C1", "scenario": "8-step",
                 "sample_count": 4, "samples_s": [10.0, 10.2, 10.4, 10.6],
                 "mean_s": 10.3, "median_s": 10.3,
-                "same_lease_s0_s": 10.5, "target_minus_5pct_s": 9.975,
+                "same_lease_s0_s": 10.5,
+                "reference_binding": "bound_control",
+                "reference_control_ids": ["S0_8step"],
+                "target_minus_5pct_s": 9.975,
                 "delta_pct_vs_s0": -1.9, "margin_to_gate_ms": 325.0,
                 "clears_minus_5pct_gate": False,
                 "quality": {
@@ -535,6 +548,25 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
                     "ref2va_gate": {"verdict": "NOT_RUN"},
                 },
                 "notes": "Synthetic interleaved 4-sample check.",
+            },
+            {
+                "candidate_id": "C1", "scenario": "50-step",
+                "sample_count": 3, "samples_s": [29.0, 29.5, 30.0],
+                "mean_s": 29.5, "median_s": 29.5,
+                "same_lease_s0_s": 30.0,
+                "reference_binding": "unverified_historical_reference",
+                "reference_control_ids": [],
+                "target_minus_5pct_s": 28.5,
+                "delta_pct_vs_s0": -1.67, "margin_to_gate_ms": 1000.0,
+                "clears_minus_5pct_gate": None,
+                "quality": {
+                    "verdict": "NOT_RUN",
+                    "determinism": {"verdict": "NOT_RUN"},
+                    "t2va_parity_vs_b0": {"verdict": "NOT_RUN"},
+                    "t2va_parity_vs_bf16": {"verdict": "NOT_RUN"},
+                    "ref2va_gate": {"verdict": "NOT_RUN"},
+                },
+                "notes": "Synthetic unbound historical comparison.",
             },
         ],
     }
@@ -675,6 +707,9 @@ def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     ("privacy_audit_false", "privacy_audit"),
     ("session_model_mismatch", "reconcile"),
     ("invalid_exec_stop_code", "execution trace metadata"),
+    ("cross_scenario_control", "does not match metric scenario"),
+    ("ref_control_mean_mismatch", "disagrees with same_lease_s0_s"),
+    ("unbound_gate_claimed", "unverified_historical_reference"),
 ])
 def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
     folder = make_campaign_trace(tmp_path)
