@@ -831,6 +831,17 @@ def test_absent_scope_is_not_reported_as_general():
     assert "bounds" not in view
 
 
+def test_a_vendor_name_the_tokenizer_splits_still_names_its_backend():
+    # 摩尔线程 splits into 摩尔/尔线/线程, so no term-map key matches; the raw
+    # query is tested for the alias or the backend weight silently drops.
+    from inferrsi.knowledge.atomic.knowledge_find import _query_backend, _vendor_backends
+
+    assert _vendor_backends("摩尔线程 S5000 吞吐") == {"musa"}
+    assert _query_backend("摩尔线程 S5000 吞吐") == "musa"
+    assert _vendor_backends("昇腾 910 吞吐") == {"ascend"}
+    assert _vendor_backends("没有厂商名") == set()
+
+
 def test_unknown_scope_is_rejected(tmp_path):
     _plant_custom_case(tmp_path, {
         "id": "case.demo", "kind": "case", "content": "demo.md",

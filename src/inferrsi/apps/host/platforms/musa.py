@@ -9,6 +9,7 @@ initializes a MUSA context.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -140,6 +141,16 @@ BUSY_CODE = textwrap.dedent(
 )
 
 
+def _probe_error(probe: dict) -> str | None:
+    """The reason a failed probe printed on stdout, or None."""
+    try:
+        document = json.loads(probe.get("stdout") or "")
+    except (TypeError, ValueError):
+        return None
+    error = document.get("error") if isinstance(document, dict) else None
+    return error if isinstance(error, str) and error else None
+
+
 def _records(stdout: str) -> list[dict]:
     try:
         document = json.loads(stdout)
@@ -161,6 +172,12 @@ def _records(stdout: str) -> list[dict]:
     return records
 
 
+def _names_model(name: str, device_model: str) -> bool:
+    # The requested model must be a whole token of the reported name: S4000 is
+    # not S40000. Same rule as cuda._names_model.
+    return re.search(rf"\b{re.escape(device_model)}\b", name, re.IGNORECASE) is not None
+
+
 def _visibility_ids() -> list[str]:
     """Read the mask the trial process inherits, in its positional order."""
     return [
@@ -173,13 +190,18 @@ def _visibility_ids() -> list[str]:
 def inspect_devices(*, device_ids, device_model, command, python=None):
     from . import parsed_tool_facts
 
+    probe = command([python or sys.executable, "-c", PROBE_CODE])
     device = parsed_tool_facts(
-        command([python or sys.executable, "-c", PROBE_CODE]),
+        probe,
         device_ids=device_ids,
         device_model=device_model,
         tokens="pymtml",
         records=_records,
     )
+    if not device.get("reason"):
+        # The probe exits 3 (no binding) or 4 (init failed) after printing the
+        # reason; without it two very different failures read the same.
+        device["reason"] = _probe_error(probe) or device.get("reason")
     # parsed_tool_facts keeps a reached tool at "tool_available" even when the
     # selection or the device list is unusable; the run gate only admits
     # "available", so fail loudly instead of reporting a misleading status.
@@ -230,11 +252,7 @@ def qualify_devices(*, count: int, device_model: str, python=None):
     """
     if isinstance(count, bool) or not isinstance(count, int) or count < 1 or not device_model:
         raise ValueError("A positive device count and device model are required")
-    ids = [
-        item.strip()
-        for item in os.environ.get("MUSA_VISIBLE_DEVICES", "").split(",")
-        if item.strip()
-    ]
+    ids = _visibility_ids()
     if len(ids) != count or len(set(ids)) != count:
         raise ValueError(
             f"Set MUSA_VISIBLE_DEVICES to exactly {count} caller-reserved {device_model} IDs"
@@ -259,7 +277,7 @@ def qualify_devices(*, count: int, device_model: str, python=None):
     devices = _records(result.stdout)
     selected = [device for device in devices if device["index"] in ids]
     if len(selected) != count or any(
-        device_model.casefold() not in device["name"].casefold() for device in selected
+        not _names_model(device["name"], device_model) for device in selected
     ):
         raise ValueError(
             f"The {count} requested physical devices must all be {device_model}; "
