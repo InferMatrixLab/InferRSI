@@ -2213,11 +2213,6 @@ def _verify_trial(
         )
     if summarize_quality(q_rows) != q_probe.get("metrics"):
         raise ValueError("Quality probe metrics do not match retained requests")
-    _compute_and_verify_pd_metrics(
-        q_probe.get("pd_metrics"),
-        records=q_rows,
-        min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-    )
 
     for cohort in document["cohorts"]:
         conc = cohort["concurrency"]
@@ -2246,12 +2241,66 @@ def _verify_trial(
             raise ValueError(f"Cohort metrics mismatch at concurrency {conc}")
         if float(cohort["wall_seconds"]) + 1e-6 < float(recomputed["decode_span_seconds"]):
             raise ValueError(f"Cohort wall_seconds is shorter than decode_span at C={conc}")
-        _compute_and_verify_pd_metrics(
-            cohort.get("pd_metrics"),
-            records=c_rows,
-            min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-        )
     return document
+
+
+def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: float) -> None:
+    """Replay one launch in collection order, starting after warmup."""
+    previous = None
+    previous_name = "quality"
+    probe = _probe_host(ident["bind_host"]).lower()
+    for phase in (document["quality_probe"], *document["cohorts"]):
+        name = "quality" if previous is None else f"C={phase['concurrency']}"
+        metrics = phase.get("pd_metrics")
+        try:
+            summary = _compute_and_verify_pd_metrics(
+                metrics,
+                records=phase["requests"],
+                min_external_kv_hit_ratio=min_external_kv_hit_ratio,
+                prefill_port=ident["prefill_port"],
+                decode_port=ident["decode_port"],
+            )
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"{name}: {error}") from error
+
+        for role, required in (
+            ("prefill", _PREFILL_REQUIRED_METRICS),
+            ("decode", _DECODE_REQUIRED_METRICS),
+        ):
+            pair = metrics[role]
+            models = urllib.parse.urlsplit(document["endpoint_readiness"][role]["models_url"])
+            for side in ("before", "after"):
+                url = urllib.parse.urlsplit(pair[side]["metrics_url"])
+                if (
+                    url.scheme != "http"
+                    or url.scheme != models.scheme
+                    or url.hostname != models.hostname
+                    or not _hosts_compatible(url.hostname, probe)
+                    or url.username is not None
+                    or url.query
+                    or url.fragment
+                ):
+                    raise ValueError(
+                        f"{name}: {role} {side} metrics_url mismatches /metrics endpoint"
+                    )
+
+            if previous is not None:
+                end = previous[role]["after"]["counters"]
+                start = pair["before"]["counters"]
+                for key in required:
+                    if start[key] < end[key]:
+                        raise ValueError(
+                            f"{previous_name} -> {name}: {role} {key} decreased between phases"
+                        )
+
+        retained = phase.get("pd_summary")
+        if not isinstance(retained, dict):
+            raise ValueError(f"{name}: missing or invalid pd_summary")
+        for key, expected in summary.items():
+            value = retained.get(key)
+            if type(value) not in (float, int) or value != expected or not math.isfinite(expected):
+                raise ValueError(f"{name}: inconsistent pd_summary.{key}")
+        previous, previous_name = metrics, name
 
 
 def _aggregate_arm(documents: list[dict], decode_devices: int) -> tuple[dict, dict[int, dict]]:
@@ -2410,21 +2459,10 @@ def assess(
                 expected_ports=expected_ports,
                 not_before_utc=before_att["observed_utc"],
             )
-            _compute_and_verify_pd_metrics(
-                doc["quality_probe"]["pd_metrics"],
-                records=doc["quality_probe"]["requests"],
-                min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-                prefill_port=ident["prefill_port"],
-                decode_port=ident["decode_port"],
-            )
-            for cohort in doc["cohorts"]:
-                _compute_and_verify_pd_metrics(
-                    cohort["pd_metrics"],
-                    records=cohort["requests"],
-                    min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
-                    prefill_port=ident["prefill_port"],
-                    decode_port=ident["decode_port"],
-                )
+            try:
+                _verify_pd_history(doc, ident, policy["min_external_kv_hit_ratio"])
+            except ValueError as error:
+                raise ValueError(f"{arm_name} trial {idx}: {error}") from error
 
         for idx, (doc, ident) in enumerate(zip(base_docs, base_idents)):
             _bind_trial_to_identity("Baseline", idx, doc, ident)
