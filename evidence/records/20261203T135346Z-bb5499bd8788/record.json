@@ -22,7 +22,7 @@
   "execution_status": "completed",
   "assessment_verdict": "INCONCLUSIVE",
   "acceptance_issue": null,
-  "related_issue": 989,
+  "related_issue": 1467,
   "archive": null,
   "artifacts": [
     {
@@ -42,8 +42,8 @@
     {
       "role": "result",
       "path": "trace/02-result.json",
-      "sha256": "0105387260293d694bb4ae78688692256a9d87bdb95994541ef47b6aab984ae9",
-      "bytes": 30591,
+      "sha256": "425eda719abd1f3e042160eeb894195b09273b11294d65560182247fc45508f1",
+      "bytes": 32337,
       "availability": "included"
     },
     {

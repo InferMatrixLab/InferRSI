@@ -42,6 +42,22 @@ ALL_ARTIFACT_PATHS = tuple(
     dict.fromkeys((*ARTIFACTS.values(), *CAMPAIGN_TRACE_ARTIFACTS.values()))
 )
 CAMPAIGN_TRACE_MAX_BYTES = 2 * 1024 * 1024
+CAMPAIGN_TRACE_PROVENANCE_MODES = {"reconstructed_multi_session"}
+CAMPAIGN_TRACE_OMISSIONS = {
+    "unavailable", "withheld", "redacted", "multiple_models_used", "multiple_versions_recorded",
+}
+CAMPAIGN_TRACE_PHASES = {"baseline", "search", "final", "round", "ablation", "prestudy"}
+CAMPAIGN_TRACE_ATTEMPT_OUTCOMES = {
+    "retained", "not_retained", "interrupted", "rejected", "rolled_back",
+}
+CAMPAIGN_TRACE_QUALITY_VERDICTS = {
+    "PASS", "FAIL", "INCONCLUSIVE", "LOSSY_CAVEAT", "MARGINAL_BAND", "NOT_RUN",
+}
+CAMPAIGN_TRACE_REFERENCE_BINDINGS = {"bound_control", "unverified_historical_reference"}
+CAMPAIGN_TRACE_RESULT_REQUIRED_FIELDS = {
+    "outcome", "final_status", "assessment", "verdict", "provenance", "verification",
+    "delivery_accepted", "gap_codes", "track_verdicts", "metrics",
+}
 CAMPAIGN_TRACE_OUTCOME_TO_ATTEMPT = {
     "adopted": "retained",
     "rejected": "rejected",
@@ -512,7 +528,10 @@ def _parse_optimization_log_bytes(raw):
         sys.path.insert(0, src_dir)
     from inferrsi.harness.records.optimization_log import parse_optimization_log
 
-    return parse_optimization_log(raw)
+    try:
+        return parse_optimization_log(raw)
+    except ValueError:
+        raise ValueError("Invalid campaign-trace optimization_log v2 artifact") from None
 
 
 def _scan_campaign_trace_privacy(files):
@@ -532,13 +551,41 @@ def _scan_campaign_trace_privacy(files):
                 raise ValueError(f"Privacy check failed (url host) in {rel}")
 
 
-def _validate_campaign_trace_metrics(res_doc, known_cids):
+def _norm_scenario(value):
+    return re.sub(r"[-_]", "", value.lower())
+
+
+def _control_scenario_mean(control, scenario):
+    target = _norm_scenario(scenario)
+    matches = []
+    for entry in control.get("metrics") or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_scen = entry.get("scenario")
+        entry_id = entry.get("id")
+        matched = (isinstance(entry_scen, str) and entry_scen == scenario) or (
+            isinstance(entry_id, str)
+            and _norm_scenario(entry_id.removeprefix("e2e-")) == target
+        )
+        if matched:
+            val = number(entry.get("mean_s"))
+            if val is not None and val > 0:
+                matches.append(val)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _validate_campaign_trace_metrics(res_doc, known_cids, controls_by_id):
     for metric in res_doc.get("metrics") or []:
         if not isinstance(metric, dict):
             raise ValueError("Invalid campaign-trace metric entry")
         cid = metric.get("candidate_id")
         if cid not in known_cids:
             raise ValueError("Metric candidate_id is not declared in execution trace")
+        scenario = metric.get("scenario")
+        if not isinstance(scenario, str) or not scenario.strip():
+            raise ValueError("Invalid campaign-trace metric scenario")
         samples = metric.get("samples_s")
         if (not isinstance(samples, list) or not samples
                 or any(number(x) is None for x in samples)
@@ -553,6 +600,36 @@ def _validate_campaign_trace_metrics(res_doc, known_cids):
         s0 = number(metric.get("same_lease_s0_s"))
         if s0 is None or s0 <= 0:
             raise ValueError("Invalid campaign-trace reference latency")
+        ref_binding = metric.get("reference_binding")
+        ref_ids = metric.get("reference_control_ids")
+        if (choice(ref_binding, CAMPAIGN_TRACE_REFERENCE_BINDINGS) is None
+                or not isinstance(ref_ids, list)
+                or not all(isinstance(x, str) and x.strip() for x in ref_ids)
+                or len(set(ref_ids)) != len(ref_ids)):
+            raise ValueError("Invalid campaign-trace reference control binding")
+        if ref_binding == "bound_control":
+            if not ref_ids:
+                raise ValueError("bound_control metric requires reference_control_ids")
+            ref_means = []
+            for ref_id in ref_ids:
+                ctrl = controls_by_id.get(ref_id)
+                if ctrl is None:
+                    raise ValueError(
+                        "Reference control is not declared in baseline_and_control_runs"
+                    )
+                ctrl_mean = _control_scenario_mean(ctrl, scenario)
+                if ctrl_mean is None:
+                    raise ValueError("Reference control does not match metric scenario")
+                ref_means.append(ctrl_mean)
+            exp_s0 = sum(ref_means) / len(ref_means)
+            if abs(s0 - exp_s0) > 0.0002:
+                raise ValueError("Reference control mean_s disagrees with same_lease_s0_s")
+        else:
+            if ref_ids or metric.get("clears_minus_5pct_gate") is not None:
+                raise ValueError(
+                    "unverified_historical_reference must have empty reference_control_ids "
+                    "and null clears_minus_5pct_gate"
+                )
         exp_target = round(s0 * 0.95, 4)
         exp_delta = round((metric["mean_s"] - s0) / s0 * 100.0, 2)
         exp_margin = round((metric["mean_s"] - exp_target) * 1000.0, 1)
@@ -561,8 +638,10 @@ def _validate_campaign_trace_metrics(res_doc, known_cids):
                 or number(metric.get("delta_pct_vs_s0")) is None
                 or abs(metric["delta_pct_vs_s0"] - exp_delta) > 0.01
                 or number(metric.get("margin_to_gate_ms")) is None
-                or abs(metric["margin_to_gate_ms"] - exp_margin) > 0.2
-                or metric.get("clears_minus_5pct_gate") != (metric["mean_s"] <= exp_target)):
+                or abs(metric["margin_to_gate_ms"] - exp_margin) > 0.2):
+            raise ValueError("Campaign-trace metric derived gate values mismatch")
+        if (ref_binding == "bound_control"
+                and metric.get("clears_minus_5pct_gate") is not (metric["mean_s"] <= exp_target)):
             raise ValueError("Campaign-trace metric derived gate values mismatch")
         quality = metric.get("quality") or {}
         if quality.get("verdict") == "PASS":
@@ -595,7 +674,25 @@ def _validate_campaign_trace_sessions(model_cfg, exec_doc):
             )):
         raise ValueError("Campaign-trace session_totals mismatch")
     provider_totals = {}
+    session_model_turns = {}
     for sess in sessions:
+        plane = sess.get("plane")
+        if plane not in ("execution", "control_plane"):
+            raise ValueError("Invalid campaign-trace session plane")
+        sess_models = sess.get("models")
+        if not isinstance(sess_models, dict):
+            raise ValueError("Invalid campaign-trace session models map")
+        sess_model_sum = 0
+        for mid, count in sess_models.items():
+            if (public_id(mid) is None or type(count) is not int or count < 0):
+                raise ValueError("Invalid campaign-trace session model turn count")
+            sess_model_sum += count
+            bucket = session_model_turns.setdefault(mid, {"execution": 0, "control_plane": 0})
+            bucket[plane] += count
+        if sess_model_sum + int(sess.get("unattributed_assistant_turns", 0)) != int(
+            sess.get("assistant_turns", 0)
+        ):
+            raise ValueError("Session model turns do not reconcile with assistant_turns")
         for prov, tok in (sess.get("tokens_by_provider") or {}).items():
             bucket = provider_totals.setdefault(
                 prov,
@@ -614,13 +711,19 @@ def _validate_campaign_trace_sessions(model_cfg, exec_doc):
     if len(relay_models) > 1 and (model_cfg.get("agent_model") or {}).get("id") is not None:
         raise ValueError("Multi-model campaign-trace must leave agent_model.id as null")
     relay_sum = 0
+    relay_by_id = {}
     for item in relay_models:
         if public_id(item.get("id")) is None:
             raise ValueError("Invalid relay model public identifier")
-        expected = int(item.get("execution_turns", 0)) + int(item.get("control_plane_turns", 0))
+        exec_turns = int(item.get("execution_turns", 0))
+        ctrl_turns = int(item.get("control_plane_turns", 0))
+        expected = exec_turns + ctrl_turns
         if item.get("total_turns") != expected:
             raise ValueError("Relay model total_turns mismatch")
+        relay_by_id[item["id"]] = {"execution": exec_turns, "control_plane": ctrl_turns}
         relay_sum += expected
+    if relay_by_id != session_model_turns:
+        raise ValueError("Per-session model turns do not reconcile with relay_agent_models")
     unattr = int(model_cfg.get("unattributed_assistant_turns", 0))
     if relay_sum + unattr != totals.get("assistant_turns"):
         raise ValueError("Model turn totals do not reconcile with session_totals.assistant_turns")
@@ -643,6 +746,8 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
             or public_id(manifest["campaign_id"]) is None
             or manifest["run_facts_provenance"] != "user_reported"):
         raise ValueError("Invalid campaign-trace manifest identity or version")
+    if choice(manifest["provenance_mode"], CAMPAIGN_TRACE_PROVENANCE_MODES) is None:
+        raise ValueError("Invalid campaign-trace provenance_mode")
     captured = utc(manifest["captured_at"])
     started = utc(manifest["run_started_at"])
     ended = utc(manifest["run_ended_at"])
@@ -652,9 +757,15 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
         raise ValueError("Invalid campaign-trace timestamps")
     omissions = manifest["omissions"]
     if not isinstance(omissions, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in omissions.items()
+        isinstance(k, str) and k.strip() and choice(v, CAMPAIGN_TRACE_OMISSIONS) is not None
+        for k, v in omissions.items()
     ):
         raise ValueError("Invalid campaign-trace omissions")
+    privacy_audit = manifest["privacy_audit"]
+    if (not isinstance(privacy_audit, dict)
+            or privacy_audit.get("redacted") is not True
+            or any(type(v) is not bool or v is not True for v in privacy_audit.values())):
+        raise ValueError("Invalid campaign-trace privacy_audit")
     for key in IDENTITY_FIELDS:
         value = manifest[key]
         if value is None:
@@ -710,8 +821,27 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
             if isinstance(value, str) and key in ("id", "revision", "dtype", "quantization",
                                                   "backend") and public_id(value) is None:
                 raise ValueError(f"Invalid public_id for {group}.{key}")
+    if (exec_doc.get("namespace") != f"{CAMPAIGN_TRACE_SCHEMA}.{manifest['provenance_mode']}"
+            or choice(exec_doc.get("status"), EXECUTION_STATES) is None
+            or choice(exec_doc.get("completion"), COMPLETION_STATES) is None
+            or choice(exec_doc.get("stop_code"), STOP_CODES) is None):
+        raise ValueError("Invalid campaign-trace execution trace metadata")
+    if not CAMPAIGN_TRACE_RESULT_REQUIRED_FIELDS <= res_doc.keys():
+        raise ValueError("Invalid campaign-trace result fields")
+    if (choice(res_doc["outcome"], OUTCOMES) is None
+            or choice(res_doc["final_status"], EXECUTION_STATES) is None
+            or choice(res_doc["assessment"], ASSESSMENT_STATES) is None
+            or choice(res_doc["verdict"], VERDICTS) is None
+            or res_doc["provenance"] != manifest["provenance_mode"]
+            or choice(res_doc["verification"], VERIFICATION_STATES) is None
+            or type(res_doc["delivery_accepted"]) is not bool
+            or not isinstance(res_doc["gap_codes"], list)
+            or not all(isinstance(g, str) and g.strip() for g in res_doc["gap_codes"])
+            or not isinstance(res_doc["track_verdicts"], dict)
+            or not isinstance(res_doc["metrics"], list)):
+        raise ValueError("Invalid campaign-trace result values")
     if (manifest["execution_status"] != exec_doc.get("status")
-            or manifest["assessment_verdict"] != res_doc.get("verdict")):
+            or manifest["assessment_verdict"] != res_doc["verdict"]):
         raise ValueError("Manifest status or verdict disagrees with trace files")
     _validate_campaign_trace_sessions(model_cfg, exec_doc)
     attempts = exec_doc.get("attempts") or []
@@ -723,6 +853,12 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
         raise ValueError("Execution attempts count differs from optimization_log iterations")
     for ordinal, (att, it) in enumerate(zip(attempts, iterations), 1):
         dec = it.get("decision") or {}
+        if (choice(att.get("phase"), CAMPAIGN_TRACE_PHASES) is None
+                or choice(att.get("status"), EXECUTION_STATES) is None
+                or choice(att.get("outcome"), CAMPAIGN_TRACE_ATTEMPT_OUTCOMES) is None
+                or choice(att.get("performance_verdict"), VERDICTS) is None
+                or choice(att.get("quality_verdict"), CAMPAIGN_TRACE_QUALITY_VERDICTS) is None):
+            raise ValueError("Invalid campaign-trace execution attempt values")
         if (att.get("ordinal") != ordinal
                 or att.get("campaign_round") != it.get("round")
                 or att.get("candidate_id") != dec.get("candidate_id")
@@ -731,16 +867,23 @@ def _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest):
             raise ValueError("Execution attempt disagrees with optimization_log iteration")
         if (it.get("rationale") or "").strip() == (dec.get("reason") or "").strip():
             raise ValueError("Duplicate pre-run rationale and post-run decision.reason")
-    known_cids = {a.get("candidate_id") for a in attempts} | {
-        c.get("candidate_id") for c in controls
+    controls_by_id = {
+        c["candidate_id"]: c
+        for c in controls
+        if isinstance(c, dict) and isinstance(c.get("candidate_id"), str)
     }
-    _validate_campaign_trace_metrics(res_doc, known_cids)
+    known_cids = {a.get("candidate_id") for a in attempts} | set(controls_by_id)
+    _validate_campaign_trace_metrics(res_doc, known_cids, controls_by_id)
     if manifest["provenance_mode"] == "reconstructed_multi_session":
-        if (res_doc.get("verification") != "unverified"
-                or res_doc.get("delivery_accepted") is not False
-                or "EVIDENCE_UNVERIFIED" not in (res_doc.get("gap_codes") or [])):
+        if (res_doc["verification"] != "unverified"
+                or res_doc["delivery_accepted"] is not False
+                or "EVIDENCE_UNVERIFIED" not in res_doc["gap_codes"]):
             raise ValueError("Reconstructed multi-session record must remain unverified")
-    for track in (res_doc.get("track_verdicts") or {}).values():
+    if res_doc["verification"] == "unverified" and (
+        res_doc["verdict"] == "PASS" or manifest["assessment_verdict"] == "PASS"
+    ):
+        raise ValueError("Unverified campaign-trace record cannot claim verdict='PASS'")
+    for track in res_doc["track_verdicts"].values():
         if track.get("lossy") is True and track.get("quality_verdict") == "PASS":
             raise ValueError("Lossy track cannot claim quality_verdict='PASS'")
         if track.get("goal_cleared") is False and track.get("verdict") == "PASS":
@@ -756,8 +899,9 @@ def load_record(directory):
     if not re.fullmatch(RECORD_ID, record_id):
         raise ValueError("Invalid record directory name")
     manifest_bytes = regular(directory / "record.json").read_bytes()
-    manifest = _load_json_strict(manifest_bytes)
-    if manifest.get("source_format") == CAMPAIGN_TRACE_SCHEMA:
+    manifest = json.loads(manifest_bytes, object_pairs_hook=unique_fields)
+    if isinstance(manifest, dict) and manifest.get("source_format") == CAMPAIGN_TRACE_SCHEMA:
+        manifest = _load_json_strict(manifest_bytes)
         return _load_campaign_trace_record(directory, record_id, manifest_bytes, manifest)
     require_fields(manifest, IDENTITY_FIELDS | {
         "schema_version", "record_id", "captured_at", "run_started_at", "timestamp_basis",

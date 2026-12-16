@@ -463,7 +463,8 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
         "sessions": [
             {
                 "alias": "S1", "plane": "execution", "user_turns": 2, "assistant_turns": 8,
-                "unattributed_assistant_turns": 1, "tool_calls_total": 5,
+                "unattributed_assistant_turns": 1, "models": {"model-a": 3, "model-b": 4},
+                "tool_calls_total": 5,
                 "tokens_by_provider": {
                     "prov-a": {"input_tokens": 10, "output_tokens": 20,
                                "cache_read_input_tokens": 30, "cache_creation_input_tokens": 0},
@@ -473,7 +474,8 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
             },
             {
                 "alias": "S2", "plane": "control_plane", "user_turns": 1, "assistant_turns": 2,
-                "unattributed_assistant_turns": 0, "tool_calls_total": 3,
+                "unattributed_assistant_turns": 0, "models": {"model-a": 2},
+                "tool_calls_total": 3,
                 "tokens_by_provider": {
                     "prov-a": {"input_tokens": 1, "output_tokens": 2,
                                "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4},
@@ -605,7 +607,7 @@ def make_campaign_trace(root: Path, record_id: str = "20261201T100000Z-abcdef012
         "execution_status": "completed",
         "assessment_verdict": "INCONCLUSIVE",
         "acceptance_issue": None,
-        "related_issue": 989,
+        "related_issue": 1467,
         "archive": None,
         "artifacts": artifacts,
         "omissions": {
@@ -666,6 +668,13 @@ def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     ("lossy_pass", "Lossy track"),
     ("masked_subgate", "Failing quality sub-gate"),
     ("stray_prompt", "unlisted"),
+    ("unknown_provenance_mode", "provenance_mode"),
+    ("unverified_pass", "Unverified campaign-trace"),
+    ("missing_result_field", "result fields"),
+    ("invalid_omission_reason", "omissions"),
+    ("privacy_audit_false", "privacy_audit"),
+    ("session_model_mismatch", "reconcile"),
+    ("invalid_exec_stop_code", "execution trace metadata"),
 ])
 def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
     folder = make_campaign_trace(tmp_path)
@@ -728,5 +737,93 @@ def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
         _resign_campaign_trace(folder)
     elif case == "stray_prompt":
         (folder / "prompt.md").write_text("unexpected\n", encoding="utf-8")
+    elif case == "unknown_provenance_mode":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["provenance"] = "native_single_session"
+        res_doc["verification"] = "verified"
+        res_doc["delivery_accepted"] = True
+        res_doc["gap_codes"] = []
+        res_path.write_bytes(records.json_bytes(res_doc))
+        man_path = folder / "record.json"
+        man = records.read_object(man_path)
+        man["provenance_mode"] = "native_single_session"
+        man_path.write_bytes(records.json_bytes(man))
+        _resign_campaign_trace(folder)
+    elif case == "unverified_pass":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["verdict"] = "PASS"
+        res_path.write_bytes(records.json_bytes(res_doc))
+        man_path = folder / "record.json"
+        man = records.read_object(man_path)
+        man["assessment_verdict"] = "PASS"
+        man_path.write_bytes(records.json_bytes(man))
+        _resign_campaign_trace(folder)
+    elif case == "missing_result_field":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        del res_doc["delivery_accepted"]
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "invalid_omission_reason":
+        man_path = folder / "record.json"
+        man = records.read_object(man_path)
+        man["omissions"]["prompt"] = "custom_unapproved_reason"
+        man_path.write_bytes(records.json_bytes(man))
+    elif case == "privacy_audit_false":
+        man_path = folder / "record.json"
+        man = records.read_object(man_path)
+        man["privacy_audit"]["redacted"] = False
+        man_path.write_bytes(records.json_bytes(man))
+    elif case == "session_model_mismatch":
+        ex_path = folder / "trace/01-execution.json"
+        ex_doc = records.read_object(ex_path)
+        ex_doc["sessions"][0]["models"] = {"model-a": 4, "model-b": 3}
+        ex_path.write_bytes(records.json_bytes(ex_doc))
+        _resign_campaign_trace(folder)
+    elif case == "invalid_exec_stop_code":
+        ex_path = folder / "trace/01-execution.json"
+        ex_doc = records.read_object(ex_path)
+        ex_doc["stop_code"] = "unknown_stop"
+        ex_path.write_bytes(records.json_bytes(ex_doc))
+        _resign_campaign_trace(folder)
+    elif case == "cross_scenario_control":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["metrics"][0]["reference_control_ids"] = ["S0_50step"]
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "ref_control_mean_mismatch":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["metrics"][0]["same_lease_s0_s"] = 10.9
+        res_doc["metrics"][0]["target_minus_5pct_s"] = 10.355
+        res_doc["metrics"][0]["delta_pct_vs_s0"] = -5.5
+        res_doc["metrics"][0]["margin_to_gate_ms"] = -55.0
+        res_doc["metrics"][0]["clears_minus_5pct_gate"] = True
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "unbound_gate_claimed":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["metrics"][1]["clears_minus_5pct_gate"] = False
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
     with pytest.raises(ValueError, match=pattern):
         records.load_record(folder)
+
+
+def test_campaign_trace_optimization_log_error_does_not_echo_private_text(tmp_path):
+    folder = make_campaign_trace(tmp_path)
+    sentinel = "PRIVATE_OPTION_SENTINEL_12345"
+    log_path = folder / "trace/03-optimization-log.json"
+    doc = records.read_object(log_path)
+    doc["iterations"][0]["candidates"][0]["option_ids"] = [f"dim.{sentinel}"]
+    log_path.write_bytes(records.json_bytes(doc))
+    _resign_campaign_trace(folder)
+    with pytest.raises(
+        ValueError, match="Invalid campaign-trace optimization_log v2 artifact"
+    ) as err:
+        records.load_record(folder)
+    assert sentinel not in str(err.value)
