@@ -30,10 +30,14 @@ Prefill computes the prompt and transfers hybrid GDN + QSA cache blocks to Decod
   `model-assets.json`). `--max-model-len 524288` is sized for 32 GiB `Ascend 910B4` HBM; any
   final resolved `--max-model-len > 524288` on either Prefill or Decode fails closed unless
   `--allow-unverified-profile` is passed.
-- **`a3` (reserved, unverified; fails closed):** Ascend A3 series 1P1D on `4` dies — Prefill
-  TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) + PD Proxy,
-  `Eco-Tech/Qwen4-35B-A3B-w4a8`. Refused by default unless `--allow-unverified-profile` is
-  passed, and `assess` returns `INCONCLUSIVE` for any unverified opt-in.
+- **`a3` (verified; configured context ceiling `--max-model-len 1048576`):** Ascend A3 series
+  1P1D on `4` dies — Prefill TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) +
+  PD Proxy, `Eco-Tech/Qwen4-35B-A3B-w4a8` on `quay.io/ascend/vllm-ascend:qwen4-35b-a3b-a3`.
+  Enforces A3 runtime guardrails (`GBSA_PAGE_SIZE=128`, `HCCL_BUFFSIZE=1024`,
+  `VLLM_ASCEND_QWEN4_ALLOW_EXPERIMENTAL_TP1=1`, `--no-enable-prefix-caching` on both P and D,
+  `kv_lease_duration=120`, and omits `--block-size 1024` and unregistered `qwen4` parsers).
+  Qualified live on Atlas A3 (910C) with 6/6 Needle recall (`1.000`), `99.98%` external KV hit
+  ratio, and `783.92 tok/s` (`391.96 tok/s/Decode NPU`) at `C=16` (`4096 -> 1024`).
 - **`a5` (reserved, unverified; fails closed):** Ascend 950DT / A5 series 1P1D on `2`
   devices — Prefill TP1 (`1` device) + Decode TP1 (`1` device) + PD Proxy,
   `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`. Refused by default unless `--allow-unverified-profile`

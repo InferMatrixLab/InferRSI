@@ -1023,7 +1023,7 @@ def test_device_resolution_and_profiles_fail_closed(tmp_path):
     with pytest.raises(ValueError, match="requires 4"):
         launcher.resolve_pd_visible_devices(2, 2, {"ASCEND_VISIBLE_DEVICES": "6,7"})
 
-    for profile, vis in (("a3", "0,1,2,3"), ("a5", "2,3")):
+    for profile, vis in (("a5", "2,3"),):
         with pytest.raises(ValueError, match="reserved_unverified"):
             _prepare_synthetic(tmp_path, name=f"blocked-{profile}", profile=profile)
         plan = _prepare_synthetic(
@@ -1042,6 +1042,30 @@ def test_device_resolution_and_profiles_fail_closed(tmp_path):
                 decode_extra_serve_args=[], base_env={"ASCEND_VISIBLE_DEVICES": vis},
                 image_digest=_TEST_IMAGE_DIGEST,
             )
+
+    # Verified a3 profile builds without --allow-unverified-profile and carries A3 guardrails
+    a3_plan = _prepare_synthetic(tmp_path, name="verified-a3", profile="a3")
+    a3_model = tmp_path / "model-a3"
+    a3_model.mkdir(exist_ok=True)
+    a3_src = _make_vllm_ascend_dir(tmp_path, "src-a3")
+    cmds, envs, ident = launcher.build_launch_spec(
+        task_root=a3_plan, model_path=str(a3_model), host="127.0.0.1",
+        proxy_port=18510, prefill_port=18911, decode_port=18913,
+        prefill_kv_port=33610, decode_kv_port=33630,
+        profile_name="a3", vllm_ascend_dir=a3_src, verify_mode="none",
+        allow_remote_model=False, prefill_extra_serve_args=[],
+        decode_extra_serve_args=[], base_env={"ASCEND_VISIBLE_DEVICES": "0,1,2,3"},
+        image_digest=_TEST_IMAGE_DIGEST,
+    )
+    assert ident["profile"] == "a3" and ident["profile_status"] == "verified"
+    for role in ("prefill", "decode"):
+        assert envs[role]["GBSA_PAGE_SIZE"] == "128"
+        assert envs[role]["VLLM_ASCEND_QWEN4_ALLOW_EXPERIMENTAL_TP1"] == "1"
+        assert int(envs[role]["HCCL_BUFFSIZE"]) >= 1024
+        assert "--block-size" not in cmds[role]
+        assert "--no-enable-prefix-caching" in cmds[role]
+        assert "--tool-call-parser" not in cmds[role]
+        assert '"kv_lease_duration":120' in " ".join(cmds[role])
 
 
 @pytest.mark.parametrize(
@@ -1103,6 +1127,37 @@ def test_unverified_profile_opt_in_returns_inconclusive_in_assess(tmp_path):
     assert report["verdict"] == "INCONCLUSIVE"
     assert report["speedup"] is None
     assert any("Unverified hardware profile" in r for r in report["reasons"])
+
+
+def test_verified_a3_profile_yields_pass_in_assess(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="verified-a3-assess", profile="a3")
+    base, cand = tmp_path / "base-a3", tmp_path / "cand-a3"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base-a3", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand-a3", "v = 2\n")
+    with pd_stack_service(reported_max_model_len=1048576) as stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi-a3.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src,
+            profile="a3",
+        )
+        ci = _write_identity(
+            plan, tmp_path, "ci-a3.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src,
+            profile="a3", git_dirty=True,
+        )
+        _collect_live(
+            plan, base, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="b-a3",
+        )
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    shutil.copytree(base, cand)
+    _rewrite_copied_trial(cand, "c-a3", ci)
+    _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS"
+    assert report["speedup"] is not None and report["speedup"] > 1.0
 
 
 def test_prepare_pins_and_identity_parity_and_assets(comparison, tmp_path):
