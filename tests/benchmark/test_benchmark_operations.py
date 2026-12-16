@@ -17,6 +17,7 @@ PACKAGED_WORKLOADS = {
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
+    "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
 }
 
 
@@ -158,7 +159,7 @@ def test_direct_task_child_uses_the_selected_runtime_before_host_imports(tmp_pat
     assert result.stdout.strip() == "selected runtime and task helper"
 
 
-def test_cli_lists_the_three_packaged_workloads(capsys):
+def test_cli_lists_the_packaged_workloads(capsys):
     assert main(["benchmarks", "list"]) == 0
     assert json.loads(capsys.readouterr().out) == sorted(PACKAGED_WORKLOADS)
     assert registry.builtin_tasks() == sorted(PACKAGED_WORKLOADS)
@@ -213,7 +214,8 @@ from inferrsi.benchmark.registry import builtin_tasks, describe_task
 for name in builtin_tasks():
     describe_task(name)
 assert main(["benchmarks", "list", "--iterative"]) == 0
-assert not {'torch', 'torch_npu', 'qwen_tts', 'vllm', 'vllm_omni'} & sys.modules.keys()
+blocked = {'torch', 'torch_npu', 'qwen_tts', 'vllm', 'vllm_omni', 'vllm_ascend'}
+assert not blocked & sys.modules.keys()
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=15)
 
@@ -230,6 +232,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
         "moe-forward-npu": ("--pairs", "--candidate"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),
+        "qwen4-35b-ttft-npu": ("prepare", "serve", "collect", "assess"),
     }
     assert all(marker in result.stdout for marker in markers[name])
 
