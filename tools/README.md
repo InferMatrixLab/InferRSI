@@ -227,9 +227,10 @@ temporary local stores and processes only. Run `python -m pytest tests/harness/t
 
 Benchmark maintainers own the read-only Indexer replay until the fixed suite is retired.
 Run `python -m tools.experiments.indexer_replay` in an editable checkout. It prints scores or
-a JSON report to stdout and rejects changed inputs, policy or corpus. The separate
-`knowledge/evaluate_indexer.py` compares worktrees and timings. Check the ranking replay
-offline with `python -m pytest tests/benchmark/test_indexer_replay.py`.
+a JSON report to stdout and rejects changed inputs, policy or corpus. Add `--expanded` for
+the [separate development set](../tests/fixtures/indexer/inference/expanded/README.md).
+Use `knowledge/evaluate_indexer.py` to compare worktrees and timings. Check both sets offline
+with `python -m pytest tests/benchmark/test_indexer_replay.py tests/benchmark/test_indexer_expanded.py`.
 
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
