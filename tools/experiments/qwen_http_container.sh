@@ -102,7 +102,7 @@ docker exec "$cid" npu run --gpus 1 --user "$(id -un)" --timeout 20m --wait 60m 
     if [[ $1 == candidate ]]; then
         extra=(--reference /input/baseline --candidate /input/candidate.py)
     fi
-    python -B -m inferrsi benchmarks run qwen21-turbo-http-npu --repo /opt/source \
+    python -B -m inferrsi benchmarks run vllm-omni-qwen-image-npu --repo /opt/source \
         --model /weights --output-dir /work/result "${extra[@]}"
 ' bash "$mode" "$privileged" || rc=$?
 if docker exec "$cid" test -d /work/result; then

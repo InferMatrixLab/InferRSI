@@ -3,8 +3,8 @@
   "packages": [
     "moe-forward-npu",
     "qwen21-denoise-npu",
-    "qwen21-turbo-http-npu",
     "qwen3-tts-npu",
-    "qwen4-35b-ttft-npu"
+    "qwen4-35b-ttft-npu",
+    "vllm-omni-qwen-image-npu"
   ]
 }

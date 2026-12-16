@@ -7,7 +7,7 @@ protocol and license. All packages live directly under
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `qwen21-turbo-http-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
 The entries in the table below are the individual task measurement operations.
@@ -18,9 +18,9 @@ the [public benchmark adapter](public-benchmarks.md).
 | --- | --- | --- |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
-| `qwen21-turbo-http-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run qwen21-turbo-http-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
+| `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
 ## Discover the tasks
 
@@ -31,9 +31,9 @@ inferrsi benchmarks list
 inferrsi benchmarks list --iterative
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
-inferrsi benchmarks show qwen21-turbo-http-npu
 inferrsi benchmarks show qwen3-tts-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
+inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
 
 The library's `index.json` registers the packages. Common Python reads this
@@ -56,9 +56,9 @@ arguments. Examples below display the task's own supported arguments.
 ```bash
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
-inferrsi benchmarks run qwen21-turbo-http-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
+inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
 
 MoE owns `benchmark.py` (which holds its torchrun cleanup helper) and `grader.py`. The
@@ -125,7 +125,7 @@ The built-in task measures changes to `vllm_omni/` on a single Ascend 910B1.
 The [Apache-2.0 engine and CI](https://github.com/Bounty-hunter/vllm-omni/tree/7b509700456d6e58bd5bebd61dd150de287458ba/tests/e2e/accuracy/qwen_image_21)
 are pinned to the task owner's fork, tree `54e3cd4d4ae754a9fdce8112924c8b3ba2d1b6b8`.
 Keep that commit available in a local clone or mirror. The
-[task manifest](../../src/inferrsi/benchmark/tasks/qwen21-turbo-http-npu/task.json)
+[task manifest](../../src/inferrsi/benchmark/tasks/vllm-omni-qwen-image-npu/task.json)
 pins the [checkpoint](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/tree/fc13ba1986fcb905854dc8de2f52eee395f49b5b)
 and SHA-256 digests for all 14 required assets. Each measurement verifies them before
 loading the model. Use a 64 GiB card. The model alone uses about 30.2 GiB.
@@ -249,7 +249,7 @@ the permitted engine files against the pinned revision. The grader parses a
 string literal and applies the patch to a clean checkout.
 
 ```bash
-task=(inferrsi benchmarks run qwen21-turbo-http-npu --repo "$work/engine" --model "$QWEN_MODEL")
+task=(inferrsi benchmarks run vllm-omni-qwen-image-npu --repo "$work/engine" --model "$QWEN_MODEL")
 "${task[@]}" --output-dir "$work/base"
 git -C "$work/engine" diff --cached --no-renames HEAD -- vllm_omni > "$work/engine.patch"
 python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' \

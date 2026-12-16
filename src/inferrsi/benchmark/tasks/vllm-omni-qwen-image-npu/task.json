@@ -1,5 +1,5 @@
 {
-  "id": "qwen21-turbo-http-npu-v1",
+  "id": "vllm-omni-qwen-image-npu-v1",
   "backend": "ascend",
   "devices": 1,
   "model": "Qwen/Qwen-Image-2.1-Turbo",

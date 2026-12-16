@@ -17,7 +17,7 @@ from pathlib import Path
 
 from inferrsi.benchmark import summary as metrics
 
-NAME = "qwen21-turbo-http-npu"
+NAME = "vllm-omni-qwen-image-npu"
 TASK = Path(__file__).resolve().parents[2] / "src/inferrsi/benchmark/tasks" / NAME
 SPEC = json.loads((TASK / "task.json").read_bytes())
 ARMS = ("codex", "codex-inferrsi")
