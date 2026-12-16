@@ -218,8 +218,11 @@ inherited dispatch, and removes the new fields on both preexisting and newly
 constructed instances.
 A retained reference to the added constructor makes reversal indeterminate on
 uninstall, failed installation and multi-rank rollback.
-Unverified classes, ambiguous forwarding, overlapping constructor edits and custom
-field accessors require restart.
+Unverified classes, ambiguous forwarding, overlapping constructor edits, custom
+field accessors, and parameter and submodule registration require restart.
+Buffer registration requires restart outside the non-persistent CPU attachment
+described below. Tensor storage, graph capture and distributed communication
+need their own device validation.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
 quiescence. During native construction and journal reversal, Box checks existing containers
@@ -258,8 +261,9 @@ Public diagnostics expose phase, role, rank, error code, field names, and state.
 
 ### Non-persistent CPU buffer attachment
 
-A trusted eager CPU participant can set `Endpoint(allow_buffer_attachments=True)`
-to enable non-persistent buffer attachment. The flag defaults to `False`.
+A trusted eager CPU participant enables this primitive by constructing an
+`Endpoint` or `WorkerService` in-process with `allow_buffer_attachments=True`.
+The flag defaults to `False`, including for native worker boot.
 Once enabled, Box admits attachments for managed modules and targets that satisfy
 the constructor, buffer registration and CPU tensor checks. The participant owns the
 step gap and the target modules' inventory and storage lifetimes through the transaction.
@@ -284,10 +288,10 @@ Uninstall checks tensor identity, storage, metadata, write version and content.
 After collective settlement releases the rollback checkpoint, the worker
 verifies that both the Python tensor and its underlying storage have expired.
 A retained tensor or storage view keeps the group isolated as `in_doubt`.
-Buffer attachment covers fresh, ordinary CPU tensors. Parameter and submodule
-registration, graph recapture and device resources require separate contracts.
+Buffer attachment covers fresh, ordinary CPU tensors.
 
-Run the two-participant regression with PyTorch installed using `python -m pytest tests/box/vllm_common/test_attach_buffer.py`.
+Install CPU PyTorch in the test environment, then run the two-participant regression
+with `python -m pytest -rs tests/box/vllm_common/test_attach_buffer.py`.
 
 Run `python -m pytest tests/box` to verify CPU behavior. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process

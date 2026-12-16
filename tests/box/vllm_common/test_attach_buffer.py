@@ -100,6 +100,8 @@ def _worker(pipe, root, identity, rank, enabled):
     observations = []
     retained = []
     retired = None
+    watched_attachments = ()
+    registrations_at_failed_reset = None
 
     def inject(fault):
         nonlocal retired
@@ -129,12 +131,13 @@ def _worker(pipe, root, identity, rank, enabled):
                 verify_install(repair)
 
             BufferRepair.verify_install = change_after_prepare
-        elif fault == "partial_commit":
+        elif fault in {"partial_commit", "uninstall_commit"}:
             reset = service.state.reset
 
             def fail_after_write():
+                nonlocal registrations_at_failed_reset
                 service.state.reset = reset
-                assert "rotary" in layers[0]._buffers
+                registrations_at_failed_reset = [list(layer._buffers) for layer in layers[:2]]
                 raise RuntimeError("injected reset failure after buffer writes")
 
             service.state.reset = fail_after_write
@@ -178,11 +181,26 @@ def _worker(pipe, root, identity, rank, enabled):
                 "states": [_state(layer) for layer in layers[:2] if hasattr(layer, "_buffers")],
                 "hook_calls": observations,
                 "tensor_retired": retired is not None and retired() is None,
+                "registrations_at_failed_reset": registrations_at_failed_reset,
+                "same_attachment_bindings": bool(watched_attachments) and all(
+                    tensor() is not None and layers[index]._buffers.get(buffer_name) is tensor()
+                    for index, buffer_name, tensor in watched_attachments
+                ),
+                "attachments_released": bool(watched_attachments) and all(
+                    tensor() is None for _, _, tensor in watched_attachments
+                ),
                 "original_bindings": model.Layer.forward is reader and all(
                     layer is obj() and layer.seed is seed() and layer.factor is factor()
                     for layer, (obj, seed, factor) in zip(layers, original)
                 ),
             })
+        elif name == "watch_attachments":
+            watched_attachments = tuple(
+                (index, buffer_name, ref(layer._buffers[buffer_name]))
+                for index, layer in enumerate(layers[:2])
+                for buffer_name in RULES["Layer"]
+            )
+            pipe.send(True)
         elif name == "cold":
             scope = {}
             exec(args[0], scope)
@@ -394,6 +412,38 @@ def test_partial_commit_needs_both_rollback_receipts(box_group, lose_receipt, fa
     assert result["code"] == ("in_doubt" if lose_receipt else "rolled_back"), result
     assert box.isolated is lose_receipt
     assert [lab.ask(rank, "inspect")["states"] for rank in range(2)] == before
+    if fault == "partial_commit":
+        observed = lab.ask(1, "inspect")["registrations_at_failed_reset"]
+        assert observed == [state["names"] + list(RULES["Layer"]) for state in before[1]]
+
+
+def test_failed_uninstall_restores_both_participants_and_can_be_retried(box_group):
+    lab, box, patch = box_group()
+    before = [lab.ask(rank, "inspect")["states"] for rank in range(2)]
+    result = box.install(patch)
+    assert result["code"] == "ok", result
+    installed = [lab.ask(rank, "inspect")["states"] for rank in range(2)]
+    for rank in range(2):
+        assert lab.ask(rank, "watch_attachments")
+
+    lab.ask(1, "inject", "uninstall_commit")
+    result = box.uninstall()
+    assert result["code"] == "rolled_back", result
+    assert "rollback" in lab.calls
+    assert not box.isolated
+    restored = [lab.ask(rank, "inspect") for rank in range(2)]
+    assert restored[1]["registrations_at_failed_reset"] == [state["names"] for state in before[1]]
+    assert [snapshot["states"] for snapshot in restored] == installed
+    assert all(snapshot["same_attachment_bindings"] for snapshot in restored)
+    assert box.source(MODULE)["details"]["source"] == patch.source
+
+    result = box.uninstall()
+    assert result["code"] == "ok", result
+    released = [lab.ask(rank, "inspect") for rank in range(2)]
+    assert [snapshot["states"] for snapshot in released] == before
+    assert all(snapshot["attachments_released"] and snapshot["original_bindings"]
+               for snapshot in released)
+    assert box.source(MODULE)["details"]["source"] == PARENT
 
 
 def test_modification_timeout_isolates_the_group(box_group):
