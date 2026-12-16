@@ -1,0 +1,368 @@
+{
+  "panel-1": [
+    {
+      "load_s": 9.788408576045185,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 0,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1681.9263680504532,
+        "copy_tbps": 6.10969274476707,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 243.7042584183473
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 2304.9345703125,
+        "category_us": {
+          "communication": 1657.3623046875,
+          "compute": 641.7353515625,
+          "copy": 5.8369140625,
+          "idle": 633.61328125
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 1657.3629999999998
+          },
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 382.52299999999997
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 175.583
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 60.539
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 23.444
+          }
+        ]
+      }
+    },
+    {
+      "load_s": 10.126168508082628,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 1,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1628.8559462190126,
+        "copy_tbps": 6.111027908699445,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 251.6444865437393
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 760.4775390625,
+        "category_us": {
+          "communication": 104.8486328125,
+          "compute": 650.0205078125,
+          "copy": 5.6083984375,
+          "idle": 1273.9833984375
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 389.447
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 176.91299999999995
+          },
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 104.84899999999999
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 60.596
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 23.449
+          }
+        ]
+      }
+    }
+  ],
+  "panel-2": [
+    {
+      "load_s": 11.437390299979597,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 0,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1686.0861362136616,
+        "copy_tbps": 6.096372298608419,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 243.10301202076798
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 861.224609375,
+        "category_us": {
+          "communication": 118.041015625,
+          "compute": 736.68359375,
+          "copy": 6.5,
+          "idle": 1089.1962890625
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 444.50499999999994
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 197.07899999999995
+          },
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 118.041
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 69.23100000000001
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 26.250999999999998
+          }
+        ]
+      }
+    },
+    {
+      "load_s": 10.729793431935832,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 1,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1655.0295971262353,
+        "copy_tbps": 6.138305185625952,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 247.6648266301282
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 2219.3330078125,
+        "category_us": {
+          "communication": 1485.04296875,
+          "compute": 728.1826171875,
+          "copy": 6.107421875,
+          "idle": 558.849609375
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 1485.0430000000001
+          },
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 438.86
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 196.121
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 68.23
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 25.355
+          }
+        ]
+      }
+    }
+  ],
+  "search": [
+    {
+      "load_s": 9.718110905960202,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 0,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1725.0250162217958,
+        "copy_tbps": 6.12485982204027,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 237.6154631877512
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 760.9931640625,
+        "category_us": {
+          "communication": 109.087890625,
+          "compute": 646.765625,
+          "copy": 5.1396484375,
+          "idle": 1089.982421875
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 387.026
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 176.35400000000004
+          },
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 109.088
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 60.114
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 23.750999999999998
+          }
+        ]
+      }
+    },
+    {
+      "load_s": 10.009640716016293,
+      "backend": "CuDNNAttentionImpl",
+      "rank": 1,
+      "reference_fp32": {
+        "finite": true,
+        "rel_l2": 0.013153461644733171,
+        "cosine": 0.9999144302390652,
+        "abs_p50": 1.0340423583984375,
+        "abs_p95": 6.1290836334228525,
+        "abs_p99": 10.353099975585934,
+        "abs_max": 134.53759765625
+      },
+      "roofline": {
+        "gemm_tflops": 1636.8015297070203,
+        "copy_tbps": 6.124412546548104,
+        "weight_bytes": 645582848,
+        "flops": 409892618240,
+        "ideal_us": 250.42291982300924
+      },
+      "profile": {
+        "decoder_version": "kineto-summary-v1",
+        "device_active_us": 2039.0673828125,
+        "category_us": {
+          "communication": 1335.6259765625,
+          "compute": 697.6708984375,
+          "copy": 5.7705078125,
+          "idle": 614.4267578125
+        },
+        "kernel_count": 55,
+        "kernel_launches": 55,
+        "top_kernels": [
+          {
+            "family": "communication",
+            "calls": 3,
+            "total_us": 1335.626
+          },
+          {
+            "family": "other",
+            "calls": 10,
+            "total_us": 421.60800000000006
+          },
+          {
+            "family": "elementwise",
+            "calls": 36,
+            "total_us": 187.43300000000002
+          },
+          {
+            "family": "normalization",
+            "calls": 4,
+            "total_us": 65.10400000000001
+          },
+          {
+            "family": "activation",
+            "calls": 2,
+            "total_us": 23.910999999999998
+          }
+        ]
+      }
+    }
+  ]
+}

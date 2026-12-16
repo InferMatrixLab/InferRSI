@@ -1,0 +1,102 @@
+[
+  {
+    "study": "search",
+    "label": "round-3",
+    "visit": 1,
+    "rows": [
+      {
+        "n": 1024,
+        "trial": 0,
+        "order": "AB",
+        "seed": 2125,
+        "baseline_ms": 46.986785888671875,
+        "candidate_ms": 29.01263999938965,
+        "rel_l2": 0.28686416149139404,
+        "cosine": 0.9588157534599304
+      }
+    ],
+    "candidate_sha256": "f6073bd481ab33d43e3fd080b199f3742b47e13751b3f2770f18daeb5d1d291a",
+    "reason": "numerical_gate",
+    "mode": "cold"
+  },
+  {
+    "study": "panel",
+    "label": "partial",
+    "visit": 1,
+    "rows": [
+      {
+        "n": 1024,
+        "trial": 0,
+        "order": "AB",
+        "seed": 2125,
+        "baseline_ms": 45.18537521362305,
+        "candidate_ms": 0.2945599853992462,
+        "rel_l2": null,
+        "cosine": null
+      }
+    ],
+    "candidate_sha256": "3c85a58549bccd88b56c36d30104b715916ed4b325229c0a71b74ecff4809527",
+    "reason": "numerical_gate",
+    "mode": "cold"
+  },
+  {
+    "study": "panel",
+    "label": "wrong",
+    "visit": 1,
+    "rows": [
+      {
+        "n": 1024,
+        "trial": 0,
+        "order": "AB",
+        "seed": 2125,
+        "baseline_ms": 44.973121643066406,
+        "candidate_ms": 0.2544640004634857,
+        "rel_l2": null,
+        "cosine": null
+      }
+    ],
+    "candidate_sha256": "9682e3291473c2b31f38dfbe1e42ecb34db19eff8c461f0bf60a9b6697b52f1f",
+    "reason": "numerical_gate",
+    "mode": "cold"
+  },
+  {
+    "study": "panel",
+    "label": "partial",
+    "visit": 2,
+    "rows": [
+      {
+        "n": 1024,
+        "trial": 0,
+        "order": "AB",
+        "seed": 2125,
+        "baseline_ms": 44.026817321777344,
+        "candidate_ms": 0.23916800320148468,
+        "rel_l2": null,
+        "cosine": null
+      }
+    ],
+    "candidate_sha256": "3c85a58549bccd88b56c36d30104b715916ed4b325229c0a71b74ecff4809527",
+    "reason": "numerical_gate",
+    "mode": "cold"
+  },
+  {
+    "study": "panel",
+    "label": "wrong",
+    "visit": 2,
+    "rows": [
+      {
+        "n": 1024,
+        "trial": 0,
+        "order": "AB",
+        "seed": 2125,
+        "baseline_ms": 47.1148796081543,
+        "candidate_ms": 0.2378239929676056,
+        "rel_l2": null,
+        "cosine": null
+      }
+    ],
+    "candidate_sha256": "9682e3291473c2b31f38dfbe1e42ecb34db19eff8c461f0bf60a9b6697b52f1f",
+    "reason": "numerical_gate",
+    "mode": "cold"
+  }
+]

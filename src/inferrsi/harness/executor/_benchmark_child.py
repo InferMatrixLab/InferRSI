@@ -13,14 +13,6 @@ def _nested_trial(execute_trial, directory, sequence, *args, **kwargs):
     )
 
 
-def _worker_tools():
-    """Device workers opt in after startup. Discovery never imports accelerators."""
-    from inferrsi.harness.executor.variant_box import activate
-    from inferrsi.harness.profiler.inproc import capture_summary
-
-    return activate, capture_summary
-
-
 def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | None = None) -> None:
     # Direct-file launch avoids importing a caller's cwd/inferrsi.py. Once the
     # bundled runner is selected, remove its directory so task imports cannot
@@ -40,11 +32,7 @@ def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | Non
         execute_trial = partial(_nested_trial, execute_trial, launch_directory, count(1))
     sys.argv = [entry, *arguments]
     sys.path.insert(0, str(Path(entry).parent))
-    runpy.run_path(
-        entry,
-        run_name="__main__",
-        init_globals={"execute_trial": execute_trial, "worker_tools": _worker_tools},
-    )
+    runpy.run_path(entry, run_name="__main__", init_globals={"execute_trial": execute_trial})
 
 
 if __name__ == "__main__":

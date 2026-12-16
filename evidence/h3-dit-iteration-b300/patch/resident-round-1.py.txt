@@ -1,0 +1,135 @@
+import torch
+import triton
+import triton.language as tl
+from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _bf(x):
+    return x.to(tl.bfloat16).to(tl.float32)
+
+
+@triton.jit
+def _ada_kernel(X, A, B, Tags, Y, SA: tl.constexpr, SB: tl.constexpr, GATED: tl.constexpr):
+    rows = tl.program_id(1) * 4 + tl.arange(0, 4)
+    cols = tl.program_id(0) * 256 + tl.arange(0, 256)
+    tags = tl.load(Tags + rows).to(tl.int32)
+    pos = rows[:, None] * 5376 + cols[None, :]
+    x = tl.load(X + pos).to(tl.float32)
+    a = tl.load(A + tags[:, None] * SA + cols[None, :])
+    if GATED:
+        delta = tl.load(B + rows[:, None] * SB + cols[None, :]).to(tl.float32)
+        product = (a.to(tl.float32) * delta).to(a.dtype).to(tl.float32)
+        result = x + product
+    else:
+        shift = tl.load(B + tags[:, None] * SB + cols[None, :]).to(tl.float32)
+        scale = (1.0 + a.to(tl.float32)).to(a.dtype).to(tl.float32)
+        product = (x * scale).to(a.dtype).to(tl.float32)
+        result = product + shift
+    tl.store(Y + pos, result)
+
+
+def _ada(x, a, b, tags, gated):
+    # All supported sequence lengths are divisible by four.
+    y = torch.empty_like(x)
+    _ada_kernel[(21, x.shape[0] // 4)](
+        x, a, b, tags, y, a.stride(0), b.stride(0), gated,
+        num_warps=4, enable_fp_fusion=False,
+    )
+    return y
+
+
+@triton.jit
+def _rotate(X, Y, lo, hi, active, c0, s0, c1, s1):
+    a = tl.load(X + lo).to(tl.float32)
+    b = tl.load(X + hi).to(tl.float32)
+    left = _bf(a * c0[None, :]) - _bf(b * s0[None, :])
+    right = _bf(b * c1[None, :]) + _bf(a * s1[None, :])
+    tl.store(Y + lo, tl.where(active[None, :], left, a))
+    tl.store(Y + hi, tl.where(active[None, :], right, b))
+
+
+@triton.jit
+def _rope_kernel(Q, K, Cos, Sin, Qout, Kout):
+    row = tl.program_id(1)
+    heads = tl.program_id(0) * 4 + tl.arange(0, 4)
+    d = tl.arange(0, 64)
+    active = d < 48
+    # Pair dimensions 0:48 with 48:96 and copy the remaining 32.
+    d0 = tl.where(active, d, d + 48)
+    d1 = tl.where(active, d + 48, d + 64)
+    d0 = tl.max_contiguous(tl.multiple_of(d0, 16), 16)
+    d1 = tl.max_contiguous(tl.multiple_of(d1, 16), 16)
+    base = (row * 28 + heads) * 128
+    lo = base[:, None] + d0[None, :]
+    hi = base[:, None] + d1[None, :]
+    f = row * 96 + d
+    c0 = _bf(tl.load(Cos + f, mask=active, other=0.0))
+    s0 = _bf(tl.load(Sin + f, mask=active, other=0.0))
+    c1 = _bf(tl.load(Cos + f + 48, mask=active, other=0.0))
+    s1 = _bf(tl.load(Sin + f + 48, mask=active, other=0.0))
+    _rotate(Q, Qout, lo, hi, active, c0, s0, c1, s1)
+    _rotate(K, Kout, lo, hi, active, c0, s0, c1, s1)
+
+
+def _rope(q, k, freqs):
+    q = q.contiguous()
+    k = k.contiguous()
+    qo = torch.empty_like(q)
+    ko = torch.empty_like(k)
+    _rope_kernel[(7, q.shape[0])](
+        q, k, torch.cos(freqs), torch.sin(freqs), qo, ko,
+        num_warps=2, enable_fp_fusion=False,
+    )
+    return qo, ko
+
+
+@triton.jit
+def _swiglu_kernel(X, Y, STRIDE: tl.constexpr):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * 1024 + tl.arange(0, 1024)
+    pos = row * STRIDE + col
+    gate = tl.load(X + pos).to(tl.float32)
+    up = tl.load(X + pos + 7168).to(tl.float32)
+    silu = tl.div_rn(gate, 1.0 + libdevice.exp(-gate))
+    tl.store(Y + row * 7168 + col, _bf(silu) * up)
+
+
+def _attention(h, freqs, cu, attn):
+    n = h.shape[0]
+    qkv, _ = attn.qkv_proj(h)
+    q, k, v = qkv.view(n, 3, 28, 128).unbind(1)
+    q, k = _rope(attn.q_norm(q), attn.k_norm(k), freqs)
+    out = attn._run_packed_attention(
+        q, k, v, cu_seqlens=cu, max_seqlen=n,
+    )
+    out, _ = attn.out_proj(out.reshape(n, 3584))
+    return out
+
+
+def _mlp(h, mlp):
+    n = h.shape[0]
+    hidden, _ = mlp.fc1(h)
+    act = h.new_empty((n, 7168))
+    _swiglu_kernel[(7, n)](
+        hidden, act, hidden.stride(0),
+        num_warps=4, enable_fp_fusion=False,
+    )
+    out, _ = mlp.fc2(act)
+    return out
+
+
+def block(x, temb, tags, freqs, cu, layer):
+    x = x.contiguous()
+    tags = tags.contiguous()
+    freqs = freqs.contiguous()
+    shift1, scale1, gate1, shift2, scale2, gate2 = layer.adaln_proj(temb)
+
+    h = _ada(layer.norm1(x), scale1, shift1, tags, False)
+    h = _attention(h, freqs, cu, layer.attn)
+    x = _ada(x, gate1, h, tags, True)
+
+    h = _ada(layer.norm2(x), scale2, shift2, tags, False)
+    h = _mlp(h, layer.mlp)
+    return _ada(x, gate2, h, tags, True)
+

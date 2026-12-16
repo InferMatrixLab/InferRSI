@@ -139,7 +139,7 @@ def serve(args, host):
         "--standalone",
         "--nproc-per-node=2",
         "--module",
-        "inferrsi.harness.executor._benchmark_child",
+        "inferrsi.apps.workflows.benchmark_worker",
         str(HERE / "worker.py"),
         "--omni",
         str(args.omni.resolve()),

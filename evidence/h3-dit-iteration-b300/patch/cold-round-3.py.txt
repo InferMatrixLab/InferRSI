@@ -1,0 +1,198 @@
+import torch
+import triton
+import triton.language as tl
+from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _bf16_round(x):
+    return x.to(tl.bfloat16).to(tl.float32)
+
+
+@triton.jit
+def _accumulate_four(acc, x, GROUPS: tl.constexpr):
+    # Accumulate contiguous groups of four in FP32 before the block reduction.
+    even, odd = tl.split(tl.reshape(x * x, (GROUPS, 2, 2)))
+    a, c = tl.split(even)
+    b, d = tl.split(odd)
+    return (((acc + a) + b) + c) + d
+
+
+@triton.jit
+def _prenorm_kernel(
+    X, Delta, Gate, Tags, Weight, Shift, Scale, Residual, Out,
+    SHIFT_STRIDE: tl.constexpr, SCALE_STRIDE: tl.constexpr,
+    GATE_STRIDE: tl.constexpr, EPS: tl.constexpr,
+    WITH_RESIDUAL: tl.constexpr,
+):
+    row = tl.program_id(0)
+    tag = tl.load(Tags + row).to(tl.int32)
+    lane = tl.arange(0, 1024)
+    partial = tl.full((256,), 0.0, tl.float32)
+    values = ()
+
+    # Keep the BF16 residual in registers across the RMS reduction.
+    for i in tl.static_range(6):
+        col = i * 1024 + lane
+        valid = col < 5376
+        pos = row * 5376 + col
+        value = tl.load(X + pos, mask=valid, other=0.0)
+        if WITH_RESIDUAL:
+            delta = tl.load(Delta + pos, mask=valid, other=0.0).to(tl.float32)
+            gate = tl.load(Gate + tag * GATE_STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+            value = (value.to(tl.float32) + _bf16_round(delta * gate)).to(tl.bfloat16)
+            tl.store(Residual + pos, value, mask=valid)
+        values = values + (value,)
+        partial = _accumulate_four(partial, value.to(tl.float32), 256)
+
+    variance = tl.div_rn(tl.sum(partial, axis=0), 5376.0)
+    inv = tl.rsqrt(variance + EPS)
+
+    for i in tl.static_range(6):
+        col = i * 1024 + lane
+        valid = col < 5376
+        weight = tl.load(Weight + col, mask=valid, other=0.0).to(tl.float32)
+        shift = tl.load(Shift + tag * SHIFT_STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+        scale = tl.load(Scale + tag * SCALE_STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+        normed = _bf16_round((values[i].to(tl.float32) * inv) * weight)
+        multiplier = _bf16_round(1.0 + scale)
+        result = _bf16_round(normed * multiplier) + shift
+        tl.store(Out + row * 5376 + col, result, mask=valid)
+
+
+def _prenorm(x, tags, norm, shift, scale, delta=None, gate=None):
+    with_residual = delta is not None
+    residual = torch.empty_like(x) if with_residual else None
+    out = torch.empty_like(x)
+    _prenorm_kernel[(x.shape[0],)](
+        x, delta.contiguous() if with_residual else None, gate, tags,
+        norm.weight, shift, scale, residual, out,
+        shift.stride(0), scale.stride(0),
+        gate.stride(0) if with_residual else 0,
+        norm.eps, with_residual,
+        num_warps=8, enable_fp_fusion=False,
+    )
+    return residual if with_residual else x, out
+
+
+@triton.jit
+def _normalize_rotate(
+    X, Weight, Out, src, dst, col, partner, cosine, sine,
+    EPS: tl.constexpr,
+):
+    raw = tl.load(X + src).to(tl.float32)
+    partial = _accumulate_four(tl.full((128,), 0.0, tl.float32), raw, 128)
+    sums = tl.sum(tl.reshape(partial, (4, 32)), axis=1)
+    inv = tl.rsqrt(sums * 0.0078125 + EPS)
+    weight = tl.load(Weight + col).to(tl.float32)
+    x = tl.reshape(raw, (4, 128))
+    normalized = _bf16_round((x * inv[:, None]) * weight[None, :])
+
+    # The first 96 channels rotate in two halves of 48.
+    other = tl.gather(normalized, partner, axis=1)
+    left = _bf16_round(normalized * cosine[None, :])
+    right = _bf16_round(other * sine[None, :])
+    result = tl.where((col < 96)[None, :], left + right, normalized)
+    tl.store(Out + dst, tl.reshape(result, (512,)))
+
+
+@triton.jit
+def _qk_kernel(
+    Q, K, QWeight, KWeight, Cos, Sin, Qout, Kout,
+    ROW_STRIDE: tl.constexpr, QEPS: tl.constexpr, KEPS: tl.constexpr,
+):
+    group = tl.program_id(0)
+    token = group // 7
+    lane = tl.arange(0, 512)
+    src = token * ROW_STRIDE + (group % 7) * 512 + lane
+    dst = group * 512 + lane
+    col = tl.arange(0, 128)
+    active = col < 96
+    f = token * 96 + col
+    cosine = _bf16_round(tl.load(Cos + f, mask=active, other=1.0))
+    sine = _bf16_round(tl.load(Sin + f, mask=active, other=0.0))
+    sine = tl.where(col < 48, -sine, sine)
+    mate = tl.where(col < 48, col + 48, col - 48)
+    partner = tl.broadcast_to(mate[None, :], (4, 128))
+
+    _normalize_rotate(Q, QWeight, Qout, src, dst, col, partner, cosine, sine, QEPS)
+    _normalize_rotate(K, KWeight, Kout, src, dst, col, partner, cosine, sine, KEPS)
+
+
+def _attention(x, freqs, cu, attn):
+    n = x.shape[0]
+    qkv, _ = attn.qkv_proj(x)
+    q, k, v = qkv.view(n, 3, 28, 128).unbind(1)
+    freqs = freqs.contiguous()
+    cosine = torch.cos(freqs)
+    sine = torch.sin(freqs)
+    qo = torch.empty((n, 28, 128), device=x.device, dtype=torch.bfloat16)
+    ko = torch.empty_like(qo)
+    _qk_kernel[(n * 7,)](
+        q, k, attn.q_norm.weight, attn.k_norm.weight,
+        cosine, sine, qo, ko, q.stride(0),
+        attn.q_norm.eps, attn.k_norm.eps,
+        num_warps=4, enable_fp_fusion=False,
+    )
+    out = attn._run_packed_attention(
+        qo, ko, v, cu_seqlens=cu, max_seqlen=n,
+    )
+    out, _ = attn.out_proj(out.reshape(n, 3584))
+    return out
+
+
+@triton.jit
+def _swiglu_kernel(X, Out, BLOCK: tl.constexpr):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    pos = row * 14336 + col
+    gate = tl.load(X + pos).to(tl.float32)
+    up = tl.load(X + pos + 7168).to(tl.float32)
+    silu = _bf16_round(tl.div_rn(gate, 1.0 + libdevice.exp(-gate)))
+    tl.store(Out + row * 7168 + col, silu * up)
+
+
+def _mlp(x, mlp):
+    hidden, _ = mlp.fc1(x)
+    activated = torch.empty((x.shape[0], 7168), device=x.device, dtype=torch.bfloat16)
+    _swiglu_kernel[(7, x.shape[0])](
+        hidden.contiguous(), activated, 1024,
+        num_warps=4, enable_fp_fusion=False,
+    )
+    out, _ = mlp.fc2(activated)
+    return out
+
+
+@triton.jit
+def _gate_kernel(X, Delta, Gate, Tags, Out, STRIDE: tl.constexpr):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * 2048 + tl.arange(0, 2048)
+    valid = col < 5376
+    tag = tl.load(Tags + row).to(tl.int32)
+    pos = row * 5376 + col
+    x = tl.load(X + pos, mask=valid, other=0.0).to(tl.float32)
+    delta = tl.load(Delta + pos, mask=valid, other=0.0).to(tl.float32)
+    gate = tl.load(Gate + tag * STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+    tl.store(Out + pos, x + _bf16_round(delta * gate), mask=valid)
+
+
+def _gate(x, delta, gate, tags):
+    out = torch.empty_like(x)
+    _gate_kernel[(3, x.shape[0])](
+        x, delta.contiguous(), gate, tags, out, gate.stride(0),
+        num_warps=4, enable_fp_fusion=False,
+    )
+    return out
+
+
+def block(x, temb, tags, freqs, cu, layer):
+    x = x.contiguous()
+    tags = tags.contiguous()
+    shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = layer.adaln_proj(temb)
+
+    x, h = _prenorm(x, tags, layer.norm1, shift_a, scale_a)
+    h = _attention(h, freqs, cu, layer.attn)
+    x, h = _prenorm(x, tags, layer.norm2, shift_m, scale_m, h, gate_a)
+    h = _mlp(h, layer.mlp)
+    return _gate(x, h, gate_m, tags)
+

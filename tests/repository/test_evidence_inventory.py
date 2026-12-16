@@ -145,6 +145,7 @@ def test_checked_in_inventory():
     repo = Path(__file__).resolve().parents[2]
     result = validate_inventory(repo)
     assert result["errors"] == []
-    assert len(result["bundles"]) == 34
+    assert len(result["bundles"]) == 35
+    assert {"name": "h3-dit-iteration-b300", "kind": "campaign"} in result["bundles"]
     assert result["checked_hashes"] >= 485  # Submitted records add hashes independently.
     assert result["unavailable"]  # Historical raw artifacts are not in this checkout.

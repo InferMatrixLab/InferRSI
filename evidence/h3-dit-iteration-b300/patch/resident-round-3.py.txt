@@ -1,0 +1,245 @@
+import torch
+import triton
+import triton.language as tl
+from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _bf(x):
+    return x.to(tl.bfloat16).to(tl.float32)
+
+
+@triton.jit
+def _split4(x, COUNT: tl.constexpr):
+    even, odd = tl.split(tl.reshape(x, (COUNT, 2, 2)))
+    a, c = tl.split(even)
+    b, d = tl.split(odd)
+    return a, b, c, d
+
+
+@triton.jit
+def _accumulate4(acc, x, COUNT: tl.constexpr):
+    a, b, c, d = _split4(x.to(tl.float32), COUNT)
+    acc = acc + a * a
+    acc = acc + b * b
+    acc = acc + c * c
+    return acc + d * d
+
+
+@triton.jit
+def _gated(x, gate, delta):
+    p = (gate.to(tl.float32) * delta.to(tl.float32)).to(gate.dtype)
+    return (x.to(tl.float32) + p.to(tl.float32)).to(tl.bfloat16)
+
+
+@triton.jit
+def _adaptive_kernel(X, Tags, W, Shift, Scale, Delta, Gate, Residual, Y,
+                     eps, SSHIFT: tl.constexpr, SSCALE: tl.constexpr,
+                     SDELTA: tl.constexpr, SGATE: tl.constexpr,
+                     ADD_RESIDUAL: tl.constexpr):
+    row = tl.program_id(0)
+    tag = tl.load(Tags + row).to(tl.int32)
+    base = row * 5376
+    lane = tl.arange(0, 1024)
+    acc = tl.full((256,), 0.0, tl.float32)
+    values = ()
+
+    # Each thread accumulates consecutive groups of four BF16 values.
+    for i in tl.static_range(6):
+        col = i * 1024 + lane
+        valid = col < 5376
+        v = tl.load(X + base + col, mask=valid, other=0.0)
+        if ADD_RESIDUAL:
+            delta = tl.load(Delta + row * SDELTA + col, mask=valid, other=0.0)
+            gate = tl.load(Gate + tag * SGATE + col, mask=valid, other=0.0)
+            v = _gated(v, gate, delta)
+            tl.store(Residual + base + col, v, mask=valid)
+        values = values + (v,)
+        acc = _accumulate4(acc, v, 256)
+
+    ss = tl.sum(acc, axis=0)
+    mean = tl.div_rn(ss, tl.full((), 5376.0, tl.float32))
+    inv = tl.rsqrt(mean + eps)
+
+    for j in tl.static_range(6):
+        col = j * 1024 + lane
+        valid = col < 5376
+        weight = tl.load(W + col, mask=valid, other=0.0).to(tl.float32)
+        scale = tl.load(Scale + tag * SSCALE + col, mask=valid, other=0.0)
+        shift = tl.load(Shift + tag * SSHIFT + col, mask=valid, other=0.0)
+        # Preserve the norm output, scale addition and product roundings.
+        normed = _bf((values[j].to(tl.float32) * inv) * weight)
+        factor = (1.0 + scale.to(tl.float32)).to(scale.dtype)
+        product = (normed * factor.to(tl.float32)).to(scale.dtype)
+        result = product.to(tl.float32) + shift.to(tl.float32)
+        tl.store(Y + base + col, result, mask=valid)
+
+
+def _adaptive(x, tags, norm, shift, scale, delta=None, gate=None):
+    add = delta is not None
+    residual = torch.empty_like(x) if add else None
+    y = torch.empty_like(x)
+    _adaptive_kernel[(x.shape[0],)](
+        x, tags, norm.weight, shift, scale, delta, gate, residual, y,
+        norm.eps, shift.stride(0), scale.stride(0),
+        delta.stride(0) if add else 0, gate.stride(0) if add else 0,
+        add, num_warps=8, enable_fp_fusion=False,
+    )
+    return residual, y
+
+
+@triton.jit
+def _gate_kernel(X, Gate, Delta, Tags, Y,
+                 SGATE: tl.constexpr, SDELTA: tl.constexpr):
+    rows = tl.program_id(1) * 4 + tl.arange(0, 4)
+    cols = tl.program_id(0) * 256 + tl.arange(0, 256)
+    tags = tl.load(Tags + rows).to(tl.int32)
+    pos = rows[:, None] * 5376 + cols[None, :]
+    x = tl.load(X + pos)
+    gate = tl.load(Gate + tags[:, None] * SGATE + cols[None, :])
+    delta = tl.load(Delta + rows[:, None] * SDELTA + cols[None, :])
+    tl.store(Y + pos, _gated(x, gate, delta))
+
+
+@triton.jit
+def _angles_kernel(F, Cos, Sin):
+    i = tl.program_id(0) * 256 + tl.arange(0, 256)
+    angle = tl.load(F + i).to(tl.float32)
+    tl.store(Cos + i, libdevice.cos(angle).to(tl.bfloat16))
+    tl.store(Sin + i, libdevice.sin(angle).to(tl.bfloat16))
+
+
+@triton.jit
+def _rotary_partner(x):
+    # Four consecutive channels stay together through the 48-channel rotation.
+    a, b, c, d = _split4(x, 128)
+    group = tl.arange(0, 32)
+    index = tl.where(group < 12, group + 12, group - 12)
+    index = tl.broadcast_to(index[None, :], (4, 32))
+    a = tl.gather(tl.reshape(a, (4, 32)), index, axis=1)
+    b = tl.gather(tl.reshape(b, (4, 32)), index, axis=1)
+    c = tl.gather(tl.reshape(c, (4, 32)), index, axis=1)
+    d = tl.gather(tl.reshape(d, (4, 32)), index, axis=1)
+    return tl.reshape(tl.join(tl.join(a, c), tl.join(b, d)), (4, 128))
+
+
+@triton.jit
+def _norm_rotate(X, W, Y, src, dst, cols, cosine, sine, eps):
+    x = tl.load(X + src).to(tl.float32)
+    weight = tl.load(W + cols).to(tl.float32)
+    partial = _accumulate4(tl.full((128,), 0.0, tl.float32), x, 128)
+    ss = tl.sum(tl.reshape(partial, (4, 32)), axis=1)
+    inv = tl.rsqrt(ss * 0.0078125 + eps)
+    normed = _bf((x * inv[:, None]) * weight[None, :])
+    partner = _rotary_partner(normed)
+    rotated = _bf(normed * cosine[None, :]) + _bf(partner * sine[None, :])
+    result = tl.where(cols[None, :] < 96, rotated, normed)
+    tl.store(Y + dst, result)
+
+
+@triton.jit
+def _qk_kernel(QKV, QW, KW, Cos, Sin, Q, K, qeps, keps,
+               STRIDE: tl.constexpr):
+    row = tl.program_id(1)
+    heads = tl.program_id(0) * 4 + tl.arange(0, 4)
+    cols = tl.arange(0, 128)
+    pos = heads[:, None] * 128 + cols[None, :]
+    src = row * STRIDE + pos
+    dst = row * 3584 + pos
+    f = row * 96 + cols
+    cosine = tl.load(Cos + f, mask=cols < 96, other=0.0).to(tl.float32)
+    sine = tl.load(Sin + f, mask=cols < 96, other=0.0).to(tl.float32)
+    sine = tl.where(cols < 48, -sine, sine)
+    _norm_rotate(QKV, QW, Q, src, dst, cols, cosine, sine, qeps)
+    _norm_rotate(QKV, KW, K, src + 3584, dst, cols, cosine, sine, keps)
+
+
+@triton.jit
+def _swiglu_kernel(X, Y, STRIDE: tl.constexpr):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * 1024 + tl.arange(0, 1024)
+    pos = row * STRIDE + col
+    gate = tl.load(X + pos).to(tl.float32)
+    up = tl.load(X + pos + 7168).to(tl.float32)
+    silu = tl.div_rn(gate, 1.0 + libdevice.exp(-gate))
+    tl.store(Y + row * 7168 + col, _bf(silu) * up)
+
+
+class _PackedMetadata:
+    attn_mask = None
+    joint_tensor_query = None
+    joint_tensor_key = None
+    joint_tensor_value = None
+
+    def __init__(self, cu, n):
+        self.extra = {
+            'cu_seqlens_q': cu,
+            'cu_seqlens_k': cu,
+            'max_seqlen_q': n,
+            'max_seqlen_k': n,
+        }
+
+
+def _packed_attention(attn, q, k, v, cu, n):
+    # The supplied cu is always [0, n], with no padding document.
+    metadata = _PackedMetadata(cu, n)
+    try:
+        out = attn.attention(
+            q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0), metadata,
+        )
+    except (AttributeError, TypeError):
+        return attn._run_packed_attention(
+            q, k, v, cu_seqlens=cu, max_seqlen=n,
+        )
+    return out.squeeze(0)
+
+
+def _attention(h, freqs, cu, attn):
+    n = h.shape[0]
+    qkv, _ = attn.qkv_proj(h)
+    v = qkv.view(n, 3, 28, 128)[:, 2]
+    cos, sin = qkv.new_empty((2, n, 96)).unbind(0)
+    _angles_kernel[(n * 96 // 256,)](
+        freqs, cos, sin, num_warps=4, enable_fp_fusion=False,
+    )
+    q, k = qkv.new_empty((2, n, 28, 128)).unbind(0)
+    _qk_kernel[(7, n)](
+        qkv, attn.q_norm.weight, attn.k_norm.weight, cos, sin, q, k,
+        attn.q_norm.eps, attn.k_norm.eps, qkv.stride(0),
+        num_warps=4, enable_fp_fusion=False,
+    )
+    out = _packed_attention(attn, q, k, v, cu, n)
+    out, _ = attn.out_proj(out.reshape(n, 3584))
+    return out
+
+
+def _mlp(h, mlp):
+    n = h.shape[0]
+    hidden, _ = mlp.fc1(h)
+    act = h.new_empty((n, 7168))
+    _swiglu_kernel[(7, n)](
+        hidden, act, hidden.stride(0),
+        num_warps=4, enable_fp_fusion=False,
+    )
+    out, _ = mlp.fc2(act)
+    return out
+
+
+def block(x, temb, tags, freqs, cu, layer):
+    x = x.contiguous()
+    tags = tags.contiguous()
+    freqs = freqs.contiguous()
+    shift1, scale1, gate1, shift2, scale2, gate2 = layer.adaln_proj(temb)
+
+    _, h = _adaptive(x, tags, layer.norm1, shift1, scale1)
+    h = _attention(h, freqs, cu, layer.attn)
+    residual, h = _adaptive(x, tags, layer.norm2, shift2, scale2, h, gate1)
+    h = _mlp(h, layer.mlp)
+
+    y = torch.empty_like(residual)
+    _gate_kernel[(21, x.shape[0] // 4)](
+        residual, gate2, h, tags, y, gate2.stride(0), h.stride(0),
+        num_warps=4, enable_fp_fusion=False,
+    )
+    return y
+

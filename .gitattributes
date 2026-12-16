@@ -38,3 +38,6 @@
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-tuning/SKILL.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md export-ignore
+
+# Frozen H3 submissions retain the exact final newline covered by the measured digest.
+/evidence/h3-dit-iteration-b300/patch/*.py.txt -text whitespace=-blank-at-eof

@@ -130,6 +130,10 @@ offset using `python -c 'import secrets; print(100000 + secrets.randbelow(2**30)
 Keep the file unchanged through both finals. The launch receipt records the offset.
 Never publish a development measurement as a leaderboard score.
 
+[Paired replay driver](../../examples/minimax_h3_iteration/) ·
+[Measured B300 trace](../../evidence/h3-dit-iteration-b300/) ·
+[Offline replay](../../evidence/h3-dit-iteration-b300/validator/replay.py)
+
 ## Directory ownership
 
 [Benchmark](../../src/inferrsi/benchmark/README.md) owns task registration,

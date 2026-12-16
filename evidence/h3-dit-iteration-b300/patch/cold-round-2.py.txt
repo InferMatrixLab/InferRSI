@@ -1,0 +1,178 @@
+import torch
+import triton
+import triton.language as tl
+from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _bf16_round(x):
+    return x.to(tl.bfloat16).to(tl.float32)
+
+
+@triton.jit
+def _affine_kernel(
+    X, Mul, Add, Tags, Out,
+    WIDTH: tl.constexpr, MUL_STRIDE: tl.constexpr,
+    ADD_STRIDE: tl.constexpr, MODULATE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    valid = col < WIDTH
+    tag = tl.load(Tags + row).to(tl.int32)
+    pos = row * WIDTH + col
+    x = tl.load(X + pos, mask=valid, other=0.0).to(tl.float32)
+    m = tl.load(Mul + tag * MUL_STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+    if MODULATE:
+        m = _bf16_round(1.0 + m)
+        add_row = tag
+    else:
+        add_row = row
+    a = tl.load(Add + add_row * ADD_STRIDE + col, mask=valid, other=0.0).to(tl.float32)
+    product = _bf16_round(x * m)
+    tl.store(Out + pos, product + a, mask=valid)
+
+
+def _affine(x, mul, add, tags, modulate):
+    n, width = x.shape
+    out = torch.empty((n, width), device=x.device, dtype=torch.bfloat16)
+    tile = 2048
+    _affine_kernel[(triton.cdiv(width, tile), n)](
+        x.contiguous(), mul, add, tags, out,
+        width, mul.stride(0), add.stride(0), modulate, tile,
+        num_warps=4, enable_fp_fusion=False,
+    )
+    return out
+
+
+@triton.jit
+def _rotate_pair(X, Out, lo, hi, active, c0, s0, c1, s1):
+    a = tl.load(X + lo).to(tl.float32)
+    b = tl.load(X + hi).to(tl.float32)
+    left = _bf16_round(a * c0[None, :]) + _bf16_round((-b) * s0[None, :])
+    right = _bf16_round(b * c1[None, :]) + _bf16_round(a * s1[None, :])
+    tl.store(Out + lo, tl.where(active[None, :], left, a))
+    tl.store(Out + hi, tl.where(active[None, :], right, b))
+
+
+@triton.jit
+def _rope_kernel(Q, K, Cos, Sin, Qout, Kout):
+    group = tl.program_id(0)
+    token = group // 7
+    j = tl.arange(0, 64)
+    active = j < 48
+    f = token * 96 + j
+    c0 = _bf16_round(tl.load(Cos + f, mask=active, other=0.0))
+    s0 = _bf16_round(tl.load(Sin + f, mask=active, other=0.0))
+    c1 = _bf16_round(tl.load(Cos + f + 48, mask=active, other=0.0))
+    s1 = _bf16_round(tl.load(Sin + f + 48, mask=active, other=0.0))
+    base = (group * 4 + tl.arange(0, 4))[:, None] * 128
+    lo = base + tl.where(active, j, j + 48)[None, :]
+    hi = base + tl.where(active, j + 48, j + 64)[None, :]
+    _rotate_pair(Q, Qout, lo, hi, active, c0, s0, c1, s1)
+    _rotate_pair(K, Kout, lo, hi, active, c0, s0, c1, s1)
+
+
+def _rope(q, k, freqs):
+    q = q.contiguous()
+    k = k.contiguous()
+    freqs = freqs.contiguous()
+    cos = torch.cos(freqs)
+    sin = torch.sin(freqs)
+    qo = torch.empty_like(q)
+    ko = torch.empty_like(k)
+    _rope_kernel[(q.shape[0] * 7,)](
+        q, k, cos, sin, qo, ko,
+        num_warps=2, enable_fp_fusion=False,
+    )
+    return qo, ko
+
+
+@triton.jit
+def _swiglu_kernel(X, Out, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(1)
+    col = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    pos = row * (2 * WIDTH) + col
+    gate = tl.load(X + pos).to(tl.float32)
+    up = tl.load(X + pos + WIDTH).to(tl.float32)
+    silu = _bf16_round(tl.div_rn(gate, 1.0 + libdevice.exp(-gate)))
+    tl.store(Out + row * WIDTH + col, silu * up)
+
+
+def _swiglu(hidden):
+    n = hidden.shape[0]
+    width = 7168
+    tile = 1024
+    out = torch.empty((n, width), device=hidden.device, dtype=torch.bfloat16)
+    _swiglu_kernel[(width // tile, n)](
+        hidden.contiguous(), out, width, tile,
+        num_warps=4, enable_fp_fusion=False,
+    )
+    return out
+
+
+class _PackedMetadata:
+    # Single unpadded document with no joint attention inputs.
+    attn_mask = None
+    joint_attn_mask = None
+    joint_query = None
+    joint_key = None
+    joint_value = None
+
+    def __init__(self, cu, n):
+        self.extra = {
+            'cu_seqlens_q': cu,
+            'cu_seqlens_k': cu,
+            'max_seqlen_q': n,
+            'max_seqlen_k': n,
+        }
+
+
+def _packed_attention(attn, q, k, v, cu, n):
+    # The input contract guarantees cu=[0,n], so used == packed_total.
+    # Construct the equivalent metadata without reading CUDA scalars.
+    metadata = _PackedMetadata(cu, n)
+    try:
+        out = attn.attention(
+            q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0), metadata,
+        )
+    except (AttributeError, TypeError):
+        # Some backends require their concrete metadata class.
+        return attn._run_packed_attention(
+            q, k, v, cu_seqlens=cu, max_seqlen=n,
+        )
+    return out.squeeze(0)
+
+
+def _attention(x, freqs, cu, attn):
+    n = x.shape[0]
+    qkv, _ = attn.qkv_proj(x)
+    q, k, v = qkv.view(n, 3, 28, 128).unbind(1)
+    q = attn.q_norm(q)
+    k = attn.k_norm(k)
+    q, k = _rope(q, k, freqs)
+    out = _packed_attention(attn, q, k, v, cu, n)
+    out, _ = attn.out_proj(out.reshape(n, 3584))
+    return out
+
+
+def _mlp(x, mlp):
+    hidden, _ = mlp.fc1(x)
+    hidden = _swiglu(hidden)
+    out, _ = mlp.fc2(hidden)
+    return out
+
+
+def block(x, temb, tags, freqs, cu, layer):
+    x = x.contiguous()
+    tags = tags.contiguous()
+    shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = layer.adaln_proj(temb)
+
+    h = _affine(layer.norm1(x), scale_a, shift_a, tags, True)
+    h = _attention(h, freqs, cu, layer.attn)
+    x = _affine(h, gate_a, x, tags, False)
+
+    h = _affine(layer.norm2(x), scale_m, shift_m, tags, True)
+    h = _mlp(h, layer.mlp)
+    return _affine(h, gate_m, x, tags, False)
+
