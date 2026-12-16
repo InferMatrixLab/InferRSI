@@ -88,8 +88,13 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None):
+def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
+                 profile_cases=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
+    if profile_cases is not None:
+        if profile is None:
+            raise ValueError("Only diagnostic runs may retry individual cases")
+        cases = [case for case in cases if case["test_name"] in profile_cases]
     runner = output / "upstream-runner"
     shutil.copytree(frozen / "tests", runner / "tests")
     shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")

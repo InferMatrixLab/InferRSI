@@ -7,11 +7,89 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_direct_codex_optimization as direct
 from agent_measurement import _ready_for_retest
 from test_direct_codex_optimization import _authorized_ci_revision, _retest_verdict
 
-from inferrsi.benchmark.omni_http import omni_profile, upstream_omni
+from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
+
+@pytest.mark.parametrize("failure", ["missing", "partial", "persistent"])
+def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure):
+    frozen = tmp_path / "upstream-omni"
+    frozen.mkdir()
+    (frozen / "cases.json").write_text('[{"test_name":"t2i"},{"test_name":"edit"}]')
+    (tmp_path / "diagnostic-profiling.json").write_text('{"requests":2}')
+    calls = []
+
+    def replay(snapshot, output, protocol, *, collect_only, profile, deadline, profile_cases):
+        assert deadline == 123 and profile["requests"] == 2 and not collect_only
+        calls.append(profile_cases)
+        for case in profile_cases:
+            traces = output / case / "traces"
+            traces.mkdir(parents=True)
+            if case == "edit" and len(calls) == 1:
+                if failure != "partial":
+                    continue
+                (traces.parent / "pytest.log").write_text(
+                    "[ERROR] profiler.py: Task [KernelViewParser] run failed."
+                )
+            duration = "nan" if case == "edit" and failure == "persistent" else "12"
+            (traces / "kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
+
+    monkeypatch.setattr(trial, "run_upstream", replay)
+    if failure != "persistent":
+        result = trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+        assert set(result["scenarios"]) == {"t2i", "edit"}
+        assert result["kernels"] == [{"name": "MatMul", "count": 2, "total_us": 24}]
+    else:
+        with pytest.raises(ValueError, match="after retry: edit"):
+            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+    assert calls == [["t2i", "edit"], ["edit"]]
+
+
+def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monkeypatch):
+    for key in ("BUILDKITE", "BUILDKITE_BUILD_ID", "INFERRSI_CODEX_BASE_URL",
+                "INFERRSI_CODEX_MODEL", "INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT", "a" * 40)
+    monkeypatch.setenv("TEST_SECRET", "private-marker")
+    monkeypatch.setattr(direct, "_find_omni_checkout", lambda: tmp_path)
+    monkeypatch.setattr(direct, "_checkout", lambda repo, rev, dst, *args: dst)
+    monkeypatch.setattr(direct, "freeze_runner", lambda _, dst, *a, **kw: dst.mkdir(parents=True))
+    monkeypatch.setattr(direct, "_model_environment",
+                        lambda _: {"INFERRSI_E2E_MODEL_SNAPSHOT": "mock"})
+    prompts, profiles = [], []
+    monkeypatch.setattr(direct, "_candidate_patch",
+                        lambda *_: b"patch" if len(prompts) >= 2 else b"")
+
+    def run(command, **kwargs):
+        if command[0] == "codex":
+            prompts.append(kwargs["input"].decode())
+            event = {"type": "item.completed", "item": {
+                "type": "agent_message", "text": f"idea-{len(prompts)} private-marker",
+            }}
+            kwargs["stdout"].write(json.dumps(event).encode() + b"\n")
+            return
+        path = Path(command[command.index("--snapshot") - 1])
+        if "profile-snapshot" in command:
+            profiles.append(path.parent.name)
+        latency = 100 if "baseline" in path.parent.name else 90
+        metrics = {"case": {"mean_e2el_ms": latency, "request_throughput": 1}}
+        path.write_text(json.dumps({"metrics": metrics, "benchmark_metrics": metrics}))
+
+    monkeypatch.setattr(direct, "subprocess", SimpleNamespace(
+        run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired,
+        CalledProcessError=subprocess.CalledProcessError,
+    ))
+    direct.test_direct_codex_optimization(tmp_path, monkeypatch)
+    assert profiles == ["round-profile-1", "round-profile-2"]
+    assert len(prompts) == 2 + direct.MAX_AGENT_ATTEMPTS
+    assert "idea-1" in prompts[1] and "private-marker" not in prompts[1]
+    assert "idea-2" in prompts[2] and '"outcome": "retained"' in prompts[2]
+    result = json.loads((tmp_path / "optimization-metrics.json").read_text())
+    assert result["benchmark_summary"]["submitted_steps"] == 1
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [

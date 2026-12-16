@@ -74,19 +74,16 @@ RUN set -eu; \
                 sleep "$((attempt * 5))"; \
             done; \
         }; \
-        fetch_upstream --depth=1 origin "$VLLM_OMNI_COMMIT"; \
-        git -C "$checkout" checkout --detach FETCH_HEAD; \
-        test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
+            fetch_upstream origin "$VLLM_OMNI_COMMIT"; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
         else \
-            set --; \
-            if [ "$(git -C "$checkout" rev-parse --is-shallow-repository)" = true ]; then \
-                set -- --unshallow; \
-            fi; \
-            fetch_upstream "$@" --filter=tree:0 origin \
-                refs/heads/main:refs/remotes/origin/main; \
+            fetch_upstream origin refs/heads/main:refs/remotes/origin/main; \
+            git -C "$checkout" merge-base --is-ancestor "$VLLM_OMNI_COMMIT" refs/remotes/origin/main; \
         fi; \
+        git -C "$checkout" checkout --detach "$VLLM_OMNI_COMMIT"; \
+        git -C "$checkout" fsck --connectivity-only --no-dangling; \
+        test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
     fi
 
 ENTRYPOINT []

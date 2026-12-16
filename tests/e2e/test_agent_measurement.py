@@ -3,10 +3,65 @@ from subprocess import CalledProcessError, CompletedProcess
 import agent_measurement
 import pytest
 from agent_measurement import _measurement_args
+from test_agent_optimization import _turn_summary
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
 from inferrsi.harness.executor import candidates
+
+
+def test_profile_cache_requires_same_round_reference_and_source(tmp_path, monkeypatch):
+    state = {"rounds": [], "reference_epoch": 0, "comparison_parent": {"sha256": "original"}}
+    monkeypatch.setattr(manager, "read_session_records", lambda _: ({}, state, {}))
+    cache, calls = {}, []
+
+    def collect(evidence_id, remaining):
+        calls.append(evidence_id)
+        return {"snapshot_sha256": state["comparison_parent"]["sha256"], "evidence_id": evidence_id}
+
+    def request():
+        return agent_measurement._profile_for_round(tmp_path, cache, collect, 60)["evidence_id"]
+
+    first = request()
+    assert request() == first
+    state["rounds"].append({"selected": False})
+    second = request()
+    state["reference_epoch"] += 1
+    third = request()
+    state["comparison_parent"]["sha256"] = "new"
+    fourth = request()
+    assert calls == [first, second, third, fourth]
+    assert len(set(calls)) == 4
+
+
+def test_agent_restart_preserves_redacted_diagnoses_without_tool_output(tmp_path, monkeypatch):
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Optimize", encoding="utf-8")
+    prompts = []
+
+    def turn(command, path, output, *args):
+        prompts.append(path.read_text(encoding="utf-8"))
+        output.write(b'{"type":"item.completed","item":{"type":"command_execution",'
+                     b'"text":"untrusted-output"}}\n')
+        output.write(b'{"type":"item.completed","item":{"type":"agent_message",'
+                     b'"text":"ruled out layout change private-marker"}}\n')
+        return 0
+
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", turn)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
+        "state": "active", "blocked_action": None, "remaining_seconds": 60,
+        "can_finalize": False, "no_candidate_selected": True, "remaining_search_seconds": 30,
+        "round_limit": 4, "allocated_rounds": 0, "completed_rounds": 0,
+        "latest_observation": None, "summary": None, "next_action": "round",
+    })
+    agent_measurement.run_agent(
+        ["agent"], prompt, tmp_path / "agent.log", tmp_path, {}, {}, 60,
+        ["inferrsi"], tmp_path / "campaign", summarize_turn=_turn_summary,
+        private_values=["private-marker"],
+    )
+    assert len(prompts) == 3
+    assert prompts[2].count("ruled out layout change") == 2
+    assert "private-marker" not in prompts[2] and "untrusted-output" not in prompts[2]
 
 
 def test_round_uses_the_checkout_selected_by_pytest(tmp_path):

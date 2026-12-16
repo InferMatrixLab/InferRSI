@@ -23,6 +23,18 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
 
 
+OPTIMIZATION_GUIDANCE = (
+    "Before editing, diagnose the retained source using the current profile and measurements. "
+    "Cite the profile ID or name, a kernel duration or call count and the expected effect. "
+    "Consider at least three distinct approaches grounded in the trace. If one is already "
+    "enabled or unsupported, inspect another. Implement the safest viable hypothesis as a "
+    "minimal reversible patch for measurement. The driver tests the hypothesis. You need "
+    "not prove the gain before submitting. Never submit a dummy change. If no safe change "
+    "exists, explain which paths you ruled out and why. End with a concise summary of "
+    "changes, exclusions and the next direction."
+)
+
+
 def _private_log_values():
     return sorted({
         part for key, value in os.environ.items()
@@ -39,6 +51,24 @@ def _redact_log_line(text, private_values):
     for value in private_values:
         text = text.replace(value, "[redacted]")
     return sanitized_text(text, default="", limit=None)
+
+
+def _turn_summary(log, offset, private_values):
+    """Only carry bounded, redacted agent messages, never tool output."""
+    messages = []
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "item.completed":
+                continue
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                messages.append(_redact_log_line(str(item.get("text", "")), private_values))
+    return "\n".join(messages)[-2400:]
 
 
 def _save_agent_log(log, artifact_directory, *, private_values=None):
@@ -75,7 +105,7 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
 
 
 @contextmanager
-def _stream_measurement_logs(campaign, patterns, private_values):
+def _stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
     campaign = campaign.resolve()
     offsets = {}
     stop = Event()
@@ -95,7 +125,12 @@ def _stream_measurement_logs(campaign, patterns, private_values):
                             if log not in offsets:
                                 print(f"\nMeasurement log · {log.relative_to(campaign)}")
                             text = line.decode("utf-8", errors="replace")
-                            print(_redact_log_line(text, private_values), end="", flush=True)
+                            clean = _redact_log_line(text, private_values)
+                            print(clean, end="", flush=True)
+                            if (profile_errors and "profiler.py:" in text
+                                    and ("[ERROR]" in text or "[WARNING]" in text)):
+                                with profile_errors.open("a", encoding="utf-8") as errors:
+                                    errors.write(f"{log.relative_to(campaign)} {clean}")
                             offsets[log] = stream.tell()
                 except OSError:
                     continue
@@ -450,11 +485,15 @@ def test_agent_optimization(tmp_path):
         output = tmp_path / "round-profiling" / evidence_id
         output.mkdir(parents=True)
         profile_result = output / "summary.json"
-        subprocess.run(
-            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
-             "--protocol", str(staged)],
-            cwd=config_path.parent, env=environment, check=True, timeout=remaining,
-        )
+        with _stream_measurement_logs(
+            output, ["*/pytest.log", "retry/*/pytest.log"], _private_log_values(),
+            profile_errors=Path(artifacts) / f"profile-{evidence_id}.log" if artifacts else None,
+        ):
+            subprocess.run(
+                [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
+                 "--protocol", str(staged), "--timeout-seconds", str(remaining)],
+                cwd=config_path.parent, env=environment, check=True, timeout=remaining,
+            )
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
                        retained_score=retained["score"])
@@ -519,10 +558,10 @@ def test_agent_optimization(tmp_path):
     if profiling is not None:
         prompt += (
             f"Before editing in every round, restore the retained source and run {relay} profile. "
-            "Use the fresh diagnostic trace and settled measurements to analyze the retained "
-            "version's bottleneck. Record the diagnosis before editing. Cite the returned "
-            "evidence ID and a measured hotspot with its time or count in your round hypothesis, "
-            "and explain the expected effect. Profile replay is separate from scored timing.\n"
+            f"{OPTIMIZATION_GUIDANCE}\n"
+            "Include the returned evidence ID in your round hypothesis. Repeated profile "
+            "requests on the same retained source before submission reuse the trace. "
+            "Profile replay is separate from scored timing.\n"
         )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
@@ -543,6 +582,8 @@ def test_agent_optimization(tmp_path):
                 environment, agent_environment, timeout, cli, campaign,
                 profile=profile_retained if profiling is not None else None,
                 minimum_score=1 + minimum_gain / 100,
+                summarize_turn=_turn_summary if using_codex else None,
+                private_values=_private_log_values(),
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure

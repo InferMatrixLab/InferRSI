@@ -69,6 +69,24 @@ positive fractional primary gain when all scenarios improve within the
 guardrails, and one otherwise. The frozen `protocol.target_value` applies
 the configured floor to the independent final retest against the original
 baseline. Diagnostic profiles are collected separately before each edit.
+Both drivers require valid kernel timings for each scenario. An incomplete
+scenario gets one replay within the original deadline. A second failure
+stops the run. Profiler warnings and errors are archived separately from
+the streamed pytest output.
+
+Both drivers ask the agent to evaluate multiple approaches before editing.
+When pytest restarts Codex in an InferRSI session, it includes the latest
+session feedback and bounded, redacted summaries from previous calls.
+Repeated profile requests reuse evidence only for the same round, reference
+epoch and retained source. A submission consumes that evidence even if the
+candidate is rejected. Both image variants fetch full revision history.
+
+Direct Codex can use up to three agent calls per retained snapshot if the
+agent returns no new patch. Retries start from a clean copy of that snapshot
+and reuse its profile. Only measured candidates consume round slots.
+The driver passes bounded, redacted agent summaries and measured outcomes
+to subsequent calls. After three empty attempts, it stops searching and
+retests the best available patch, if any.
 
 ### Nightly comparison
 

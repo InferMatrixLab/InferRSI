@@ -1,6 +1,7 @@
 """Bracket diagnostic upstream benchmark requests with the Omni profiler API."""
 
 import csv
+import math
 from collections import Counter
 from urllib.request import Request, urlopen
 
@@ -46,21 +47,43 @@ def pytest_runtest_call(item):
     item.addfinalizer(lambda: setattr(module, "run_benchmark", original))
 
 
-def kernel_summary(directory):
+def read_kernels(directory):
+    log = directory / "pytest.log"
+    if log.is_file():
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            if any("profiler.py:" in line and "Task [KernelViewParser] run failed" in line
+                   for line in stream):
+                raise ValueError("KernelViewParser failed")
     durations = Counter()
     counts = Counter()
-    for trace in sorted(directory.glob("*/traces/**/kernel_details.csv")):
+    for trace in sorted(directory.glob("traces/**/kernel_details.csv")):
         with trace.open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
-                name = row["Name"]
-                durations[name] += float(row["Duration(us)"])
+                name = (row.get("Name") or "").strip()
+                duration = float(row.get("Duration(us)") or "nan")
+                if not name or not math.isfinite(duration) or duration < 0:
+                    raise ValueError("Invalid kernel timing")
+                durations[name] += duration
                 counts[name] += 1
-    if not durations:
+    if not any(durations.values()):
         raise ValueError("Diagnostic profiling produced no Ascend kernel timings")
-    return {
-        "scope": "diagnostic only; summed kernel durations can overlap",
-        "kernels": [
+    return durations, counts
+
+
+def kernel_summary(cases):
+    def top(durations, counts):
+        return [
             {"name": name, "count": counts[name], "total_us": value}
             for name, value in durations.most_common(30)
-        ],
+        ]
+
+    durations = Counter()
+    counts = Counter()
+    for times, calls in cases.values():
+        durations.update(times)
+        counts.update(calls)
+    return {
+        "scope": "diagnostic only; summed kernel durations can overlap",
+        "kernels": top(durations, counts),
+        "scenarios": {name: top(*data) for name, data in cases.items()},
     }
