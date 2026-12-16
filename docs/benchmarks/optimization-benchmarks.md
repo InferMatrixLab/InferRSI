@@ -30,10 +30,11 @@ retained outputs and manages the lifecycle; it does not invent project acceptanc
 Before starting a session, use `inferrsi benchmarks list --iterative` to list
 installed tasks with an `optimization.py` file at the task package root.
 The current list contains [`minimax-h3-dit-cuda`](engineering-benchmarks.md#minimax-h3-on-cuda),
-`moe-forward-npu` and `qwen21-denoise-npu`.
+`moe-forward-npu`, `qwen21-denoise-npu` and
+[`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http).
 TTS currently exposes its single-candidate task entry.
 
-For paired knowledge on/off experiments over the two iterative NPU tasks, use the Apps
+For paired knowledge on/off experiments over the default MoE and denoising tasks, use the Apps
 [`benchmarks compare` workflow](benchmark-comparison.md). It reuses this session
 lifecycle and collects complete optimization traces and independent finals.
 
