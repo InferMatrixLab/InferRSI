@@ -1022,7 +1022,8 @@ def test_ci_policy_approves_only_the_reviewed_launch(
     assert "brief_decision" not in task_intake.read_record(record)
 
 
-def test_rolling_ci_policy_freezes_two_upstream_main_revisions(project, tmp_path, capsys):  # noqa: F811
+@pytest.mark.parametrize("branch", ["main", "baseline/example"])
+def test_rolling_ci_policy_freezes_two_upstream_revisions(project, tmp_path, capsys, branch):  # noqa: F811
     repo, protocol, _, campaign_dir = project
     repository = "https://example.invalid/upstream/omni.git"
     _git_fixture(repo, "init", "-q")
@@ -1043,7 +1044,7 @@ def test_rolling_ci_policy_freezes_two_upstream_main_revisions(project, tmp_path
         _git_fixture(repo, "add", ".")
         _git_fixture(repo, "commit", "-qm", f"Upstream version {version}")
         revision = _git_fixture(repo, "rev-parse", "HEAD")
-        _git_fixture(repo, "update-ref", "refs/remotes/origin/main", revision)
+        _git_fixture(repo, "update-ref", f"refs/remotes/origin/{branch}", revision)
         shutil.copyfile(repo / "runner.py", runner / "runner.py")
         command = start_arguments(project, comparison=None, extra=(
             "--reference-guard", str(guard), "--device-scope", "single CPU",
@@ -1058,21 +1059,23 @@ def test_rolling_ci_policy_freezes_two_upstream_main_revisions(project, tmp_path
         if not policy.exists():
             policy.write_text(json.dumps({"schema_version": 1, "rules": {"rolling": {
                 "enabled": True, "expires_at": None, "upstream_repository": repository,
+                **({"upstream_ref": f"refs/heads/{branch}"} if branch != "main" else {}),
                 "launch_scope_sha256": prepared["ci_launch_scope_sha256"],
             }}}), encoding="utf-8")
         assert cli.main([*command, *authorization]) == 0
         saved = task_intake.read_record(campaign_dir / "intake.json")
         receipts.append(saved["ci_authorization"])
+        assert receipts[-1]["upstream_ref"] == f"refs/heads/{branch}"
         assert receipts[-1]["upstream_revision"] == revision
         campaign_dir.rename(tmp_path / f"campaign-{version}")
         capsys.readouterr()
 
     assert receipts[0]["launch_scope_sha256"] == receipts[1]["launch_scope_sha256"]
     assert receipts[0]["launch_sha256"] != receipts[1]["launch_sha256"]
-    _git_fixture(repo, "update-ref", "refs/remotes/origin/main", "HEAD^")
+    _git_fixture(repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD^")
     assert cli.main([*command, *authorization]) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
-    _git_fixture(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git_fixture(repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
     (runner / "runner.py").write_text("modified outside upstream checkout", encoding="utf-8")
     assert cli.main([*command, *authorization]) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
@@ -1084,7 +1087,7 @@ def test_rolling_ci_policy_freezes_two_upstream_main_revisions(project, tmp_path
 
     pinned = receipts[0]["upstream_revision"]
     _git_fixture(repo, "checkout", "--quiet", "--detach", pinned)
-    assert _git_fixture(repo, "rev-parse", "refs/remotes/origin/main") != pinned
+    assert _git_fixture(repo, "rev-parse", f"refs/remotes/origin/{branch}") != pinned
     shutil.copyfile(repo / "runner.py", runner / "runner.py")
     cases.write_text('{"scenario": "fixed"}', encoding="utf-8")
     write_start_record(command, overrides={"acceptance.baseline_revision": pinned})

@@ -163,7 +163,8 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     if ci and _git(project, "rev-parse", "HEAD").decode().strip() != revision:
         raise ValueError("The image checkout does not match INFERRSI_E2E_OMNI_COMMIT")
     if ci:
-        _git(project, "merge-base", "--is-ancestor", revision, "refs/remotes/origin/main")
+        branch = os.getenv("VLLM_OMNI_BRANCH", "main")
+        _git(project, "merge-base", "--is-ancestor", revision, f"refs/remotes/origin/{branch}")
     baseline = _checkout(project, revision, tmp_path / "baseline")
     protocol = tmp_path / "protocol"
     frozen = protocol / "upstream-omni"

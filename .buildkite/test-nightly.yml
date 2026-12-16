@@ -63,7 +63,9 @@ steps:
         timeout_in_minutes: 90
         env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
-          INFERRSI_E2E_OMNI_COMMIT: "ea2941630adf462f69211c8e1f440ef07421057f"
+          INFERRSI_E2E_OMNI_GIT_URL: "https://github.com/Bounty-hunter/vllm-omni.git"
+          INFERRSI_E2E_OMNI_BRANCH: "baseline/qwen-image-2.1-turbo-basic-1024"
+          INFERRSI_E2E_OMNI_COMMIT: "1c5684af1b6b1cf8a3b33c19e3c2351cd267a5d5"
         command: bash .buildkite/build_image.sh --rsi-test
       - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
         key: qwen-image-direct-codex-a2
@@ -93,7 +95,7 @@ steps:
           INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
         env: &rsi_test_env
           <<: *rsi_test_omni
-          INFERRSI_E2E_CI_RULE: qwen-a2-nightly
+          INFERRSI_E2E_CI_RULE: qwen-a2-baseline
           INFERRSI_TEST_AGENT_TASK: *qwen_task
         command: >-
           python3 -m pytest -sv -p no:cacheprovider

@@ -10,8 +10,11 @@ omni_git_url=${INFERRSI_E2E_OMNI_GIT_URL:-https://github.com/vllm-project/vllm-o
 revision=${INFERRSI_E2E_OMNI_COMMIT:-}
 base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}
 rsi_test=0
+branch=main
 if [[ ${1:-} == --rsi-test ]]; then
     rsi_test=1
+    branch=${INFERRSI_E2E_OMNI_BRANCH:?Set the RSI Test baseline branch}
+    git check-ref-format "refs/heads/$branch"
     suffix=${INFERRSI_E2E_IMAGE_SUFFIX:?Set a separate image suffix for RSI Test}
     [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2
     image="$image$suffix"
@@ -38,6 +41,7 @@ printf 'vLLM-Omni baseline: %s\n' "$revision"
 args=(
   --build-arg "ASCEND_BASE_IMAGE=$base_image"
   --build-arg "RSI_TEST_IMAGE=$rsi_test"
+  --build-arg "VLLM_OMNI_BRANCH=$branch"
   --build-arg "VLLM_OMNI_COMMIT=$revision"
   --build-arg "VLLM_OMNI_TRACK_MAIN=$track_main"
   --build-arg "VLLM_OMNI_GIT_URL=$omni_git_url"

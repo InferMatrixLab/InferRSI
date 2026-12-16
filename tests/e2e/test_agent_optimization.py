@@ -307,6 +307,8 @@ def test_agent_optimization(tmp_path):
     source_revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=project, text=True,
     ).strip()
+    if pinned := os.getenv("INFERRSI_E2E_OMNI_COMMIT"):
+        assert source_revision == pinned.lower(), "Image checkout differs from the pinned commit"
     task_prompt = config["prompt"]
     assert isinstance(task_prompt, str) and task_prompt.strip()
     upstream_pr = config.get("upstream_pr")
