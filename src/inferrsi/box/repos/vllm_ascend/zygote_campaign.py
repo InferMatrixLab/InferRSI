@@ -164,7 +164,9 @@ def parse_npu_smi_hbm_mb(output: str) -> dict[int, float]:
     return hbm
 
 
-def query_ascend_hbm_snapshot(*, timeout_seconds: float = 15.0) -> dict[int, float] | None:
+def query_ascend_hbm_snapshot(
+    *, timeout_seconds: float = 15.0, idle_devices: tuple[int, ...] = (),
+) -> dict[int, float] | None:
     """Run ``npu-smi info`` and return ``{npu_id: hbm_used_mb}``, or ``None`` if unavailable."""
     timeout = _validate_finite_float(timeout_seconds, "timeout_seconds", allow_zero=False)
     try:
@@ -179,6 +181,17 @@ def query_ascend_hbm_snapshot(*, timeout_seconds: float = 15.0) -> dict[int, flo
         return None
     if completed.returncode != 0:
         return None
+    if idle_devices:
+        # Never infer idleness from a missing process table. Use the same invocation as HBM.
+        idle = {
+            int(device)
+            for device in re.findall(
+                r"(?im)^\s*\|?\s*no running processes (?:found )?(?:in|on) npu\s*(\d+)\b",
+                completed.stdout,
+            )
+        }
+        if not idle.issuperset(idle_devices):
+            return None
     parsed = parse_npu_smi_hbm_mb(completed.stdout)
     return parsed if parsed else None
 
@@ -187,11 +200,14 @@ def probe_ascend_hbm_mb(
     physical_devices: tuple[int, ...],
     *,
     timeout_seconds: float = 15.0,
+    require_idle: bool = False,
 ) -> dict[str, float] | None:
     """Return finite HBM usage (MB) for every requested physical NPU, or ``None``."""
     if not physical_devices or any(type(d) is not int or d < 0 for d in physical_devices):
         return None
-    snapshot = query_ascend_hbm_snapshot(timeout_seconds=timeout_seconds)
+    snapshot = query_ascend_hbm_snapshot(
+        timeout_seconds=timeout_seconds, idle_devices=physical_devices if require_idle else (),
+    )
     if not snapshot:
         return None
     result: dict[str, float] = {}

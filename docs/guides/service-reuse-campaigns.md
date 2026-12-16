@@ -363,6 +363,17 @@ prefix caching for repeated prompts that would otherwise skip the READ.
 Do not use graph recapture, speculative decode, persistent services,
 Zygote or a registered round profile for this path.
 
+By default each device must return to its pre-launch HBM reading. If idle
+driver memory fluctuates, sample `npu-smi info` repeatedly on the initialized
+host with no running device processes. Record the observed upper bound per
+device in the acceptance issue before the run. The optional
+`pd.idle_hbm_mb` maps every physical device ID (as a string) to that fixed
+integer bound in MB. In this mode, both before launch and after cleanup,
+each device must be within its bound and the same snapshot must explicitly
+report no running processes on it. A missing process table blocks reuse.
+Keep the bounds fixed across cold and hot runs. Inspect `baseline_hbm_mb`,
+`limit_hbm_mb` and `last_hbm_mb` in each role's resource receipt.
+
 After the independent baseline and diagnosis, run the
 `session screen-candidates` command above. Only the loopback proxy receives
 inference traffic. Use one completion or chat completion per request and

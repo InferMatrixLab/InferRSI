@@ -37,10 +37,43 @@ def test_cleanup_requires_both_hbm_and_ports(monkeypatch):
         "prefill": {"devices": [1], "kv_port": 4567},
         "decode": {"devices": [2], "kv_port": 4568},
     }
-    assert verify_resources(plan, {"1": 0, "2": 0}, 0) == {
-        "prefill": {"hbm_released": True, "transport_closed": False},
-        "decode": {"hbm_released": False, "transport_closed": True},
+    result = verify_resources(plan, {"1": 0, "2": 0}, 0)
+    assert result["prefill"]["hbm_released"] and not result["prefill"]["transport_closed"]
+    assert result["decode"]["transport_closed"] and not result["decode"]["hbm_released"]
+    assert result["decode"]["last_hbm_mb"] == {"2": 3}
+
+
+def test_idle_envelope_requires_positive_process_and_memory_evidence(monkeypatch):
+    from inferrsi.box.repos.vllm_ascend import zygote_campaign
+    from inferrsi.harness.executor.serving import pd_search
+
+    plan = {
+        "prefill": {"devices": [1], "kv_port": 4567},
+        "decode": {"devices": [2], "kv_port": 4568},
+        "idle_hbm_mb": {"1": 9, "2": 10},
     }
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+    info = SimpleNamespace(returncode=0)
+    monkeypatch.setattr(zygote_campaign.subprocess, "run", lambda *a, **kw: info)
+    table = "| 1 NPU | OK |\n| 0 | 8 / 64 |\n| 2 NPU | OK |\n| 0 | 9 / 64 |\n"
+    idle = "| No running processes found in NPU 1 |\n| No running processes found in NPU 2 |"
+    info.stdout = table + idle
+    baseline = pd_search._baseline(plan, (1, 2))
+    assert baseline == {"1": 8, "2": 9}
+    info.stdout = table.replace("9 /", "10 /") + idle
+    result = verify_resources(plan, baseline, 0)
+    assert result["decode"]["hbm_released"] and result["decode"]["require_idle"]
+    assert result["decode"]["last_hbm_mb"] == result["decode"]["limit_hbm_mb"] == {"2": 10}
+    info.stdout = table.replace("9 /", "11 /") + idle
+    assert pd_search._baseline(plan, (1, 2)) is None
+    assert not verify_resources(plan, baseline, 0)["decode"]["hbm_released"]
+    for missing in ("", idle.replace("NPU 2", "NPU 20")):
+        info.stdout = table + missing
+        assert pd_search._baseline(plan, (1, 2)) is None
+        assert not verify_resources(plan, baseline, 0)["prefill"]["hbm_released"]
+    info.returncode = 1
+    info.stdout = table + idle
+    assert not verify_resources(plan, baseline, 0)["decode"]["hbm_released"]
 
 
 def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
@@ -75,6 +108,15 @@ def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
         workload="generate",
         workload_input={"prompt": "hello", "witness_policy": "all_ranks"},
     )
+    validate_pd(spec)
+    plan = spec.native_serve["pd"]
+    for caps in (
+        None, {}, {"0": 5}, {"0": True, "1": 5, "2": 5, "3": 5}, dict.fromkeys("0123", -1),
+    ):
+        plan["idle_hbm_mb"] = caps
+        with pytest.raises(ValueError, match="idle HBM"):
+            validate_pd(spec)
+    plan["idle_hbm_mb"] = dict.fromkeys("0123", 5)
     validate_pd(spec)
     for field, value in (
         ("data_parallel_size", 2),

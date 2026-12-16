@@ -30,7 +30,7 @@ def validate_pd(spec):
     args = native["engine_args"]
     if (
         not isinstance(plan, dict)
-        or set(plan) != {P, D, "kv_lease_duration"}
+        or set(plan) - {"idle_hbm_mb"} != {P, D, "kv_lease_duration"}
         or type(plan["kv_lease_duration"]) is not int
         or plan["kv_lease_duration"] < 6
         or native["backend"] != "vllm_ascend"
@@ -117,6 +117,14 @@ def validate_pd(spec):
     devices = plan[P]["devices"] + plan[D]["devices"]
     if len(devices) != len(set(devices)) or plan[P]["kv_port"] == plan[D]["kv_port"]:
         raise ValueError("PD requires disjoint devices and KV ports")
+    if "idle_hbm_mb" in plan:
+        limits = plan["idle_hbm_mb"]
+        if (
+            not isinstance(limits, dict)
+            or set(limits) != {str(i) for i in devices}
+            or any(type(v) is not int or v <= 0 for v in limits.values())
+        ):
+            raise ValueError("PD needs an idle HBM ceiling for each assigned physical device")
 
 
 def _port_free(port):
@@ -129,20 +137,42 @@ def _port_free(port):
         return True
 
 
+def _baseline(plan, devices):
+    limits = plan.get("idle_hbm_mb")
+    before = probe_ascend_hbm_mb(devices, require_idle=limits is not None)
+    if before and limits and any(before[key] > limit for key, limit in limits.items()):
+        return None
+    return before
+
+
 def verify_resources(plan, baseline, deadline):
+    limits = plan.get("idle_hbm_mb", baseline)
+    devices = tuple(int(i) for i in baseline)
+    last = None
     while True:
         now = probe_ascend_hbm_mb(
-            tuple(int(i) for i in baseline), timeout_seconds=max(0.01, deadline - monotonic())
+            devices,
+            timeout_seconds=max(0.01, deadline - monotonic()),
+            require_idle="idle_hbm_mb" in plan,
         )
+        if now is not None:
+            last = now
         result = {}
         for name in (P, D):
             row = plan[name]
+            keys = [str(i) for i in row["devices"]]
             result[name] = {
                 "hbm_released": now is not None
-                and all(now[str(i)] <= baseline[str(i)] for i in row["devices"]),
+                and all(now[k] <= limits[k] for k in keys),
                 "transport_closed": _port_free(row["kv_port"]),
+                "baseline_hbm_mb": {k: baseline[k] for k in keys},
+                "limit_hbm_mb": {k: limits[k] for k in keys},
+                "last_hbm_mb": {k: last[k] for k in keys} if last else None,
+                "require_idle": "idle_hbm_mb" in plan,
             }
-        if all(all(row.values()) for row in result.values()) or monotonic() >= deadline:
+        if all(r["hbm_released"] and r["transport_closed"] for r in result.values()):
+            return result
+        if monotonic() >= deadline:
             return result
         sleep(0.1)
 
@@ -161,7 +191,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         logical = dict(zip(visible, os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").split(",")))
         if len(logical) != len(devices):
             raise BoxError("restart_required", "PD needs explicit runtime-visible devices")
-        baseline = probe_ascend_hbm_mb(devices)
+        baseline = _baseline(plan, devices)
         if not baseline or not all(_port_free(plan[s]["kv_port"]) for s in (P, D)):
             raise BoxError("restart_required", "PD resource baseline is unavailable")
 
