@@ -1,22 +1,31 @@
-"""Device-free contract tests for the full HTTP task and its two Codex conditions."""
+"""Device-free contract tests for the Qwen-Image HTTP task and managed sessions."""
 
+import hashlib
 import json
-import py_compile
 import runpy
 import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import benchmark_compare
 from inferrsi.harness.executor import run_task_protocol
-from tools.experiments import qwen_http_pair as pair
+
+NAME = "vllm-omni-qwen-image-npu"
+TASK = Path(__file__).resolve().parents[2] / "src/inferrsi/benchmark/tasks" / NAME
+SPEC = json.loads((TASK / "task.json").read_bytes())
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def put(root, name, obj):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    pair.write(path, obj)
+    path.write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
 
 
 def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=""):
@@ -30,38 +39,38 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
         + '</testcase></testsuite></testsuites>', encoding="utf-8")
     status = "M  vllm_omni/a.py" if patch else ""
     for file in ("performance/server.json", "accuracy/native/server.json"):
-        put(path, file, {"commit": pair.SPEC["revision"], "status": status,
+        put(path, file, {"commit": SPEC["revision"], "status": status,
                          "checkout": "/engine", "import": "/engine/vllm_omni/__init__.py",
                          "command": ["python", "-m", "vllm_omni.entrypoints.cli.main", "serve",
                                      str(model), "--omni", "--host", "127.0.0.1", "--port", "8000",
-                                     "--served-model-name", pair.SPEC["model"], "--enforce-eager",
+                                     "--served-model-name", SPEC["model"], "--enforce-eager",
                                      "--dtype", "bfloat16", "--num-gpus", "1",
                                      "--tensor-parallel-size", "1", "--usp", "1",
                                      "--max-num-seqs", "1"]})
     counts = {"completed_requests": 6, "failed_requests": 0}
     put(path, "performance/summary.json", {
-        **counts, "model": pair.SPEC["model"], "latency_median_s": latency,
+        **counts, "model": SPEC["model"], "latency_median_s": latency,
         "png_level": 6, "output_compression": 33})
-    client = {**counts, "latency_median": latency, "model": pair.SPEC["model"],
+    client = {**counts, "latency_median": latency, "model": SPEC["model"],
               "endpoint": "/v1/images/generations", "task": "t2i"}
     put(path, "performance/prompts.json", client)
     put(path, "performance/warmup.json", {**client, "completed_requests": 2})
     assets = {"path": str(model)}
-    put(path, "performance/protocol.json", {"assets": assets, "sigmas": pair.SPEC["sigmas"]})
+    put(path, "performance/protocol.json", {"assets": assets, "sigmas": SPEC["sigmas"]})
     put(path, "performance/manifest.json",
         [{"seed": seed, "size": [1024, 1024], "mode": "RGBA"} for seed in range(42, 48)])
     put(path, "accuracy/accuracy.json", {
-        "model": pair.SPEC["model"], "case": "t2i", "metrics": {"ssim": ssim, "psnr_db": psnr},
+        "model": SPEC["model"], "case": "t2i", "metrics": {"ssim": ssim, "psnr_db": psnr},
         "accuracy_passed": passed})
     put(path, "accuracy/reference/reference.json", {
         "assets": assets, "device": "Ascend910B1", "versions": {"diffusers": "0.42.0"},
         "generator_device": "cpu", "use_kv_cache": True,
-        "sigmas": pair.SPEC["sigmas"], "requests": [pair.SPEC["case"]]})
+        "sigmas": SPEC["sigmas"], "requests": [SPEC["case"]]})
     if patch is not None:
         put(path, "receipt.json", {
             "checkout": "/engine", "status": status, "tree": "1" * 40,
-            "patch_sha256": pair.hashlib.sha256(patch.encode()).hexdigest(),
-            "files": {name: pair.digest(path / name) for name in pair.SPEC["reference_files"]
+            "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+            "files": {name: digest(path / name) for name in SPEC["reference_files"]
                       if name != "receipt.json"}})
 
 
@@ -72,14 +81,14 @@ def protocol(tmp_path):
     fixture_ci(tmp_path / "clean", model)
     args = ["--reference", str(tmp_path / "clean"), "--model", str(model),
             "--repo", str(tmp_path)]
-    module = runpy.run_path(str(pair.TASK / "optimization.py"))
+    module = runpy.run_path(str(TASK / "optimization.py"))
     return module, args
 
 
 def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
     _, args = protocol
     target = tmp_path / "managed"
-    command = ["session", "start", "benchmark", pair.NAME, "--session", str(target),
+    command = ["session", "start", "benchmark", NAME, "--session", str(target),
                "--evaluation-args", " ".join("'" + x + "'" for x in args),
                "--condition", "smoke", "--max-minutes", "10",
                "--evaluation-timeout-seconds", "60", "--rounds"]
@@ -89,15 +98,16 @@ def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
     assert "at most 8" in capsys.readouterr().err
     with pytest.raises(ValueError, match="at most 8"):
         benchmark_compare._validate_config({
-            "schema_version": 1, "rounds": 9, "repeats": 1, "tasks": [pair.NAME],
+            "schema_version": 1, "rounds": 9, "repeats": 1, "tasks": [NAME],
             "max_minutes": 10, "evaluation_timeout_seconds": 120, "final_reserve_seconds": 180,
-            "job_max_minutes": 12, "task_arguments": {pair.NAME: ""}})
+            "job_max_minutes": 12, "task_arguments": {NAME: ""}})
     assert not target.exists()
-    assert main([*command, "2"]) == 0
+    assert main([*command, "4"]) == 0
     plan = json.loads((target / "plan.json").read_bytes())
-    assert plan["task_source"] == "benchmark" and plan["round_limit"] == 2
+    assert plan["task_source"] == "benchmark" and plan["round_limit"] == 4
+    assert plan["knowledge_allowed"] is True
     assert plan["selection"]["metric"] == "speedup"
-    assert (target / "work/candidate.py").read_bytes() == (pair.TASK / "baseline.py").read_bytes()
+    assert (target / "work/candidate.py").read_bytes() == (TASK / "baseline.py").read_bytes()
 
 
 @pytest.mark.parametrize("latency,ssim,psnr,valid,hit", [
@@ -116,15 +126,15 @@ def test_replay_candidate(tmp_path, protocol, latency, ssim, psnr, valid, hit):
     candidate = tmp_path / "candidate.py"
     candidate.write_text(repr(patch), encoding="utf-8")
     result = mod["evaluate"](out, candidate, settings)
-    pair.write(out / "result.json", result)
+    put(out, "result.json", result)
     assessment = run_task_protocol(
-        pair.TASK, pair.digest(pair.TASK / "optimization.py"), "assess",
+        TASK, digest(TASK / "optimization.py"), "assess",
         directory=tmp_path, settings=settings, execution={"status": "completed", "returncode": 0},
     )
     assert assessment["target_met"] is hit and assessment["quality_passed"] is valid
     assert assessment["score"] == (5 / latency if valid else None)
     assert assessment["eligible"] is valid
-    pair.write(out / "result.json", {**result, "speedup": 99})
+    put(out, "result.json", {**result, "speedup": 99})
     with pytest.raises(ValueError, match="mismatch"):
         mod["assess"](tmp_path, settings, {"returncode": 0, "status": "completed"})
     (out / "baseline/pytest.xml").write_text("", encoding="utf-8")
@@ -172,277 +182,57 @@ def test_skipped_incomplete_and_injected_code(tmp_path, protocol):
         mod["read_patch"](candidate)
 
 
-def test_standalone_agent_does_not_inherit_desktop_identity(monkeypatch):
-    desktop = ("CODEX_APP_TOOLS_PIPE_PATH", "CODEX_WINDOWS_REGISTERED_CORE",
-               "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", "PYTHONPATH", "PYTHONHOME")
-    for name in desktop:
-        monkeypatch.setenv(name, "parent")
-    monkeypatch.setenv("PATH", "tools")
-    env = pair.agent_environment()
-    assert not set(desktop).intersection(env)
-    assert env["PATH"] == "tools"
-
-
-def test_pair_defaults_limits_and_plugin_use():
-    base = ["--repo", ".", "--image", "local", "--model-path", "/weights",
-            "--plugin", "plugin", "--out", "pair", "--model", "test"]
-    args = pair.parse_args(base)
-    assert pair.parse_args(base[2:]).repo is None
-    assert (args.steps, args.repeats) == (2, 1)
-    assert not args.privileged
-    assert pair.parse_args([*base, "--steps", "4", "--repeats", "2"]).steps == 4
-    for option, value in (("--steps", "0"), ("--steps", "9"), ("--repeats", "0")):
-        with pytest.raises(SystemExit):
-            pair.parse_args([*base, option, value])
-
-
-def test_plugin_receipts_are_ordered_and_pinned():
-    prefix = f"python -X utf8 {pair.PLUGIN_CLI} "
-
-    def event(args, output):
-        return {"type": "command_execution", "exit_code": 0,
-                "command": f"pwsh -Command '{prefix}{args}'",
-                "aggregated_output": json.dumps(output)}
-
-    task = event("read --task task-performance", {"name": "task-performance", "instructions": "ok"})
-    search = event("find attention --no-external --json", {
-        "items": [{"ref": "shell", "read_args": ["read", "checkout:x", "--revision", "v"]}]})
-    material = {"ref": "checkout:x", "content": "guide", "revision": "v"}
-    read = event("read checkout:x --revision v", material)
-    records = [task, search, read]
-    assert pair.plugin_events(records, True) == [x["command"] for x in records]
-    unrelated = event("find old --no-external --json", {"items": [
-        {"read_args": ["read", "checkout:y", "--revision", "w"]}]})
-    assert pair.plugin_events([task, unrelated, search, read], True)[1] == search["command"]
-    assert pair.plugin_events([], False) == []
-    for invalid in ([{**task, "command": "echo " + task["command"]}, search, read],
-                    [task, read, search], [search, task, read],
-                    [task, {**search, "aggregated_output": "{}"}, read],
-                    [task, search, {**read, "exit_code": 1}],
-                    [task, search, event("read checkout:x", {**material, "revision": "other"})]):
-        with pytest.raises(ValueError, match="Missing task"):
-            pair.plugin_events(invalid, True)
-    for command in ("inferrsi find x", "python -m inferrsi read entry", read["command"]):
-        with pytest.raises(ValueError, match="plain Codex"):
-            pair.plugin_events([{**task, "command": command}], False)
-
-
-def test_transport_is_supervised_with_remote_deadline(tmp_path, monkeypatch):
-    from inferrsi.harness.executor import local_process
-
-    args = pair.parse_args(["--reference", ".", "--transport", "host.py",
-                            "--model-path", "/weights", "--plugin", "plugin", "--out", "out",
-                            "--model", "test", "--privileged", "--grade-timeout", "100"])
-
-    def transport(command, cwd, trial_dir, deadline, *, environment, include_cleanup):
-        assert include_cleanup and deadline >= pair.time.monotonic() + 180
-        assert environment["QWEN_PRIVILEGED"] == "1"
-        assert environment["QWEN_RUN_ID"] == (tmp_path / "transport-id").read_text()
-        assert int(environment["QWEN_DEADLINE"]) >= int(pair.time.time()) + 98
-        return {"status": "timeout", "returncode": None, "cleanup_verified": False}
-
-    monkeypatch.setattr(local_process, "execute_command", transport)
-    with pytest.raises(RuntimeError, match="remote cleanup"):
-        pair.transport_run(args, tmp_path, "candidate", "output")
-    assert (tmp_path / "transport.json").is_file()
-
-
-def test_container_identity_and_unique_retests(tmp_path):
-    meta = {"image-id": "sha256:" + "f" * 64, "container-id": "b" * 64,
-            "exit-code": "0", "privileged": "true"}
-    for name, value in meta.items():
-        (tmp_path / name).write_text(value)
-    assert pair.container_evidence(tmp_path, True) == meta
-    with pytest.raises(ValueError, match="Invalid container"):
-        pair.container_evidence(tmp_path, False)
-    with pytest.raises(ValueError, match="Invalid container"):
-        pair.container_evidence(tmp_path, True, "sha256:" + "0" * 64)
-    for key in ("threads", "containers", "receipts"):
-        first = run_ids(1)
-        second = run_ids(2)
-        second["identifiers"][key] = first["identifiers"][key]
-        with pytest.raises(ValueError, match="Reused"):
-            pair.check_independent([first, second])
-    reused = run_ids(1)
-    reused["identifiers"]["receipts"] = ["base"]
-    with pytest.raises(ValueError, match="Reused"):
-        pair.check_independent([reused])
-
-
-def run_ids(n):
-    return {"plan": {"baseline_container": "id", "reference_files": {"receipt.json": "base"}},
-            "identifiers": {k: [str(n)] for k in ("threads", "receipts", "containers")}}
-
-
-@pytest.mark.parametrize("privileged", [True, False])
-def test_container_mode_is_explicit_and_verified(tmp_path, monkeypatch, privileged):
-    args = pair.parse_args(["--repo", ".", "--image", "local", "--model-path", "/weights",
-                            "--plugin", "plugin", "--out", str(tmp_path), "--model", "test",
-                            *(["--privileged"] if privileged else [])])
-    monkeypatch.setenv("QWEN_PRIVILEGED", "1")
-    (tmp_path / "image-id").write_text(args.image)
-    mode = tmp_path / "privileged"
-
-    def run(command, *, env, **kwargs):
-        assert env["QWEN_PRIVILEGED"] == str(int(privileged))
-
-    monkeypatch.setattr(pair, "run_container_script", run)
-    mode.write_text(str(privileged).lower())
-    assert pair.container_run(args, tmp_path) == tmp_path / "result"
-    mode.write_text(str(not privileged).lower())
-    with pytest.raises(ValueError, match="privilege mode"):
-        pair.container_run(args, tmp_path)
-
-
-@pytest.mark.parametrize("copying", [True, False])
-def test_timeout_terminates_group_and_only_removes_owned_container(tmp_path, monkeypatch, copying):
-    signals, removed, environment = [], [], {}
-    cid = "a" * 64
-
-    class Process:
-        pid = 100
-
-        def __init__(self, command, *, env, start_new_session):
-            assert start_new_session
-            environment.update(env)
-
-        def wait(self, timeout):
-            if not signals:
-                raise pair.subprocess.TimeoutExpired("docker exec", timeout)
-            return 130
-
-        def poll(self):
-            return None
-
-    def docker_ps(command, **_):
-        assert command[-1] == "label=inferrsi.run=" + environment["QWEN_RUN_ID"]
-        return cid + "\n"
-
-    if copying:
-        (tmp_path / "copy-pending").touch()
-    monkeypatch.setattr(pair.subprocess, "Popen", Process)
-    monkeypatch.setattr(pair.os, "killpg", lambda p, s: signals.append((p, s)), raising=False)
-    monkeypatch.setattr(pair.subprocess, "check_output", docker_ps)
-    monkeypatch.setattr(pair.subprocess, "run", lambda cmd, **_: removed.append(cmd))
-    with pytest.raises(pair.subprocess.TimeoutExpired):
-        pair.run_container_script(["bash"], folder=tmp_path, env={}, timeout=1)
-    assert signals == [(100, pair.signal.SIGTERM)]
-    assert removed == ([] if copying else [["docker", "rm", "-f", cid]])
-
-
-def test_syntax_checks_do_not_submit_bytecode(tmp_path):
-    source, tree = tmp_path / "source", tmp_path / "work"
-    (source / "vllm_omni").mkdir(parents=True)
-    for name in ("README.md", "pyproject.toml", "LICENSE", "vllm_omni/a.py"):
-        (source / name).write_text("")
-    pair.prepare(tree, source, None)
-    module = tree / "vllm_omni/a.py"
-    module.write_text("changed = True\n")
-    py_compile.compile(str(module), doraise=True)
-    pair.git(tree, "add", "-A", "--", "vllm_omni")
-    assert pair.git(tree, "diff", "--cached", "--name-only").splitlines() == [b"vllm_omni/a.py"]
-
-
-def test_fetch_engine_pins_branch_and_reuses_checkout_offline(tmp_path, monkeypatch):
-    source = tmp_path / "fork"
-    source.mkdir()
-    pair.git(source, "init", "-q", "-b", pair.SPEC["branch"])
-    for version in ("baseline", "later"):
-        (source / "engine.py").write_text(version, encoding="utf-8")
-        pair.git(source, "add", "engine.py")
-        pair.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                 "-c", "commit.gpgsign=false", "commit", "-q", "-m", version)
-        if version == "baseline":
-            revision = pair.git(source, "rev-parse", "HEAD").decode().strip()
-    monkeypatch.setitem(pair.SPEC, "repository", source.as_uri())
-    monkeypatch.setitem(pair.SPEC, "revision", revision)
-    parent = tmp_path / "run"
-    engine = pair.fetch_engine(parent)
-    assert (engine / "engine.py").read_text(encoding="utf-8") == "baseline"
-    source.rename(tmp_path / "offline")
-    assert pair.fetch_engine(parent) == engine
-    # The device grader must also be able to clone a shallow, detached input.
-    pair.git(parent, "clone", "--no-local", "--no-checkout", str(engine), "measurement")
-    pair.git(parent / "measurement", "checkout", "--detach", revision)
-    assert (parent / "measurement/engine.py").read_text(encoding="utf-8") == "baseline"
-    monkeypatch.setitem(pair.SPEC, "revision", "0" * 40)
-    with pytest.raises(ValueError, match="pinned revision"):
-        pair.fetch_engine(parent)
-
-
-@pytest.mark.parametrize("arm", pair.ARMS)
-def test_select_and_retest_with_rejections(tmp_path, monkeypatch, arm):
-    args = pair.parse_args(["--repo", ".", "--image", "local", "--model-path", "/weights",
-                            "--plugin", "plugin", "--out", str(tmp_path), "--model", "test",
-                            "--steps", "4"])
-    args.source = tmp_path
-    args.frozen = {"baseline": {"latency_median_s": 5}, "plugin": {}}
-    calls = []
-
-    def mock_propose(tree, folder, history, *, step, assisted, **_):
-        assert len(history) == step
-        assert assisted == (arm == "codex-inferrsi")
-        folder.mkdir(parents=True)
-        commands = ["ir read --task task-performance", "ir find x --no-external", "ir read x"]
-        pair.write(folder / "turn.json", {
-            "thread": f"{arm}-{step}", "summary": f"step {step}",
-            "plugin_commands": commands if assisted else [],
-            "usage": {"input_tokens": 8, "output_tokens": 2, "cached_input_tokens": 5}})
-        # Final submission repeats the best patch and still consumes the turn budget.
-        for file in ("candidate.py", "engine.patch"):
-            (folder / file).write_text(str(1 if step == 4 else step), encoding="utf-8")
-        return json.loads((folder / "turn.json").read_bytes())
-
-    def mock_grade(args, folder):
-        calls.append(folder.name)
-        index = int((folder / "candidate.py").read_text(encoding="utf-8"))
-        speedup = 1.3 if folder.name == "final" else {1: 1.4, 2: 2.1, 3: 1.2}[index]
-        return {"quality_passed": index != 2, "speedup": speedup,
-                "patch_sha256": pair.digest(folder / "engine.patch")}
-
-    monkeypatch.setattr(pair, "prepare", lambda *args: None)
-    monkeypatch.setattr(pair, "git", lambda *args: None)
-    monkeypatch.setattr(pair, "propose", mock_propose)
-    monkeypatch.setattr(pair, "grade", mock_grade)
-    report = pair.run_arm(args, arm)
-    assert calls == ["step01", "step02", "step03", "final"]
-    assert report["selected"] == "step01" and report["final"]["speedup"] == 1.3
-    assert report["submitted_steps"] == 4 and report["accepted_steps"] == 1
-    assert report["usage"]["total_tokens"] == 40
-
-
-def test_repeats_have_separate_roots_and_only_valid_pairs_count(tmp_path, monkeypatch):
-    args = pair.parse_args(["--repo", ".", "--image", "local", "--model-path", "/weights",
-                            "--plugin", "plugin", "--out", str(tmp_path), "--model", "test",
-                            "--repeats", "3"])
-    seen = []
-
-    def mock_run_pair(args, number):
-        seen.append(args.out)
-        return {**run_ids(number), "arms": [{"arm": arm, "usage": {"total_tokens": 100},
-                          "step_acceptance_rate": 0.5,
-                          "final": {"quality_passed": number != 2,
-                                    "speedup": number if arm == pair.ARMS[1] else 1}}
-                         for arm in pair.ARMS]}
-
-    monkeypatch.setattr(pair, "parse_args", lambda: args)
-    monkeypatch.setattr(pair.subprocess, "check_output", lambda *args, **kwargs: "sha256:example")
-    monkeypatch.setattr(pair, "run_pair", mock_run_pair)
-    pair.main()
-    assert seen == [tmp_path / f"repeat-{n:03d}" for n in range(1, 4)]
-    report = json.loads((tmp_path / "comparison.json").read_bytes())
-    assert report["valid_pairs"] == 2 and report["median_relative_speedup"] is None
-    observed = report["metrics"]["performance_benefit_ratio"]["observed_only"]
-    assert observed == pytest.approx(3**0.5)
-    assert report["metrics"]["token_consumption_ratio"]["value"] == 1
-
-
 def test_model_integrity(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(pair.TASK))
-    bench = runpy.run_path(str(pair.TASK / "benchmark.py"))
+    monkeypatch.syspath_prepend(str(TASK))
+    bench = runpy.run_path(str(TASK / "benchmark.py"))
     (tmp_path / "test").write_bytes(b"weights")
-    monkeypatch.setitem(bench["SPEC"], "model_sha256", {"test": pair.digest(tmp_path / "test")})
+    monkeypatch.setitem(bench["SPEC"], "model_sha256", {"test": digest(tmp_path / "test")})
     bench["verify_model"](tmp_path)
     (tmp_path / "test").write_bytes(b"changed")
     with pytest.raises(ValueError, match="digest mismatch"):
         bench["verify_model"](tmp_path)
+
+
+@pytest.mark.parametrize("mode,copy_rc", [
+    ("baseline", 0), ("candidate", 0), ("shell", 0), ("shell", 1)])
+def test_disposable_container(tmp_path, mode, copy_rc):
+    """Stub host hardware and Docker, leaving scheduling, export and cleanup in the runner."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash unavailable")
+    script = (TASK.parents[4] / "tools/experiments/qwen_http_container.sh").read_text("utf-8")
+    script = "\n".join(s for s in script.splitlines() if not s.startswith("[[ -S /run/canhazgpu/"))
+    for name in ("weights/model_index.json", "runtime/inferrsi/__main__.py", "base/pytest.xml",
+                 "base/receipt.json", "candidate.py"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    (tmp_path / "engine").mkdir()
+    # Bash functions keep this test independent of the Docker client and any daemon.
+    prelude = r"""
+QWEN_IMAGE=test QWEN_PRIVILEGED=1 QWEN_REPO=engine QWEN_MODEL=weights QWEN_RUNTIME=runtime
+git() { echo "$rev"; }
+timeout() { shift; "$@"; }
+docker() {
+    printf '%s\n' "$*" >> calls
+    case "$1" in
+        create) printf '%064d\n' 1 > "$3"; cat "$3" ;;
+        cp) return "$COPY_RC" ;;
+    esac
+}
+"""
+    args = {"baseline": [], "candidate": ["candidate.py", "base"], "shell": ["--shell", "base"]}
+    result = subprocess.run([bash, "-c", prelude + f"COPY_RC={copy_rc}\n" + script,
+                             "runner", "run", *args[mode]], cwd=tmp_path)
+    calls = (tmp_path / "calls").read_text("utf-8")
+    assert result.returncode == copy_rc
+    assert "--privileged=true" in calls and "--network=none" in calls
+    assert ("dst=/input/baseline,readonly" in calls) == (mode != "baseline")
+    assert ("dst=/input/candidate.py,readonly" in calls) == (mode == "candidate")
+    assert ("QWEN_EVAL_PREFIX=npu run" in calls) == (mode == "shell")
+    cid = (tmp_path / "run/container-id").read_text("utf-8").strip()
+    assert f"cp {cid}:/work/result" in calls
+    if copy_rc:
+        assert (tmp_path / "run/copy-pending").exists() and "rm -f" not in calls
+    else:
+        assert calls.index(f"cp {cid}:") < calls.index(f"rm -f {cid}")

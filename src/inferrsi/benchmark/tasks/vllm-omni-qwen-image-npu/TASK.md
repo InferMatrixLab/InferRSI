@@ -18,5 +18,6 @@ requests and a distinct single-image accuracy check. Baseline and candidate must
 pass both tests. Server startup and warmup are outside the HTTP timer.
 A submission is a cumulative Git patch relative to the pinned revision,
 stored as one Python string literal in candidate.py. The evaluator reads
-it as data. The paired driver packages edits automatically. For a manual
-session use the pack command documented in engineering-benchmarks.md.
+it as data. To package a change, stage the engine edits in a clean checkout
+of the pinned revision and encode the staged diff as documented in
+engineering-benchmarks.md.

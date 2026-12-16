@@ -133,14 +133,11 @@ loading the model. Use a 64 GiB card. The model alone uses about 30.2 GiB.
 ### Prepare the ARM64 Docker host
 
 Use a trusted host with the Ascend driver, Docker, canhazgpu and its host socket,
-an authenticated Codex CLI, Python 3.12 and Git. Run from an InferRSI checkout.
-Keep experiments and the standalone plugin outside both source trees. Stage the
+Python 3.12 and Git. Run from an InferRSI checkout. Stage the
 build inputs on a connected machine if the device host is offline.
 
 ```bash
-python -m pip install -e .
 work=$(mktemp -d)
-python tools/plugins/build_codex_plugin.py --output "$work/plugin"
 mkdir -p "$work/build/wheels"
 cp tests/e2e/qwen_http/{Dockerfile,SHA256SUMS} "$work/build/"
 curl -fL https://codeload.github.com/vllm-project/vllm/tar.gz/db9527a46873454610df6dbedf79a36d6bf1a7f6 \
@@ -160,102 +157,86 @@ vLLM 0.31.0 and vLLM-Ascend 0.31.0rc1 with a keyword-only dataclass field.
 Those dependencies live under `/opt/qwen`. Installed vLLM-Omni version metadata
 can still say 0.34.0. The CI records the actual import path and Git revision.
 
-### Run the two optimizers
+### Run one optimization session
 
-Set `QWEN_MODEL` to the local model directory and `CODEX_MODEL` to one available
-model ID for both arms. The default is two submissions per arm and one pair.
-For the full eight-step comparison use a fresh output directory.
-
-```bash
-pair=(python tools/experiments/qwen_http_pair.py
-      --model-path "${QWEN_MODEL:?}" --plugin "$work/plugin" --model "${CODEX_MODEL:?}"
-      --image inferrsi-qwen-http:local --privileged)
-"${pair[@]}" --out "$work/smoke"
-"${pair[@]}" --repo "$work/smoke/engine" --steps 8 --repeats 1 --out "$work/full"
-```
-
-The A2 example opts into `--privileged=true` for the baseline, candidates and
-final retests. In this mode the engine runs as root with broad host device
-access. Dropping capabilities can cause Ascend error -8020 on A2. Review inputs
-and use only trusted hosts, images and patches. Omit `--privileged` on hosts where
-explicit Ascend device mappings suffice. The runner records the effective mode.
-
-By default the host clones `baseline/qwen-image-2.1-turbo-basic-1024` from
-`Bounty-hunter/vllm-omni` into `<out>/engine` and checks out the pinned SHA
-before starting any container. Both arms and all repeats use the same pin.
-For an offline host or a manual measurement, supply a standalone clone with
-`--repo "$work/engine"`. Prepare it on a connected host with
+Prepare the pinned engine on the host. For offline use, supply a standalone
+clone with the same commit. Keep the output directory outside both repositories.
 
 ```bash
-git clone --branch baseline/qwen-image-2.1-turbo-basic-1024 --single-branch \
+git clone --single-branch --branch baseline/qwen-image-2.1-turbo-basic-1024 \
     https://github.com/Bounty-hunter/vllm-omni.git "$work/engine"
 git -C "$work/engine" switch --detach 7b509700456d6e58bd5bebd61dd150de287458ba
+export QWEN_REPO="$work/engine" QWEN_RUNTIME="$PWD/src"
+export QWEN_IMAGE=inferrsi-qwen-http:local
+export QWEN_MODEL=/dataset/models/Qwen-Image-2.1-Turbo
+runner=tools/experiments/qwen_http_container.sh
+bash "$runner" "$work/base"
+bash "$runner" "$work/run" --shell "$work/base/result"
 ```
 
-The host starts with a clean baseline. Each arm uses fresh ephemeral Codex turns
-with the same budget and feedback format. Only the assisted arm receives the
-plugin, reads the performance task, searches local knowledge and reads a result.
-The driver checks separate successful CLI responses in order and matches the
-read reference and revision to a local search hit. It checks the plugin files
-against the frozen digests after each turn. This tests the plugin's
-knowledge contribution with selection and grading held constant. The existing
-Nightly agent task and the external suite adapter are separate workflows.
+The [container runner](../../tools/experiments/qwen_http_container.sh) creates
+a disposable offline environment. It mounts the model, engine and InferRSI
+sources read-only. The first command measures a clean baseline and copies its
+CI output to the host. The second opens a shell with that baseline mounted
+read-only. On A2 installations that require driver capabilities, set
+`QWEN_PRIVILEGED=1` before both calls. This grants container root broad host
+device access. Use only trusted images, code and patches.
 
-The [container runner](../../tools/experiments/qwen_http_container.sh) mounts
-the host checkpoint at `/weights`, the Git clone at `/opt/source` and the evaluator
-at `/opt/runtime`, all read-only. The grader checks out a separate writable copy
-for each measurement. The runner labels the container with the host account and
-binds the shared canhazgpu socket directory and executable read-only. It disables
-networking and requests one device via `npu run` (60 min queue and 20 min
-execution). In default mode, it switches to a non-root user before inference.
-The host saves the log, image and container IDs, raw CI directory and exit status.
-Each graded CI receipt binds the checkout, Git tree, change status and patch
-digest to the hashes of the measured files. A failed
-artifact copy retains the container for recovery. Keep logs and Codex event
-streams private. If Codex runs on a different machine, replace `--image` with
-`--transport <script.py> --reference <downloaded-clean-CI>`. The script receives
-`CANDIDATE OUTPUT`, invokes the same runner with a fresh output directory, the
-candidate and the clean CI on the device host, and returns its `result/` as
-`OUTPUT`. Forward `QWEN_PRIVILEGED` (1 or 0) to the runner and use the same
-setting when preparing the baseline. Use the built-in task's clean output including
-`receipt.json`. Forward `QWEN_RUN_ID` and `QWEN_DEADLINE` (Unix seconds) to the
-runner on the device host so its own timeout survives a controller disconnect.
-Use synchronized clocks and GNU coreutils. Return `run-id`, `image-id`, `container-id`,
-`privileged` and `exit-code` alongside `OUTPUT` and beside the downloaded clean
-CI directory. The driver requires a zero exit, matching image ID and privilege
-mode, and independent container and measurement IDs. On interruption inspect the
-device-side runner log for that ID and confirm cleanup before resuming. Keep
-credentials on the controller.
-
-Each repeat restarts both histories. Sequential order alternates across repeats.
-Use `--parallel` only with independent allocations and report contention.
-The best strictly faster, quality-passing cumulative patch survives each step.
-Ties keep the incumbent. With no improvement the original code is retested.
-The independent final determines the reported speedup. Missing CI evidence stops
-the run. Inspect `plan.json`, each arm's `steps.json`, `final/engine.patch`,
-`summary.json` and the paired `comparison.json` with usage and the ratio of plain
-to assisted final seconds. Baseline fallback has a speedup of 1 and retains the
-raw retest ratio separately. For repeated pairs the benchmark summary uses
-the geometric midpoint of the central ratios for even counts. An incomplete
-series retains observed values and leaves its formal aggregate null.
-One pair is descriptive. Use `--repeats N` to check
-variation. Six requests establish no minimum detectable effect.
-
-### Measure an individual patch
-
-On an already allocated device in the prepared environment, omit both candidate
-and reference to create a clean baseline. To pack a manual edit, stage just
-the permitted engine files against the pinned revision. The grader parses a
-string literal and applies the patch to a clean checkout.
+In the container shell, start a regular [optimization session](optimization-benchmarks.md).
+The example requests four candidate rounds. Knowledge is enabled by default.
+The scheduler prefix reserves one card for each evaluation, including the
+independent final. Its 60-minute queue limit and 20-minute run limit fit within
+the per-evaluation timeout. The total budget allows for five allocations.
 
 ```bash
-task=(inferrsi benchmarks run vllm-omni-qwen-image-npu --repo "$work/engine" --model "$QWEN_MODEL")
-"${task[@]}" --output-dir "$work/base"
-git -C "$work/engine" diff --cached --no-renames HEAD -- vllm_omni > "$work/engine.patch"
-python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' \
-    < "$work/engine.patch" > "$work/candidate.py"
-"${task[@]}" --reference "$work/base" --candidate "$work/candidate.py" --output-dir "$work/result"
+ir=(python -B -m inferrsi)
+session=/work/result/session
+"${ir[@]}" session start benchmark vllm-omni-qwen-image-npu \
+    --rounds 4 --session "$session" --condition current-agent-with-rsi \
+    --max-minutes 480 --evaluation-timeout-seconds 4950 \
+    --evaluation-prefix "$QWEN_EVAL_PREFIX" \
+    --evaluation-args '--repo /opt/source --model /weights --reference /input/baseline'
+cat "$session/frozen/TASK.md"
+git clone --quiet --no-local /opt/source /work/engine
+git -C /work/engine switch --detach 7b509700456d6e58bd5bebd61dd150de287458ba
 ```
+
+The current Agent drives the session. Inspect the baseline under
+`/input/baseline`, including `performance/server.log` and
+`performance/summary.json`. Follow the [diagnosis and knowledge workflow](optimization-benchmarks.md#diagnose-the-bottleneck-and-propose-a-change).
+Use the measured evidence to choose the next change. Keep any diagnostic
+measurements separate from the scored requests.
+
+Edit the writable clone under `/work/engine`. Package each cumulative change
+against the pinned revision. Run these commands from `/work/result`, using
+the hypothesis, approach, alternative and selection reason for this round.
+
+```bash
+git -C /work/engine add -A -- vllm_omni
+git -C /work/engine diff --cached --no-renames HEAD -- vllm_omni > engine.patch
+python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < engine.patch \
+    > "$session/work/candidate.py"
+"${ir[@]}" session round --session "$session" --candidate "$session/work/candidate.py" \
+    --hypothesis "$hypothesis" --strategy "$strategy" \
+    --alternative "$alternative" --selection-reason "$reason"
+```
+
+When a retrieved item informed the change, include its `--knowledge-ref`
+receipt. Inspect the returned observation and best candidate before editing
+again. After the requested rounds, independently retest the selected change.
+
+```bash
+"${ir[@]}" session final --session "$session"
+exit
+```
+
+Exiting the shell exports `/work/result` to `$work/run/result` before removing
+the container. Inspect `session/summary.json` and the retained round evidence
+there. An incomplete copy leaves the container and its ID for recovery.
+The runner also accepts `OUTPUT CANDIDATE.py BASELINE_CI` to measure one
+existing patch in a fresh container.
+
+### Measurement protocol
 
 The pinned CI runs two warmups and six serial 1024×1024 BF16 requests with
 eight native sampling steps. The client timer includes request construction,

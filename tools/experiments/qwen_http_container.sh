@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# On the ARM64 Docker host, run a fresh baseline or a single graded snapshot.
-# Arguments: OUTPUT [CANDIDATE.py BASELINE_CI]. See engineering-benchmarks.md.
+# On the ARM64 Docker host, measure a snapshot or open an isolated session workspace.
+# Arguments: OUTPUT [CANDIDATE.py|--shell BASELINE_CI]. See engineering-benchmarks.md.
 set -euo pipefail
 if [[ -n ${QWEN_DEADLINE:-} ]]; then
     # Keep a device-side deadline even if a remote controller disconnects.
@@ -10,15 +10,17 @@ if [[ -n ${QWEN_DEADLINE:-} ]]; then
     unset QWEN_DEADLINE
     exec timeout --kill-after=45s "${remaining}s" bash "$0" "$@"
 fi
-[[ $# == 1 || $# == 3 ]] || { echo 'Expected OUTPUT [CANDIDATE BASELINE]' >&2; exit 2; }
+[[ $# == 1 || $# == 3 ]] || { echo 'Expected OUTPUT [CANDIDATE|--shell BASELINE]' >&2; exit 2; }
 : "${QWEN_IMAGE:?Set the built image}" "${QWEN_REPO:?Set the pinned checkout}"
 : "${QWEN_MODEL:?Set the model directory}" "${QWEN_RUNTIME:?Set the Python source root}"
 rev=7b509700456d6e58bd5bebd61dd150de287458ba
 [[ $(git -C "$QWEN_REPO" rev-parse HEAD) == "$rev" ]]
 [[ -f "$QWEN_MODEL/model_index.json" && -f "$QWEN_RUNTIME/inferrsi/__main__.py" ]]
 [[ -S /run/canhazgpu/host.sock && -x /usr/local/bin/canhazgpu && -c /dev/davinci_manager ]]
+umask 077
 mkdir -- "$1"
 out=$(realpath "$1")
+exec 3>&1 4>&2
 exec >"$out/runner.log" 2>&1
 args=(--label "canhazgpu.owner=$(whoami)" --network=none --shm-size=32g --init
       -e CANHAZGPU_HOST_SOCKET=/run/canhazgpu/host.sock -e VLLM_HOST_IP=127.0.0.1
@@ -47,10 +49,15 @@ else
     exit 2
 fi
 if [[ $# == 3 ]]; then
-    [[ -f $2 && -s $3/pytest.xml ]]
-    args+=(--mount "type=bind,src=$(realpath "$2"),dst=/input/candidate.py,readonly"
-           --mount "type=bind,src=$(realpath "$3"),dst=/input/baseline,readonly")
-    mode=candidate
+    [[ -s $3/pytest.xml && -s $3/receipt.json ]]
+    args+=(--mount "type=bind,src=$(realpath "$3"),dst=/input/baseline,readonly")
+    if [[ $2 == --shell ]]; then
+        mode=shell
+    else
+        [[ -f $2 ]]
+        args+=(--mount "type=bind,src=$(realpath "$2"),dst=/input/candidate.py,readonly")
+        mode=candidate
+    fi
 else
     mode=baseline
 fi
@@ -90,21 +97,36 @@ if [[ $privileged == 0 ]]; then
 fi
 docker exec "$cid" npu status --no-schedule
 rc=0
-docker exec "$cid" npu run --gpus 1 --user "$(id -un)" --timeout 20m --wait 60m \
-    --note "q21-http-$mode" -- "${identity[@]}" -- bash -ec '
-    [[ $ASCEND_RT_VISIBLE_DEVICES =~ ^[0-9]+$ ]]
-    [[ $2 == 1 || $EUID != 0 ]]
-    echo "allocated_devices=$ASCEND_RT_VISIBLE_DEVICES"
-    export HOME=/work/home
-    mkdir -p "$HOME"
-    export PYTHONPATH="/opt/runtime:$PYTHONPATH"
-    extra=()
-    if [[ $1 == candidate ]]; then
-        extra=(--reference /input/baseline --candidate /input/candidate.py)
-    fi
-    python -B -m inferrsi benchmarks run vllm-omni-qwen-image-npu --repo /opt/source \
-        --model /weights --output-dir /work/result "${extra[@]}"
-' bash "$mode" "$privileged" || rc=$?
+if [[ $mode == shell ]]; then
+    # The Agent drives the regular CLI. Only an evaluation requests a device.
+    tty=()
+    if [[ -t 0 && -t 3 ]]; then tty=(-t); fi
+    prefix="npu run --gpus 1 --user $(id -un) --timeout 20m --wait 60m"
+    prefix+=" --note q21-http-session -- setpriv --no-new-privs --"
+    touch "$out/copy-pending"
+    docker exec -i "${tty[@]}" -e "QWEN_EVAL_PREFIX=$prefix" "$cid" "${identity[@]}" -- bash -ec '
+        export HOME=/work/home PYTHONPATH="/opt/runtime:$PYTHONPATH"
+        mkdir -p "$HOME" /work/result
+        cd /work/result
+        exec bash --noprofile --norc
+    ' >&3 2>&4 || rc=$?
+else
+    docker exec "$cid" npu run --gpus 1 --user "$(id -un)" --timeout 20m --wait 60m \
+        --note "q21-http-$mode" -- "${identity[@]}" -- bash -ec '
+        [[ $ASCEND_RT_VISIBLE_DEVICES =~ ^[0-9]+$ ]]
+        [[ $2 == 1 || $EUID != 0 ]]
+        echo "allocated_devices=$ASCEND_RT_VISIBLE_DEVICES"
+        export HOME=/work/home
+        mkdir -p "$HOME"
+        export PYTHONPATH="/opt/runtime:$PYTHONPATH"
+        extra=()
+        if [[ $1 == candidate ]]; then
+            extra=(--reference /input/baseline --candidate /input/candidate.py)
+        fi
+        python -B -m inferrsi benchmarks run vllm-omni-qwen-image-npu --repo /opt/source \
+            --model /weights --output-dir /work/result "${extra[@]}"
+    ' bash "$mode" "$privileged" || rc=$?
+fi
 if docker exec "$cid" test -d /work/result; then
     touch "$out/copy-pending"
     docker cp "$cid:/work/result" "$out/result"

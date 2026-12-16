@@ -235,9 +235,9 @@ Harness maintainers own synthetic measurements and parallel rounds, Apps maintai
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
 outputs cannot replace device evidence. The Realtime probe requires an authorized service.
-Benchmark maintainers own the [Qwen HTTP pair](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
-It uses authorized Codex sessions and allocated Ascend devices, retains patches and measurements
-under the output directory and stops on incomplete evaluations. Run
+Benchmark maintainers own the [Qwen HTTP container](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
+It provides a disposable Ascend environment for an individual evaluation or a standard
+benchmark session. Results are copied out before cleanup. Run
 `python -m pytest tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py tests/benchmark/test_qwen_http.py`.
 
 | Source | Form | Task or owning operation | Former basename |
@@ -245,8 +245,7 @@ under the output directory and stops on incomplete evaluations. Run
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
-| [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Measure a Qwen HTTP baseline or candidate in a disposable Ascend container | — |
-| [experiments/qwen_http_pair.py](experiments/qwen_http_pair.py) | file | Compare plain Codex and Codex with the InferRSI plugin on the built-in Qwen HTTP task | — |
+| [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
 
