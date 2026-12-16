@@ -21,6 +21,7 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, encode, source_hash
 from . import context_managers, jit, syntax
+from .buffer_repair import BufferRepair
 from .dataclass_repair import DataclassRepair
 from .field_annotations import publish_annotations
 from .journal import MISSING, Journal, walk_containers
@@ -240,6 +241,10 @@ def _verify_annotation_publication(changes, *, undo):
             update.verify_published(values)
 
 
+def _buffer_repairs(changes):
+    return tuple(repair for change in changes for repair, _ in change.plan.buffer_repairs.values())
+
+
 class RequestState(Protocol):
     """State owned by the profile while its workload admission is closed."""
 
@@ -284,6 +289,8 @@ class Checkpoint:
     closures: tuple = ()
     unverified_cold_imports: bool = False
     annotation_states: tuple = ()
+    installed_buffers: tuple[BufferRepair, ...] = ()
+    retired_buffers: tuple[BufferRepair, ...] = ()
 
 
 class TransactionLog:
@@ -299,10 +306,12 @@ class TransactionLog:
         repair_root=None,
         pristine_field=None,
         auto_bind_modules: bool = False,
+        allow_buffer_attachments: bool = False,
     ):
         self.auto_bind_modules = auto_bind_modules
         self.repair_root = repair_root
         self.pristine_field = pristine_field
+        self.allow_buffer_attachments = allow_buffer_attachments
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
@@ -464,6 +473,9 @@ class TransactionLog:
         if any(entry.patch_id == patch_id for entry in self.stack):
             raise BoxError("conflict", "patch ID is already installed")
         edits = {patch.module: patch for patch in edits}
+        requested_buffers = any(patch.attach_buffers for patch in edits.values())
+        if requested_buffers and self.allow_buffer_attachments is not True:
+            syntax.reject("buffer attachments are disabled")
         created = self._created_modules(
             {name for name, patch in edits.items() if patch.action == "create"}
         )
@@ -493,12 +505,22 @@ class TransactionLog:
             change.creates
             or change.plan.removals
             or change.plan.repairs
+            or change.plan.buffer_repairs
             or change.plan.deleted
             or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
             or any(edit.stub is not None for edit in change.plan.codes.values())
             for change in changes
         ):
             syntax.reject("a guarded body edit requires a body-only transaction")
+        if requested_buffers and any(
+            change.plan.additions or change.plan.removals or change.plan.class_guards
+            or change.plan.field_annotations or change.plan.repairs or change.plan.captures
+            or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
+            or any(code.native is not None or code.stub is not None
+                   for code in change.plan.codes.values())
+            for change in changes
+        ):
+            syntax.reject("buffer attachments require an existing Python body-only edit")
         guard_inputs = {item for module in enrolled for item in module.class_guard_inputs}
         if guard_inputs:
             for change in changes:
@@ -613,7 +635,7 @@ class TransactionLog:
                 name for key, _ in plan.units if key[0] == "import" for name in key[1]
             )
             names = targets.setdefault(change.module, set())
-            names.update(plan.runtime_targets, plan.removals, plan.repairs)
+            names.update(plan.runtime_targets, plan.removals, plan.repairs, plan.buffer_repairs)
             names.update(
                 name for name, binding in change.module.bindings.items()
                 if changed_globals & binding.globals.keys()
@@ -649,6 +671,11 @@ class TransactionLog:
                         repair.verify_uninstall()
                     else:
                         repair.resolve()
+            for repair in _buffer_repairs(changes):
+                if undo:
+                    repair.verify_attached()
+                else:
+                    repair.verify_install()
             verify_captures(
                 tuple(
                     capture
@@ -674,7 +701,7 @@ class TransactionLog:
                 and len(stack) < len(self.stack)
                 and any(
                     change.structural or change.plan.guarded or change.plan.captures
-                    or change.plan.field_annotations
+                    or change.plan.field_annotations or change.plan.buffer_repairs
                     or any(change.plan.contextmanager_codes)
                     for change in changes
                 )
@@ -757,6 +784,7 @@ class TransactionLog:
 
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
+        checkpoint.retired_buffers = ()
         try:
             if mutated:
                 context_managers.verify_generators(
@@ -829,6 +857,8 @@ class TransactionLog:
     def reverse(self, checkpoint) -> dict:
         try:
             self._restore(checkpoint)
+            for repair in checkpoint.installed_buffers:
+                repair.verify_released()
             return self._reverse_proof(checkpoint, "group commit reversed")
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
@@ -918,6 +948,7 @@ class TransactionLog:
         *,
         checkpoint=None,
     ) -> tuple[str, dict]:
+        owns_checkpoint = checkpoint is None
         checkpoint = checkpoint or self.checkpoint(changes)
         journal = checkpoint.journal
         self.verify_plan(changes, stack)
@@ -925,11 +956,13 @@ class TransactionLog:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         if len(stack) > len(self.stack) and self.allowed_import is None:
             _ensure_import_audit_hook()
+        rolled_back = False
         try:
             if len(stack) > len(self.stack):
                 checkpoint.installed_repairs = tuple(
                     repair for change in changes for repair, _ in change.plan.repairs.values()
                 )
+                checkpoint.installed_buffers = _buffer_repairs(changes)
                 mark = journal.mark()
                 for change in changes:
                     module = change.module
@@ -990,6 +1023,15 @@ class TransactionLog:
                 }
                 if counts:
                     details = {**details, "instance_repairs": counts}
+                if checkpoint.installed_buffers:
+                    details = {
+                        **details,
+                        "buffer_attachments": {
+                            f"{change.module.module.__name__}:{target}": repair.counts
+                            for change in changes
+                            for target, (repair, _) in change.plan.buffer_repairs.items()
+                        },
+                    }
                 stack[-1].undo = journal.commit_slice(mark)
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
@@ -1019,6 +1061,8 @@ class TransactionLog:
                             update.invalidate(journal)
                         for repair, _ in change.plan.repairs.values():
                             repair.revert(journal, existing=True)
+                        for repair, _ in change.plan.buffer_repairs.values():
+                            repair.revert(journal)
                     journal.revert(entry.undo)
                     if retired and any(
                         module.retains_definition(retired) for module in self.modules.values()
@@ -1026,6 +1070,7 @@ class TransactionLog:
                         raise BoxError("in_doubt", "retired definitions escaped the transaction")
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
+                checkpoint.retired_buffers = _buffer_repairs(changes)
             journal.verify_mappings(checkpoint.container_mappings, ordered=True)
             journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
@@ -1033,6 +1078,8 @@ class TransactionLog:
                 raise ValueError("actual reset items do not match the state profile")
             self._verify_transaction(changes)
             self._verify_branches(changes)
+            for repair in checkpoint.installed_buffers:
+                repair.verify_attached()
             _verify_annotation_publication(changes, undo=len(stack) < len(self.stack))
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)
@@ -1052,6 +1099,17 @@ class TransactionLog:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc
             if not isinstance(exc, Exception):
                 raise
+            rolled_back = True
+        if rolled_back:
+            # The failing frame can retain a staged tensor in its traceback until the
+            # exception handler exits. Verify lifetime after the journal and frame let go.
+            for repair in checkpoint.installed_buffers:
+                repair.verify_released()
             return "rolled_back", proof
         self.stack = stack
+        if owns_checkpoint and checkpoint.retired_buffers:
+            retired = checkpoint.retired_buffers
+            del journal, checkpoint
+            for repair in retired:
+                repair.verify_released()
         return "ok", proof
