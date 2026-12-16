@@ -13,6 +13,293 @@
     "heldout_min_dups": [],
     "heldout_rank_dups": []
   },
+  "contract_1433_per_case_audit": {
+    "errors": [],
+    "is_formal_l4_pass": false,
+    "reason": "contract_1433_verified",
+    "scope": "offline_cpu_paired_profile_only",
+    "splits": {
+      "development": {
+        "case_count": 16,
+        "cases": [
+          {
+            "evidence_status": "available",
+            "id": "dev-d1-01-prefill-gemm-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d1-02-decode-attn-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d1-03-moe-expert-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d2-01-kv-copy-regression-strong",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d2-02-allreduce-regression-medium",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d2-03-norm-cast-regression-tight",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d2-04-sampler-sync-regression-5stage",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d3-01-micro-stage-regression-trap",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d3-02-mild-regression-vs-giant-hotspot",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d3-03-uncertain-underpowered-stage",
+            "insufficient_notes": [
+              "At least 6 pairs are needed at this confidence"
+            ],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 1,
+            "pairs": 4,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d3-04-unequal-totals-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "dev-d3-05-dual-regression-larger-delta",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "dev-d4-01-missing-repetition",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "dev-d4-02-binding-mismatch",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "dev-d4-03-absent-scopes",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "dev-d4-04-missing-bindings-pin",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          }
+        ],
+        "distinct_insufficient_notes": [
+          "At least 6 pairs are needed at this confidence"
+        ],
+        "insufficient_case_ids": [
+          "dev-d3-03-uncertain-underpowered-stage"
+        ]
+      },
+      "heldout": {
+        "case_count": 12,
+        "cases": [
+          {
+            "evidence_status": "available",
+            "id": "hold-h1-01-vae-decode-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h1-02-dit-cross-attn-dominant",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h2-01-cond-copy-regression-strong",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h2-02-hccl-allgather-regression-medium",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h2-03-fp32-norm-cast-regression-tight",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h2-04-codec-sync-regression-5stage",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 8,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h3-01-micro-metadata-regression-trap",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h3-02-mild-regression-vs-giant-gemm",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 1,
+            "min_pairs_calls": 1,
+            "pairs": 6,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "available",
+            "id": "hold-h3-03-noisy-uncertain-vs-dominant",
+            "insufficient_notes": [
+              "At least 6 pairs are needed at this confidence"
+            ],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 1,
+            "pairs": 4,
+            "pairs_needed": 6
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "hold-h4-01-missing-rep",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "hold-h4-02-binding-mismatch",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          },
+          {
+            "evidence_status": "unavailable",
+            "id": "hold-h4-03-missing-bindings-pin",
+            "insufficient_notes": [],
+            "interval_bounds_calls": 0,
+            "min_pairs_calls": 0,
+            "pairs": null,
+            "pairs_needed": null
+          }
+        ],
+        "distinct_insufficient_notes": [
+          "At least 6 pairs are needed at this confidence"
+        ],
+        "insufficient_case_ids": [
+          "hold-h3-03-noisy-uncertain-vs-dominant"
+        ]
+      }
+    },
+    "verdict": "PASS"
+  },
   "dev_grid_plateau": {
     "improved_zero_reg": 162,
     "max_margin_weights_dev_only": {

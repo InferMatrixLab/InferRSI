@@ -1,5 +1,5 @@
 {
-  "README.md": "40765ccddfda452385110f4e138fe60e5a901b59a8d456802e59d79a725ccfaf",
+  "README.md": "fa460116718c0ceb286a0046675e2587688c372e804a4e83f35052142c77bf46",
   "patch/README.md": "939d27ff171bfc6fcde54f06e107965fd5602dcb03e8d2b6e83630e575a868e5",
   "plan/README.md": "65ce14603de9456709b928c60016deb1900b2a80a03ab690f8684fbb79b34fd0",
   "plan/build_q0_suite.py": "3e7c4b3df8d75b8998f9351809df3706dad4bd3226d9051aafbbf6f35c9402a4",
@@ -7,8 +7,8 @@
   "plan/space.json": "a43504703d6cdde090812a98229522aee0326679299d667fea749ceb941f8874",
   "plan/suite/development.json": "2274c04012d9e4235a7c61b18dc9890410d8d787b14c801de78240f964eecbab",
   "plan/suite/heldout.json": "af0942f695bd5cadaca0bd84a1f168dbcd89f4fac7c348a731039cb453d30a88",
-  "results/README.md": "fa4668b116766c89c6177090e59ffa3d10214a10102ae5cbf8f2be7db1eb7f88",
-  "results/dev_stability_and_1433.json": "a824d173e5a5b81c8a946e49bd5d17b805681e55f9c15d7b663123e79fc9ee9a",
+  "results/README.md": "33c67e58d254b4dc8a100eda05b194566cfad887557168ee7713c5ed118f28e9",
+  "results/dev_stability_and_1433.json": "87e15ad272d2378b8b0d324d26606cb805281e1ecb16de9d1d762b9e74ef7da6",
   "results/evolution/frozen_candidate.json": "a2974fc5a358ccfba106e445495584b3b4e765028c376c6fc13af2ffb0ad72b9",
   "results/evolution/h0_control/repeat-0001.json": "72285d6cb1d5a0a5db3f0d0939d64820126a7124fc50382faf4e8161c8a47628",
   "results/evolution/h0_control/repeat-0002.json": "72285d6cb1d5a0a5db3f0d0939d64820126a7124fc50382faf4e8161c8a47628",
@@ -40,7 +40,7 @@
   "results/summary.json": "baa37a16b21294b71a70fce1dc80ed863131c0c57cfe1c5db3dba55a9168805b",
   "results/trials.jsonl": "ea1d74dd54df59fb727e392d333ae1402f1d5e9a5003123ac38aeb990926db4b",
   "results/validator_verdict.json": "37aa5094e691363fee549adc79a0a90529b0ca0f230735904931f51b2c30435c",
-  "validator/README.md": "56a5e65818d47ff628eb8d3d2cd62fdb9dd8901b072bbfd7f9c770466da2a693",
-  "validator/verify_q0_receipt_binding.py": "a2a00e918b03a515a6a594abc0410b6703361010b27f63e755669e90446b3cc6",
+  "validator/README.md": "44c34d1e8700e2002155872b38c07f4ac71129668d50cb047f96b852c512c295",
+  "validator/verify_q0_receipt_binding.py": "81e530fc3afdebfa87002ee65166692dd1f4dd343853f42ec375f244b412bab4",
   "validator/verify_q0_report.py": "6e05f6f224fee8b196aff64529eb9eac851eb8cf5f21287e43514ffd9ab740f7"
 }
