@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import median
 from xml.etree.ElementTree import ParseError
 
-from .upstream_omni import run_upstream
+from .upstream_omni import UpstreamReportError, run_upstream
 
 
 def read_json(path):
@@ -162,7 +162,7 @@ def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=Non
 
 
 def profile_snapshot(snapshot, directory, protocol, deadline):
-    from .omni_profile import kernel_summary, read_kernels
+    from .omni_profile import KernelTimingError, kernel_summary, read_kernels
 
     frozen = protocol / "upstream-omni"
     profile = read_json(protocol / "diagnostic-profiling.json")
@@ -180,7 +180,10 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
                 run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
                              deadline=deadline, profile_case=name)
                 scenarios[name] = read_kernels(output / name)
-            except (OSError, ValueError, csv.Error, ParseError, subprocess.SubprocessError) as exc:
+            except (
+                UpstreamReportError, KernelTimingError, csv.Error, ParseError, UnicodeDecodeError,
+                OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
+            ) as exc:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError("Profiling deadline expired during collection") from exc
                 reason = type(exc).__name__

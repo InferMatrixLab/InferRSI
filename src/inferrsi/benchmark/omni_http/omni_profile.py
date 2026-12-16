@@ -47,26 +47,33 @@ def pytest_runtest_call(item):
     item.addfinalizer(lambda: setattr(module, "run_benchmark", original))
 
 
+class KernelTimingError(ValueError):
+    """The profiler did not produce usable kernel timing evidence."""
+
+
 def read_kernels(directory):
     log = directory / "pytest.log"
     if log.is_file():
         with log.open(encoding="utf-8", errors="replace") as stream:
             if any("profiler.py:" in line and "Task [KernelViewParser] run failed" in line
                    for line in stream):
-                raise ValueError("KernelViewParser failed")
+                raise KernelTimingError("KernelViewParser failed")
     durations = Counter()
     counts = Counter()
     for trace in sorted(directory.glob("traces/**/kernel_details.csv")):
         with trace.open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
                 name = (row.get("Name") or "").strip()
-                duration = float(row.get("Duration(us)") or "nan")
+                try:
+                    duration = float(row.get("Duration(us)") or "nan")
+                except ValueError as exc:
+                    raise KernelTimingError("Invalid kernel timing") from exc
                 if not name or not math.isfinite(duration) or duration < 0:
-                    raise ValueError("Invalid kernel timing")
+                    raise KernelTimingError("Invalid kernel timing")
                 durations[name] += duration
                 counts[name] += 1
     if not any(durations.values()):
-        raise ValueError("Diagnostic profiling produced no Ascend kernel timings")
+        raise KernelTimingError("Diagnostic profiling produced no Ascend kernel timings")
     return durations, counts
 
 

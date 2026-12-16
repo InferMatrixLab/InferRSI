@@ -88,6 +88,10 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
+class UpstreamReportError(ValueError):
+    """An upstream run produced missing or invalid evidence."""
+
+
 def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
                  profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
@@ -172,21 +176,26 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
             continue
         executed = ElementTree.parse(junit).findall(".//testcase")
         if not executed or any(item.find("skipped") is not None for item in executed):
-            raise ValueError(f"The upstream test was not executed for {name}")
+            raise UpstreamReportError(f"The upstream test was not executed for {name}")
         if not list(directory.glob("service-source-*.json")):
-            raise ValueError(f"No upstream server source receipt for {name}")
+            raise UpstreamReportError(f"No upstream server source receipt for {name}")
         for path in Path(environment["BENCHMARK_DIR"]).glob("result_*.json"):
-            report = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise UpstreamReportError(f"Malformed report: {path.name}") from exc
             fields = {"max_concurrency", "completed", "num_prompts", "failed"}
             if not isinstance(report, dict) or not fields.issubset(report):
-                raise ValueError(f"Incomplete upstream benchmark report: {path.name}")
+                raise UpstreamReportError(f"Incomplete upstream benchmark report: {path.name}")
             key = f"{name}.c{report['max_concurrency']}"
             if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
-                raise ValueError(f"Invalid upstream benchmark report: {path.name}")
+                raise UpstreamReportError(f"Invalid upstream benchmark report: {path.name}")
             reports[key] = report
         for params in case["benchmark_params"]:
             for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
                 report = reports.get(f"{name}.c{load}")
                 if report is None or report["completed"] != count:
-                    raise ValueError(f"Missing complete upstream result for {name} C{load}")
+                    raise UpstreamReportError(
+                        f"Missing complete upstream result for {name} C{load}"
+                    )
     return reports

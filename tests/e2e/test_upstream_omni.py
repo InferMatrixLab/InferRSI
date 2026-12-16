@@ -67,7 +67,7 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
             if failure in ("exit", "always_exit"):
                 raise subprocess.CalledProcessError(1, ["pytest"])
             if failure == "invalid":
-                raise ValueError("No upstream server source receipt")
+                raise upstream_omni.UpstreamReportError("No upstream server source receipt")
             if failure == "expired":
                 now = deadline
                 raise subprocess.TimeoutExpired(["pytest"], 23)
@@ -97,7 +97,8 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
     assert calls == ["t2i", "edit", "edit"]
 
 
-def test_profile_runner_isolates_scenarios_and_retries_pytest_exit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["exit", "receipt", "report", "timing", "programming"])
+def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, failure):
     frozen = tmp_path / "upstream-omni"
     (frozen / "tests").mkdir(parents=True)
     (frozen / "pyproject.toml").touch()
@@ -117,17 +118,32 @@ def test_profile_runner_isolates_scenarios_and_retries_pytest_exit(tmp_path, mon
         assert check and "omni_profile" in command
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
         calls.append(case.name)
-        if len(calls) == 1:
+        first = len(calls) == 1
+        if first and failure == "programming":
+            raise ValueError("unexpected runner bug")
+        if first and failure == "exit":
             raise subprocess.CalledProcessError(1, command)
         (case / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+        if first and failure == "receipt":
+            return
+        if first and failure == "report":
+            (case / "service-source-1.json").write_text("{}")
+            (case / "reports/result_1.json").write_text("{")
+            return
         (case / "service-source-1.json").write_text("{}")
         (case / "reports/result_1.json").write_text(
             '{"max_concurrency":1,"completed":2,"num_prompts":2,"failed":0}'
         )
         (case / "traces").mkdir()
-        (case / "traces/kernel_details.csv").write_text("Name,Duration(us)\nMatMul,12\n")
+        duration = "invalid" if first and failure == "timing" else "12"
+        (case / "traces/kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
+    if failure == "programming":
+        with pytest.raises(ValueError, match="unexpected runner bug"):
+            trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+        assert calls == ["edit"]
+        return
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert calls == ["edit", "t2i", "edit"]
     assert set(summary["scenarios"]) == {"edit", "t2i"}
