@@ -56,6 +56,8 @@ def codex_usage(log):
 
 def _measurement_args(request, project):
     action = request["action"]
+    if action == "profile":
+        return []
     if action == "round":
         hypothesis = request.get("hypothesis")
         if isinstance(hypothesis, str) and hypothesis.strip():
@@ -67,7 +69,8 @@ def _measurement_args(request, project):
     raise ValueError("Invalid measurement action or missing declaration")
 
 
-def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign):
+def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
+              *, profile=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
     deadline = time.monotonic() + timeout
@@ -75,12 +78,14 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     last_round_count = -1
     retried_without_progress = False
     final_initiators = {}
+    profile_evidence = {}
 
     with log.open("wb") as output:
         while True:
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, timeout, cli, campaign, mailbox, final_initiators,
+                profile, profile_evidence,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -193,7 +198,7 @@ def _unchanged_candidate(campaign, project):
 
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
-    cli, campaign, mailbox, final_initiators,
+    cli, campaign, mailbox, final_initiators, profile=None, profile_evidence=None,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
@@ -216,13 +221,31 @@ def _run_agent_turn(
                     except (OSError, ValueError, KeyError, TypeError):
                         result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
                     else:
-                        if unchanged:
+                        if action == "profile":
+                            if profile is None or not _unchanged_candidate(campaign, project):
+                                result = {"returncode": 2, "stdout": "", "stderr":
+                                          "Profile requires the unchanged retained source."}
+                            else:
+                                evidence_id = uuid4().hex
+                                evidence = profile(
+                                    evidence_id, _remaining(deadline, command, timeout),
+                                )
+                                profile_evidence["id"] = evidence_id
+                                result = {"returncode": 0, "stdout": json.dumps(evidence),
+                                          "stderr": ""}
+                        elif unchanged:
                             result = {
                                 "returncode": 2, "stdout": "",
                                 "stderr": "Candidate source is unchanged from the current "
                                           "comparison reference. Edit files within the frozen "
                                           "candidate scope before submitting a round.",
                             }
+                        elif action == "round" and profile is not None and (
+                            not profile_evidence.get("id")
+                            or profile_evidence["id"] not in data["hypothesis"]
+                        ):
+                            result = {"returncode": 2, "stdout": "", "stderr":
+                                      "Run profile before editing and cite its evidence ID."}
                         elif action == "final" and _session_status(
                             cli, campaign, project, environment, deadline, timeout,
                         )["no_candidate_selected"]:
@@ -232,6 +255,8 @@ def _run_agent_turn(
                                           "Continue searching while budget permits.",
                             }
                         else:
+                            if action == "round" and profile is not None:
+                                profile_evidence.clear()
                             completed = subprocess.run(
                                 [*cli, "session", action, "--directory", str(campaign), *extra],
                                 cwd=project, env=environment, capture_output=True, text=True,
@@ -258,6 +283,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mailbox", type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("profile")
     actions.add_parser("round").add_argument("--hypothesis", required=True)
     actions.add_parser("final").add_argument("--reason", required=True)
     args = parser.parse_args()

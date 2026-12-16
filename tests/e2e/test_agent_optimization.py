@@ -312,7 +312,9 @@ def test_agent_optimization(tmp_path):
     guard.write_text(json.dumps(config["reference_guard"]), encoding="utf-8")
     staged.mkdir(exist_ok=True)
     if profiling is not None:
-        (staged / "diagnostic-profiling.json").write_text(json.dumps(profiling), encoding="utf-8")
+        (staged / "diagnostic-profiling.json").write_text(
+            json.dumps({**profiling, "cadence": "before_each_round"}), encoding="utf-8",
+        )
     if contributor_intent:
         (staged / "contributor-intent.md").write_text(
             contributor_intent.strip() + "\n", encoding="utf-8",
@@ -418,28 +420,34 @@ def test_agent_optimization(tmp_path):
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
         )
-    profile_prompt = ""
-    if profiling is not None:
-        output = tmp_path / "baseline-profiling"
-        output.mkdir()
+    def profile_retained(evidence_id, remaining):
+        from inferrsi.harness.manager import read_session_records
+
+        _, state, _ = read_session_records(campaign)
+        retained = state["comparison_parent"]
+        snapshot = (campaign / retained["path"]).resolve(strict=True)
+        assert snapshot.is_relative_to(campaign.resolve())
+        output = tmp_path / "round-profiling" / evidence_id
+        output.mkdir(parents=True)
         profile_result = output / "summary.json"
         subprocess.run(
-            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(project),
+            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
              "--protocol", str(staged)],
-            cwd=config_path.parent, env=environment, check=True,
+            cwd=config_path.parent, env=environment, check=True, timeout=remaining,
         )
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
-        summary["baseline_revision"] = source_revision
+        summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
+                       retained_score=retained["score"])
         summary_text = json.dumps(summary, indent=2) + "\n"
         if artifacts:
-            (Path(artifacts) / "baseline-profile-summary.json").write_text(
+            artifact_directory = Path(artifacts)
+            (artifact_directory / f"round-profile-{evidence_id}.json").write_text(
                 summary_text, encoding="utf-8",
             )
-        profile_prompt = (
-            "\nUse this diagnostic baseline trace before the first candidate. In the diagnosis "
-            "and hypothesis, name at least one measured hotspot and explain the expected effect. "
-            "The trace is separate from benchmark timing.\n" + summary_text
-        )
+            baseline_profile = artifact_directory / "baseline-profile-summary.json"
+            if retained["kind"] == "baseline" and not baseline_profile.exists():
+                baseline_profile.write_text(summary_text, encoding="utf-8")
+        return summary
     prompt = (
         f"{task_prompt.strip()}\n\n"
         f"Campaign directory: {campaign}\n"
@@ -449,7 +457,6 @@ def test_agent_optimization(tmp_path):
         "Request independent final retesting. Keep the frozen "
         "protocol, request inputs and gates intact. Report evidence even if the goal is missed.\n"
     )
-    prompt += profile_prompt
     if contributor_intent:
         prompt += (
             "\nHuman contributor intent for the upstream gate (frozen for this campaign):\n"
@@ -489,6 +496,14 @@ def test_agent_optimization(tmp_path):
         )
     relay = shlex.join([sys.executable, str(Path(__file__).with_name("agent_measurement.py")),
                         str(tmp_path / "agent-measurement")])
+    if profiling is not None:
+        prompt += (
+            f"Before editing in every round, restore the retained source and run {relay} profile. "
+            "Use the fresh diagnostic trace and settled measurements to analyze the retained "
+            "version's bottleneck. Record the diagnosis before editing. Cite the returned "
+            "evidence ID and a measured hotspot with its time or count in your round hypothesis, "
+            "and explain the expected effect. Profile replay is separate from scored timing.\n"
+        )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
         f"Request independent retesting with {relay} final --reason '<why search stopped>'. "
@@ -506,6 +521,7 @@ def test_agent_optimization(tmp_path):
             search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
                 environment, agent_environment, timeout, cli, campaign,
+                profile=profile_retained if profiling is not None else None,
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure
