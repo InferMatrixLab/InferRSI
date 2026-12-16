@@ -18,7 +18,6 @@ from test_agent_optimization import (
     _find_omni_checkout,
     _model_environment,
     _private_log_values,
-    _redact_log_line,
     _save_agent_log,
     _save_codex_usage,
     _stream_measurement_logs,
@@ -132,6 +131,8 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             pytest.skip("Set INFERRSI_TEST_DIRECT_CODEX_COMMIT to opt into the direct arm")
     assert re.fullmatch(r"[0-9a-f]{40}", revision)
     config = json.loads(TASK.read_text(encoding="utf-8"))
+    intent = config["upstream_pr"]["contributor_intent"]
+    assert isinstance(intent, str) and intent.strip(), "Set upstream_pr.contributor_intent"
     bench = config["omni_bench"]
     directions = bench["metrics"]
     project = _find_omni_checkout()
@@ -208,14 +209,6 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "measurements": measurements,
         })
 
-    def save_log(source, name):
-        if source.is_file() and not source.is_symlink():
-            with source.open(encoding="utf-8", errors="replace") as stream, (
-                output / f"direct-{name}.log"
-            ).open("w", encoding="utf-8") as destination:
-                for line in stream:
-                    destination.write(_redact_log_line(line, private_log_values))
-
     def measure(snapshot, name, cutoff, *, phase="observe-snapshot"):
         directory = tmp_path / name
         directory.mkdir()
@@ -223,17 +216,13 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         remaining = cutoff - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Direct Codex measurement budget expired")
-        try:
-            print(f"Direct Codex measurement: {name} ({phase})", flush=True)
-            with _stream_measurement_logs(tmp_path, [f"{name}/*/pytest.log"], private_log_values):
-                subprocess.run(
-                    [*benchmark, phase, str(result), "--snapshot", str(snapshot),
-                     "--protocol", str(protocol), "--timeout-seconds", str(remaining)],
-                    timeout=remaining, check=True,
-                )
-        finally:
-            for log in sorted(directory.glob("*/pytest.log")):
-                save_log(log, f"{name}-{log.parent.name}-pytest")
+        print(f"Direct Codex measurement: {name} ({phase})", flush=True)
+        with _stream_measurement_logs(tmp_path, [f"{name}/*/pytest.log"], private_log_values):
+            subprocess.run(
+                [*benchmark, phase, str(result), "--snapshot", str(snapshot),
+                 "--protocol", str(protocol), "--timeout-seconds", str(remaining)],
+                timeout=remaining, check=True,
+            )
         raw = result.read_bytes()
         observation = json.loads(raw)
         if phase == "observe-snapshot":
@@ -269,6 +258,10 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "Before editing, analyze the bottleneck of this retained checkout using the fresh "
             "profiler trace and measured metrics below. Record your diagnosis and hypothesis "
             "with the profile name, a kernel duration or call count, and the expected effect. "
+            "The driver will test your hypothesis. You need not prove the gain before "
+            "submitting a safe, evidence-based change. If blocked, explain why.\n"
+            "Human contributor intent for the upstream gate (frozen for this campaign):\n"
+            f"{intent.strip()}\n"
             f"Diagnostic evidence ({profile_name}): {json.dumps(evidence)}. "
             f"Baseline metrics: {json.dumps(_aggregate([baseline_metrics], directions))}. "
             f"Last measured feedback: {json.dumps(feedback)}."
@@ -331,6 +324,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             "best_candidate": {"candidate_id": hashlib.sha256(best_patch).hexdigest()},
         })
         summarize()
+    assert rounds, "No candidate patch submitted for measurement. See agent.log for blockers."
     assert best_patch, "No candidate improved both scenarios without metric regression"
 
     final_baselines = []
