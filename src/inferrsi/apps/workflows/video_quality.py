@@ -38,6 +38,9 @@ def prepare(args):
     review = getattr(args, "review_proxy_defects", False)
     if type(review) is not bool or (review and mode != "gates"):
         raise ValueError("--review-proxy-defects requires --quality-mode gates")
+    required = getattr(args, "require_vbench", None)
+    if required is not None and (mode != "gates" or required not in ("final", "always")):
+        raise ValueError("--require-vbench final|always requires --quality-mode gates")
     loss = getattr(args, "max_loss_pct", None)
     if loss is None:
         raise ValueError("An explicit --max-loss-pct is required")
@@ -100,6 +103,8 @@ def prepare(args):
         plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION)
         if review:
             plan["review_proxy_defects"] = True
+        if required is not None:
+            plan["require_vbench"] = required
     if getattr(args, "risk_pct", None) is not None:
         from ...benchmark.validators.vbench_sequential import configure
 
@@ -191,6 +196,7 @@ def prepare(args):
             "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
             "quality_mode": mode, "output_gates": gates, "generation_mode": generation_mode,
             **({"review_proxy_defects": True} if review else {}),
+            **({"require_vbench": required} if required is not None else {}),
             "quality_order": "after_performance", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
             "quality_command": quality_command, "validation_budget": budget,
@@ -333,6 +339,9 @@ def register(commands):
     freeze.add_argument("--first-seed", type=int, default=0)
     freeze.add_argument("--selection-seed", type=int, required=True)
     freeze.add_argument("--quality-mode", choices=("gates", "full"), default="gates")
+    freeze.add_argument("--require-vbench", choices=("final", "always"),
+                        help="Require full scores for final or all non-rejected candidates "
+                             "even when every frame clears the pixel gates.")
     freeze.add_argument("--review-proxy-defects", action="store_true",
                         help="Score blur or appearance alerts on the complete target. "
                              "An aggregate pass still requires review.")

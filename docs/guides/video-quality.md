@@ -61,6 +61,19 @@ round keeps its performance data and the next candidate can be tried. A
 sequential session keeps its existing rule for inconclusive attempts and
 blocks pending retry. Neither path offers a manual override.
 
+To keep pixel shortcuts during search and verify the independent final,
+freeze `--require-vbench final` with `video-quality prepare --quality-mode gates`.
+Use `--require-vbench always` to measure agreement during search as well.
+Omitting the option keeps pixel acceptance available in both phases.
+The protocol binds this choice to the execution and offline replay.
+A scored candidate reports `pixel_shortcut_eligible` when the comparison
+completes. A true value means every screen would have passed without scoring.
+The complete score determines the quality verdict in that case.
+
+Both options work with `--review-proxy-defects`. A proxy alert still blocks
+promotion even if the score passes. Budget for scoring both sides on the first
+fallback. Subsequent comparisons can reuse the verified baseline score.
+
 In gates mode, `run --full-target` bypasses the pixel shortcut. Hard defects
 can still stop generation. A study of rejected candidates needs an independent
 complete scoring run for each such candidate.

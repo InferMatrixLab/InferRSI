@@ -39,13 +39,15 @@ def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811 -- share
     monkeypatch.setattr(video_rules, "__file__", str(Path(__file__).parents[1]
                                                    / "fixtures/video_screen.py"))
     protocol = old.parent / "gates-protocol"
-    loss = 1 if getattr(request, "param", None) == "explicit_loss" else 3
+    kind = getattr(request, "param", None)
+    loss = 1 if kind == "explicit_loss" else 3
     prepare(Namespace(output=protocol, adapter=adapter, vbench_root=old.parent / "upstream",
                       profile=old.parent / "profile.json", metadata=None,
                       prompt_count=2, seed_count=1, first_seed=42, selection_seed=19,
                       max_loss_pct=loss, scorer_python=Path(sys.executable), scorer_runtime_root=[],
                       quality_mode="gates", output_dtype="uint8", min_psnr_db=45, min_ssim=.995,
-                      review_proxy_defects=getattr(request, "param", None) == "review",
+                      review_proxy_defects=kind == "review",
+                      require_vbench=kind if kind in ("always", "final") else None,
                       min_sharpness_ratio=.2, max_style_distance=.25))
     return protocol, baseline, candidate, cache, output
 
@@ -61,7 +63,12 @@ def test_cli_gates_require_task_thresholds_and_output_dtype(tmp_path):
     assert missing_loss.value.code == 2
     args = parser.parse_args([*command, "--max-loss-pct", "1"])
     assert args.quality_mode == "gates" and args.seed_count == 1 and args.risk_pct is None
-    assert args.review_proxy_defects is False
+    assert args.review_proxy_defects is False and args.require_vbench is None
+    score = parser.parse_args([*command, "--max-loss-pct", "1", "--require-vbench", "final"])
+    assert score.require_vbench == "final"
+    score.quality_mode = "full"
+    with pytest.raises(ValueError, match="requires --quality-mode gates"):
+        prepare(score)
     invalid = parser.parse_args([*command, "--max-loss-pct", "1", "--quality-mode", "full",
                                  "--review-proxy-defects"])
     with pytest.raises(ValueError, match="requires --quality-mode gates"):
@@ -138,6 +145,26 @@ def test_infrastructure_failure_keeps_rule_basis_and_never_passes(gates_fixture,
     assert result["verdict"] == "INCONCLUSIVE" and result["quality_passed"] is None
     assert result["assessment_basis"] == video_rules.VERSION
     assert result["planned"] == {"videos": 2, "dimensions": 1}
+
+
+@pytest.mark.parametrize("gates_fixture", ["final"], indirect=True)
+def test_frozen_final_scores_even_a_pixel_match(gates_fixture, tmp_path):
+    plan = vbench.read(gates_fixture[0] / "quality.json")
+    assert plan["require_vbench"] == "final"
+    write_json(gates_fixture[2] / "config.json", {"quality": 0.95, "pixel_match": True})
+    search = run_fixture(gates_fixture)
+    assert search["verdict"] == "PASS" and search["vbench_status"] == "not_performed"
+    assert assessment(gates_fixture, search)["verdict"] == "PASS"
+    final = run_fixture(gates_fixture, phase="final", attempt="f1", directory=tmp_path / "final")
+    assert final["verdict"] == "FAIL" and final["vbench_status"] == "performed"
+    assert final["pixel_shortcut_eligible"] is True
+    assert final["relative_loss_pct"] == pytest.approx(5)
+    assert assessment(gates_fixture, final)["verdict"] == "FAIL"
+    manifest = Path(final["candidate_evidence"])
+    write_json(manifest, {**vbench.read(manifest), "route": "pixels"})
+    invalid = assessment(gates_fixture, final)
+    assert invalid["verdict"] == "INCONCLUSIVE"
+    assert "Frozen policy requires VBench" in invalid["detail"]
 
 
 def test_full_target_cannot_be_replayed_as_pixel_acceptance(gates_fixture):
@@ -236,6 +263,7 @@ def test_proxy_review_replays_full_target_without_promoting(gates_fixture, quali
     assert result["verdict"] == verdict
     assert result["quality_passed"] is (False if verdict == "FAIL" else None)
     assert result["vbench_verdict"] == ("FAIL" if verdict == "FAIL" else "PASS")
+    assert result["pixel_shortcut_eligible"] is False
     assert result["vbench_status"] == "performed"
     assert result["completed"] == {"videos": 2, "dimensions": 16}
     assert set(result["proxy_alerts"]) == {r["id"] for r in plan["requests"]}
@@ -311,14 +339,23 @@ def test_fallback_with_uncovered_dimensions_has_a_valid_subset_total(gates_fixtu
                                       folder, result["candidate_identity"])
 
 
-@pytest.mark.parametrize("change", ["media", "observation", "missing_hash", "route"])
+@pytest.mark.parametrize("change", [
+    "media", "observation", "missing_hash", "route", "manifest",
+    "steps/generate-000000/result.json", "steps/screen-000000/result.json",
+    "steps/screen-000000/execution.json",
+])
 def test_malformed_retained_gates_cannot_accept(gates_fixture, change):
     write_json(gates_fixture[2] / "config.json", {"quality": 1, "latency": 5})
     result = run_fixture(gates_fixture)
     root = Path(result["candidate_evidence"]).parent
     manifest = vbench.read(root / "completed.json")
     observation = "steps/generate-000000/result.json"
-    if change == "missing_hash":
+    if change == "manifest":
+        manifest = []
+    elif change.startswith("steps/"):
+        write_json(root / change, [])
+        manifest["evidence"][change] = sha256(root / change)
+    elif change == "missing_hash":
         manifest["evidence"].pop(observation)
     elif change == "route":
         manifest.pop("mode")
@@ -363,6 +400,7 @@ def test_complete_partial_aggregate_equals_classic_aggregate():
     assert {key: subset[key] for key in full} == full
 
 
+@pytest.mark.parametrize("gates_fixture", [None, "final"], indirect=True)
 def test_project_session_performance_first_and_rule_gate_final(gates_fixture, capsys):
     from inferrsi.apps.cli import main
     from inferrsi.harness.manager import read_session_records
@@ -374,15 +412,21 @@ def test_project_session_performance_first_and_rule_gate_final(gates_fixture, ca
     slow = submit(root, source, capsys)
     assert slow["assessment"]["reason"] == "performance_gate_not_met"
     assert not (root / "quality-cache").exists()
-    write_json(source / "config.json", {"quality": 1, "latency": 5})
+    required = vbench.read(gates_fixture[0] / "quality.json").get("require_vbench") == "final"
+    write_json(source / "config.json", {"quality": 0.95, "pixel_match": True, "latency": 5})
     fast = submit(root, source, capsys)
     assert fast["assessment"]["verdict"] == "PASS"
+    assert not list((root / "quality-cache").rglob("steps/score"))
     assert main(["session", "final", "--directory", str(root),
-                 "--reason", "Synthetic gate search complete"]) == 0
+                 "--reason", "Synthetic gate search complete"]) == (2 if required else 0)
     capsys.readouterr()
     _, state, _ = read_session_records(root)
-    assert state["final"]["assessment"]["verdict"] == "PASS"
-    assert not list((root / "quality-cache").rglob("steps/score"))
+    assert state["final"]["assessment"]["verdict"] == ("FAIL" if required else "PASS")
+    result = vbench.read(root / state["final"]["path"] / "execution/quality-candidate/result.json")
+    assert result["candidate_identity"]["phase"] == "final"
+    assert result["vbench_status"] == ("performed" if required else "not_performed")
+    if required:
+        assert result["pixel_shortcut_eligible"] and result["relative_loss_pct"] == pytest.approx(5)
 
 
 @pytest.mark.parametrize("gates_fixture", ["review"], indirect=True)

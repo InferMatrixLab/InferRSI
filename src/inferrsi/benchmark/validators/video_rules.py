@@ -99,7 +99,10 @@ def load_rgb(path, contract):
 def _sharpness(rgb):
     import numpy as np
 
-    gray = np.mean(rgb.astype(np.float64), axis=2)
+    # RGB is uint8. Sum exactly before taking the same float64 mean.
+    total = np.add(rgb[:, :, 0], rgb[:, :, 1], dtype=np.uint16)
+    total += rgb[:, :, 2]
+    gray = total / 3
     padded = np.pad(gray, 1, mode="edge")
     laplacian = (padded[:-2, 1:-1] + padded[2:, 1:-1] + padded[1:-1, :-2]
                  + padded[1:-1, 2:] - 4 * gray)
@@ -115,14 +118,14 @@ def _style_distance(reference, candidate):
     import numpy as np
 
     distances = []
-    height, width = reference.shape[:2]
-    for ys in np.array_split(np.arange(height), 2):
-        for xs in np.array_split(np.arange(width), 2):
-            left = reference[ys[:, None], xs].reshape(-1, 3)
-            right = candidate[ys[:, None], xs].reshape(-1, 3)
+    # Match array_split on odd sizes without forming two full RGB copies.
+    h, w = ((size + 1) // 2 for size in reference.shape[:2])
+    for ys in (slice(None, h), slice(h, None)):
+        for xs in (slice(None, w), slice(w, None)):
             for channel in range(3):
-                p, q = (np.bincount(x[:, channel], minlength=256) / len(x)
-                        for x in (left, right))
+                regions = (image[ys, xs, channel] for image in (reference, candidate))
+                p, q = (np.bincount(region.ravel(), minlength=256) / region.size
+                        for region in regions)
                 distances.append(float(np.abs(np.cumsum(p) - np.cumsum(q)).sum() / 255))
     return max(distances)
 
@@ -137,16 +140,23 @@ def measure_pair(reference, candidate, gates):
         raise ValueError("Screening requires matched uint8 RGB videos, at least 7x7")
     frames = []
     for index, (left, right) in enumerate(zip(reference, candidate)):
-        difference = left.astype(np.float64) - right.astype(np.float64)
-        mse = float(np.mean(difference ** 2))
-        psnr = "inf" if mse == 0 else 10 * math.log10(255 ** 2 / mse)
-        ssim = float(structural_similarity(left, right, channel_axis=2, data_range=255))
-        ref_sharp, cand_sharp = _sharpness(left), _sharpness(right)
+        ref_sharp = _sharpness(left)
+        if reference is candidate:
+            # Baseline self-checks still need every frame's black and flat-reference state.
+            psnr, ssim, style, cand_sharp = "inf", 1.0, 0.0, ref_sharp
+        else:
+            difference = np.subtract(left, right, dtype=np.float64)
+            np.square(difference, out=difference)
+            mse = float(np.mean(difference))
+            psnr = "inf" if mse == 0 else 10 * math.log10(255 ** 2 / mse)
+            ssim = float(structural_similarity(left, right, channel_axis=2, data_range=255))
+            cand_sharp = _sharpness(right)
+            style = _style_distance(left, right)
         # A flat reference cannot establish a relative blur regression.
         sharpness = cand_sharp / ref_sharp if ref_sharp else None
         frames.append({"index": index, "psnr_db": psnr, "ssim": ssim,
                        "sharpness_ratio": sharpness,
-                       "style_distance": _style_distance(left, right),
+                       "style_distance": style,
                        "black": bool(np.max(right) <= gates.black_level)})
     return {"version": VERSION, "frames": frames,
             "black_video": all(frame["black"] for frame in frames)}
@@ -222,7 +232,8 @@ def main():
     else:
         reference = load_rgb(args.reference, contract)
         try:
-            candidate = load_rgb(args.candidate, contract)
+            candidate = (reference if str(args.reference) == str(args.candidate)
+                         else load_rgb(args.candidate, contract))
         except ValueError as error:
             report = {"version": VERSION, "contract_errors": [str(error)],
                       "frames": [], "black_video": False}

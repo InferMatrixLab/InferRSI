@@ -78,6 +78,7 @@ def shared_fixture(quality_fixture, monkeypatch, request):  # noqa: F811
             scorer_runtime_root=[],
             quality_mode="gates",
             review_proxy_defects=getattr(request, "param", None) == "review",
+            require_vbench="always" if getattr(request, "param", None) == "always" else None,
             generation_mode="per_side",
             min_psnr_db=45,
             min_ssim=0.995,
@@ -108,6 +109,24 @@ def test_later_black_video_stops_shared_generation_after_proxy_alert(shared_fixt
     assert assessment(shared_fixture, result)["verdict"] == "FAIL"
 
 
+@pytest.mark.parametrize("shared_fixture", ["always"], indirect=True)
+@pytest.mark.parametrize("black", [True, False])
+def test_always_scores_shared_pixel_matches_but_stops_at_hard_defects(shared_fixture, black):
+    config = {"quality": 1, "pixel_match": True}
+    if black:
+        config["black_request"] = 0
+    write_json(shared_fixture[2] / "config.json", config)
+    result = run_fixture(shared_fixture)
+    if black:
+        assert result["verdict"] == "FAIL" and result["completed"]["videos"] == 1
+        assert not list(shared_fixture[4].rglob("steps/score"))
+    else:
+        assert result["verdict"] == "PASS" and result["vbench_status"] == "performed"
+        assert result["pixel_shortcut_eligible"] is True
+        assert result["completed"] == {"videos": 6, "dimensions": 16}
+    assert assessment(shared_fixture, result)["verdict"] == result["verdict"]
+
+
 def test_one_context_for_all_six_requests_and_actual_receipt(shared_fixture):
     write_json(shared_fixture[2] / "config.json", {"quality": 1, "latency": 5})
     result = run_fixture(shared_fixture)
@@ -128,6 +147,9 @@ def test_one_context_for_all_six_requests_and_actual_receipt(shared_fixture):
         if os.name != "nt":
             assert {r["pid"] for r in recorded} == {receipt["pid"]}
         assert not list(run.glob("steps/generate-*/execution.json"))
+    target = Path(result["candidate_evidence"]).parent
+    assert vbench.coverage(plan, target) == {"videos": 6, "dimensions": 0}
+    assert vbench.coverage({**plan, "max_loss_pct": 7}, target)["videos"] == 0
     before = [events(s) for s in shared_fixture[1:3]]
     assert run_fixture(shared_fixture)["verdict"] == "PASS"
     assert [events(s) for s in shared_fixture[1:3]] == before

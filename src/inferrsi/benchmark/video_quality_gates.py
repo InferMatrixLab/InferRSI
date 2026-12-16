@@ -14,7 +14,7 @@ MODE = "video-output-gates-v1"
 
 
 def _receipt(directory, stage):
-    result = vbench.read(directory / "steps" / stage / "execution.json")
+    result = vbench.read_object(directory / "steps" / stage / "execution.json")
     if (result.get("status") != "completed" or result.get("returncode") != 0
             or result.get("cleanup_verified") is not True):
         raise ValueError("Incomplete output-gate execution or unconfirmed cleanup")
@@ -26,7 +26,7 @@ def _manifest(directory, name, binding, **fields):
 
 
 def _inspect_manifest(directory, name, binding, required=()):
-    document = vbench.read(directory / name)
+    document = vbench.read_object(directory / name)
     if document.get("identity") != binding or vbench.read(directory / "identity.json") != binding:
         raise ValueError("Output gates belong to another execution identity")
     files = document.get("evidence")
@@ -71,8 +71,8 @@ def _generated(plan, directory, binding, ids):
         stage = "generate-" + request["id"]
         if not shared:
             _receipt(directory, stage)
-        payload = vbench.read(directory / (stage + ".json"))
-        result = vbench.read(directory / "steps" / stage / "result.json")
+        payload = vbench.read_object(directory / (stage + ".json"))
+        result = vbench.read_object(directory / "steps" / stage / "result.json")
         vbench_device.validate_generation(plan, result)
         if (payload != {**request, "identity": binding, "generation": plan["generation"],
                         "output": payload.get("output")}
@@ -84,10 +84,10 @@ def _generated(plan, directory, binding, ids):
 def _pair(plan, reference, candidate, binding, request, *, baseline=False):
     stage = ("screen-baseline-" if baseline else "screen-") + request["id"]
     _receipt(candidate, stage)
-    report = vbench.read(candidate / "steps" / stage / "result.json")
+    report = vbench.read_object(candidate / "steps" / stage / "result.json")
     gates = video_rules.OutputGates(**plan["output_gates"])
-    observations = [vbench.read(root / "steps" / ("generate-" + request["id"]) /
-                               "result.json").get("output_observation")
+    observations = [vbench.read_object(root / "steps" / ("generate-" + request["id"]) /
+                                      "result.json").get("output_observation")
                     for root in (reference, candidate)]
     contract = video_rules.video.MediaContract(**plan["media_contract"])
     if video_rules.observation_errors(observations[0], contract, gates):
@@ -156,6 +156,15 @@ def inspect_baseline(plan, directory, binding):
             raise ValueError("Baseline media fails output validation")
 
 
+def _requires_score(plan, binding):
+    policy = plan.get("require_vbench")
+    if policy is None:
+        return False
+    if policy not in ("always", "final") or binding.get("phase") not in ("search", "final"):
+        raise ValueError("Invalid frozen scoring policy or candidate phase")
+    return policy == "always" or binding["phase"] == "final"
+
+
 def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
     """No model, decoder, process, or network execution during assessment."""
     base = {"verdict": "INCONCLUSIVE", "quality_passed": None,
@@ -194,7 +203,10 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
                     "defects": results[-1]["defects"]}
         if failures or len(ids) != len(plan["requests"]):
             raise ValueError("Pixel/VBench acceptance requires every selected request")
+        required = _requires_score(plan, candidate_binding)
         if completion["route"] == "pixels":
+            if required:
+                raise ValueError("Frozen policy requires VBench for this phase")
             if any(name in completion["evidence"] or (candidate / name).exists()
                    for name in ("observations.json", "steps/score/result.json",
                                 "steps/score/execution.json")):
@@ -210,6 +222,7 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
         reference = vbench.inspect_run(plan, baseline, baseline_binding)
         measured = vbench.inspect_run(plan, candidate, candidate_binding)
         result = vbench.compare_aggregates(plan, reference, measured)
+        base["pixel_shortcut_eligible"] = all(r["verdict"] == "PASS" for r in results)
         if alerts:
             result["vbench_verdict"] = result["verdict"]
             if result["verdict"] == "PASS":
@@ -223,7 +236,7 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
 
 
 def _retain(directory, label, source, name):
-    document = vbench.read(source / name)
+    document = vbench.read_object(source / name)
     files = {**document["evidence"], name: sha256(source / name)}
     retained = {}
     for relative, expected in files.items():
@@ -273,6 +286,7 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
                       "videos": len(plan["requests"]), "dimensions": 0}}
         target, name = reference, "media-completed.json"
     else:
+        force_full = _requires_score(plan, candidate_binding) or force_full
         target, name = directory / "candidate-quality", "completed.json"
         if not (target / name).is_file():
             similar = True
@@ -309,7 +323,7 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
                             launch=launch, deadline=deadline, python=python,
                             completion_fields={"mode": MODE, "route": "vbench",
                                                "request_ids": generated})
-        elif force_full and vbench.read(target / name).get("route") == "pixels":
+        elif force_full and vbench.read_object(target / name).get("route") == "pixels":
             raise ValueError("Use a new attempt for forced VBench validation")
         result = assess(plan, reference, target, baseline_binding, candidate_binding)
     check_assets(plan)

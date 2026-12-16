@@ -98,3 +98,53 @@ error rate, collect independent positive and negative candidates, and hold
 out calibration data. Pair every shortcut with a complete reference and
 measure actual time by route. A larger fixed target, pre-encoding checks,
 same-device scoring and managed Harness verification remain outstanding.
+
+## A pixel pass can miss temporal flicker
+
+A second synthetic control tests the other direction of disagreement.
+Take the same five baseline files and alter only the lamp clip. On decoded
+YUV420p, add six luma levels on even frames and subtract six on odd frames
+using FFmpeg's `lutyuv` filter. Encode the filtered video with lossless x264
+(`-crf 0`). A no-filter round trip produced identical decoded RGB on all
+107 frames. The scoring target is video only.
+
+| Evidence | Original | Alternating luma |
+|---|---:|---:|
+| Temporal flickering score | 0.972015 | 0.934804 |
+| Five-prompt aggregate | 0.807220 | 0.792619 |
+| Relative loss | — | 1.809% |
+
+All 535 frame pairs passed the original screen. On the modified clip the
+minimum PSNR was 31.24 dB, minimum SSIM 0.9645, minimum sharpness ratio
+0.9945 and maximum appearance distance 0.02743. Each frame stays close to
+its reference, but the sign of the brightness change alternates. Adjacent
+frames differ more, which the flickering metric measures. Recomputing all
+eight dimensions independently on both sides reproduced the original
+baseline and rejected this synthetic candidate at the pilot tolerance.
+
+This single constructed example disproves a guarantee of aggregate
+agreement. It cannot estimate the error rate on model candidates. For a
+comparison study use `--require-vbench always` to collect the reference for
+pixel matches. For search with an independently scored final use
+`--require-vbench final`. Either option can be combined with
+`--review-proxy-defects`. A hard rejection still needs independent
+collection to establish a reference label.
+
+## Cost of the decoded screen
+
+Baseline self-checks reuse a single decode for the same path. They still
+measure reference sharpness and black frames. The paired path keeps float64
+squared differences and uses exact uint16 RGB sums and slices for the same
+four histogram regions. No frame is sampled out.
+
+| Windows CPU stage | Before (s) | After (s) | Frame pairs |
+|---|---:|---:|---:|
+| Five baseline self-checks | 249.85 | 18.14 | 535 |
+| Fifteen candidate pairs and one A/A | 797.87 | 706.91 | 1,712 |
+
+The decoded frame reports and decisions matched exactly, also on 952
+synthetic frame pairs. Timings are one call per input and version with
+dependencies loaded, from RGB decoding through metric computation.
+The paired runs alternated order. The optimized self-checks ran separately.
+CPU load was not isolated. These timings exclude generation, VBench,
+worker startup and receipt handling. They cannot establish session speedup.

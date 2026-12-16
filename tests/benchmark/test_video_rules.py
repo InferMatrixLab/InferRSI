@@ -1,11 +1,13 @@
 """Numeric output gates on actual arrays; no model-quality calibration claim."""
 
 import json
-from dataclasses import replace
+import math
+import sys
+from dataclasses import asdict, replace
 
 import pytest
 
-from inferrsi.benchmark.validators import video
+from inferrsi.benchmark.validators import vbench_context, video
 from inferrsi.benchmark.validators import video_rules as rules
 
 
@@ -126,3 +128,65 @@ def test_rgb_decode_preserves_all_frames_and_checks_contract(arrays, monkeypatch
     else:
         assert np.array_equal(rules.load_rgb("video.mp4", contract), reference)
         assert "-noautorotate" in calls[1] and "rgb24" in calls[1]
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_screen_decodes_only_distinct_inputs(arrays, gates, tmp_path, monkeypatch, same_file):
+    _, reference = arrays
+    reference[1] = 64  # Flat reference has no relative sharpness.
+    reference[2] = 0
+    candidate = reference.copy() if same_file else reference + 1
+    expected = rules.measure_pair(reference, candidate, gates)
+    ref = tmp_path / "reference.mp4"
+    ref.write_bytes(b"reference")
+    other = ref if same_file else tmp_path / "candidate.mp4"
+    if not same_file:
+        other.write_bytes(b"candidate")
+    contract = video.MediaContract(width=16, height=16, frames=3, fps="8/1")
+    protocol = {"output_gates": asdict(gates), "media_contract": asdict(contract)}
+    (tmp_path / "quality.json").write_text(json.dumps(protocol))
+    observation = rules.observe_output(reference)
+    result = tmp_path / "observation.json"
+    result.write_text(json.dumps({"output_observation": observation}))
+    output = tmp_path / "screen.json"
+    loads = []
+
+    def load(path, request):
+        assert request == contract
+        loads.append(path)
+        return reference if path == ref else candidate
+
+    monkeypatch.setattr(vbench_context, "block_implicit_downloads", lambda: None)
+    monkeypatch.setattr(rules, "load_rgb", load)
+    monkeypatch.setattr(sys, "argv", [
+        "screen.py", "--protocol", str(tmp_path), "--reference", str(ref),
+        "--candidate", str(other), "--reference-result", str(result),
+        "--candidate-result", str(result), "--result", str(output)])
+    rules.main()
+    actual = json.loads(output.read_text())
+    assert loads == ([ref] if same_file else [ref, other])
+    assert actual == {**expected, "reference_sha256": rules.sha256(ref),
+                      "candidate_sha256": rules.sha256(other), "gates": asdict(gates),
+                      "output_observations": [observation, observation]}
+
+
+def test_self_screen_still_checks_black_and_blur(arrays, gates):
+    _, frames = arrays
+    strict = replace(gates, min_sharpness_ratio=1.01)
+    report = rules.measure_pair(frames, frames, strict)
+    assert rules.assess_pair(report, strict)["reason"] == "output_defect"
+    frames[:] = 0
+    black = rules.measure_pair(frames, frames, gates)
+    assert rules.assess_pair(black, gates)["defects"] == ["black_video"]
+
+
+def test_rgb_extremes_use_wide_arithmetic_and_larger_first_grid_cell(arrays, gates):
+    np, _ = arrays
+    reference = np.zeros((1, 7, 9, 3), dtype=np.uint8)
+    reference[0, 0, 0] = 255
+    candidate = reference.copy()
+    candidate[0, 0, 0, :2] = 0
+    frame, = rules.measure_pair(reference, candidate, gates)["frames"]
+    assert frame["psnr_db"] == pytest.approx(10 * math.log10(7 * 9 * 3 / 2))
+    assert frame["sharpness_ratio"] == pytest.approx(1 / 9)
+    assert frame["style_distance"] == pytest.approx(1 / (4 * 5))

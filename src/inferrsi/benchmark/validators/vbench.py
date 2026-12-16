@@ -47,6 +47,13 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def read_object(path):
+    value = read(path)
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object in quality evidence")
+    return value
+
+
 def files_identity(root):
     """Hash regular resources, excluding interpreter caches, never following links."""
     root = Path(root)
@@ -322,8 +329,8 @@ def inspect_run(plan, directory, identity):
     from .vbench_device import validate_generation
 
     for request in plan["requests"]:
-        validate_generation(plan, read(directory / "steps" /
-                                       ("generate-" + request["id"]) / "result.json"))
+        result_path = directory / "steps" / ("generate-" + request["id"]) / "result.json"
+        validate_generation(plan, read_object(result_path))
         media = request["media"]
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):
@@ -414,6 +421,20 @@ def planned_coverage(plan):
 
 def coverage(plan, directory):
     """Report confirmed generation separately from dimension scoring progress."""
+    if plan.get("generation_mode") == "per_side":
+        from ..video_quality_generation import inspect
+
+        try:
+            binding = read_object(directory / "identity.json")
+            if binding.get("protocol_sha256") != digest(plan):
+                raise ValueError("Generation belongs to another protocol")
+            result = read_object(directory / "steps/generation/result.json")
+            ids = inspect(plan, directory, binding, result["request_ids"])
+            completed = sum((directory / request["media"]).is_file()
+                            for request in plan["requests"][:len(ids)])
+        except (OSError, ValueError, TypeError, KeyError):
+            completed = 0
+        return {"videos": completed, "dimensions": 0}
     completed = 0
     for request in plan["requests"]:
         try:
