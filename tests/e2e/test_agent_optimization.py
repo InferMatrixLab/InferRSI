@@ -41,13 +41,14 @@ def _redact_log_line(text, private_values):
     return sanitized_text(text, default="", limit=None)
 
 
-def _save_agent_log(log, artifact_directory):
+def _save_agent_log(log, artifact_directory, *, private_values=None):
     if log.is_symlink() or not log.is_file():
         return
     artifact_directory.mkdir(parents=True, exist_ok=True)
-    private_values = _private_log_values()
-    encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
-    private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
+    if private_values is None:
+        private_values = _private_log_values()
+        encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
+        private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
     with log.open(encoding="utf-8", errors="replace") as source, (
         artifact_directory / "agent.log"
     ).open("w", encoding="utf-8") as destination:
@@ -55,17 +56,33 @@ def _save_agent_log(log, artifact_directory):
             destination.write(_redact_log_line(line, private_values))
 
 
-@contextmanager
+def _save_codex_usage(log, artifact_directory):
+    usage = codex_usage(log)
+    usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
+    (artifact_directory / "agent-usage.json").write_text(
+        json.dumps(usage, indent=2) + "\n", encoding="utf-8",
+    )
+    return usage
+
+
 def _stream_upstream_logs(campaign, *attempt_patterns):
-    private_values = _private_log_values()
+    patterns = [
+        f"{pattern}/execution/{suffix}"
+        for pattern in attempt_patterns
+        for suffix in ("*/*/pytest.log", "*/stderr.log")
+    ]
+    return _stream_measurement_logs(campaign, patterns, _private_log_values())
+
+
+@contextmanager
+def _stream_measurement_logs(campaign, patterns, private_values):
+    campaign = campaign.resolve()
     offsets = {}
     stop = Event()
 
     def drain(*, complete=False):
-        for pattern in attempt_patterns:
-            logs = sorted(campaign.glob(f"{pattern}/execution/*/*/pytest.log"))
-            logs.extend(sorted(campaign.glob(f"{pattern}/execution/*/stderr.log")))
-            for log in logs:
+        for pattern in patterns:
+            for log in sorted(campaign.glob(pattern)):
                 try:
                     if (log.is_symlink() or not log.is_file()
                             or not log.resolve().is_relative_to(campaign)):
@@ -534,11 +551,7 @@ def test_agent_optimization(tmp_path):
             artifact_directory = Path(artifacts)
             _save_agent_log(agent_log, artifact_directory)
             if using_codex and agent_log.is_file():
-                usage = codex_usage(agent_log)
-                usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
-                (artifact_directory / "agent-usage.json").write_text(
-                    json.dumps(usage, indent=2) + "\n", encoding="utf-8",
-                )
+                usage = _save_codex_usage(agent_log, artifact_directory)
 
     try:
         subprocess.run(

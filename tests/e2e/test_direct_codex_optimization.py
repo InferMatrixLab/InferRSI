@@ -7,18 +7,21 @@ import re
 import subprocess
 import sys
 import time
-from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 
 import pytest
+from optimization_artifacts import measurement, write_benchmark_summary
 from test_agent_optimization import (
     _codex_command,
     _find_omni_checkout,
     _model_environment,
     _private_log_values,
     _redact_log_line,
+    _save_agent_log,
+    _save_codex_usage,
+    _stream_measurement_logs,
 )
 
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
@@ -164,16 +167,46 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", model_env["INFERRSI_E2E_MODEL_SNAPSHOT"])
     command = _codex_command(
-        ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write", "-"],
+        ["codex", "--ask-for-approval", "never", "exec", "--json",
+         "--sandbox", "workspace-write", "-"],
         agent_env, prepare=False,
     )
-    deadline = time.monotonic() + config["session"]["max_minutes"] * 60
+    started = time.monotonic()
+    deadline = started + config["session"]["max_minutes"] * 60
     search_deadline = deadline - config["session"]["final_reserve_seconds"]
 
     benchmark = [sys.executable, "-X", "utf8", "-m", "inferrsi", "benchmarks", "run",
                  "omni-http-e2e"]
     output = Path("buildkite-artifacts") if ci else tmp_path
     output.mkdir(exist_ok=True)
+    trials = []
+    rounds = []
+    usage = None
+    receipts = {}
+
+    def summarize(verdict="INCONCLUSIVE", final_id=None):
+        write_benchmark_summary(
+            output / "optimization-metrics.json", trials, rounds, source_revision=revision,
+            dataset=bench["dataset_id"], primary_metric=PRIMARY, usage=usage,
+            final_id=final_id, accepted=verdict == "PASS", verdict=verdict,
+            wall_seconds=time.monotonic() - started,
+        )
+
+    def sample(name, comparison=None, gate=None):
+        path, digest = receipts[name]
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("Direct benchmark measurement receipt changed")
+        return measurement(name, digest, {
+            **json.loads(raw), "comparison": comparison or {}, "performance_gate": gate,
+        })
+
+    def record(name, kind, measurements, verdict, selected, number=None):
+        trials.append({
+            "attempt_id": name, "kind": kind, "round": number, "reference_epoch": None,
+            "verdict": verdict, "reason": None, "selected": selected,
+            "measurements": measurements,
+        })
 
     def save_log(source, name):
         if source.is_file() and not source.is_symlink():
@@ -191,31 +224,28 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         if remaining <= 0:
             raise TimeoutError("Direct Codex measurement budget expired")
         try:
-            subprocess.run(
-                [*benchmark, phase, str(result), "--snapshot", str(snapshot),
-                 "--protocol", str(protocol), "--timeout-seconds", str(remaining)],
-                timeout=remaining, check=True,
-            )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            for log in sorted(directory.glob("*/pytest.log")):
-                with log.open(encoding="utf-8", errors="replace") as stream:
-                    tail = deque(stream, maxlen=50)
-                print(f"Upstream pytest output for {name}/{log.parent.name}", flush=True)
-                for line in tail:
-                    print(_redact_log_line(line, private_log_values), end="", flush=True)
-            raise
+            print(f"Direct Codex measurement: {name} ({phase})", flush=True)
+            with _stream_measurement_logs(tmp_path, [f"{name}/*/pytest.log"], private_log_values):
+                subprocess.run(
+                    [*benchmark, phase, str(result), "--snapshot", str(snapshot),
+                     "--protocol", str(protocol), "--timeout-seconds", str(remaining)],
+                    timeout=remaining, check=True,
+                )
         finally:
             for log in sorted(directory.glob("*/pytest.log")):
                 save_log(log, f"{name}-{log.parent.name}-pytest")
-        observation = json.loads(result.read_text(encoding="utf-8"))
+        raw = result.read_bytes()
+        observation = json.loads(raw)
         if phase == "observe-snapshot":
-            (output / f"direct-metrics-{name}.json").write_text(
-                json.dumps(observation, indent=2) + "\n", encoding="utf-8",
-            )
+            path = output / f"direct-metrics-{name}.json"
+            path.write_bytes(raw)
+            receipts[name] = path, hashlib.sha256(raw).hexdigest()
         return observation
 
     baseline_result = measure(baseline, "initial-baseline", search_deadline)
     baseline_metrics = baseline_result["metrics"]
+    record("initial-baseline", "baseline", [sample("initial-baseline")], "PASS", True)
+    summarize()
     feedback = {}
     best_patch = b""
     best_gain = 0
@@ -243,28 +273,64 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             f"Baseline metrics: {json.dumps(_aggregate([baseline_metrics], directions))}. "
             f"Last measured feedback: {json.dumps(feedback)}."
         )
-        agent_log = tmp_path / f"agent-{index}.log"
+        agent_log = tmp_path / "codex-raw.log"
+        label = f"Direct Codex round {index + 1}"
+        print(f"{label} started", flush=True)
+        status = "interrupted"
         try:
-            with agent_log.open("wb") as log:
+            with agent_log.open("ab") as log:
+                log.write(f"\n--- {label} ({profile_name}) ---\n".encode())
+                log.flush()
                 subprocess.run(
                     command, input=prompt.encode(), cwd=candidate, env=agent_env,
                     stdout=log, stderr=subprocess.STDOUT, check=True,
                     timeout=max(1, search_deadline - time.monotonic()),
                 )
+            status = "completed"
+        except subprocess.TimeoutExpired:
+            status = "timed out"
+            raise
+        except subprocess.CalledProcessError as exc:
+            status = f"failed with exit code {exc.returncode}"
+            raise
         finally:
-            save_log(agent_log, f"round-{index + 1}-codex")
+            print(f"{label} {status}", flush=True)
+            with agent_log.open("ab") as log:
+                log.write(f"\n--- {label} {status} ---\n".encode())
+            _save_agent_log(agent_log, output, private_values=private_log_values)
+            usage = _save_codex_usage(agent_log, output)
+            summarize()
         patch = _candidate_patch(candidate, revision)
         if not patch or patch == best_patch:
+            print(f"{label} skipped: no new patch", flush=True)
             continue
         snapshot = _checkout(project, revision, tmp_path / f"measure-source-{index}", patch)
-        measured = measure(snapshot, f"measurement-{index}", search_deadline)
+        name = f"measurement-{index}"
+        step = {"candidate_id": hashlib.sha256(patch).hexdigest()}
+        rounds.append(step)
+        summarize()
+        measured = measure(snapshot, name, search_deadline)
         metrics = measured["metrics"]
         feedback = _compare(baseline_metrics, metrics, directions)
         screening = performance_gate(feedback, 0, primary_metric=PRIMARY)
         gain = screening["score"] - 1
-        if screening["passed"] and gain > best_gain:
+        retained = screening["passed"] and gain > best_gain
+        if retained:
             best_gain, best_patch = gain, patch
             retained_metrics = metrics
+            print(f"{label} retained", flush=True)
+        else:
+            print(f"{label} rejected: gate failed or no better score", flush=True)
+        record(name, "candidate", [sample(name, feedback, screening)],
+               "PASS" if screening["passed"] else "FAIL", retained, index + 1)
+        # measure() checks the exit status and sample() verifies the archived receipt.
+        step.update({
+            "record_verified": True, "execution_state": "completed", "execution_returncode": 0,
+            "assessment_status": "completed",
+            "selection_decision": "retained" if retained else "rejected",
+            "best_candidate": {"candidate_id": hashlib.sha256(best_patch).hexdigest()},
+        })
+        summarize()
     assert best_patch, "No candidate improved both scenarios without metric regression"
 
     final_baselines = []
@@ -286,6 +352,16 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     gate = performance_gate(
         comparison, 0, primary_metric=PRIMARY, min_improvement_pct=MINIMUM_GAIN,
     )
+    samples = []
+    for index, (base, candidate) in enumerate(zip(final_baselines, final_candidates, strict=True)):
+        paired = _compare(base["metrics"], candidate["metrics"], directions)
+        samples.append(sample(f"final-{index}-baseline"))
+        samples.append(sample(f"final-{index}-candidate", paired, performance_gate(
+            paired, 0, primary_metric=PRIMARY, min_improvement_pct=MINIMUM_GAIN,
+        )))
+    verdict = "PASS" if gate["passed"] else "FAIL"
+    record("final", "final", samples, verdict, gate["passed"])
+    summarize(verdict, "final")
     (output / "direct-final.json").write_text(json.dumps({
         **ci_source,
         "baseline_revision": revision,
