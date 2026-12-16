@@ -4,6 +4,7 @@
     "moe-forward-npu",
     "qwen21-denoise-npu",
     "qwen3-tts-npu",
-    "qwen4-35b-ttft-npu"
+    "qwen4-35b-ttft-npu",
+    "vllm-omni-qwen-image-npu"
   ]
 }

@@ -18,6 +18,7 @@ PACKAGED_WORKLOADS = {
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
     "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
+    "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
 
 
@@ -167,7 +168,9 @@ def test_cli_lists_the_packaged_workloads(capsys):
 
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
-    assert json.loads(capsys.readouterr().out) == ["moe-forward-npu", "qwen21-denoise-npu"]
+    assert json.loads(capsys.readouterr().out) == [
+        "moe-forward-npu", "qwen21-denoise-npu", "vllm-omni-qwen-image-npu",
+    ]
 
 
 def test_benchmark_list_help_documents_iterative(capsys):
@@ -233,6 +236,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),
         "qwen4-35b-ttft-npu": ("prepare", "serve", "collect", "assess"),
+        "vllm-omni-qwen-image-npu": ("--candidate", "--reference"),
     }
     assert all(marker in result.stdout for marker in markers[name])
 
