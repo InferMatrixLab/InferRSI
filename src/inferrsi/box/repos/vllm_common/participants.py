@@ -390,7 +390,7 @@ class Participants:
                                if proof.get(key) != canonical.get(key)]:
                 mismatch("participant stack or reset items disagree", differences)
             graph = proof.get("graphs")
-            for extra in ("graphs", "triton", "instance_repairs"):
+            for extra in ("graphs", "triton", "instance_repairs", "buffer_attachments"):
                 if proof.get(extra) is not None:
                     participants[label][extra] = proof[extra]
             managed_sig: tuple[tuple[str, tuple[int, ...], tuple[int, ...]], ...] = ()

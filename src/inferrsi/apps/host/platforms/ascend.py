@@ -1,9 +1,11 @@
 """Huawei Ascend NPU discovery and reservation checks, parameterized by campaign hardware."""
 
 import os
+import posixpath
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 # Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
 # indicates an absent or unstarted device and must not satisfy device selection).
@@ -23,6 +25,18 @@ _TOPO_CPU_AFFINITY_RE = re.compile(
 )
 _TOPO_LEGEND_HEADER_RE = re.compile(r"^legend\s*:?$", re.IGNORECASE)
 _TOPO_LEGEND_ITEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_/-]*\s*=\s*\S")
+_CANONICAL_DEVICE_ID_RE = re.compile(r"(?:0|[1-9][0-9]*)", re.ASCII)
+_MANDATORY_SHARED_CONTROL_NODES = (
+    "davinci_manager",
+    "devmm_svm",
+    "hisi_hdc",
+)
+_DEFAULT_ASCEND_RUNTIME_PATHS = (
+    "/usr/local/Ascend/driver",
+    "/usr/local/Ascend/ascend-toolkit/latest",
+    "/usr/local/dcmi",
+)
+_BROAD_RUNTIME_ROOTS = frozenset({"/", "/usr", "/etc", "/dev"})
 
 
 def _framed_cells(line: str) -> list[str] | None:
@@ -711,3 +725,325 @@ def qualify_devices(*, count: int, device_model: str):
             "An allocated NPU already has a compute process; do not overlap campaign trials"
         )
     return selected
+
+
+def _validate_canonical_device_id(value: object) -> str:
+    if type(value) is not str or _CANONICAL_DEVICE_ID_RE.fullmatch(value) is None:
+        raise ValueError(
+            f"Ascend physical device ID must be a canonical non-negative integer string, "
+            f"got {value!r}"
+        )
+    return value
+
+
+def _validate_canonical_device_ids(device_ids: object) -> list[str]:
+    if isinstance(device_ids, (str, bytes, bytearray)) or not isinstance(device_ids, Sequence):
+        raise ValueError(
+            "Ascend device_ids must be a non-empty sequence of canonical physical device IDs"
+        )
+    canonical_ids: list[str] = []
+    seen: set[str] = set()
+    for item in device_ids:
+        dev_id = _validate_canonical_device_id(item)
+        if dev_id in seen:
+            raise ValueError(f"Duplicate Ascend physical device ID: {dev_id!r}")
+        seen.add(dev_id)
+        canonical_ids.append(dev_id)
+    if not canonical_ids:
+        raise ValueError(
+            "Ascend device_ids must be a non-empty sequence of canonical physical device IDs"
+        )
+    return canonical_ids
+
+
+def _validate_normalized_absolute_path(value: object, *, label: str) -> str:
+    if (
+        type(value) is not str
+        or not value
+        or "\x00" in value
+        or not posixpath.isabs(value)
+        or value == "/"
+        or value.startswith("//")
+        or posixpath.normpath(value) != value
+    ):
+        raise ValueError(f"Ascend confinement {label} requires normalized absolute path: {value!r}")
+    return value
+
+
+def _normalize_dev_root(dev_root: object) -> str:
+    raw = os.fspath(dev_root) if isinstance(dev_root, os.PathLike) else dev_root
+    return _validate_normalized_absolute_path(raw, label="dev_root")
+
+
+def _resolve_path(path: str) -> str:
+    try:
+        return str(Path(path).resolve(strict=False))
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Unresolvable Ascend confinement path {path!r}: {exc}") from exc
+
+
+def _is_same_or_under(path: str, root: str) -> bool:
+    if root == "/":
+        return path.startswith("/")
+    return path == root or path.startswith(root + "/")
+
+
+def _is_strictly_under(path: str, root: str) -> bool:
+    if root == "/":
+        return path != "/" and path.startswith("/")
+    return path.startswith(root + "/")
+
+
+def _has_davinci_node_leak(path: str, *, roots: Sequence[str]) -> bool:
+    if posixpath.basename(path).casefold().startswith("davinci"):
+        return True
+    for root in roots:
+        if _is_strictly_under(path, root):
+            rel = path[len(root) + 1 :]
+            if any(part.casefold().startswith("davinci") for part in rel.split("/") if part):
+                return True
+    return False
+
+
+def _validate_runtime_paths(
+    runtime_paths: object,
+    *,
+    norm_dev_root: str,
+    resolved_dev_root: str,
+    resolved_system_dev: str,
+    allow_pathlike: bool = False,
+) -> list[str]:
+    if isinstance(runtime_paths, (str, bytes, bytearray)) or not isinstance(
+        runtime_paths, Sequence
+    ):
+        raise ValueError("Ascend confinement runtime_paths must be a sequence of absolute paths")
+
+    broad_roots = set(_BROAD_RUNTIME_ROOTS)
+    for root in _BROAD_RUNTIME_ROOTS:
+        broad_roots.add(_resolve_path(root))
+    forbidden_dev_roots = ("/dev", resolved_system_dev, norm_dev_root, resolved_dev_root)
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for entry in runtime_paths:
+        raw = os.fspath(entry) if allow_pathlike and isinstance(entry, os.PathLike) else entry
+        path = _validate_normalized_absolute_path(raw, label="runtime_paths")
+        if path in seen:
+            raise ValueError(f"Duplicate path in Ascend confinement runtime_paths: {path!r}")
+        seen.add(path)
+
+        if path in _BROAD_RUNTIME_ROOTS:
+            raise ValueError(
+                f"Ascend confinement runtime_paths must not mount broad root: {path!r}"
+            )
+        for dev_root_candidate in ("/dev", norm_dev_root):
+            if _is_same_or_under(path, dev_root_candidate):
+                raise ValueError(
+                    f"Ascend confinement runtime_paths must not expose device tree path: {path!r}"
+                )
+            if _is_strictly_under(dev_root_candidate, path):
+                raise ValueError(
+                    f"Ascend confinement runtime_paths must not enclose device root "
+                    f"{dev_root_candidate!r}: {path!r}"
+                )
+
+        resolved = _resolve_path(path)
+        if resolved in broad_roots:
+            raise ValueError(
+                f"Ascend confinement runtime_paths entry {path!r} resolves to forbidden broad "
+                f"root {resolved!r}"
+            )
+        for dev_root_candidate in forbidden_dev_roots:
+            if _is_same_or_under(resolved, dev_root_candidate):
+                raise ValueError(
+                    f"Ascend confinement runtime_paths entry {path!r} resolves under device tree "
+                    f"{resolved!r}"
+                )
+            if _is_strictly_under(dev_root_candidate, resolved):
+                raise ValueError(
+                    f"Ascend confinement runtime_paths entry {path!r} resolves to an ancestor of "
+                    f"device root {dev_root_candidate!r}: {resolved!r}"
+                )
+
+        normalized.append(path)
+    return normalized
+
+
+def build_confinement_view(
+    device_ids: Sequence[str],
+    *,
+    runtime_paths: Sequence[str | os.PathLike[str]] | None = None,
+    dev_root: str | os.PathLike[str] = "/dev",
+) -> dict[str, object]:
+    """Build an Ascend physical confinement view matching ``round-plan.json`` fields."""
+    canonical_ids = _validate_canonical_device_ids(device_ids)
+    norm_dev_root = _normalize_dev_root(dev_root)
+    resolved_dev_root = _resolve_path(norm_dev_root)
+    resolved_system_dev = _resolve_path("/dev")
+    raw_runtime = _DEFAULT_ASCEND_RUNTIME_PATHS if runtime_paths is None else runtime_paths
+    normalized_runtime = _validate_runtime_paths(
+        raw_runtime,
+        norm_dev_root=norm_dev_root,
+        resolved_dev_root=resolved_dev_root,
+        resolved_system_dev=resolved_system_dev,
+        allow_pathlike=True,
+    )
+    view: dict[str, object] = {
+        "device_paths": {
+            dev_id: [f"{norm_dev_root}/davinci{dev_id}"] for dev_id in canonical_ids
+        },
+        "shared_device_paths": [
+            f"{norm_dev_root}/{node}" for node in _MANDATORY_SHARED_CONTROL_NODES
+        ],
+        "runtime_paths": normalized_runtime,
+    }
+    validate_confinement_plan(view, device_ids=canonical_ids, dev_root=norm_dev_root)
+    return view
+
+
+def validate_confinement_plan(
+    plan: Mapping[str, object],
+    *,
+    device_ids: Sequence[str] | None = None,
+    dev_root: str | os.PathLike[str] = "/dev",
+) -> None:
+    """Validate Ascend physical confinement fields before lease admission or plan freezing."""
+    if not isinstance(plan, Mapping):
+        raise ValueError("Ascend confinement plan must be a mapping")
+
+    norm_dev_root = _normalize_dev_root(dev_root)
+    resolved_dev_root = _resolve_path(norm_dev_root)
+    resolved_system_dev = _resolve_path("/dev")
+
+    if device_ids is None:
+        canonical_ids = _validate_canonical_device_ids(plan.get("device_ids"))
+    else:
+        canonical_ids = _validate_canonical_device_ids(device_ids)
+        if "device_ids" in plan:
+            plan_ids = _validate_canonical_device_ids(plan["device_ids"])
+            if set(plan_ids) != set(canonical_ids):
+                raise ValueError(
+                    "Ascend confinement plan device_ids conflict with explicit device_ids"
+                )
+    expected_id_set = set(canonical_ids)
+
+    raw_device_paths = plan.get("device_paths")
+    if not isinstance(raw_device_paths, Mapping):
+        raise ValueError("Ascend confinement device_paths must map each device ID to its node")
+
+    for raw_key in raw_device_paths:
+        dev_key = _validate_canonical_device_id(raw_key)
+        if dev_key not in expected_id_set:
+            raise ValueError(
+                f"Ascend confinement device_paths contains unknown device ID: {dev_key!r}"
+            )
+    missing_device_ids = [dev_id for dev_id in canonical_ids if dev_id not in raw_device_paths]
+    if missing_device_ids:
+        raise ValueError(
+            f"Ascend confinement device_paths missing device IDs: {', '.join(missing_device_ids)}"
+        )
+
+    for dev_id in canonical_ids:
+        raw_nodes = raw_device_paths[dev_id]
+        if isinstance(raw_nodes, (str, bytes, bytearray)) or not isinstance(raw_nodes, Sequence):
+            raise ValueError(
+                f"Ascend confinement device_paths[{dev_id!r}] must be a sequence containing only "
+                f"its davinci node"
+            )
+        expected_node = f"{norm_dev_root}/davinci{dev_id}"
+        resolved_expected = f"{resolved_dev_root}/davinci{dev_id}"
+        seen_nodes: set[str] = set()
+        for raw_node in raw_nodes:
+            node = _validate_normalized_absolute_path(raw_node, label=f"device_paths[{dev_id!r}]")
+            if node in seen_nodes:
+                raise ValueError(
+                    f"Duplicate path in Ascend confinement device_paths[{dev_id!r}]: {node!r}"
+                )
+            seen_nodes.add(node)
+            if node != expected_node:
+                raise ValueError(
+                    f"Ascend confinement device_paths[{dev_id!r}] must contain only "
+                    f"{expected_node!r}, got {node!r}"
+                )
+            if os.path.islink(node):
+                raise ValueError(
+                    f"Ascend confinement device_paths[{dev_id!r}] must not be a symlink: {node!r}"
+                )
+            resolved_node = _resolve_path(node)
+            if resolved_node != resolved_expected:
+                raise ValueError(
+                    f"Ascend confinement device_paths[{dev_id!r}] resolves to unexpected target "
+                    f"{resolved_node!r}"
+                )
+        if len(seen_nodes) != 1:
+            raise ValueError(
+                f"Ascend confinement device_paths[{dev_id!r}] must map strictly to "
+                f"{expected_node!r}"
+            )
+
+    raw_shared = plan.get("shared_device_paths")
+    if isinstance(raw_shared, (str, bytes, bytearray)) or not isinstance(raw_shared, Sequence):
+        raise ValueError(
+            "Ascend confinement shared_device_paths must be a sequence of control device nodes"
+        )
+
+    expected_manager = f"{norm_dev_root}/davinci_manager"
+    resolved_manager = f"{resolved_dev_root}/davinci_manager"
+    davinci_check_roots = ("/dev", resolved_system_dev, norm_dev_root, resolved_dev_root)
+    seen_shared: set[str] = set()
+
+    for raw_node in raw_shared:
+        node = _validate_normalized_absolute_path(raw_node, label="shared_device_paths")
+        if node in seen_shared:
+            raise ValueError(
+                f"Duplicate path in Ascend confinement shared_device_paths: {node!r}"
+            )
+        seen_shared.add(node)
+
+        is_declared_manager = node == expected_manager
+        if not is_declared_manager and _has_davinci_node_leak(node, roots=davinci_check_roots):
+            raise ValueError(
+                f"Ascend confinement shared_device_paths must not expose davinci device node: "
+                f"{node!r}"
+            )
+
+        resolved_node = _resolve_path(node)
+        is_valid_manager = is_declared_manager and resolved_node == resolved_manager
+        if not is_valid_manager and _has_davinci_node_leak(
+            resolved_node, roots=davinci_check_roots
+        ):
+            raise ValueError(
+                f"Ascend confinement shared_device_paths entry {node!r} resolves to davinci "
+                f"device node {resolved_node!r}"
+            )
+
+        if os.path.islink(node):
+            raise ValueError(
+                f"Ascend confinement shared_device_paths must not contain symlink: {node!r}"
+            )
+        if not _is_strictly_under(node, norm_dev_root) or not _is_strictly_under(
+            resolved_node, resolved_dev_root
+        ):
+            raise ValueError(
+                f"Ascend confinement shared_device_paths entry {node!r} must stay under "
+                f"{norm_dev_root!r}"
+            )
+
+    mandatory_controls = tuple(
+        f"{norm_dev_root}/{name}" for name in _MANDATORY_SHARED_CONTROL_NODES
+    )
+    missing_controls = [node for node in mandatory_controls if node not in seen_shared]
+    if missing_controls:
+        raise ValueError(
+            f"Ascend confinement shared_device_paths missing mandatory control nodes: "
+            f"{', '.join(missing_controls)}"
+        )
+
+    if "runtime_paths" in plan:
+        _validate_runtime_paths(
+            plan["runtime_paths"],
+            norm_dev_root=norm_dev_root,
+            resolved_dev_root=resolved_dev_root,
+            resolved_system_dev=resolved_system_dev,
+            allow_pathlike=False,
+        )

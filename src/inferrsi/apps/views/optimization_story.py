@@ -130,6 +130,12 @@ def build_story(root: Path, rows: list[dict], decisions: dict, campaign_id: obje
             return {"state": "not_recorded" if not matches else "ambiguous"}
         row = matches[0]
         refs = row.get("artifacts", {})
+        external = refs.get("external_record", {})
+        if row.get("external") and external.get("state") == "present":
+            # External records have no native run and may contain no events.
+            return {"state": "external_recorded", "round": row.get("round"),
+                    "outcome": row.get("outcome"),
+                    "external_record_path": external.get("path", candidate_id)}
         run_refs = [refs.get(kind, {}) for kind in (*_RUN_OBJECTS, "events")]
         has_evidence = (any(ref.get("state") == "present" for ref in run_refs[:-1])
                         or any(event.get("source") == "events" for event in row.get("events", [])))
@@ -142,6 +148,15 @@ def build_story(root: Path, rows: list[dict], decisions: dict, campaign_id: obje
                 "outcome": row.get("outcome"), "verdict": row.get("verdict"),
                 "quality": row.get("quality"), "improvement_pct": row.get("improvement_pct"),
                 "decision": row.get("decision"), "title": row.get("title")}
+
+    warned_external: set[str] = set()
+
+    def warn_external(where: str, candidate_id: str, result: dict) -> None:
+        # An adoption and its success summary can cite the same record.
+        if candidate_id not in warned_external:
+            warned_external.add(candidate_id)
+            check("warning", where, f"external record {result['external_record_path']} "
+                  f"does not verify an improvement for candidate {candidate_id}")
 
     option_use: dict[str, list[dict]] = {}
     iterations = []
@@ -160,7 +175,7 @@ def build_story(root: Path, rows: list[dict], decisions: dict, campaign_id: obje
                 option_use.setdefault(option, []).append(
                     {"round": iteration["round"], "candidate_id": candidate["candidate_id"],
                      "outcome": result.get("outcome")})
-            if result["state"] != "recorded":
+            if result["state"] not in ("recorded", "external_recorded"):
                 reason = ("unavailable run evidence" if result["state"] == "unavailable" else
                           f"no {'unique ' if result['state'] == 'ambiguous' else ''}recorded run")
                 check("warning", where, f"candidate {candidate['candidate_id']} has {reason}")
@@ -178,7 +193,9 @@ def build_story(root: Path, rows: list[dict], decisions: dict, campaign_id: obje
                   f"rounds.jsonl records {recorded.replace('_', ' ')}")
         if chosen and decision["outcome"] == "adopted":
             result = measured(chosen)
-            if result["state"] == "recorded" and result.get("outcome") not in _GOOD:
+            if result["state"] == "external_recorded":
+                warn_external(where, chosen, result)
+            elif result["state"] == "recorded" and result.get("outcome") not in _GOOD:
                 check("error", where, f"{chosen} is adopted but its recorded outcome is "
                       f"{str(result.get('outcome')).replace('_', ' ')}")
         iterations.append({**iteration, "candidates": candidates})
@@ -215,7 +232,10 @@ def build_story(root: Path, rows: list[dict], decisions: dict, campaign_id: obje
                     result = measured(candidate_id)
                     link = {"ref": evidence, **result}
                     outcome = result.get("outcome")
-                    if result["state"] != "recorded":
+                    if result["state"] == "external_recorded":
+                        if kind == "success":
+                            warn_external(f"{kind} {index + 1}", candidate_id, result)
+                    elif result["state"] != "recorded":
                         reason = ("unavailable run evidence" if result["state"] == "unavailable"
                                   else "no unique recorded run" if result["state"] == "ambiguous"
                                   else "no recorded run")

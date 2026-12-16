@@ -998,8 +998,11 @@ def load_dashboard(source: Path) -> dict:
                                                         "missing_reason": "conflicting_run"}
             if external:
                 # External-only candidates do not promise a native harness run tree.
-                row["artifacts"] = {key: value for key, value in row["artifacts"].items()
-                                    if key in ("candidate_metadata", "external_record")}
+                row["artifacts"] = {
+                    key: value for key, value in row["artifacts"].items()
+                    if key in ("candidate_metadata", "external_record")
+                    or (key == "optimization_trace" and value["state"] == "present")
+                }
                 for index, source in enumerate(external["source_refs"]):
                     row["artifacts"][f"external_source_{index}"] = source
                 row["metric_key"] = external["protocol"]

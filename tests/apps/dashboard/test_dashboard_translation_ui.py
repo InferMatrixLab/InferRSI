@@ -82,6 +82,21 @@ assert.equal(ended.validation.failed,true);assert.equal(ended.diagnosis.failed,f
     run_template_script(script)
 
 
+def test_profile_summary_labels_external_evidence_as_unverified_in_both_languages():
+    script = r"""
+const source=html.slice(html.indexOf('function status(state)'),
+                        html.indexOf('function renderStoryChecks('));
+const labels=new Function('language','tr',source+';return {status,checkText};');
+const en=labels('en',(_,english)=>english), zh=labels('zh',chinese=>chinese);
+assert.equal(en.status('external_recorded'),'External record · Unverified');
+assert.equal(zh.status('external_recorded'),'外部记录 · 未经验证');
+const warning='external record example.json does not verify an improvement for candidate a';
+assert.equal(en.checkText(warning),warning);
+assert.equal(zh.checkText(warning),'外部记录 example.json 无法证实候选方案 a 有提升');
+"""
+    run_template_script(script, "review_template.html")
+
+
 def test_profile_reader_matches_baseline_and_keeps_unavailable_capture_ids():
     script = r"""
 const source=html.slice(html.indexOf('function renderCaptures('),
