@@ -8,8 +8,12 @@ import time
 from pathlib import Path
 
 from ...benchmark import registry
-from ...harness.executor import assess_packaged_task, execute_ordinary, prepare_task_protocol
-from ...harness.executor._ordinary import validate_frozen_files
+from ...harness.executor import (
+    assess_packaged_task,
+    execute_ordinary,
+    prepare_task_protocol,
+    validate_frozen_files,
+)
 from ...harness.manager.ab import screen_candidates
 from ...harness.records.atomic_json import atomic_write_json
 from .benchmark_operations import validate_rounds

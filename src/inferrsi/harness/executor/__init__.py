@@ -38,6 +38,7 @@ __all__ = [
     "service_revision",
     "service_stage_descriptor",
     "stop_server",
+    "validate_frozen_files",
     "validate_project",
     "validate_service_conditions",
     "validate_service_settings",
@@ -91,7 +92,7 @@ def __getattr__(name):
         from . import _project
 
         return getattr(_project, name)
-    if name in ("benchmark_command", "execute_ordinary"):
+    if name in ("benchmark_command", "execute_ordinary", "validate_frozen_files"):
         from . import _ordinary
 
         return getattr(_ordinary, name)
