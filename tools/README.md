@@ -232,6 +232,11 @@ the [separate development set](../tests/fixtures/indexer/inference/expanded/READ
 Use `knowledge/evaluate_indexer.py` to compare worktrees and timings. Check both sets offline
 with `python -m pytest tests/benchmark/test_indexer_replay.py tests/benchmark/test_indexer_expanded.py`.
 
+Benchmark maintainers own the [video gate comparison](../docs/guides/video-quality.md#compare-video-screens-with-independent-scores)
+while investigating shortcut decisions. It reads a local export and prints diagnostic JSON
+without launching workers or retaining files. Invalid pairings exit nonzero. Check with
+`python -m pytest tests/benchmark/test_video_gate_replay.py`.
+
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
@@ -251,6 +256,7 @@ benchmark session. Results are copied out before cleanup. Run
 | [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
+| [experiments/video_gate_replay.py](experiments/video_gate_replay.py) | module | Compare video screens with independent scores on one frozen target | — |
 
 ## Illustrations
 

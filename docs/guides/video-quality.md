@@ -245,6 +245,71 @@ protocol behavior, not perceptual quality, scoring equivalence on real video
 or hardware speedups. The separate sequential tests exercise mathematical
 coverage on finite synthetic populations and actual generator dispatch counts.
 
+## Compare video screens with independent scores
+
+Run `python -m tools.experiments.video_gate_replay study.json` from a checkout.
+This offline diagnostic compares a screen's shortcut with the aggregate on the
+same target. It never changes the session verdict. A per-frame sharpness warning
+can coexist with an improved aggregate, for example when the only score assigned
+to that video measures temporal flickering. See the
+[paired pilot and synthetic controls](../reviews/issue1032-video-gate-agreement.md).
+
+Export **one frozen target per file**. Run the independent scorer on all selected
+requests for each candidate, including pixel shortcuts and early rejections.
+Collect screens past the first rejection in a separate experiment. An ordinary
+early-stop receipt alone cannot supply this data. Use the original validator to
+verify media, scorer, frame coverage, baseline and request identity before export.
+The tool checks consistency of the supplied labels and totals. It cannot verify
+the source artifacts or reconstruct a scorer from per-video averages.
+
+This synthetic example has one request and a passing reference at the boundary.
+
+```json
+{
+  "target": {
+    "target_id": "example", "frames": 3, "baseline_total": 0.8, "max_loss_pct": 1,
+    "requests": [{"id": "a", "dimensions": ["temporal_flickering"]}]
+  },
+  "candidates": [{
+    "id": "trial",
+    "screens": {
+      "a": {"verdict": "FAIL", "reason": "output_defect",
+            "defects": ["blurred_frame:1"], "black_frames": []}
+    },
+    "reference": {
+      "target_id": "example", "candidate_id": "trial", "request_ids": ["a"],
+      "comparison_dimensions": ["temporal_flickering"],
+      "baseline_total": 0.8, "candidate_total": 0.792, "max_loss_pct": 1
+    }
+  }]
+}
+```
+
+- Bind `target_id` to the baseline, ordered requests, generation settings, gates,
+  scoring protocol and weights. List the **actually scored** dimensions per
+  request in the baseline comparison mask. Use the same mask on both sides.
+  Copy identities and unrounded totals independently from the reference run.
+  An optional reference `verdict` must agree with the recomputed result.
+  Use `reference: null` for unavailable or inconclusive comparisons.
+- Export each pair's `verdict`, `reason` and `defects` from the screen assessment.
+  Include `contract_errors` unchanged for any contract failure.
+  The other two combinations are `PASS` / `pixel_similarity` and `CONTINUE` /
+  `requires_vbench`, each with an empty defect list. For proxy-only rejections
+  include `black_frames` from the frame measurements, in increasing zero-based
+  order. Even one black frame can trigger a sharpness or appearance warning
+  without triggering a whole-video black check.
+- Read `first_reject` in target order and `affected` for all flagged requests.
+  In the example `reject_vs_pass` calls for review. Black frames in rejected
+  pairs, contract errors and unknown defects keep a hard rejection even when
+  the aggregate passes. A pixel shortcut against a failing reference is
+  `accept_vs_fail`. Neither disagreement establishes perceptual ground truth.
+- `counts` counts candidates once. `by_route` separates the two shortcuts from
+  VBench fallback and retains missing references as `INCONCLUSIVE`. A fallback
+  provides no independent shortcut decision. An empty route supplies no error
+  estimate. Changing the request subset can change weights as well as scores.
+  Report such comparisons separately and keep overlapping subsets out of the
+  independent candidate count.
+
 ## Validate sequential decisions using complete results
 
 Preparation can additionally freeze `--risk-pct <whole-session-percent>` and
