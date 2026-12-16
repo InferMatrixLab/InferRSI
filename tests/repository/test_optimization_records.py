@@ -710,6 +710,13 @@ def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     ("cross_scenario_control", "does not match metric scenario"),
     ("ref_control_mean_mismatch", "disagrees with same_lease_s0_s"),
     ("unbound_gate_claimed", "unverified_historical_reference"),
+    ("non_object_track_verdict", "track_verdicts"),
+    ("non_object_metric_quality", "metric quality"),
+    ("non_object_quality_subgate", "quality sub-gate"),
+    ("non_object_session", "sessions"),
+    ("non_object_tokens_provider", "provider token counts"),
+    ("non_object_relay_model", "relay_agent_models"),
+    ("non_object_attempt", "attempts, controls, or iterations"),
 ])
 def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
     folder = make_campaign_trace(tmp_path)
@@ -845,8 +852,70 @@ def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
         res_doc["metrics"][1]["clears_minus_5pct_gate"] = False
         res_path.write_bytes(records.json_bytes(res_doc))
         _resign_campaign_trace(folder)
+    elif case == "non_object_track_verdict":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["track_verdicts"]["lossless"] = "not-an-object"
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_metric_quality":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["metrics"][0]["quality"] = "not-an-object"
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_quality_subgate":
+        res_path = folder / "trace/02-result.json"
+        res_doc = records.read_object(res_path)
+        res_doc["metrics"][0]["quality"]["determinism"] = "not-an-object"
+        res_path.write_bytes(records.json_bytes(res_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_session":
+        ex_path = folder / "trace/01-execution.json"
+        ex_doc = records.read_object(ex_path)
+        ex_doc["sessions"][0] = "not-an-object"
+        ex_path.write_bytes(records.json_bytes(ex_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_tokens_provider":
+        ex_path = folder / "trace/01-execution.json"
+        ex_doc = records.read_object(ex_path)
+        ex_doc["sessions"][0]["tokens_by_provider"]["prov-a"] = "not-an-object"
+        ex_path.write_bytes(records.json_bytes(ex_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_relay_model":
+        mc_path = folder / "model-config.json"
+        mc_doc = records.read_object(mc_path)
+        mc_doc["relay_agent_models"][0] = "not-an-object"
+        mc_path.write_bytes(records.json_bytes(mc_doc))
+        _resign_campaign_trace(folder)
+    elif case == "non_object_attempt":
+        ex_path = folder / "trace/01-execution.json"
+        ex_doc = records.read_object(ex_path)
+        ex_doc["attempts"][0] = "not-an-object"
+        ex_path.write_bytes(records.json_bytes(ex_doc))
+        _resign_campaign_trace(folder)
     with pytest.raises(ValueError, match=pattern):
         records.load_record(folder)
+
+
+def test_validate_inventory_reports_non_object_campaign_trace_as_invalid_record(tmp_path):
+    repo = tmp_path / "repo"
+    records_root = repo / "evidence/records"
+    records_root.mkdir(parents=True)
+    (records_root / "README.md").write_text("Layout\n", encoding="utf-8")
+    inventory = repo / "tools/evidence/evidence_inventory.json"
+    inventory.parent.mkdir(parents=True)
+    inventory.write_bytes(records.json_bytes({"version": 1, "bundles": {
+        "records": {"kind": "optimization-records", "manifests": []},
+    }}))
+    ct = make_campaign_trace(records_root)
+    res_path = ct / "trace/02-result.json"
+    res_doc = records.read_object(res_path)
+    res_doc["track_verdicts"]["lossless"] = "not-an-object"
+    res_path.write_bytes(records.json_bytes(res_doc))
+    _resign_campaign_trace(ct)
+    report = validate_inventory(repo)
+    assert report["errors"] == [f"records/{ct.name}: invalid record (ValueError)"]
 
 
 def test_campaign_trace_optimization_log_error_does_not_echo_private_text(tmp_path):
