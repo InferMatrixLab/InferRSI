@@ -1,0 +1,692 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Iterative evaluation protocol for Qwen4-35B-A3B 1P1D Decode throughput. No device imports."""
+
+import argparse
+import ast
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ALLOWED_SCOPE = "vllm_ascend/"
+DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+CLEANUP_FAILURE_EXIT_CODE = 86
+STATIC_FAILURE_REASONS = frozenset(
+    {
+        "invalid_patch_encoding",
+        "patch_scope_violation",
+        "patch_apply_failed",
+        "patch_syntax_error",
+    }
+)
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+class PatchScopeError(ValueError):
+    pass
+
+
+class PatchApplyError(ValueError):
+    pass
+
+
+class PatchSyntaxError(ValueError):
+    pass
+
+
+def sha_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _collect_tree_hashes(root: Path, prefix: str = "") -> dict[str, str]:
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Expected regular directory: {root}")
+    hashes: dict[str, str] = {}
+    for current, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in dirs:
+            if (Path(current) / name).is_symlink():
+                raise ValueError(f"Symbolic link not permitted: {Path(current) / name}")
+        for name in sorted(files):
+            path = Path(current) / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Expected regular file: {path}")
+            rel = path.relative_to(root).as_posix()
+            key = f"{prefix}{rel}" if prefix else rel
+            hashes[key] = sha_file(path)
+    return hashes
+
+
+def read_patch(path: Path, *, baseline_bytes: bytes | None = None) -> bytes:
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Candidate must be a regular file")
+    raw = path.read_bytes()
+    if baseline_bytes is not None and raw == baseline_bytes:
+        return b""
+    try:
+        patch = ast.literal_eval(raw.decode("utf-8"))
+        if isinstance(patch, str) and (not patch or patch.startswith("diff --git ")):
+            return patch.encode("utf-8")
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        pass
+    raise ValueError("Expected a Git patch encoded as one string literal")
+
+
+def candidate_failure_result(candidate: Path, reason: str) -> dict:
+    return {
+        "status": "candidate_failure",
+        "verdict": "FAIL",
+        "reason": reason,
+        "candidate_sha256": sha_file(candidate),
+        "eligible": False,
+        "score": None,
+    }
+
+
+def _has_disallowed_path(rel: str) -> bool:
+    parts = Path(rel).parts
+    if any(part == ".." or part.endswith(".egg-info") for part in parts):
+        return True
+    return rel.endswith(DISALLOWED_SUFFIXES)
+
+
+def checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> tuple[str, str]:
+    if not _GIT_SHA_RE.fullmatch(commit):
+        raise ValueError("Invalid pinned commit SHA")
+    clone = subprocess.run(
+        ["git", "clone", "-q", "--no-local", "--no-checkout", "--", str(repo), str(engine)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if clone.returncode != 0:
+        raise RuntimeError(f"git clone failed: {clone.stderr.strip()}")
+
+    def git(*args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=engine,
+            input=data,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+
+    co = git("checkout", "--quiet", "--detach", commit)
+    if co.returncode != 0:
+        raise RuntimeError(f"git checkout failed: {co.stderr.decode('utf-8', 'replace').strip()}")
+
+    if patch:
+        applied = git("apply", "--index", "--whitespace=nowarn", "-", data=patch)
+        if applied.returncode != 0:
+            detail = applied.stderr.decode("utf-8", "replace").strip()
+            raise PatchApplyError(f"git apply failed: {detail}")
+        raw_names = git("diff", "--cached", "--no-renames", "--name-only", "-z")
+        if raw_names.returncode != 0:
+            raise RuntimeError("git diff --cached failed")
+        names = [os.fsdecode(item) for item in raw_names.stdout.split(b"\0") if item]
+        if not names:
+            raise PatchApplyError("Non-empty patch produced no staged file changes")
+        for rel in names:
+            if not rel.startswith(ALLOWED_SCOPE) or _has_disallowed_path(rel):
+                raise PatchScopeError(f"Patch modifies path outside {ALLOWED_SCOPE}: {rel}")
+        staged = git("diff", "--cached", "--no-renames", "--raw", "-z")
+        if staged.returncode != 0:
+            raise RuntimeError("git diff --cached --raw failed")
+        tokens = staged.stdout.split(b"\0")
+        idx = 0
+        while idx + 1 < len(tokens):
+            meta = os.fsdecode(tokens[idx])
+            rel = os.fsdecode(tokens[idx + 1])
+            idx += 2
+            if not meta.startswith(":"):
+                continue
+            fields = meta[1:].split()
+            if len(fields) >= 2 and ("120000" in fields[:2] or "160000" in fields[:2]):
+                raise PatchScopeError(f"Symlinks and submodules are not permitted: {rel}")
+        for rel in names:
+            target = engine / rel
+            if target.is_symlink():
+                raise PatchScopeError(f"Symlinks are not permitted: {rel}")
+            if target.is_file() and rel.endswith(".py"):
+                try:
+                    ast.parse(target.read_bytes(), filename=rel)
+                except (SyntaxError, ValueError) as exc:
+                    raise PatchSyntaxError(f"Python syntax error in {rel}: {exc}") from exc
+
+    tree_proc = git("write-tree")
+    status_proc = git("status", "--short")
+    if tree_proc.returncode != 0 or status_proc.returncode != 0:
+        raise RuntimeError("Failed to read git checkout state")
+    tree = tree_proc.stdout.decode("utf-8").strip()
+    status = status_proc.stdout.decode("utf-8").strip()
+    if not _GIT_SHA_RE.fullmatch(tree):
+        raise RuntimeError("Unexpected git write-tree output")
+    if bool(patch) != bool(status):
+        raise PatchApplyError("Checkout dirty status disagrees with submitted patch")
+    return tree, status
+
+
+def _validate_patch_offline(repo: Path, commit: str, patch: bytes) -> tuple[str, str]:
+    with tempfile.TemporaryDirectory(prefix="inferrsi-pd-patch-") as tmp:
+        return checkout_and_patch(repo, commit, patch, Path(tmp) / "engine")
+
+
+def _positive(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _run_benchmark_cli(args: list[str], *, timeout: float = 60.0) -> tuple[int, dict, str]:
+    entry = Path(__file__).resolve().with_name("benchmark.py")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(entry), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout,
+        check=False,
+    )
+    payload: dict = {}
+    if proc.stdout.strip():
+        payload = json.loads(proc.stdout)
+    return proc.returncode, payload, proc.stderr.strip()
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--prepared", required=True, type=Path)
+    cli.add_argument("--repo", required=True, type=Path)
+    cli.add_argument("--model-path", required=True, type=Path)
+    cli.add_argument("--reference-trial", required=True, type=Path)
+    cli.add_argument("--reference-identity", required=True, type=Path)
+    cli.add_argument("--host", default="127.0.0.1")
+    cli.add_argument("--proxy-port", type=int, default=0)
+    cli.add_argument("--prefill-port", type=int, default=0)
+    cli.add_argument("--decode-port", type=int, default=0)
+    cli.add_argument("--prefill-kv-port", type=int, default=0)
+    cli.add_argument("--decode-kv-port", type=int, default=0)
+    cli.add_argument("--proxy-workers", type=int, default=None)
+    cli.add_argument("--local-ip", default="127.0.0.1")
+    cli.add_argument("--nic-name", default=None)
+    cli.add_argument("--comm-res-path", default=None)
+    cli.add_argument("--prefill-devices", default=None)
+    cli.add_argument("--decode-devices", default=None)
+    cli.add_argument("--tokenizer-path", type=Path, default=None)
+    cli.add_argument("--max-model-len", type=int, default=None)
+    cli.add_argument("--prefill-extra-serve-arg", action="append", default=[])
+    cli.add_argument("--decode-extra-serve-arg", action="append", default=[])
+    cli.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    cli.add_argument("--collect-timeout-seconds", type=float, default=600.0)
+    return cli
+
+
+def validate_arguments(arguments: list[str]) -> dict:
+    args = parser().parse_args(arguments)
+    prepared = args.prepared.resolve(strict=True)
+    repo = args.repo.resolve(strict=True)
+    model_path = args.model_path.resolve(strict=True)
+    ref_trial = args.reference_trial.resolve(strict=True)
+    ref_identity = args.reference_identity.resolve(strict=True)
+    tokenizer_path = args.tokenizer_path.resolve(strict=True) if args.tokenizer_path else None
+
+    if not prepared.is_dir() or prepared.is_symlink():
+        raise ValueError("--prepared must be a regular directory")
+    if not repo.is_dir():
+        raise ValueError("--repo must be an existing vllm-ascend git repository directory")
+    if not model_path.is_dir():
+        raise ValueError("--model-path must be an existing local checkpoint directory")
+    if not ref_trial.is_dir() or ref_trial.is_symlink():
+        raise ValueError("--reference-trial must be a regular directory")
+    if not ref_identity.is_file() or ref_identity.is_symlink():
+        raise ValueError("--reference-identity must be a regular file")
+    if tokenizer_path is not None and not tokenizer_path.is_dir():
+        raise ValueError("--tokenizer-path must be a directory")
+
+    port_values = [
+        args.proxy_port,
+        args.prefill_port,
+        args.decode_port,
+        args.prefill_kv_port,
+        args.decode_kv_port,
+    ]
+    for port in port_values:
+        if port != 0 and not (1 <= port <= 65535):
+            raise ValueError("1P1D ports must be 0 or in 1..65535")
+    explicit_ports = [p for p in port_values if p != 0]
+    if len(set(explicit_ports)) != len(explicit_ports):
+        raise ValueError("Explicit 1P1D ports must be pairwise distinct")
+    if not _positive(args.ready_timeout_seconds) or not _positive(args.collect_timeout_seconds):
+        raise ValueError("Timeout settings must be positive finite numbers")
+
+    task_dir = Path(__file__).resolve().parent
+    for name in (
+        "task.json",
+        "workload.jsonl",
+        "baseline.py",
+        "model-assets.json",
+        "sources.json",
+        "TASK.md",
+        "LICENSE",
+        "benchmark.py",
+        "optimization.py",
+    ):
+        if sha_file(prepared / name) != sha_file(task_dir / name):
+            raise ValueError(f"Prepared {name} does not match the packaged task bundle")
+
+    prepared_files = _collect_tree_hashes(prepared)
+    policy = json.loads((prepared / "policy.json").read_bytes())
+    commit = policy["baseline_vllm_ascend_commit"]
+
+    rev = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", f"{commit}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if rev.returncode != 0 or rev.stdout.strip() != commit:
+        raise ValueError(f"--repo does not contain pinned commit {commit}")
+
+    manifest = json.loads((prepared / "model-assets.json").read_bytes())
+    for entry in manifest["files"]:
+        asset = model_path / entry["path"]
+        if not asset.is_file() or asset.stat().st_size != entry["bytes"]:
+            raise ValueError(f"Missing or wrong-size local model asset: {entry['path']}")
+
+    rc, verified, stderr = _run_benchmark_cli(
+        [
+            "verify-baseline",
+            "--prepared",
+            str(prepared),
+            "--trial",
+            str(ref_trial),
+            "--identity",
+            str(ref_identity),
+        ]
+    )
+    if rc != 0 or verified.get("status") != "verified":
+        detail = verified.get("reason") or stderr or "baseline verification failed"
+        raise ValueError(f"Invalid baseline reference: {detail}")
+
+    proxy_workers = (
+        verified["proxy_workers"] if args.proxy_workers is None else int(args.proxy_workers)
+    )
+    if proxy_workers != verified["proxy_workers"]:
+        raise ValueError("--proxy-workers must match the verified baseline identity")
+
+    if args.max_model_len is not None and verified.get("resolved_max_model_len") != {
+        "prefill": args.max_model_len,
+        "decode": args.max_model_len,
+    }:
+        raise ValueError("--max-model-len must match the verified baseline identity")
+
+    reference_files = {
+        "baseline-identity.json": sha_file(ref_identity),
+        **_collect_tree_hashes(ref_trial, prefix="baseline/"),
+    }
+    return {
+        "task_id": policy["task_id"],
+        "baseline_vllm_ascend_commit": commit,
+        "prepared": str(prepared),
+        "repo": str(repo),
+        "model_path": str(model_path),
+        "reference_trial": str(ref_trial),
+        "reference_identity": str(ref_identity),
+        "host": args.host,
+        "proxy_port": args.proxy_port,
+        "prefill_port": args.prefill_port,
+        "decode_port": args.decode_port,
+        "prefill_kv_port": args.prefill_kv_port,
+        "decode_kv_port": args.decode_kv_port,
+        "proxy_workers": proxy_workers,
+        "local_ip": args.local_ip,
+        "nic_name": args.nic_name,
+        "comm_res_path": args.comm_res_path,
+        "prefill_devices": args.prefill_devices,
+        "decode_devices": args.decode_devices,
+        "tokenizer_path": str(tokenizer_path) if tokenizer_path is not None else None,
+        "max_model_len": args.max_model_len,
+        "prefill_extra_serve_args": list(args.prefill_extra_serve_arg),
+        "decode_extra_serve_args": list(args.decode_extra_serve_arg),
+        "ready_timeout_seconds": float(args.ready_timeout_seconds),
+        "collect_timeout_seconds": float(args.collect_timeout_seconds),
+        "prepared_files": prepared_files,
+        "reference_files": reference_files,
+    }
+
+
+def arguments(candidate: Path, output: Path, settings: dict) -> list[str]:
+    argv = [
+        "evaluate",
+        "--candidate",
+        str(candidate),
+        "--output-dir",
+        str(output),
+        "--prepared",
+        settings["prepared"],
+        "--repo",
+        settings["repo"],
+        "--model-path",
+        settings["model_path"],
+        "--reference-trial",
+        settings["reference_trial"],
+        "--reference-identity",
+        settings["reference_identity"],
+        "--host",
+        settings["host"],
+        "--proxy-port",
+        str(settings["proxy_port"]),
+        "--prefill-port",
+        str(settings["prefill_port"]),
+        "--decode-port",
+        str(settings["decode_port"]),
+        "--prefill-kv-port",
+        str(settings["prefill_kv_port"]),
+        "--decode-kv-port",
+        str(settings["decode_kv_port"]),
+        "--proxy-workers",
+        str(settings["proxy_workers"]),
+        "--local-ip",
+        settings["local_ip"],
+        "--ready-timeout-seconds",
+        str(settings["ready_timeout_seconds"]),
+        "--collect-timeout-seconds",
+        str(settings["collect_timeout_seconds"]),
+    ]
+    for flag, key in (
+        ("--nic-name", "nic_name"),
+        ("--comm-res-path", "comm_res_path"),
+        ("--prefill-devices", "prefill_devices"),
+        ("--decode-devices", "decode_devices"),
+        ("--tokenizer-path", "tokenizer_path"),
+    ):
+        if settings.get(key):
+            argv.extend([flag, str(settings[key])])
+    if settings.get("max_model_len") is not None:
+        argv.extend(["--max-model-len", str(settings["max_model_len"])])
+    for extra in settings.get("prefill_extra_serve_args", []):
+        argv.append(f"--prefill-extra-serve-arg={extra}")
+    for extra in settings.get("decode_extra_serve_args", []):
+        argv.append(f"--decode-extra-serve-arg={extra}")
+    return argv
+
+
+def _quality_passed(assess_report: dict, policy: dict) -> bool:
+    gates = policy["gates"]
+    cases = assess_report.get("cases")
+    quality = assess_report.get("quality")
+    if (
+        assess_report.get("verdict") not in {"PASS", "FAIL"}
+        or not isinstance(cases, list)
+        or len(cases) != len(policy["concurrencies"])
+        or not isinstance(quality, dict)
+        or not isinstance(quality.get("candidate"), dict)
+    ):
+        return False
+    cand_q = quality["candidate"]
+    if cand_q["needle_recall"] < gates["min_needle_recall"]:
+        return False
+    if cand_q["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+        return False
+    for case in cases:
+        bm = case["baseline"]
+        cm = case["candidate"]
+        if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+            return False
+        tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
+        if not _positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+            return False
+        max_tpot_p95 = gates.get("max_tpot_p95_ms")
+        if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
+            return False
+        ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
+        if cm["ttft_p95_ms"] > ttft_limit:
+            return False
+    return True
+
+
+def build_iterative_result(
+    *,
+    policy: dict,
+    assess_report: dict,
+    candidate: Path,
+    patch: bytes,
+    checkout_tree: str,
+) -> dict:
+    if assess_report.get("verdict") not in {"PASS", "FAIL"}:
+        raise ValueError(
+            "Offline assessment returned INCONCLUSIVE: "
+            + "; ".join(assess_report.get("reasons") or ["unknown error"])
+        )
+    cases = assess_report["cases"]
+    if not cases or len(cases) != len(policy["concurrencies"]):
+        raise ValueError("Incomplete concurrency cases in offline assessment")
+    raw_speedup = math.exp(
+        statistics.mean(math.log(float(c["observed_speedup"])) for c in cases)
+    )
+    if not _positive(raw_speedup):
+        raise ValueError("Non-positive observed speedup")
+    quality_ok = _quality_passed(assess_report, policy)
+    changed = bool(patch)
+    speedup = raw_speedup if changed else 1.0
+    target_met = bool(quality_ok and changed and assess_report["verdict"] == "PASS")
+    return {
+        "schema_version": 1,
+        "task_id": policy["task_id"],
+        "policy_sha256": assess_report["policy_sha256"],
+        "baseline_vllm_ascend_commit": policy["baseline_vllm_ascend_commit"],
+        "candidate_sha256": sha_file(candidate),
+        "patch_sha256": sha_bytes(patch),
+        "checkout_tree": checkout_tree,
+        "raw_speedup": raw_speedup,
+        "speedup": speedup,
+        "quality_passed": quality_ok,
+        "target_met": target_met,
+        "verdict": "PASS" if target_met else "FAIL",
+        "assess_verdict": assess_report["verdict"],
+        "assess_reasons": list(assess_report["reasons"]),
+        "quality": assess_report["quality"],
+        "cases": cases,
+    }
+
+
+def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
+    prepared = Path(settings["prepared"])
+    if _collect_tree_hashes(prepared) != settings["prepared_files"]:
+        raise ValueError("Prepared task files changed after freeze")
+
+    if output.is_symlink() or not output.is_dir():
+        raise ValueError("Measurement directory is missing or invalid")
+    _collect_tree_hashes(output)
+
+    base_ident_path = output / "baseline-identity.json"
+    cand_ident_path = output / "candidate-identity.json"
+    receipt_path = output / "checkout-receipt.json"
+    patch_path = output / "engine.patch"
+    for required in (base_ident_path, cand_ident_path, receipt_path, patch_path):
+        if not required.is_file() or required.is_symlink():
+            raise ValueError(f"Missing measurement artifact: {required.name}")
+
+    observed_ref = {
+        "baseline-identity.json": sha_file(base_ident_path),
+        **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
+    }
+    if observed_ref != settings["reference_files"]:
+        raise ValueError("Baseline reference changed after freeze")
+
+    if sha_file(cand_ident_path) == settings["reference_files"]["baseline-identity.json"]:
+        raise ValueError("The baseline identity cannot be reused for a candidate evaluation")
+
+    baseline_bytes = (prepared / "baseline.py").read_bytes()
+    patch = read_patch(candidate, baseline_bytes=baseline_bytes)
+    if patch_path.read_bytes() != patch:
+        raise ValueError("Recorded engine.patch disagrees with submitted candidate")
+
+    policy = json.loads((prepared / "policy.json").read_bytes())
+    commit = policy["baseline_vllm_ascend_commit"]
+    expected_tree, expected_status = _validate_patch_offline(Path(settings["repo"]), commit, patch)
+
+    receipt = json.loads(receipt_path.read_bytes())
+    base_ident = json.loads(base_ident_path.read_bytes())
+    cand_ident = json.loads(cand_ident_path.read_bytes())
+    cand_src = cand_ident.get("vllm_ascend_source") or {}
+    base_src = base_ident.get("vllm_ascend_source") or {}
+
+    if (
+        receipt.get("schema_version") != 1
+        or receipt.get("commit") != commit
+        or receipt.get("tree") != expected_tree
+        or receipt.get("status") != expected_status
+        or receipt.get("patch_sha256") != sha_bytes(patch)
+        or receipt.get("candidate_identity_sha256") != sha_file(cand_ident_path)
+        or receipt.get("source_tree_sha256") != cand_src.get("source_tree_sha256")
+    ):
+        raise ValueError("Checkout receipt does not match candidate patch or identity")
+    if (
+        receipt.get("cleanup_confirmed") is not True
+        or type(receipt.get("launcher_exit_code")) is not int
+        or receipt.get("launcher_exit_code") == CLEANUP_FAILURE_EXIT_CODE
+    ):
+        raise ValueError("Unconfirmed launcher cleanup; measurement is not promotable")
+
+    if cand_src.get("git_head") != commit or cand_src.get("git_dirty") is not bool(patch):
+        raise ValueError("Candidate vllm_ascend_source git state mismatches submitted patch")
+    if bool(patch) and cand_src.get("source_tree_sha256") == base_src.get("source_tree_sha256"):
+        raise ValueError("Non-empty patch did not change hashed vllm_ascend source tree")
+
+    rc, assess_report, stderr = _run_benchmark_cli(
+        [
+            "assess",
+            "--prepared",
+            str(prepared),
+            "--baseline",
+            str(output / "baseline"),
+            "--candidate",
+            str(output / "candidate"),
+            "--baseline-identity",
+            str(base_ident_path),
+            "--candidate-identity",
+            str(cand_ident_path),
+        ]
+    )
+    if rc not in (0, 1) or not assess_report:
+        raise ValueError(f"Offline assessment failed (rc={rc}): {stderr}")
+
+    return build_iterative_result(
+        policy=policy,
+        assess_report=assess_report,
+        candidate=candidate,
+        patch=patch,
+        checkout_tree=expected_tree,
+    )
+
+
+def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
+    prepared = Path(settings["prepared"])
+    baseline_bytes = (prepared / "baseline.py").read_bytes()
+    try:
+        patch = read_patch(candidate, baseline_bytes=baseline_bytes)
+    except ValueError:
+        return "invalid_patch_encoding"
+    commit = settings["baseline_vllm_ascend_commit"]
+    try:
+        _validate_patch_offline(Path(settings["repo"]), commit, patch)
+    except PatchScopeError:
+        return "patch_scope_violation"
+    except PatchApplyError:
+        return "patch_apply_failed"
+    except PatchSyntaxError:
+        return "patch_syntax_error"
+    return None
+
+
+def assess(directory: Path, settings: dict, execution: dict) -> dict:
+    output = Path(directory) / "measurement"
+    result_path = output / "result.json"
+    if not result_path.is_file() or result_path.is_symlink():
+        reason = (
+            "launcher_cleanup_failed"
+            if execution.get("returncode") == CLEANUP_FAILURE_EXIT_CODE
+            else "missing_or_failed_evaluation"
+        )
+        return {
+            "status": "infrastructure_failure",
+            "verdict": "INCONCLUSIVE",
+            "reason": reason,
+            "score": None,
+        }
+
+    prepared = Path(settings["prepared"])
+    if _collect_tree_hashes(prepared) != settings["prepared_files"]:
+        raise ValueError("Prepared task files changed after freeze")
+
+    candidate = Path(directory) / "candidate.py"
+    recorded = json.loads(result_path.read_bytes())
+
+    if (
+        recorded.get("status") == "candidate_failure"
+        and recorded.get("reason") in STATIC_FAILURE_REASONS
+    ):
+        reason = recorded["reason"]
+        if (
+            recorded != candidate_failure_result(candidate, reason)
+            or execution.get("status") != "failed"
+            or execution.get("returncode") != 2
+        ):
+            raise ValueError("Invalid candidate failure record or process status mismatch")
+        reproduced = _reproduce_static_failure(candidate, settings)
+        if reproduced != reason:
+            raise ValueError(
+                f"Recorded failure {reason!r} disagrees with reproduced {reproduced!r}"
+            )
+        return {
+            **recorded,
+            "quality_passed": None,
+            "evidence_files": {"measurement/result.json": sha_file(result_path)},
+        }
+
+    data = evaluate_measurement(output, candidate, settings)
+    if (
+        recorded != data
+        or execution.get("returncode") != 0
+        or execution.get("status") != "completed"
+    ):
+        raise ValueError("Evaluation result or process status mismatch")
+
+    evidence_files = _collect_tree_hashes(output, prefix="measurement/")
+    quality_ok = data["quality_passed"]
+    changed = (output / "engine.patch").stat().st_size > 0
+    reason = (
+        "quality_or_guardrail_rejected"
+        if not quality_ok
+        else "target_reached"
+        if data["target_met"]
+        else "no_change"
+        if not changed
+        else "target_not_reached"
+    )
+    return {
+        **data,
+        "status": "completed" if quality_ok else "candidate_failure",
+        "reason": reason,
+        "eligible": bool(quality_ok and data["speedup"] > 1.0 and changed),
+        "score": data["speedup"] if quality_ok else None,
+        "evidence_files": evidence_files,
+    }

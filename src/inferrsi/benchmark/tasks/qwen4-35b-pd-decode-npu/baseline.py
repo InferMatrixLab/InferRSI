@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+CLEANUP_FAILURE_EXIT_CODE = 86
 
 IGNORED_DIRS = {
     ".git",
@@ -844,13 +845,36 @@ def build_launch_spec(
     return commands, envs, identity
 
 
-def _pgroup_exists(pgid: int) -> bool:
+def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
     try:
         os.killpg(pgid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
+        return True
+    if not proc_root.is_dir():
+        return True
+    target = str(pgid)
+    try:
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="ignore")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+            rparen = stat_text.rfind(")")
+            if rparen < 0:
+                continue
+            fields = stat_text[rparen + 2 :].split()
+            if len(fields) >= 3 and fields[2] == target and fields[0] not in {"Z", "X"}:
+                return True
+        return False
+    except OSError:
         return True
 
 
@@ -1203,7 +1227,8 @@ def main(argv=None):
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
         if cleanup_errors:
-            raise RuntimeError("1P1D cleanup failed: " + "; ".join(cleanup_errors))
+            print("1P1D cleanup failed: " + "; ".join(cleanup_errors), file=sys.stderr)
+            return CLEANUP_FAILURE_EXIT_CODE
 
 
 if __name__ == "__main__":

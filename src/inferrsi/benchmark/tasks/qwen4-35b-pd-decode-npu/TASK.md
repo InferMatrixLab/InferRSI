@@ -200,11 +200,51 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
 
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
-## Multi-round RSI integration (`session start project`)
+## Native iterative optimization (`session start benchmark`)
 
-This task is run-only (`has_iterative_protocol == false`) and does not ship a project-session
-wrapper script. Because `serve` already encapsulates all three 1P1D processes (Prefill,
-Decode, and Proxy) behind one command and the editable candidate is a directory
-(`vllm-ascend` checkout), an operator's protocol script under
-`inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba`
-can invoke `serve`, `collect`, and `assess` per trial.
+This task ships `optimization.py` (`has_iterative_protocol == true`) and appears in
+`inferrsi benchmarks list --iterative`. After running `prepare` and one clean 1P1D
+baseline `serve` + `collect` pass to obtain `<prepared-dir>`, `<baseline-dir>`, and
+`<baseline-identity.json>`, start a managed multi-round session:
+
+```bash
+inferrsi session start benchmark qwen4-35b-pd-decode-npu \
+  --session <session-dir> \
+  --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
+  --evaluation-args '--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> --reference-trial <baseline-dir> --reference-identity <baseline-identity.json> --local-ip <host-service-ip> --nic-name <service-network-interface>'
+```
+
+Each candidate submission in `work/candidate.py` is a cumulative Git patch relative to
+the pinned `baseline_vllm_ascend_commit`, modifying files under `vllm_ascend/` only
+(the PD proxy script under `examples/` cannot be modified, and symlinks, submodules, or
+compiled binaries are rejected), encoded as one Python string literal
+(`repr(patch_text)`). The evaluator reads `candidate.py` as data via `ast.literal_eval`
+and never executes it as Python:
+
+```bash
+git -C <writable-vllm-ascend> add -A -- vllm_ascend
+git -C <writable-vllm-ascend> diff --cached --no-renames HEAD -- vllm_ascend > engine.patch
+python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < engine.patch \
+  > <session-dir>/work/candidate.py
+inferrsi session round --session <session-dir> --candidate <session-dir>/work/candidate.py \
+  --hypothesis "<hypothesis>" --strategy "<strategy>"
+```
+
+On each `session round` and independent `session final`, `benchmark.py evaluate` clones
+`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout, applies the
+`vllm_ascend/`-only patch, launches the fresh 3-process 1P1D stack (`prepared/baseline.py`
+on dynamic free or explicit ports), collects the quality probe, throughput cohorts, and
+P/D `/metrics`, reaps all three POSIX process groups, verifies the checkout remained
+unchanged, and runs offline `assess`. If 1P1D process-group cleanup cannot be confirmed,
+`baseline.py` and `benchmark.py evaluate` exit with `86` (`CLEANUP_FAILURE_EXIT_CODE`)
+without writing a promotable result, and `optimization.py:assess` rejects unconfirmed
+cleanup (`cleanup_confirmed != true` or exit `86`) as non-promotable `INCONCLUSIVE`
+(`launcher_cleanup_failed`). `optimization.py:assess` re-verifies frozen
+`prepared` and baseline hashes, reproduces patch application and tree identity, replays
+offline `benchmark.py assess` (including P/D counter continuity), maximizes geometric-mean
+Decode throughput `speedup` across valid rounds, and keeps partial valid improvements
+(`speedup > 1.0`) eligible while rejecting quality, repetition, TPOT, or TTFT regressions
+as `candidate_failure`.
+
+Operators running a custom external protocol can still use `prepare / serve / collect / assess`
+directly under `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba`.

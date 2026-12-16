@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+CLEANUP_FAILURE_EXIT_CODE = 86
 
 IGNORED_DIRS = {
     ".git",
@@ -550,15 +551,115 @@ def build_launch_spec(
     return command, env_overrides, identity
 
 
-def _terminate_and_reap(proc: subprocess.Popen, timeout: float = 15.0) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
+def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not proc_root.is_dir():
+        return True
+    target = str(pgid)
+    try:
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="ignore")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+            rparen = stat_text.rfind(")")
+            if rparen < 0:
+                continue
+            fields = stat_text[rparen + 2 :].split()
+            if len(fields) >= 3 and fields[2] == target and fields[0] not in {"Z", "X"}:
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _signal_process_tree(proc: subprocess.Popen, signum: int) -> None:
+    if os.name == "posix" and proc.pid != os.getpgrp():
+        try:
+            os.killpg(proc.pid, signum)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+
+
+def _terminate_and_reap(
+    proc: subprocess.Popen,
+    timeout: float = 15.0,
+    *,
+    kill_timeout: float | None = None,
+) -> None:
+    use_pgroup = os.name == "posix" and proc.pid != os.getpgrp()
+    pgid = proc.pid
+
+    def _alive() -> bool:
+        if proc.poll() is None:
+            return True
+        return use_pgroup and _pgroup_exists(pgid)
+
+    if not _alive():
+        return
+
+    if use_pgroup:
+        _signal_process_tree(proc, signal.SIGTERM)
+    elif proc.poll() is None:
+        proc.terminate()
+
+    deadline = time.monotonic() + max(0.05, timeout)
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    while _alive() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    if not _alive():
+        return
+
+    if use_pgroup:
+        _signal_process_tree(proc, signal.SIGKILL)
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    kill_grace = (
+        max(0.05, kill_timeout)
+        if kill_timeout is not None
+        else min(5.0, max(1.0, timeout))
+    )
+    kill_deadline = time.monotonic() + kill_grace
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=max(0.01, kill_deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    while _alive() and time.monotonic() < kill_deadline:
+        time.sleep(0.02)
+
+    if _alive():
+        raise RuntimeError(
+            f"Failed to confirm cleanup of serving process group {pgid} after SIGKILL"
+        )
 
 
 def main(argv=None):
@@ -632,11 +733,13 @@ def main(argv=None):
     launch_env = dict(os.environ)
     launch_env.update(env_overrides)
     started_utc = _utc_now()
-    proc = subprocess.Popen(command, env=launch_env)
+    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    proc = subprocess.Popen(command, env=launch_env, **popen_kwargs)
+    stop_requested = [False]
 
     def _forward_signal(signum, _frame):
-        if proc.poll() is None:
-            proc.send_signal(signum)
+        stop_requested[0] = True
+        _signal_process_tree(proc, signum)
 
     prev_term = signal.getsignal(signal.SIGTERM)
     prev_int = signal.getsignal(signal.SIGINT)
@@ -650,7 +753,7 @@ def main(argv=None):
         started_mono = time.monotonic()
         deadline = started_mono + args.ready_timeout_seconds
         readiness = None
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not stop_requested[0]:
             if proc.poll() is not None:
                 return proc.returncode or 1
             readiness = probe_models_endpoint(
@@ -658,14 +761,13 @@ def main(argv=None):
                 identity["served_model_name"],
                 timeout=min(5.0, max(0.2, deadline - time.monotonic())),
             )
-            if readiness is not None and proc.poll() is None:
+            if readiness is not None and proc.poll() is None and not stop_requested[0]:
                 break
             readiness = None
             elapsed = time.monotonic() - started_mono
             time.sleep(0.2 if elapsed < 5.0 else 1.0)
 
-        if readiness is None or proc.poll() is not None:
-            _terminate_and_reap(proc)
+        if readiness is None or proc.poll() is not None or stop_requested[0]:
             return proc.returncode or 1
 
         launch_session_id = secrets.token_hex(16)
@@ -684,10 +786,17 @@ def main(argv=None):
         identity["ready_at_utc"] = _utc_now()
         identity["readiness"] = readiness
         _write_json_atomic_new(args.identity_output, identity)
-        return proc.wait()
+        while proc.poll() is None and not stop_requested[0]:
+            time.sleep(0.2)
+        if stop_requested[0]:
+            return 0
+        return proc.returncode or 1
     finally:
+        cleanup_error: RuntimeError | None = None
         try:
             _terminate_and_reap(proc)
+        except RuntimeError as err:
+            cleanup_error = err
         finally:
             if session_server is not None:
                 session_server.shutdown()
@@ -696,6 +805,9 @@ def main(argv=None):
                 session_thread.join(timeout=2)
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+        if cleanup_error is not None:
+            print(str(cleanup_error), file=sys.stderr)
+            return CLEANUP_FAILURE_EXIT_CODE
 
 
 if __name__ == "__main__":
