@@ -16,7 +16,9 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
+import urllib.error
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -40,10 +42,43 @@ from .._agent_sessions import (
 SCHEMA_VERSION = 1
 _MAX_EVIDENCE_FILE_BYTES = 2 * 1024 * 1024
 _DEFAULT_SESSION_MAX_SECONDS = 300.0
+_SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _sanitize_error_code(code: object, *, default: str) -> str:
+    if isinstance(code, str) and _SAFE_ERROR_CODE_RE.fullmatch(code):
+        return code
+    return default
+
+
+def _classify_provider_exception(exc: Exception) -> tuple[str, str, int | None]:
+    """Map a provider exception to controlled error metadata without raw message text."""
+    error_type = type(exc).__name__
+    if isinstance(exc, urllib.error.HTTPError):
+        raw_code = getattr(exc, "code", None)
+        status = int(raw_code) if type(raw_code) is int and 100 <= raw_code <= 599 else None
+        return "provider_http_error", error_type, status
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, TimeoutError):
+            return "provider_timeout", error_type, None
+        return "provider_transport_error", error_type, None
+    if isinstance(exc, TimeoutError):
+        return "provider_timeout", error_type, None
+    if isinstance(exc, json.JSONDecodeError):
+        return "provider_invalid_json", error_type, None
+    if isinstance(exc, ConnectionError):
+        return "provider_connection_error", error_type, None
+    if isinstance(exc, OSError):
+        return "provider_io_error", error_type, None
+    return "provider_call_error", error_type, None
 
 
 class ProviderNotCreatedError(RuntimeError):
     """Raised when a provider call failed before creating any remote/billable attempt."""
+
+    def __init__(self, message: str = "", *, code: str = "provider_not_created") -> None:
+        super().__init__(message)
+        self.code = _sanitize_error_code(code, default="provider_not_created")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -68,8 +103,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
     path = Path(path)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            stream.write(text)
+        with temporary.open("wb") as stream:
+            stream.write(text.encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         for attempt in range(REPLACE_ATTEMPTS):
@@ -760,7 +795,7 @@ class AnalyzerEvolutionController:
             )
 
     def required_h0_control_repeats(self) -> int:
-        """Return the minimum equal-budget H0 control repeats required before holdout."""
+        """Return the minimum equal-budget H0 control repeats matching evaluated dev rounds."""
         with self._lock():
             plan, state = self._load()
             self._reconcile_durable_provider_job(plan, state)
@@ -1165,12 +1200,20 @@ class AnalyzerEvolutionController:
             try:
                 response = provider(job_id, prompt_text, delivery_receipt, round_index)
             except ProviderNotCreatedError as exc:
+                err_code = _sanitize_error_code(
+                    getattr(exc, "code", None), default="provider_not_created",
+                )
+                err_type = type(exc).__name__
                 obs_path = round_dir / "provider_not_created.json"
                 atomic_write_json(obs_path, {
                     "state": "failed",
                     "host": "provider",
                     "creation_outcome": "not_created",
-                    "native_receipt": {"job_id": job_id, "error": str(exc)},
+                    "native_receipt": {
+                        "job_id": job_id,
+                        "error_code": err_code,
+                        "error_type": err_type,
+                    },
                 })
                 record_agent_session(job_dir, observation=obs_path)
                 settlement = {
@@ -1178,7 +1221,9 @@ class AnalyzerEvolutionController:
                     "job_id": job_id,
                     "status": "not_created",
                     "charged_units": 0.0,
-                    "reason": str(exc),
+                    "reason": err_code,
+                    "error_code": err_code,
+                    "error_type": err_type,
                 }
                 durable_write_json(round_dir / "settlement.json", settlement, exclusive=True)
                 self._apply_settlement(budget, job_id, settlement)
@@ -1186,7 +1231,9 @@ class AnalyzerEvolutionController:
                 record = {
                     "round": round_index,
                     "outcome": "provider_not_created",
-                    "reason": str(exc),
+                    "reason": err_code,
+                    "error_code": err_code,
+                    "error_type": err_type,
                     "dev_evaluated": False,
                 }
                 state["rounds"].append(record)
@@ -1196,21 +1243,33 @@ class AnalyzerEvolutionController:
                 return record
             except Exception as exc:
                 # Interrupted after dispatch: reservation stays held in active_reservations!
-                budget["uncertain_calls"].append({
+                # Never persist raw exception messages, which may embed HTTP headers or secrets.
+                err_code, err_type, http_status = _classify_provider_exception(exc)
+                uncertain_entry: dict = {
                     "job_id": job_id,
                     "round": round_index,
                     "reserved_units": reserve_units,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                    "error_code": err_code,
+                    "error_type": err_type,
+                    "error": f"{err_code} ({err_type})",
+                }
+                if http_status is not None:
+                    uncertain_entry["http_status"] = http_status
+                budget["uncertain_calls"].append(uncertain_entry)
                 self._save_state(state)
-                return {
+                interrupted_rec: dict = {
                     "round": round_index,
                     "job_id": job_id,
                     "outcome": "provider_call_interrupted",
-                    "reason": f"{type(exc).__name__}: {exc}",
+                    "reason": err_code,
+                    "error_code": err_code,
+                    "error_type": err_type,
                     "reservation_held": True,
                     "dev_evaluated": False,
                 }
+                if http_status is not None:
+                    interrupted_rec["http_status"] = http_status
+                return interrupted_rec
 
             if not isinstance(response, Mapping) or "proposal" not in response:
                 budget["uncertain_calls"].append({

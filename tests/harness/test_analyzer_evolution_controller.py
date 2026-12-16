@@ -1657,3 +1657,372 @@ def test_deterministic_freeze_crash_end_to_end_report_and_unreconcilable_refusal
                 ),
                 evaluate_gate=evaluate_holdout_gate,
             )
+
+
+def test_provider_exceptions_and_malformed_credentials_never_leak_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Malformed credentials and provider errors persist only controlled codes, never secrets."""
+    import urllib.error
+
+    import inferrsi.apps.workflows.analyzer_evolution as evo_wf
+
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+
+    def _assert_secret_absent(root: Path, secret: str, *extra_texts: str) -> None:
+        for text in extra_texts:
+            assert secret not in text
+        for artifact in root.rglob("*"):
+            if artifact.is_file():
+                assert secret.encode("utf-8") not in artifact.read_bytes(), str(artifact)
+
+    # 1. Built-in HTTPS provider with trailing newline in API key (network disabled):
+    #    must fail pre-send as provider_not_created with 0 spend and zero secret leakage.
+    bad_secret = "mock-secret-newline-token"
+    monkeypatch.setenv("TEST_EVO_BAD_KEY", f"{bad_secret}\n")
+
+    def _forbid_network(*_args, **_kwargs):
+        raise AssertionError("Network opener must not be called for malformed credential")
+
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _forbid_network)
+    out_cli = tmp_path / "evo-bad-key-cli"
+    rc = cli_main([
+        "benchmarks",
+        "analyzer-evolve",
+        "--dev-suite",
+        str(DEV_SUITE),
+        "--space-file",
+        str(space_path),
+        "--mode",
+        "provider",
+        "--provider-base-url",
+        "https://api.example.invalid/v1",
+        "--model",
+        "mock-model",
+        "--api-key-env",
+        "TEST_EVO_BAD_KEY",
+        "--max-rounds",
+        "1",
+        "--output",
+        str(out_cli),
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    cli_report = json.loads(captured.out)
+    assert cli_report["rounds"][0]["outcome"] == "provider_not_created"
+    assert cli_report["rounds"][0]["reason"] == "invalid_api_key_format"
+    assert cli_report["rounds"][0]["error_code"] == "invalid_api_key_format"
+    assert cli_report["rounds"][0]["error_type"] == "ProviderNotCreatedError"
+    assert cli_report["budget"]["spent_units"] == 0.0
+    assert cli_report["budget"]["reserved_units"] == 0.0
+    assert cli_report["budget"]["evolver_calls_not_created"] == 1
+    _assert_secret_absent(out_cli, bad_secret, captured.out, captured.err)
+
+    # Direct provider invocation also rejects whitespace, control chars, and non-ASCII pre-send.
+    direct_provider = make_analyzer_openai_provider(
+        base_url="https://api.example.invalid/v1",
+        model="mock-model",
+        api_key_env="TEST_EVO_BAD_KEY",
+    )
+    for malformed in (" lead-secret", "mid\r\nsecret", "ctrl\x1fsecret", "nonascii-é-secret"):
+        monkeypatch.setenv("TEST_EVO_BAD_KEY", malformed)
+        with pytest.raises(ProviderNotCreatedError) as exc_info:
+            direct_provider("job-123", "prompt", {}, 1)
+        assert exc_info.value.code == "invalid_api_key_format"
+        assert malformed.strip() not in str(exc_info.value)
+
+    # 2. Defense in depth: post-dispatch provider exceptions embedding raw secrets
+    #    must hold the reservation and persist ONLY controlled error_code/error_type/http_status.
+    live_secret = "mock-live-bearer-secret-999"
+    monkeypatch.setenv("TEST_EVO_LIVE_KEY", live_secret)
+
+    def _raise_invalid_header(*_args, **_kwargs):
+        raise ValueError(f"Invalid header value b'Bearer {live_secret}\\n'")
+
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _raise_invalid_header)
+    out_hdr = tmp_path / "evo-post-dispatch-hdr"
+    hdr_report = run_analyzer_evolution(
+        output_dir=out_hdr,
+        dev_suite_path=DEV_SUITE,
+        space_file=space_path,
+        mode="provider",
+        max_rounds=1,
+        provider_base_url="https://api.example.invalid/v1",
+        provider_model="mock-model",
+        api_key_env="TEST_EVO_LIVE_KEY",
+    )
+    assert hdr_report["pending_provider_job"] is not None
+    assert hdr_report["budget"]["reserved_units"] == pytest.approx(1.0)
+    uncertain = hdr_report["budget"]["uncertain_calls"][0]
+    assert uncertain["error_code"] == "provider_call_error"
+    assert uncertain["error_type"] == "ValueError"
+    _assert_secret_absent(out_hdr, live_secret, json.dumps(hdr_report))
+
+    def _raise_http_401(*_args, **_kwargs):
+        raise urllib.error.HTTPError(
+            "https://api.example.invalid/v1/chat/completions",
+            401,
+            f"Unauthorized Bearer {live_secret}",
+            {},
+            None,
+        )
+
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _raise_http_401)
+    out_http = tmp_path / "evo-post-dispatch-http"
+    http_report = run_analyzer_evolution(
+        output_dir=out_http,
+        dev_suite_path=DEV_SUITE,
+        space_file=space_path,
+        mode="provider",
+        max_rounds=1,
+        provider_base_url="https://api.example.invalid/v1",
+        provider_model="mock-model",
+        api_key_env="TEST_EVO_LIVE_KEY",
+    )
+    assert http_report["pending_provider_job"] is not None
+    http_unc = http_report["budget"]["uncertain_calls"][0]
+    assert http_unc["error_code"] == "provider_http_error"
+    assert http_unc["error_type"] == "HTTPError"
+    assert http_unc["http_status"] == 401
+    _assert_secret_absent(out_http, live_secret, json.dumps(http_report))
+
+    # 3. Direct ProviderNotCreatedError with raw secret in message/code falls back safely.
+    p1 = {"case": "dev01"}
+    ev1 = {
+        "evidence_id": "ev1",
+        "split": "development",
+        "payload": p1,
+        "expected_sha256": _sha256_payload(p1),
+    }
+    out_pnc = tmp_path / "evo-pnc-secret"
+    ctrl = AnalyzerEvolutionController(out_pnc)
+    ctrl.initialize(
+        evolver_mode="provider",
+        config=validate_evolution_config({
+            "max_rounds": 1,
+            "total_budget_units": 2.0,
+            "call_reservation_units": 1.0,
+            "context_bytes": 16384,
+        }),
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        h0_receipt=H0_RECEIPT,
+        dev_suite_sha256="d" * 64,
+    )
+    pnc_secret = "mock-pnc-raw-secret"
+    pnc_rec = ctrl.run_round(
+        evidence_items=[ev1],
+        validate_proposal=lambda p, pr, dr: validate_proposal_envelope(
+            p, parent_receipt=pr, delivery_receipt=dr
+        ),
+        build_candidate=lambda v: SPACE.apply(v["candidate_id"], v["weight_overrides"]).receipt(),
+        weight_key_for=_wkey,
+        evaluate_development=lambda _c: _fake_report("development", "improved"),
+        select_development=select_development_candidate,
+        check_rerun=check_rerun_agreement,
+        provider=lambda *_a: (_ for _ in ()).throw(
+            ProviderNotCreatedError(f"Bearer {pnc_secret}", code=f"Bearer {pnc_secret}")
+        ),
+    )
+    assert pnc_rec["outcome"] == "provider_not_created"
+    assert pnc_rec["error_code"] == "provider_not_created"
+    assert pnc_rec["reason"] == "provider_not_created"
+    _assert_secret_absent(out_pnc, pnc_secret, json.dumps(pnc_rec))
+
+
+def test_custom_baseline_file_preserves_h0_weights_across_rounds_without_duplicate_exhaustion(
+    tmp_path: Path,
+) -> None:
+    """Partial overrides derive from custom --baseline-file H0, not space.base."""
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document(), indent=2), encoding="utf-8")
+
+    custom_h0 = SPACE.apply("custom-h0-reg05", {"paired_confirmed_regression": 0.5})
+    baseline_path = tmp_path / "custom-h0.json"
+    baseline_path.write_text(json.dumps(custom_h0.configuration(), indent=2), encoding="utf-8")
+
+    out_det = tmp_path / "evo-custom-h0-det"
+    det_report = run_analyzer_evolution(
+        output_dir=out_det,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=space_path,
+        baseline=baseline_path,
+        mode="deterministic",
+        max_rounds=4,
+        total_budget_units=6.0,
+        evaluate_holdout=False,
+    )
+    assert det_report["h0_receipt"]["weights"]["paired_confirmed_regression"] == 0.5
+    assert det_report["h0_receipt"]["weights"]["min_share"] == 0.0
+    assert len(det_report["rounds"]) == 4
+    assert all(r["outcome"] != "duplicate_skipped" for r in det_report["rounds"])
+    assert all(r["dev_evaluated"] is True for r in det_report["rounds"])
+
+    # Round 1 overrides only min_share=0.1 and MUST keep paired_confirmed_regression=0.5!
+    assert det_report["rounds"][0]["weight_overrides"] == {"min_share": 0.1}
+    r1_dev = json.loads((out_det / "rounds" / "round-0001" / "dev_report.json").read_text("utf-8"))
+    r1_cand_weights = r1_dev["metadata"]["candidate_policy"]["weights"]
+    assert r1_cand_weights["paired_confirmed_regression"] == 0.5
+    assert r1_cand_weights["min_share"] == 0.1
+
+    # All 4 rounds explore distinct weight vectors around custom H0.
+    seen_vectors: set[tuple[float, float]] = set()
+    for idx in range(1, 5):
+        dev_doc = json.loads(
+            (out_det / "rounds" / f"round-{idx:04d}" / "dev_report.json").read_text("utf-8")
+        )
+        w = dev_doc["metadata"]["candidate_policy"]["weights"]
+        seen_vectors.add((w["paired_confirmed_regression"], w["min_share"]))
+    assert seen_vectors == {(0.5, 0.1), (1.0, 0.0), (0.0, 0.0), (0.5, 0.2)}
+
+    # Provider mode with custom H0 also preserves H0 weights and still rejects fixed-field edits.
+    out_prov = tmp_path / "evo-custom-h0-prov"
+    h0_rec = custom_h0.receipt()
+
+    def _custom_provider(_jid, _prompt, delivery_receipt, round_index):
+        ev = delivery_receipt["delivered_evidence"][0]
+        overrides = (
+            {"paired_candidate_share": 0.5} if round_index == 1 else {"min_share": 0.2}
+        )
+        return {
+            "session_id": f"prov-r{round_index}",
+            "charged_units": 1.0,
+            "proposal": {
+                "parent_rule_id": h0_rec["id"],
+                "parent_config_sha256": h0_rec["config_sha256"],
+                "candidate_id": f"prov-cand-r{round_index}",
+                "weight_overrides": overrides,
+                "hypothesis": f"Round {round_index} override test.",
+                "cited_evidence": [{"evidence_id": ev["evidence_id"], "sha256": ev["sha256"]}],
+                "applicability": "Offline CPU fixtures.",
+            },
+        }
+
+    prov_report = run_analyzer_evolution(
+        output_dir=out_prov,
+        dev_suite_path=DEV_SUITE,
+        space_file=space_path,
+        baseline=baseline_path,
+        mode="provider",
+        max_rounds=2,
+        total_budget_units=4.0,
+        evaluate_holdout=False,
+        provider=_custom_provider,
+    )
+    assert prov_report["rounds"][0]["outcome"] == "proposal_rejected"
+    assert "fixed" in prov_report["rounds"][0]["reason"]
+    assert prov_report["rounds"][1]["dev_evaluated"] is True
+    r2_dev = json.loads((out_prov / "rounds" / "round-0002" / "dev_report.json").read_text("utf-8"))
+    assert r2_dev["metadata"]["candidate_policy"]["weights"]["paired_confirmed_regression"] == 0.5
+    assert r2_dev["metadata"]["candidate_policy"]["weights"]["min_share"] == 0.2
+
+
+def test_equal_budget_h0_control_completes_on_h0_retained_and_non_holdout_paths(
+    tmp_path: Path,
+) -> None:
+    """Equal-budget repeated H0 control matches dev_evaluated rounds on all terminal paths."""
+    min_share_space = AnalysisSpace(
+        bounds={"min_share": (0.0, 0.2, 0.1)},
+        base=DEFAULT_ANALYSIS_POLICY,
+    )
+    min_share_path = tmp_path / "min-share-space.json"
+    min_share_path.write_text(json.dumps(min_share_space.document()), encoding="utf-8")
+
+    full_space_path = tmp_path / "full-space.json"
+    full_space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+
+    # 1. H0 retained (max_rounds_exhausted) with evaluate_holdout=True.
+    out_retained_hold = tmp_path / "evo-h0-retained-with-holdout-flag"
+    rep1 = run_analyzer_evolution(
+        output_dir=out_retained_hold,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=min_share_path,
+        mode="deterministic",
+        max_rounds=2,
+        h0_control_repeats=1,
+        evaluate_holdout=True,
+    )
+    assert rep1["status"] == "completed_h0_retained"
+    assert rep1["stop_reason"] == "max_rounds_exhausted"
+    assert rep1["holdout_claimed"] is False
+    dev_evals_1 = sum(1 for r in rep1["rounds"] if r.get("dev_evaluated"))
+    assert dev_evals_1 == 2
+    assert rep1["h0_control"]["repeats_completed"] == 2
+    assert rep1["h0_control"]["all_consistent"] is True
+    assert AnalyzerEvolutionController(out_retained_hold).required_h0_control_repeats() == 2
+    assert (out_retained_hold / "h0_control" / "repeat-0002.json").is_file()
+
+    # 2. H0 retained with evaluate_holdout=False.
+    out_retained_no_hold = tmp_path / "evo-h0-retained-no-holdout"
+    rep2 = run_analyzer_evolution(
+        output_dir=out_retained_no_hold,
+        dev_suite_path=DEV_SUITE,
+        space_file=min_share_path,
+        mode="deterministic",
+        max_rounds=2,
+        h0_control_repeats=1,
+        evaluate_holdout=False,
+    )
+    assert rep2["status"] == "completed_h0_retained"
+    assert rep2["h0_control"]["repeats_completed"] == 2
+    assert rep2["h0_control"]["all_consistent"] is True
+    assert AnalyzerEvolutionController(out_retained_no_hold).required_h0_control_repeats() == 2
+
+    # 3. Candidate ready_for_holdout with evaluate_holdout=False still tops up H0 control.
+    out_ready_no_hold = tmp_path / "evo-ready-no-holdout"
+    rep3 = run_analyzer_evolution(
+        output_dir=out_ready_no_hold,
+        dev_suite_path=DEV_SUITE,
+        heldout_suite_path=HELDOUT_SUITE,
+        space_file=full_space_path,
+        mode="deterministic",
+        max_rounds=6,
+        h0_control_repeats=1,
+        evaluate_holdout=False,
+    )
+    assert rep3["status"] == "ready_for_holdout"
+    assert rep3["holdout_claimed"] is False
+    dev_evals_3 = sum(1 for r in rep3["rounds"] if r.get("dev_evaluated"))
+    assert dev_evals_3 >= 2
+    assert rep3["h0_control"]["repeats_completed"] == dev_evals_3
+    assert rep3["h0_control"]["all_consistent"] is True
+    assert (
+        AnalyzerEvolutionController(out_ready_no_hold).required_h0_control_repeats() == dev_evals_3
+    )
+
+
+def test_atomic_write_context_preserves_lf_bytes_and_matches_delivery_receipt(
+    tmp_path: Path,
+) -> None:
+    """Persisted context.txt bytes and SHA-256 match delivery_receipt without CRLF translation."""
+    import inferrsi.harness.manager.search.analyzer_evolution as ctrl_mod
+
+    # Direct check on _atomic_write_text: LF newlines are written verbatim in binary mode.
+    sample_path = tmp_path / "sample.txt"
+    sample_text = "line-1\nline-2\nunicode-αβγ\n"
+    ctrl_mod._atomic_write_text(sample_path, sample_text)
+    sample_raw = sample_path.read_bytes()
+    assert b"\r\n" not in sample_raw
+    assert sample_raw == sample_text.encode("utf-8")
+
+    # End-to-end round context.txt matches delivery_receipt byte length and SHA-256 exactly.
+    space_path = tmp_path / "space.json"
+    space_path.write_text(json.dumps(SPACE.document()), encoding="utf-8")
+    out_dir = tmp_path / "evo-context-bytes"
+    run_analyzer_evolution(
+        output_dir=out_dir,
+        dev_suite_path=DEV_SUITE,
+        space_file=space_path,
+        mode="deterministic",
+        max_rounds=1,
+        evaluate_holdout=False,
+    )
+    round_dir = out_dir / "rounds" / "round-0001"
+    raw_ctx = (round_dir / "context.txt").read_bytes()
+    receipt = json.loads((round_dir / "delivery_receipt.json").read_text(encoding="utf-8"))
+    assert b"\r\n" not in raw_ctx
+    assert len(raw_ctx) == receipt["context_bytes_used"]
+    assert hashlib.sha256(raw_ctx).hexdigest() == receipt["context_sha256"]

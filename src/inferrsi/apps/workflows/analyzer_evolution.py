@@ -29,7 +29,6 @@ from inferrsi.benchmark.analyzer_evolution import (
     validate_proposal_envelope,
 )
 from inferrsi.harness.analyzer.analysis_policy import (
-    DEFAULT_ANALYSIS_POLICY,
     MANAGED_ANALYSIS_POLICIES,
     AnalysisPolicy,
     AnalysisSpace,
@@ -49,6 +48,29 @@ from .analyzer_comparison import (
     _resolve_policy,
     compare_analyzer_policies,
 )
+
+
+def _apply_overrides_from_parent(
+    space: AnalysisSpace,
+    parent: AnalysisPolicy,
+    policy_id: str,
+    overrides: Mapping[str, float],
+) -> AnalysisPolicy:
+    """Apply partial weight overrides onto ``parent`` (H0) and verify against ``space``."""
+    if not isinstance(overrides, Mapping):
+        raise ValueError("Analysis space overrides must be a mapping")
+    if overrides.keys() - parent.weights.keys():
+        raise ValueError("Unknown analysis parameter")
+    for name in overrides:
+        if name not in space.bounds:
+            raise ValueError(
+                f"Analysis parameter {name} is fixed at {space.base.weights[name]} in this space"
+            )
+    return space.check(AnalysisPolicy(policy_id, {**parent.weights, **overrides}))
+
+
+def _is_valid_header_token(value: str) -> bool:
+    return bool(value) and all(0x21 <= ord(ch) <= 0x7E for ch in value)
 
 
 def _canonical_sha256(payload: object) -> str:
@@ -136,6 +158,11 @@ def make_analyzer_openai_provider(
     def _submit(
         job_id: str, prompt_text: str, _delivery_receipt: Mapping, _round_index: int,
     ) -> Mapping:
+        if not isinstance(job_id, str) or not _is_valid_header_token(job_id):
+            raise ProviderNotCreatedError(
+                "Invalid Evolver job identifier for HTTP header",
+                code="invalid_job_id",
+            )
         headers = {
             "Content-Type": "application/json",
             "X-InferRSI-Job-Id": job_id,
@@ -144,7 +171,13 @@ def make_analyzer_openai_provider(
             api_key = os.environ.get(env_var, "")
             if not api_key:
                 raise ProviderNotCreatedError(
-                    f"Missing required environment variable for Evolver API: {env_var}"
+                    f"Missing required environment variable for Evolver API: {env_var}",
+                    code="missing_api_key",
+                )
+            if not _is_valid_header_token(api_key):
+                raise ProviderNotCreatedError(
+                    f"Invalid credential format in Evolver API environment variable: {env_var}",
+                    code="invalid_api_key_format",
                 )
             headers["Authorization"] = f"Bearer {api_key}"
         system_prompt = (
@@ -163,7 +196,13 @@ def make_analyzer_openai_provider(
                 {"role": "user", "content": prompt_text},
             ],
         }).encode("utf-8")
-        request = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        try:
+            request = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        except Exception:
+            raise ProviderNotCreatedError(
+                "Invalid provider HTTP request configuration",
+                code="invalid_request",
+            ) from None
         with _open_provider_request(
             request, timeout=timeout_seconds, direct_only=direct_only,
         ) as response:
@@ -268,7 +307,7 @@ def run_analyzer_evolution(
     space_sha256 = space.digest()
 
     h0_policy = _resolve_policy(baseline, default_to_h0=True)
-    if h0_policy != DEFAULT_ANALYSIS_POLICY:
+    if h0_policy != space.base:
         space.check(h0_policy)
     h0_receipt = h0_policy.receipt()
 
@@ -444,7 +483,9 @@ def run_analyzer_evolution(
         )
 
     def _build_cand(validated: Mapping) -> dict:
-        cand = space.apply(validated["candidate_id"], validated["weight_overrides"])
+        cand = _apply_overrides_from_parent(
+            space, h0_policy, validated["candidate_id"], validated["weight_overrides"],
+        )
         return cand.receipt()
 
     def _eval_dev(cand_receipt: Mapping) -> dict:
@@ -521,6 +562,12 @@ def run_analyzer_evolution(
 
     holdout_result = None
     view = controller.status()
+    if not view["holdout_claimed"] and not recovered_orphaned_holdout:
+        controller.run_h0_control(
+            evaluate_h0_control=_eval_h0_control,
+            min_repeats=controller.required_h0_control_repeats(),
+        )
+        view = controller.status()
     if evaluate_holdout:
         if recovered_orphaned_holdout:
             # Interrupted immediately after writing holdout_claim.json; controller.status()
@@ -530,10 +577,6 @@ def run_analyzer_evolution(
             raise ValueError("Held-out suite has already been claimed (single-use gate)")
         elif view["status"] == "ready_for_holdout":
             assert hold_path is not None and hold_sha256 is not None
-            controller.run_h0_control(
-                evaluate_h0_control=_eval_h0_control,
-                min_repeats=controller.required_h0_control_repeats(),
-            )
 
             def _eval_hold(cand_receipt: Mapping) -> dict:
                 cand_policy = AnalysisPolicy.from_configuration(cand_receipt)
