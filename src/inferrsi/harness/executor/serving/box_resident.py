@@ -981,6 +981,13 @@ class _ResidentSupervisor:
             evidence = {}
             try:
                 end = time.monotonic() + float(req["remaining_seconds"])
+                attempt = req.get("attempt_path")
+                if attempt is not None and (
+                    req["expected"]["attempt_id"] != req["pending"]["attempt_id"]
+                    or self.managed.formal and attempt != req["pending"]["path"]
+                    or not service_io.safe_path(self.root, attempt).is_dir()
+                ):
+                    raise BoxSearchError("Box attempt does not match the opening request")
                 if self.managed.formal:
                     cold = bool(launch and launch.get("cold"))
                     revision = req["pending"]["revision"] if cold else (
@@ -1003,6 +1010,7 @@ class _ResidentSupervisor:
                     close_external,
                     evidence,
                     on_launch_rejected=on_rejected,
+                    **({"attempt": (self.root, attempt)} if attempt is not None else {}),
                     **({"launch": launch} if launch else {}),
                 )
                 if (
@@ -1492,7 +1500,7 @@ class ResidentBoxProxy:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         remaining = max(0.5, end - time.monotonic())
         self._current_evidence = evidence
@@ -1530,6 +1538,7 @@ class ResidentBoxProxy:
                 "environment": dict(environment),
                 "expected": expected,
                 "pending": pending,
+                **({"attempt_path": attempt[1]} if attempt is not None else {}),
                 "remaining_seconds": remaining,
                 "stop_meta": stop_meta,
                 "launch": launch,
@@ -1655,11 +1664,15 @@ class ResidentBoxProxy:
             raise BoxSearchError(reply.get("error") or "resident restore failed")
 
     def settle_round(self, evidence, *, keep):
-        reply = self._call(
-            "settle_round", evidence=evidence, keep=keep,
+        reply = _rpc(
+            self._socket,
+            {"action": "settle_round", "nonce": self._nonce, "evidence": evidence, "keep": keep},
             timeout=self.settings["sampling"]["stage_timeout_seconds"] + 5.0,
         )
-        evidence.update(reply["evidence"])
+        if isinstance(reply.get("evidence"), dict):
+            evidence.update(reply["evidence"])
+        if not reply.get("ok"):
+            raise BoxSearchError(reply.get("error") or "resident supervisor settle_round failed")
 
     def finish_batch(self, *, keep_alive: bool) -> dict:
         if self._batch_ended:

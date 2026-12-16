@@ -210,7 +210,7 @@ def check_legacy_knowledge(checkout):
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(resource("data/skill_library"))
-    assert len(records) == 48 and all(row["schema_version"] == 2 for row in records)
+    assert len(records) == 49 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
     for row in records:
@@ -889,7 +889,7 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 799, f"installed resource count is {len(inventory)}, expected 799"
+    assert len(inventory) == 802, f"installed resource count is {len(inventory)}, expected 802"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"

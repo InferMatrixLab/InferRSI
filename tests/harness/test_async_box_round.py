@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from inferrsi.apps.workflows.session import run
 from inferrsi.harness.executor.device_lease import BOX_LEASE_DIR_ENV
 from inferrsi.harness.executor.serving.box_resident import (
     _rpc,
+    is_resident_record,
     read_owner_record,
     resolve_caller_lock_path,
 )
@@ -60,6 +62,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_STAGE_TIMEOUT_SECONDS = 15.0
 
 _BARRIER_SNIPPET = """
 _orig_client = client
@@ -112,10 +115,46 @@ def _wait_owner_state(root: Path, expected_state: str, timeout: float = 15.0) ->
     last = None
     while time.monotonic() < deadline:
         last = read_owner_record(root)
-        if isinstance(last, dict) and last.get("state") == expected_state:
+        if last is not None and is_resident_record(last) and last.get("state") == expected_state:
             return last
         time.sleep(0.03)
     raise AssertionError(f"Expected owner state {expected_state!r}, got {last!r}")
+
+
+def _session_lock_holder(path: Path) -> str:
+    try:
+        info = path.stat()
+        identity = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+        for line in Path("/proc/locks").read_text(encoding="ascii").splitlines():
+            fields = line.split()
+            if len(fields) < 6 or fields[1:4] != ["FLOCK", "ADVISORY", "WRITE"]:
+                continue
+            major, minor, inode = fields[5].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) == identity:
+                return f"pid {fields[4]}"
+    except (OSError, ValueError):
+        pass
+    return "unknown (holder unavailable or already released)"
+
+
+@contextmanager
+def _acquire_test_session_lock(root: Path, *, timeout: float):
+    path = root / ".session.lock"
+    deadline = time.monotonic() + timeout
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(file_lock(path))
+                break
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BlockingIOError(
+                        exc.errno,
+                        f"Timed out acquiring {path}; lock holder: {_session_lock_holder(path)}",
+                    ) from exc
+                time.sleep(min(0.05, remaining))
+        yield
 
 
 def _async_campaign(
@@ -146,7 +185,7 @@ def _async_campaign(
     configuration = settings()
     configuration["reference_guard"] = {"disabled": True, "reason": "CPU async fixture"}
     configuration["conditions"]["effective_config"] = {"fault": fault}
-    configuration["sampling"]["stage_timeout_seconds"] = 15.0
+    configuration["sampling"]["stage_timeout_seconds"] = _STAGE_TIMEOUT_SECONDS
     configuration["sampling"]["candidate"]["repetitions"] = repetitions
     configuration["sampling"]["candidate"]["warmups"] = warmups
     configuration["sampling"]["baseline"]["repetitions"] = 1
@@ -989,7 +1028,7 @@ def test_wait_reports_authoritative_blocked_state_not_worker_crash(tmp_path, mon
             break
         time.sleep(0.05)
 
-    with file_lock(root / ".session.lock"):
+    with _acquire_test_session_lock(root, timeout=max(10.0, _STAGE_TIMEOUT_SECONDS + 10.0)):
         state_path = root / "state.json"
         doc = json.loads(state_path.read_text(encoding="utf-8"))
         doc["state"] = "blocked"
@@ -999,8 +1038,8 @@ def test_wait_reports_authoritative_blocked_state_not_worker_crash(tmp_path, mon
     # exists: session wait MUST remain strictly lock-free and read-only (never recover or block).
     _wait_owner_state(root, "unverified_terminal", timeout=10.0)
     pending_marker = root / ".diagnosis.trace.pending"
-    pending_marker.write_text('{"marker": true}\n', encoding="utf-8")
-    with file_lock(root / ".session.lock"):
+    with _acquire_test_session_lock(root, timeout=10.0):
+        pending_marker.write_text('{"marker": true}\n', encoding="utf-8")
         waited = _op(WaitSession(session=root, until="settled", attempt=aid, timeout=5.0))
     assert pending_marker.is_file()
     assert waited["exit_code"] == 2

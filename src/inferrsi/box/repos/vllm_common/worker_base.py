@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from ...endpoint import Endpoint
 from ...kernel import jit, syntax
-from ...kernel.swap import ManagedModule, discover_targets
+from ...kernel.swap import ManagedModule, discover_targets, has_annotated_target
+from ...kernel.transaction import class_witness
 from ...kernel.witness import WitnessWindow, capture_snapshot
 from ...patch import install_rebuild, install_specs, module_key, module_role, uninstall_rebuild
 from ...protocol import (
@@ -88,6 +89,7 @@ class WorkerService:
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
         create_root: str | None = None,
+        allow_buffer_attachments: bool = False,
     ):
         self.worker, self.backend, self.config = worker, backend, config
         self.native_http, self.role, self.graphs = native_http, role, graphs
@@ -105,6 +107,8 @@ class WorkerService:
         self._clear_mutation_state()
         snapshot = getattr(backend, "snapshot_active_branch", None)
         self.branch = snapshot() if snapshot and role == "worker" else None
+        snapshot = getattr(backend, "snapshot_class_guard", None)
+        self.read_class_guard = snapshot() if snapshot and role == "worker" else None
         initial_modules = self._initial_modules()
         self.endpoint = Endpoint(
             identity,
@@ -120,6 +124,7 @@ class WorkerService:
             },
             observe_check=self._observed,
             auto_bind_modules=config.auto_bind_modules,
+            allow_buffer_attachments=allow_buffer_attachments,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
@@ -153,7 +158,7 @@ class WorkerService:
             ):
                 continue
             candidate = self._resolve_module(name, instrument=True, strict=False)
-            if candidate is not None:
+            if candidate is not None and candidate.registered_bindings:
                 modules[name] = candidate
                 if name != runner_module:
                     break
@@ -251,13 +256,17 @@ class WorkerService:
                 raise BoxError("restart_required", "module has no verified Python source") from exc
             if actual != expected or expected.resolve() != expected:
                 raise BoxError("restart_required", "loaded module does not match its Git path")
+        def allowed(target):
+            return self._target_allowed(module_name, target)
+
         targets = discover_targets(
             source_root,
             module,
-            allow_target=lambda target: self._target_allowed(module_name, target),
+            allow_target=allowed,
             branch=self.branch,
+            read_class_guard=self.read_class_guard,
         )
-        if not targets:
+        if not targets and not has_annotated_target(module, allowed):
             if not strict:
                 return None
             raise BoxError(
@@ -273,6 +282,7 @@ class WorkerService:
             instrument=instrument,
             allow_target=lambda name: self._target_allowed(module_name, name),
             branch=self.branch,
+            read_class_guard=self.read_class_guard,
         )
 
     def _validate_target_policy(self, command: Command) -> None:
@@ -370,11 +380,14 @@ class WorkerService:
             self._validate_target_policy(command)
             plan = self.endpoint.preflight_mutation(command, role=self.role if grouped else None)
             self.capture_plan, self.release_old = self._prepare_graphs(command, plan)
+            witness = class_witness(plan)
             self.synchronize()
         except BoxError as exc:
             return self._rejection(command, exc)
         self.prepared, self.plan, self._grouped_prepare = command, plan, grouped
         result: dict[str, Any] = {"authorized": command.transaction_id}
+        if witness is not None:
+            result["class_witness"] = witness
         if self.capture_plan:
             result["capture_plan"] = [repr(descriptor) for descriptor in self.capture_plan]
         if self.release_old:
@@ -444,8 +457,7 @@ class WorkerService:
                     managed = self.endpoint.log.inspect_module(mod_name)
                     if mod_name not in self.endpoint.log.modules:
                         pending[mod_name] = managed
-                if target_name not in (managed.registered_bindings if self.config.auto_bind_modules
-                                       else managed.bindings):
+                if target_name not in managed.registered_bindings:
                     raise BoxError(
                         "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
@@ -780,6 +792,9 @@ class WorkerService:
         retired: list[object] = []
         had_discarded = False
         torn_down = self._graphs_torn_down
+        retired_buffers = (
+            self.pending_reversal[1].retired_buffers if self.pending_reversal is not None else ()
+        )
         if self.graph_checkpoint is not None:
             prior_states = self._graph_states(self.pending_reversal[1].stack)
             discarded = (self.graph_checkpoint, *prior_states)
@@ -793,6 +808,12 @@ class WorkerService:
             )
             del prior_states, discarded, retained, retained_ids
         self._clear_mutation_state()
+        try:
+            for repair in retired_buffers:
+                repair.verify_released()
+        except BoxError:
+            self.endpoint._isolated = True
+            raise
         if retired or (had_discarded and not torn_down):
             self.graphs.engine.release(retired)
         return True

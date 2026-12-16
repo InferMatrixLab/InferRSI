@@ -917,6 +917,7 @@ def execute_service_attempt(
                 provider = nullcontext(managed_search.open(
                     workspace, service_argv, environment, expected, pending, end,
                     cleanup_service, record["box"], on_launch_rejected=note_launch_rejection,
+                    attempt=(root, directory.relative_to(root).as_posix()),
                     **({"launch": resident_launch()} if formal and not managed_search.reused
                        else {}),
                 ))

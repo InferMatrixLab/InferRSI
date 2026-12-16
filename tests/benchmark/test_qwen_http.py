@@ -1,0 +1,281 @@
+"""Device-free contract tests for the Qwen-Image HTTP task and managed sessions."""
+
+import hashlib
+import json
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from inferrsi.apps.cli import main
+from inferrsi.apps.workflows import benchmark_compare
+from inferrsi.harness.executor import run_task_protocol
+
+NAME = "vllm-omni-qwen-image-npu"
+TASK = Path(__file__).resolve().parents[2] / "src/inferrsi/benchmark/tasks" / NAME
+SPEC = json.loads((TASK / "task.json").read_bytes())
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def put(root, name, obj):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
+
+
+def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=""):
+    passed = ssim >= 0.99 and float(psnr) >= 40
+    problem = "" if passed else "<failure/>"
+    path.mkdir(parents=True)
+    (path / "pytest.xml").write_text(
+        '<testsuites><testsuite><testcase name="test_turbo_http_performance">'
+        + ("<skipped/>" if skip else "") + '</testcase>'
+        '<testcase name="test_qwen_image_21_matches_reference">' + problem
+        + '</testcase></testsuite></testsuites>', encoding="utf-8")
+    status = "M  vllm_omni/a.py" if patch else ""
+    for file in ("performance/server.json", "accuracy/native/server.json"):
+        put(path, file, {"commit": SPEC["revision"], "status": status,
+                         "checkout": "/engine", "import": "/engine/vllm_omni/__init__.py",
+                         "command": ["python", "-m", "vllm_omni.entrypoints.cli.main", "serve",
+                                     str(model), "--omni", "--host", "127.0.0.1", "--port", "8000",
+                                     "--served-model-name", SPEC["model"], "--enforce-eager",
+                                     "--dtype", "bfloat16", "--num-gpus", "1",
+                                     "--tensor-parallel-size", "1", "--usp", "1",
+                                     "--max-num-seqs", "1"]})
+    counts = {"completed_requests": 6, "failed_requests": 0}
+    put(path, "performance/summary.json", {
+        **counts, "model": SPEC["model"], "latency_median_s": latency,
+        "png_level": 6, "output_compression": 33})
+    client = {**counts, "latency_median": latency, "model": SPEC["model"],
+              "endpoint": "/v1/images/generations", "task": "t2i"}
+    put(path, "performance/prompts.json", client)
+    put(path, "performance/warmup.json", {**client, "completed_requests": 2})
+    assets = {"path": str(model)}
+    put(path, "performance/protocol.json", {"assets": assets, "sigmas": SPEC["sigmas"]})
+    put(path, "performance/manifest.json",
+        [{"seed": seed, "size": [1024, 1024], "mode": "RGBA"} for seed in range(42, 48)])
+    put(path, "accuracy/accuracy.json", {
+        "model": SPEC["model"], "case": "t2i", "metrics": {"ssim": ssim, "psnr_db": psnr},
+        "accuracy_passed": passed})
+    put(path, "accuracy/reference/reference.json", {
+        "assets": assets, "device": "Ascend910B1", "versions": {"diffusers": "0.42.0"},
+        "generator_device": "cpu", "use_kv_cache": True,
+        "sigmas": SPEC["sigmas"], "requests": [SPEC["case"]]})
+    if patch is not None:
+        put(path, "receipt.json", {
+            "checkout": "/engine", "status": status, "tree": "1" * 40,
+            "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+            "files": {name: digest(path / name) for name in SPEC["reference_files"]
+                      if name != "receipt.json"}})
+
+
+@pytest.fixture
+def protocol(tmp_path):
+    model = tmp_path / "model"
+    put(model, "model_index.json", {})
+    fixture_ci(tmp_path / "clean", model)
+    args = ["--reference", str(tmp_path / "clean"), "--model", str(model),
+            "--repo", str(tmp_path)]
+    module = runpy.run_path(str(TASK / "optimization.py"))
+    return module, args
+
+
+def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
+    _, args = protocol
+    target = tmp_path / "managed"
+    command = ["session", "start", "benchmark", NAME, "--session", str(target),
+               "--evaluation-args", " ".join("'" + x + "'" for x in args),
+               "--condition", "smoke", "--max-minutes", "10",
+               "--evaluation-timeout-seconds", "60", "--rounds"]
+    with pytest.raises(SystemExit) as error:
+        main([*command, "9"])
+    assert error.value.code == 2
+    assert "at most 8" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="at most 8"):
+        benchmark_compare._validate_config({
+            "schema_version": 1, "rounds": 9, "repeats": 1, "tasks": [NAME],
+            "max_minutes": 10, "evaluation_timeout_seconds": 120, "final_reserve_seconds": 180,
+            "job_max_minutes": 12, "task_arguments": {NAME: ""}})
+    assert not target.exists()
+    assert main([*command, "4"]) == 0
+    plan = json.loads((target / "plan.json").read_bytes())
+    assert plan["task_source"] == "benchmark" and plan["round_limit"] == 4
+    assert plan["knowledge_allowed"] is True
+    assert plan["selection"]["metric"] == "speedup"
+    assert (target / "work/candidate.py").read_bytes() == (TASK / "baseline.py").read_bytes()
+
+
+@pytest.mark.parametrize("latency,ssim,psnr,valid,hit", [
+    (2.5, 0.99, 40, True, True), (2.51, 1, "inf", True, False),
+    (2.0, 0.989, 45, False, False), (2.0, 1, 39.99, False, False),
+])
+def test_replay_candidate(tmp_path, protocol, latency, ssim, psnr, valid, hit):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    out = tmp_path / "measurement"
+    shutil.copytree(tmp_path / "clean", out / "baseline")
+    patch = ("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
+             "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1 +1 @@\n-x\n+y\n")
+    fixture_ci(out / "ci", tmp_path / "model", latency=latency, ssim=ssim, psnr=psnr, patch=patch)
+    (out / "engine.patch").write_bytes(patch.encode())
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    result = mod["evaluate"](out, candidate, settings)
+    put(out, "result.json", result)
+    assessment = run_task_protocol(
+        TASK, digest(TASK / "optimization.py"), "assess",
+        directory=tmp_path, settings=settings, execution={"status": "completed", "returncode": 0},
+    )
+    assert assessment["target_met"] is hit and assessment["quality_passed"] is valid
+    assert assessment["score"] == (5 / latency if valid else None)
+    assert assessment["eligible"] is valid
+    put(out, "result.json", {**result, "speedup": 99})
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tmp_path, settings, {"returncode": 0, "status": "completed"})
+    (out / "baseline/pytest.xml").write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="Baseline changed"):
+        mod["evaluate"](out, candidate, settings)
+
+
+def test_baseline_retest_and_swapped_measurement(tmp_path, protocol):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    out = tmp_path / "measurement"
+    shutil.copytree(tmp_path / "clean", out / "baseline")
+    fixture_ci(out / "ci", tmp_path / "model", latency=2, patch="")
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text('""')
+    (out / "engine.patch").write_bytes(b"")
+    shutil.copytree(tmp_path / "clean", out / "ci", dirs_exist_ok=True)
+    with pytest.raises(ValueError, match="reused"):
+        mod["evaluate"](out, candidate, settings)
+    fresh = tmp_path / "fresh"
+    fixture_ci(fresh, tmp_path / "model", latency=2, patch="")
+    shutil.copytree(fresh, out / "ci", dirs_exist_ok=True)
+    result = mod["evaluate"](out, candidate, settings)
+    assert result["speedup"] == 1 and result["raw_speedup"] == 2.5
+    assert not result["target_met"]
+    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
+    candidate.write_text(repr(patch))
+    (out / "engine.patch").write_bytes(patch.encode())
+    with pytest.raises(ValueError, match="measured checkout"):
+        mod["evaluate"](out, candidate, settings)
+
+
+def test_skipped_and_incomplete_evidence(tmp_path, protocol):
+    mod, args = protocol
+    fixture_ci(tmp_path / "skip", tmp_path / "model", skip=True)
+    with pytest.raises(ValueError, match="Skipped"):
+        mod["inspect_ci"](tmp_path / "skip")
+    put(tmp_path / "clean", "performance/warmup.json", {
+        "completed_requests": 1, "failed_requests": 1})
+    with pytest.raises(ValueError, match="measured checkout"):
+        mod["validate_arguments"](args)
+
+
+@pytest.mark.parametrize("source", ['"""', "print('should not execute')", "123", "'not a patch'"])
+def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected a Git patch"):
+        mod["read_patch"](candidate)
+    output = tmp_path / "measurement"
+    execution = {"status": "failed", "returncode": 2}
+    assert mod["assess"](tmp_path, settings, execution)["status"] == "infrastructure_failure"
+    proc = subprocess.run([sys.executable, str(TASK / "benchmark.py"), *args,
+                           "--output-dir", output, "--candidate", candidate],
+                          capture_output=True, text=True)
+    assert proc.returncode == 2 and "Expected a Git patch" in proc.stderr
+    assert "should not execute" not in proc.stdout
+    assert not (output / "ci").exists()
+    assessment = run_task_protocol(
+        TASK, digest(TASK / "optimization.py"), "assess",
+        directory=tmp_path, settings=settings, execution=execution,
+    )
+    assert assessment["status"] == "candidate_failure" and assessment["score"] is None
+    assert assessment["reason"] == "invalid_patch_encoding" and not assessment["eligible"]
+    assert assessment["candidate_sha256"] == digest(candidate)
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tmp_path, settings, {"status": "failed", "returncode": 1})
+    candidate.write_text('""', encoding="utf-8")
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tmp_path, settings, execution)
+    put(output, "result.json", mod["invalid_patch_result"](candidate))
+    with pytest.raises(ValueError, match="Valid patch encoding"):
+        mod["assess"](tmp_path, settings, execution)
+
+
+def test_model_integrity(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TASK))
+    bench = runpy.run_path(str(TASK / "benchmark.py"))
+    (tmp_path / "test").write_bytes(b"weights")
+    monkeypatch.setitem(bench["SPEC"], "model_sha256", {"test": digest(tmp_path / "test")})
+    bench["verify_model"](tmp_path)
+    (tmp_path / "test").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        bench["verify_model"](tmp_path)
+
+
+def test_container_deadline_requires_run_id(tmp_path, monkeypatch):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash unavailable")
+    monkeypatch.setenv("QWEN_DEADLINE", "1")
+    monkeypatch.delenv("QWEN_RUN_ID", raising=False)
+    script = TASK.parents[4] / "tools/experiments/qwen_http_container.sh"
+    proc = subprocess.run([bash, str(script), "run"], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 2 and "32 lowercase hex digits in QWEN_RUN_ID" in proc.stderr
+    assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize("mode,copy_rc", [
+    ("baseline", 0), ("candidate", 0), ("shell", 0), ("shell", 1)])
+def test_disposable_container(tmp_path, mode, copy_rc):
+    """Stub host hardware and Docker, leaving scheduling, export and cleanup in the runner."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash unavailable")
+    script = (TASK.parents[4] / "tools/experiments/qwen_http_container.sh").read_text("utf-8")
+    script = "\n".join(s for s in script.splitlines() if not s.startswith("[[ -S /run/canhazgpu/"))
+    for name in ("weights/model_index.json", "runtime/inferrsi/__main__.py", "base/pytest.xml",
+                 "base/receipt.json", "candidate.py"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    (tmp_path / "engine").mkdir()
+    # Bash functions keep this test independent of the Docker client and any daemon.
+    prelude = r"""
+QWEN_IMAGE=test QWEN_PRIVILEGED=1 QWEN_REPO=engine QWEN_MODEL=weights QWEN_RUNTIME=runtime
+git() { echo "$rev"; }
+timeout() { shift; "$@"; }
+docker() {
+    printf '%s\n' "$*" >> calls
+    case "$1" in
+        create) printf '%064d\n' 1 > "$3"; cat "$3" ;;
+        cp) return "$COPY_RC" ;;
+    esac
+}
+"""
+    args = {"baseline": [], "candidate": ["candidate.py", "base"], "shell": ["--shell", "base"]}
+    result = subprocess.run([bash, "-c", prelude + f"COPY_RC={copy_rc}\n" + script,
+                             "runner", "run", *args[mode]], cwd=tmp_path)
+    calls = (tmp_path / "calls").read_text("utf-8")
+    assert result.returncode == copy_rc
+    assert "--privileged=true" in calls and "--network=none" in calls
+    assert ("dst=/input/baseline,readonly" in calls) == (mode != "baseline")
+    assert ("dst=/input/candidate.py,readonly" in calls) == (mode == "candidate")
+    assert ("QWEN_EVAL_PREFIX=npu run" in calls) == (mode == "shell")
+    cid = (tmp_path / "run/container-id").read_text("utf-8").strip()
+    assert f"cp {cid}:/work/result" in calls
+    if copy_rc:
+        assert (tmp_path / "run/copy-pending").exists() and "rm -f" not in calls
+    else:
+        assert calls.index(f"cp {cid}:") < calls.index(f"rm -f {cid}")

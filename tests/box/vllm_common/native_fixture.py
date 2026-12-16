@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from fake_jit import FakeJit
 
-from inferrsi.box.protocol import BoxError, Command, encode, receipt
+from inferrsi.box.protocol import BoxError, Command, decode, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
@@ -250,8 +250,8 @@ class FakeWorker:
             def commit_fault(data, cache_cleared):
                 command = Command.parse(data)
                 patch_id = command.payload.get("patch_id")
-                if patch_id in {"commit-fault", "undo-loss"} or (
-                    command.operation_id == "uninstall-fault"
+                if patch_id in {"commit-fault", "undo-loss"} or command.operation_id in (
+                    "uninstall-fault", "malformed-rollback",
                 ):
                     raise RuntimeError("injected worker commit failure")
                 if patch_id == "commit-timeout":
@@ -291,13 +291,15 @@ class FakeWorker:
                         return prepare(data, grouped=grouped)
                     finally:
                         del TokenLayer.base_offset
-                if command.operation_id == "preflight-no":
+                if command.operation_id in {"preflight-no", "cancel-fault", "inner-in-doubt"}:
+                    in_doubt = command.operation_id == "inner-in-doubt"
                     return {
                         "rejection": encode(
                             receipt(
                                 command,
                                 self.box_service.endpoint.identity,
-                                "restart_required",
+                                "in_doubt" if in_doubt else "restart_required",
+                                phase="in_doubt" if in_doubt else "rejected",
                                 details={"reason": "injected rank refusal"},
                             )
                         )
@@ -319,12 +321,28 @@ class FakeWorker:
         if self.rank != 1:
             return frame
         case = Command.parse(data).operation_id
-        if case == "repeated-rank":
+        if case == "repeated-rank" or (case == "late-rollback" and action == "rollback"):
             frame["rank"] = 0
         if case == "stale-transaction":
             frame["transaction_id"] = "previous-transaction"
         if case == "wrong-pid":
             frame["pid"] = 1
+        if action == "commit" and case == "inner-mismatch":
+            reply = decode(frame["result"])
+            reply["transaction_id"] = "unrelated-transaction"
+            reply["operation_id"] = "unrelated-operation"
+            frame["result"] = encode(reply)
+        if action == "commit" and case == "inner-decode":
+            frame["result"] = b"invalid"
+        if action == "rollback" and case == "malformed-rollback":
+            reply = decode(frame["result"])
+            bindings = next(iter(reply["details"]["bindings"].values()))
+            del next(iter(bindings.values()))["code_hash"]
+            frame["result"] = encode(reply)
+        if action == "cancel_prepare" and case == "cancel-fault":
+            frame["result"] = True
+        if action == "finalize" and case == "finalize-fault":
+            frame["result"] = False
         return frame
 
 

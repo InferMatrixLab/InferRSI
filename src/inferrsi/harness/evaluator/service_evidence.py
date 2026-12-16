@@ -189,6 +189,22 @@ def native_stage_request_ids(activation, stage_id, required, trusted, claimed, p
     return ids
 
 
+def _valid_annotation_writes(value):
+    # Retained evidence is checked without importing a serving backend.
+    write_sets = (
+        ["class"], ["class", "cache"], ["class", "field"], ["class", "field", "cache"],
+        ["class", "field", "constructor"], ["class", "field", "constructor", "cache"],
+    )
+    return isinstance(value, dict) and all(
+        isinstance(module, str) and isinstance(fields, dict) and fields and all(
+            isinstance(name, str) and name.count(".") == 1
+            and all(part.isidentifier() for part in name.split(".")) and slots in write_sets
+            for name, slots in fields.items()
+        )
+        for module, fields in value.items()
+    )
+
+
 def _box_ready(root, plan, record, execution, ready, receipt):
     box = execution["box"]
     activation = box["activation"]
@@ -202,7 +218,9 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
     if adapter is not None:
-        runtime_targets = box["install"]["details"].get("runtime_targets")
+        install = box["install"]["details"]
+        runtime_targets = install.get("runtime_targets")
+        annotations = install.get("annotation_writes", {})
         witnesses = box["check"]["details"]["witnesses"]
         if (
             not native_http
@@ -211,7 +229,11 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
             or not runtime_targets
-            or not all(runtime_targets.values())
+            or not any(runtime_targets.values())
+            or not _valid_annotation_writes(annotations)
+            or not annotations.keys() <= runtime_targets.keys()
+            or any(not targets and module not in annotations
+                   for module, targets in runtime_targets.items())
             or box.get("runtime_targets") != runtime_targets
             or not all(
                 witnesses.get(f"{module}:{target}", {}).get(

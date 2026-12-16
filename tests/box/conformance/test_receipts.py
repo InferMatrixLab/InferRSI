@@ -125,6 +125,14 @@ def test_rollback_requires_verified_affected_binding(managed, monkeypatch, lost_
         result = decode(exchange(data, deadline, cancellation))
         assert result["code"] == "rolled_back"
         proof = result["details"]
+        proof["failure_diagnostics"] = {
+            "entries": [{
+                "phase": "commit", "role": "worker", "rank": 0,
+                "operation_id": result["operation_id"], "transaction_id": result["transaction_id"],
+                "code": "worker_error", "reason": "missing_receipt", "mismatched_fields": [],
+            }],
+            "omitted_count": 0,
+        }
         if lost_evidence == "all_bindings":
             proof["bindings"] = {}
         elif lost_evidence == "affected_binding":
@@ -134,7 +142,10 @@ def test_rollback_requires_verified_affected_binding(managed, monkeypatch, lost_
         return encode(result)
 
     monkeypatch.setattr(owner, "exchange", incomplete)
-    assert box.install(patch)["code"] == "in_doubt"
+    result = box.install(patch)
+    assert result["code"] == "in_doubt"
+    [failure] = result["details"]["failure_diagnostics"]["entries"]
+    assert (failure["phase"], failure["code"]) == ("commit", "worker_error")
     assert box.isolated and box.identity == before
 
 
