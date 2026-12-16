@@ -4,11 +4,15 @@
 (
   repository=${INFERRSI_E2E_IMAGE_REPOSITORY:-}
   build_id=${BUILDKITE_BUILD_ID:-}
+  suffix=${INFERRSI_E2E_IMAGE_SUFFIX:-}
   if [[ -z $repository || ! $build_id =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
     exit 0
   fi
 
-  image="$repository:$build_id"
+  if [[ -n $suffix && $suffix != -rsi-test ]]; then
+    exit 0
+  fi
+  image="$repository:$build_id$suffix"
   if ! image_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
     exit 0
   fi

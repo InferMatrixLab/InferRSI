@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -119,10 +120,10 @@ def measured_reference(campaign, metrics):
     }
 
 
-def run_trial(snapshot, result, protocol, *, score, reference, campaign):
+def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=None, deadline=None):
     config = read_json(protocol / "omni-bench.json")
     reports = run_upstream(snapshot, result.parent, protocol / "upstream-omni",
-                           collect_only=score)
+                           collect_only=score, deadline=deadline)
     document = {"dataset": config["dataset_id"]}
     metrics = config["metrics"]
     if score:
@@ -135,10 +136,11 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
         document["metrics"] = {
             load: {key: report[key] for key in metrics} for load, report in reports.items()
         }
-        if snapshot.resolve() == reference.resolve():
+        if reference is None or snapshot.resolve() == reference.resolve():
             for report in reports.values():
                 compare_metrics(report, report, metrics)
-            document["performance_gate"] = {"score": 1.0}
+            if reference is not None:
+                document["performance_gate"] = {"score": 1.0}
         else:
             baseline = measured_reference(campaign, metrics)
             document["comparison"] = {
@@ -157,14 +159,21 @@ def run_trial(snapshot, result, protocol, *, score, reference, campaign):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=("measure-snapshot", "validate-snapshot", "profile-snapshot"),
+        "phase", choices=("measure-snapshot", "observe-snapshot", "validate-snapshot",
+                          "profile-snapshot"),
     )
     parser.add_argument("result", type=Path)
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--protocol", type=Path, required=True)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--campaign", type=Path)
+    parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args()
+    deadline = None
+    if args.timeout_seconds is not None:
+        if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
+            parser.error("--timeout-seconds must be finite and positive")
+        deadline = time.monotonic() + args.timeout_seconds
     result = args.result.resolve()
     if args.phase == "profile-snapshot":
         from .omni_profile import kernel_summary
@@ -172,14 +181,18 @@ def main():
         profile = read_json(args.protocol / "diagnostic-profiling.json")
         run_upstream(
             args.snapshot, result.parent, args.protocol / "upstream-omni",
-            collect_only=False, profile=profile,
+            collect_only=False, profile=profile, deadline=deadline,
         )
         summary = kernel_summary(result.parent)
         result.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         return
-    if args.reference is None or args.campaign is None:
+    if args.phase == "observe-snapshot":
+        if args.reference is not None or args.campaign is not None:
+            parser.error("observe-snapshot does not accept --reference or --campaign")
+    elif args.reference is None or args.campaign is None:
         parser.error("--reference and --campaign are required for snapshot evaluation")
     run_trial(
         args.snapshot, result, args.protocol,
         score=args.phase == "validate-snapshot", reference=args.reference, campaign=args.campaign,
+        deadline=deadline,
     )

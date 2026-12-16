@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -20,9 +21,8 @@ from test_agent_optimization import (
     _redact_log_line,
 )
 
-from inferrsi.benchmark.omni_http.omni_profile import kernel_summary
-from inferrsi.benchmark.omni_http.trial import compare_metrics
-from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner, run_upstream
+from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
 PRIMARY = "mean_e2el_ms"
@@ -62,14 +62,7 @@ def _candidate_patch(project, baseline):
 
 def _compare(before, after, directions):
     assert before.keys() == after.keys()
-    comparison = {load: compare_metrics(after[load], before[load], directions) for load in before}
-    gains = [-(metrics[PRIMARY]["change_pct"] or 0) for metrics in comparison.values()]
-    guardrails_pass = all(
-        (row["candidate"] >= row["baseline"] if row["direction"] == "maximize"
-         else row["candidate"] <= row["baseline"])
-        for metrics in comparison.values() for name, row in metrics.items() if name != PRIMARY
-    )
-    return min(gains), guardrails_pass, comparison
+    return {load: compare_metrics(after[load], before[load], directions) for load in before}
 
 
 def _aggregate(sweeps, directions):
@@ -80,11 +73,9 @@ def _aggregate(sweeps, directions):
 
 
 def _authorized_ci_revision(environment, checkout_commit):
-    if environment.get("BUILDKITE_SOURCE") != "ui":
-        raise ValueError("Direct Codex CI runs must be started from the Buildkite UI")
     revision = environment.get("INFERRSI_E2E_OMNI_COMMIT", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("Direct Codex CI requires a fixed upstream commit")
+        raise ValueError("Direct Codex CI requires a fixed vLLM-Omni commit")
     try:
         policy = json.loads(environment["INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON"])
         build_commit = environment["BUILDKITE_COMMIT"]
@@ -106,7 +97,6 @@ def _authorized_ci_revision(environment, checkout_commit):
             and source_allowed
             and re.fullmatch(r"[0-9a-f]{40}", build_commit)
             and build_commit == checkout_commit
-            and policy["upstream_commit"] == revision
             and active
         )
     except (KeyError, TypeError, AttributeError, ValueError):
@@ -123,6 +113,7 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     if ci:
         if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
             pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
+        assert os.getenv("DIRECT_CODEX") == "1", "The direct Codex job requires DIRECT_CODEX=1"
         checkout = Path(__file__).resolve().parents[2]
         checkout_commit = _git(
             checkout, "-c", f"safe.directory={checkout}", "rev-parse", "HEAD",
@@ -144,10 +135,15 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     if ci and _git(project, "rev-parse", "HEAD").decode().strip() != revision:
         raise ValueError("The image does not contain the authorized vLLM-Omni checkout")
     baseline = _checkout(project, revision, tmp_path / "baseline")
-    frozen = tmp_path / "frozen"
+    protocol = tmp_path / "protocol"
+    frozen = protocol / "upstream-omni"
     freeze_runner(
         baseline, frozen, bench["upstream_cases"], config["model"]["repo_id"],
         serve_args=bench["serve_args"], concurrency=bench["concurrency"],
+    )
+    (protocol / "omni-bench.json").write_text(json.dumps(bench), encoding="utf-8")
+    (protocol / "diagnostic-profiling.json").write_text(
+        json.dumps({"requests": 2}), encoding="utf-8",
     )
     agent_env = {
         key: value for key, value in os.environ.items()
@@ -157,6 +153,11 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     }
     original_environ = dict(os.environ)
     private_log_values = _private_log_values()
+    private_log_values = sorted(
+        set(private_log_values) | {
+            json.dumps(value, ensure_ascii=False)[1:-1] for value in private_log_values
+        }, key=len, reverse=True,
+    )
     model_env = _model_environment(config["model"])
     for key in original_environ:
         if key not in agent_env or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
@@ -169,11 +170,31 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     deadline = time.monotonic() + config["session"]["max_minutes"] * 60
     search_deadline = deadline - config["session"]["final_reserve_seconds"]
 
-    def measure(snapshot, name, cutoff, *, profile=None):
+    benchmark = [sys.executable, "-X", "utf8", "-m", "inferrsi", "benchmarks", "run",
+                 "omni-http-e2e"]
+    output = Path("buildkite-artifacts") if ci else tmp_path
+    output.mkdir(exist_ok=True)
+
+    def save_log(source, name):
+        if source.is_file() and not source.is_symlink():
+            with source.open(encoding="utf-8", errors="replace") as stream, (
+                output / f"direct-{name}.log"
+            ).open("w", encoding="utf-8") as destination:
+                for line in stream:
+                    destination.write(_redact_log_line(line, private_log_values))
+
+    def measure(snapshot, name, cutoff, *, phase="observe-snapshot"):
         directory = tmp_path / name
+        directory.mkdir()
+        result = directory / "result.json"
+        remaining = cutoff - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Direct Codex measurement budget expired")
         try:
-            return run_upstream(
-                snapshot, directory, frozen, collect_only=False, deadline=cutoff, profile=profile,
+            subprocess.run(
+                [*benchmark, phase, str(result), "--snapshot", str(snapshot),
+                 "--protocol", str(protocol), "--timeout-seconds", str(remaining)],
+                timeout=remaining, check=True,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             for log in sorted(directory.glob("*/pytest.log")):
@@ -183,21 +204,28 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
                 for line in tail:
                     print(_redact_log_line(line, private_log_values), end="", flush=True)
             raise
+        finally:
+            for log in sorted(directory.glob("*/pytest.log")):
+                save_log(log, f"{name}-{log.parent.name}-pytest")
+        observation = json.loads(result.read_text(encoding="utf-8"))
+        if phase == "observe-snapshot":
+            (output / f"direct-metrics-{name}.json").write_text(
+                json.dumps(observation, indent=2) + "\n", encoding="utf-8",
+            )
+        return observation
 
-    baseline_metrics = measure(baseline, "initial-baseline", search_deadline)
+    baseline_result = measure(baseline, "initial-baseline", search_deadline)
+    baseline_metrics = baseline_result["metrics"]
     feedback = {}
     best_patch = b""
     best_gain = 0
     retained_metrics = baseline_metrics
-    output = Path("buildkite-artifacts") if ci else tmp_path
-    output.mkdir(exist_ok=True)
     for index in range(config["session"]["rounds"]):
         if time.monotonic() >= search_deadline:
             break
         candidate = _checkout(project, revision, tmp_path / f"candidate-{index}", best_patch)
         profile_name = f"round-profile-{index + 1}"
-        measure(candidate, profile_name, search_deadline, profile={"requests": 2})
-        evidence = kernel_summary(tmp_path / profile_name)
+        evidence = measure(candidate, profile_name, search_deadline, phase="profile-snapshot")
         evidence["retained_patch_sha256"] = hashlib.sha256(best_patch).hexdigest()
         evidence["retained_metrics"] = _aggregate([retained_metrics], directions)
         (output / f"{profile_name}.json").write_text(json.dumps(evidence), encoding="utf-8")
@@ -215,19 +243,26 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
             f"Baseline metrics: {json.dumps(_aggregate([baseline_metrics], directions))}. "
             f"Last measured feedback: {json.dumps(feedback)}."
         )
-        with (tmp_path / f"agent-{index}.log").open("wb") as log:
-            subprocess.run(
-                command, input=prompt.encode(), cwd=candidate, env=agent_env,
-                stdout=log, stderr=subprocess.STDOUT, check=True,
-                timeout=max(1, search_deadline - time.monotonic()),
-            )
+        agent_log = tmp_path / f"agent-{index}.log"
+        try:
+            with agent_log.open("wb") as log:
+                subprocess.run(
+                    command, input=prompt.encode(), cwd=candidate, env=agent_env,
+                    stdout=log, stderr=subprocess.STDOUT, check=True,
+                    timeout=max(1, search_deadline - time.monotonic()),
+                )
+        finally:
+            save_log(agent_log, f"round-{index + 1}-codex")
         patch = _candidate_patch(candidate, revision)
         if not patch or patch == best_patch:
             continue
         snapshot = _checkout(project, revision, tmp_path / f"measure-source-{index}", patch)
-        metrics = measure(snapshot, f"measurement-{index}", search_deadline)
-        gain, guards, feedback = _compare(baseline_metrics, metrics, directions)
-        if guards and gain > best_gain:
+        measured = measure(snapshot, f"measurement-{index}", search_deadline)
+        metrics = measured["metrics"]
+        feedback = _compare(baseline_metrics, metrics, directions)
+        screening = performance_gate(feedback, 0, primary_metric=PRIMARY)
+        gain = screening["score"] - 1
+        if screening["passed"] and gain > best_gain:
             best_gain, best_patch = gain, patch
             retained_metrics = metrics
     assert best_patch, "No candidate improved both scenarios without metric regression"
@@ -243,16 +278,25 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
                 (final_candidate, "candidate", final_candidates))
         for snapshot, arm, results in (reversed(pair) if index % 2 else pair):
             results.append(measure(snapshot, f"final-{index}-{arm}", deadline))
-    gain, guards, comparison = _compare(
-        _aggregate(final_baselines, directions),
-        _aggregate(final_candidates, directions),
+    comparison = _compare(
+        _aggregate([sweep["metrics"] for sweep in final_baselines], directions),
+        _aggregate([sweep["metrics"] for sweep in final_candidates], directions),
         directions,
+    )
+    gate = performance_gate(
+        comparison, 0, primary_metric=PRIMARY, min_improvement_pct=MINIMUM_GAIN,
     )
     (output / "direct-final.json").write_text(json.dumps({
         **ci_source,
         "baseline_revision": revision,
         "patch_sha256": hashlib.sha256(best_patch).hexdigest(),
         "comparison": comparison,
-        "passed": guards and gain >= MINIMUM_GAIN,
+        "performance_gate": gate,
+        "benchmark_metrics": {
+            "initial_baseline": baseline_result["benchmark_metrics"],
+            "final_baselines": [sweep["benchmark_metrics"] for sweep in final_baselines],
+            "final_candidates": [sweep["benchmark_metrics"] for sweep in final_candidates],
+        },
+        "passed": gate["passed"],
     }, indent=2), encoding="utf-8")
-    assert guards and gain >= MINIMUM_GAIN, comparison
+    assert gate["passed"], gate

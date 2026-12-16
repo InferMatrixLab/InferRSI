@@ -7,11 +7,3 @@ steps:
     command: |
       set -o pipefail
       python3 .buildkite/upload_pipeline.py | buildkite-agent pipeline upload
-  - label: "Upload direct Codex pipeline"
-    key: upload-direct-codex-pipeline
-    if: build.source == "ui" && build.env("DIRECT_CODEX") == "1" && build.env("NIGHTLY") != "1"
-    agents:
-      queue: cpu
-    command: |
-      set -o pipefail
-      python3 .buildkite/upload_pipeline.py direct-codex | buildkite-agent pipeline upload

@@ -11,6 +11,8 @@ inferrsi benchmarks run omni-http-e2e --help
 ```
 
 `measure-snapshot` emits metrics and the configured per-scenario comparison.
+`observe-snapshot` emits the benchmark metrics for one snapshot. Use it when
+a caller owns the baseline comparison and independent repetitions.
 `validate-snapshot` verifies upstream pytest collection. With a frozen
 `diagnostic-profiling.json`, `profile-snapshot` runs a separate diagnostic
 replay and emits an operator summary. See the
