@@ -14,7 +14,8 @@ quality commands.
   preinstalled vendor CLI such as `mthreads-gmi`, and the probe initializes no
   MUSA context.
 - Records `index`, `uuid`, `name`, driver version and total memory per device,
-  plus `MUSA_VISIBLE_DEVICES` in the environment snapshot.
+  plus `MUSA_VISIBLE_DEVICES` and the MUSA switch variables in the environment
+  snapshot.
 - Registers `torch_musa`, `vllm-musa`, `mthreads-ml-py`, `torchada` and `mate` in
   the dependency fingerprint, so a run records the compat layer it measured.
 - Qualifies a campaign selection (`inferrsi.apps.host.platforms.musa.qualify_devices`)
@@ -56,12 +57,19 @@ inferrsi doctor --repo ~/ws/vllm-musa --repo-type vllm_musa --backend musa \
 
 A declared id only names the card that produced the tokens when the inherited
 mask pins logical index `L` to that id. An unset mask is the runtime's implicit
-identity view, so it binds `--device-ids 0` but not `--device-ids 1`. Discovery
-and the dashboard signature share `logical_binding()`
+identity view over every card, so `--device-ids 3` names card 3 without a mask;
+a set mask binds only when it lists the declared ids in order
+(`MUSA_VISIBLE_DEVICES=3` for `--device-ids 3`), and an empty mask binds
+nothing. Discovery and the dashboard signature share `logical_binding()`
 (`inferrsi.apps.host.platforms`): a selection whose mask does not bind is
 reported unverified and gets no comparable device identity. `qualify_devices`
 returns each record with the `logical_index` the trial will use, so evidence can
 state "verified physical N == logical L" explicitly.
+
+The environment snapshot also records the MUSA switch variables that change the
+kernels a run measures — `MUSA_DEVICE_ORDER`, `VLLM_MUSA_DFLASH_FULL_WRAP` and
+`VLLM_MUSA_DEEPSEEK_V4_FUSED_MOE_GEMV` — so two arms that differ only there do
+not share a dashboard identity.
 
 ## First experiment
 

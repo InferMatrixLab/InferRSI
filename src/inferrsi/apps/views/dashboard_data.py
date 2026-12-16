@@ -387,9 +387,21 @@ def _environment_signature(environment: dict, devices: object, backend: object) 
             return None
         # Only a mask that pins logical index L to the declared card L proves
         # which physical device produced the tokens; an unset mask is the
-        # runtime's implicit identity view, which binds [0] but not [1].
+        # runtime's implicit identity view, which binds every card to itself.
         if not logical_binding(devices, mask):
             return None
+        # Upstream import-time switches change the kernels a run measures.
+        # Two records that differ only there are not comparable.
+        switches = environment.get("musa_switches")
+        if switches is not None:
+            if not isinstance(switches, dict) or not all(
+                isinstance(key, str) and (value is None or isinstance(value, str))
+                for key, value in switches.items()
+            ):
+                return None
+            runtime_identity = tuple(
+                sorted((key, value) for key, value in switches.items() if value is not None)
+            )
     selected = []
     for identity in devices:
         matches = [row for row in device["devices"] if isinstance(row, dict)
