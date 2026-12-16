@@ -792,7 +792,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="List only tasks with a packaged optimization.py file for iterative sessions",
     )
     compare = actions.add_parser(
-        "compare", help="Compare complete RSI optimization sessions (default: knowledge on/off)",
+        "compare", help="Compare optimization runs (default: knowledge on/off)",
         description=("Apps coordinates paired fresh-Agent optimizations and reports. Knowledge "
                      "defaults to qwen21-denoise-npu and moe-forward-npu, each on/off. "
                      "CLI values override .inferrsi/benchmarks.json, then built-ins. "
@@ -806,15 +806,19 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
         help=(
-            "Comparison focus: knowledge on/off (default), indexer candidate vs baseline "
+            "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
+            "(two rounds per arm by default), indexer candidate vs baseline "
             "policy, or analyzer candidate vs baseline policy"
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
-                                              "collect", "retry", "report"), default="prepare",
+                                              "grade", "collect", "retry", "report"),
+                         default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
+    compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()
     compare_base.add_argument(
         "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),

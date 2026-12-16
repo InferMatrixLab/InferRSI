@@ -79,6 +79,11 @@ def initialize(root: Path, plan: dict) -> dict:
                 or not service_io.is_attempt_execution(plan) or "evaluation_mode" in plan):
             raise ValueError("Incompatible frozen service execution policy")
         return _service_initialize(root, plan)
+    return initialize_ordinary(root, plan)
+
+
+def initialize_ordinary(root, plan):
+    """Share retention, budgets and selection with host-only packaged grading."""
     if type(plan["round_limit"]) is not int or plan["round_limit"] < 1:
         raise ValueError("rounds must be a positive integer")
     if (type(plan["max_seconds"]) not in (int, float)

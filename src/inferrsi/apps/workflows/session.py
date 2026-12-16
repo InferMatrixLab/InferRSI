@@ -36,7 +36,7 @@ def run(
     request: SessionRequest, *, project: bool | None,
     round_receipt: int | None = None, cannbot_platform: str | None = None,
     external_source: str | None = None,
-    complete_project=None,
+    complete_project=None, grading_job: str | None = None,
     box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run a managed session request with its selected task and knowledge providers."""
@@ -87,7 +87,7 @@ def run(
         ranking_policy_for=managed_ranking_policy,
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,
-        report_metadata=report_metadata, complete_project=complete_project,
+        report_metadata=report_metadata, complete_project=complete_project, grading_job=grading_job,
         box_search_profiles=box_search_profiles, box_search_lease=aligned_lease,
         cancellation=cancellation,
     )

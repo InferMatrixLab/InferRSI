@@ -71,7 +71,8 @@ def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
         "if 'final' in out.parts and Path('final-score.json').exists():\n"
         "    value=json.loads(Path('final-score.json').read_text())\n"
         "(out/'result.json').write_text(json.dumps({'status':'completed','verdict':'PASS',"
-        "'score':value,'speedup':value}))\n", encoding="utf-8",
+        "'score':value,'speedup':value,**({'verdict':'FAIL','quality_passed':True,"
+        "'target_met':False} if Path('miss-target').exists() else {})}))\n", encoding="utf-8",
     )
     monkeypatch.setattr(compare, "files", lambda _: source)
     monkeypatch.setattr(compare, "task_resources", lambda _: task)
@@ -201,6 +202,9 @@ def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", 
         "benchmark_observation": {"model": model, "effort": "high",
             "environment_id": "test-environment", "environment_fingerprint": environment_digest,
             "knowledge_policy_violation": False}}
+    if trial.endswith("-inferrsi"):
+        assert "--knowledge" not in command and "read_args" in prompt
+        observation["benchmark_observation"]["optimizer"] = "inferrsi"
     if usage:
         observation.update(usage_scope="session_total", usage=usage_counts or {
             "input_tokens": 100, "output_tokens": 20})
@@ -1719,3 +1723,148 @@ def test_retained_record_limit_applies_to_bytes_read(experiment, monkeypatch):
     monkeypatch.setattr(os, "fstat", understated)
     with pytest.raises(ValueError, match="exceeds 2 MiB"):
         compare._retained(root, reference, on, 1)
+
+
+def _optimizer_pair(experiment, *extras):
+    root, _, capsys = experiment
+    output = root.parent / "pair"
+    assert main(["benchmarks", "compare", "--focus", "inferrsi",
+                 "--config", str(root.parent / "config.json"), "--output", str(output),
+                 *extras]) == 0
+    return output, json.loads(capsys.readouterr().out), capsys
+
+
+def _plain_job(pair, trial, *, parallel=False):
+    root, _, _ = pair
+    dispatched = operation(pair, "dispatch", trial, *(["--parallel"] if parallel else []))
+    handoff = dispatched["handoff"]
+    assert handoff["context_mode"] == "fresh"
+    assert "session start" not in handoff["prompt"] and "diagnose" not in handoff["prompt"]
+    agent = Path(handoff["workspace"])
+    assert {f.name for f in agent.iterdir()} == {"baseline.py", "TASK.md", "candidate.py"}
+    assert not (agent.parent / "runtime/inferrsi/knowledge/data").exists()
+    assert (agent / "baseline.py").read_bytes() == (agent / "candidate.py").read_bytes()
+    receipt = root / "plain.json"
+    receipt.write_text('{"synthetic_host_creation":true}', encoding="utf-8")
+    operation(pair, "bind", trial, "--host", "synthetic", "--session-id", trial,
+              "--receipt", str(receipt))
+    plan, state, _ = manager.read_session_records(agent.parent / "campaign")
+    assert plan["grading_job"] == dispatched["job_id"]
+    assert not plan["diagnosis_required"] and not plan["knowledge_allowed"]
+    assert not state["contexts"]
+    return agent
+
+
+def _plain_record(pair, trial, *, optimizer="plain"):
+    receipt = pair[0] / "plain.json"
+    receipt.write_text(json.dumps({
+        "host": "synthetic", "host_id": None, "session_id": trial,
+        "state": "completed", "native_receipt": {"synthetic_host_terminal": True},
+        "benchmark_observation": {"model": "synthetic-model", "effort": "high",
+            "environment_id": "test-environment", "environment_fingerprint": "a" * 64,
+            "knowledge_policy_violation": False, "optimizer": optimizer},
+        "usage_scope": "session_total", "usage": {"input_tokens": 110, "output_tokens": 40},
+    }), encoding="utf-8")
+    operation(pair, "record", trial, "--observation", str(receipt))
+    return operation(pair, "collect", trial)["trial"]
+
+
+def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    assert pair[1]["config"]["rounds"] == 1
+    assert pair[1]["parameter_sources"]["rounds"] == "config"
+    _, treatment = finish(pair, managed, knowledge=True, factor=4, final_score=3)
+    assert treatment["eligible"], treatment["gaps"]
+    assert treatment["knowledge_delivery"]["capture"]["kind"] == "delivered_context"
+    agent = _plain_job(pair, plain)
+    assert "--action grade" in operation(pair, "status")["next_action"]["grading"]
+    campaign = agent.parent / "campaign"
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    (campaign / "final-score.json").write_text("1.5", encoding="utf-8")
+    (campaign / "miss-target").touch()
+    graded = operation(pair, "grade", plain, "--step", "1", "--description", "Change factor")
+    assert graded["feedback"]["score"] == 2 and graded["final"]["score"] == 1.5
+    assert graded["state"] == "completed" and "retrieval_guidance" not in graded
+    control = _plain_record(pair, plain)
+    assert control["eligible"], control["gaps"]
+    assert control["final"]["assessment"]["verdict"] == "FAIL"
+    assert control["final"]["delivery_accepted"] is False
+    assert control["metrics"]["tokens"] == 150
+    assert not control["knowledge_deliveries"] and control["trace"][0]["diagnosis_id"] is None
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    metrics = report["benchmark_metrics"]["tasks"][0]["metrics"]
+    assert metrics["performance_benefit_ratio"]["value"] == pytest.approx(3 / 1.5)
+    for name in ("html", "markdown"):
+        body = Path(report["reports"][name]).read_text(encoding="utf-8")
+        assert "inferrsi/plain" in body and "Quality passed" in body and "Target met" in body
+        assert "Knowledge on" not in body
+    candidate, = (campaign / "final").glob("*/candidate.py")
+    candidate.write_text("FACTOR = 5\n", encoding="utf-8")
+    assert operation(pair, "report")["assessment"]["counts"]["eligible_pairs"] == 0
+
+
+def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
+    pair = _optimizer_pair(experiment, "--rounds", "2", "--repeats", "2")
+    assert [t["condition"] for t in pair[1]["trials"]] == [
+        "inferrsi", "plain", "plain", "inferrsi"]
+    plain = pair[1]["trials"][1]["id"]
+
+    def grade(step):
+        return operation(pair, "grade", plain, "--step", str(step), "--description", "Edit")
+
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "running, bound" in pair[2].readouterr().err
+    agent = _plain_job(pair, plain, parallel=True)
+    (agent / "candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        grade(2)
+    assert "next --step" in pair[2].readouterr().err
+    with pytest.raises(SystemExit):
+        main(["session", "round", "--session", str(agent.parent / "campaign"),
+              "--candidate", str(agent / "candidate.py"), "--hypothesis", "Bypass"])
+    assert "bound comparison job" in pair[2].readouterr().err
+    assert grade(1)["final"] is None
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "next --step" in pair[2].readouterr().err
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    assert grade(2)["final"]["score"] == 3
+    with pytest.raises(SystemExit):
+        grade(3)
+    assert "next --step" in pair[2].readouterr().err
+    result = _plain_record(pair, plain, optimizer="inferrsi")
+    assert not result["eligible"] and not result["metrics_comparable"]
+    assert any("Observed optimizer" in gap for gap in result["gaps"])
+    assert [row["adopted"] for row in result["trace"]] == [True, False]
+    operation(pair, "retry", plain)
+    retry = operation(pair, "dispatch", plain, "--parallel")
+    new = Path(retry["handoff"]["workspace"])
+    assert new != agent
+    assert (new / "candidate.py").read_bytes() == (agent / "baseline.py").read_bytes()
+    shutil.copytree(agent.parent / "campaign", new.parent / "campaign")
+    with pytest.raises(SystemExit):
+        operation(pair, "bind", plain, "--host", "synthetic", "--session-id", "second",
+                  "--receipt", str(pair[0] / "plain.json"))
+    assert "different job" in pair[2].readouterr().err
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "Plain grading inputs differ" in pair[2].readouterr().err
+
+
+def test_inferrsi_requires_measured_knowledge_delivery(experiment):
+    pair = _optimizer_pair(experiment)
+    managed = pair[1]["trials"][0]["id"]
+    _, result = finish(pair, managed)
+    assert not result["eligible"] and not result["metrics_comparable"]
+    assert any("Find and Read" in gap for gap in result["gaps"])
+
+
+def test_inferrsi_grade_cannot_replace_a_managed_round(experiment):
+    trial = experiment[1]["trials"][0]["id"]
+    operation(experiment, "dispatch", trial)
+    with pytest.raises(SystemExit):
+        operation(experiment, "grade", trial, "--step", "1", "--description", "Edit")
+    assert "running, bound" in experiment[2].readouterr().err

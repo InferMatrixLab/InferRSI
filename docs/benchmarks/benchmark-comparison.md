@@ -26,6 +26,72 @@ manifest (for packaged tasks, pass `--task qwen21-denoise-npu`;
 [Indexer evolution guide](../guides/indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer)
 for schemas, CLI examples, and integrity checks.
 
+## Compare the same agent with and without InferRSI
+
+Use `--focus inferrsi` for a plain Codex vs Codex with InferRSI request.
+Both arms use the same host model, effort, task, evaluator, environment and
+budget. The default is one pair with two candidate submissions per arm.
+`--rounds` sets submissions per arm and `--repeats` sets independent pairs.
+Each repeat starts from the original baseline and reverses the previous order.
+
+For the [Qwen HTTP task](engineering-benchmarks.md#qwen-image-21-turbo-http),
+prepare the clean reference and open the container shell as described there.
+Run the coordinator in that environment so both arms resolve the same paths.
+The following example requests the task maximum of eight submissions per arm.
+Allow time for nine allocations per arm including the independent final.
+
+```bash
+pair=/work/result/compare
+task=vllm-omni-qwen-image-npu
+compare=(python -B -m inferrsi benchmarks compare --output "$pair")
+"${compare[@]}" --focus inferrsi --task "$task" --rounds 8 --repeats 1 \
+    --environment-id ascend-a2 --max-minutes 840 --job-max-minutes 870 \
+    --evaluation-timeout-seconds 4950 --final-reserve-seconds 4950 \
+    --evaluation-prefix "$QWEN_EVAL_PREFIX" \
+    --evaluation-args "$task=--repo /opt/source --model /weights --reference /input/baseline" \
+    --execution-instructions 'Read /input/baseline. Clone /opt/source with --no-local into your own workspace, detach at the task revision and submit the staged vllm_omni diff as a Python string literal.'
+"${compare[@]}" --action status
+```
+
+Follow the [native handoff](#drive-the-host-handoff) for each trial. The host
+must support fresh sessions, exchanging messages with the same running agent
+and access to the prepared workspaces. Preparation alone launches no agents.
+Use separate clean checkouts. Only supply shared setup instructions in
+`--execution-instructions`. Never include optimization advice or prior results.
+
+* **inferrsi** runs the regular benchmark session with default knowledge,
+  measured diagnosis, session Find and a linked, nonempty Read before the
+  first submission. A declared task-specific Record still takes precedence.
+  This verifies delivery of knowledge. It cannot prove which ideas the agent used.
+* **plain** receives only `TASK.md`, `baseline.py` and `candidate.py` in its
+  workspace. The initiating host binds the session with `compare --action bind`
+  before work starts. This starts the grading clock. The host keeps the
+  Harness ledger outside the agent workspace and runs the same frozen task
+  evaluator. The plain agent has no managed diagnosis, retrieval or strategy prompts.
+
+For each plain submission, leave the candidate unchanged until grading returns.
+The host supplies the one-based step and the agent's own description.
+
+```bash
+"${compare[@]}" --action grade --trial "$task-r001-plain" \
+    --step "$step" --description "$description"
+```
+
+Only relay `feedback` to that agent. The last step triggers a separate run of
+the selected candidate or baseline. Record the terminal observation afterwards.
+Include the observed `benchmark_observation.optimizer` (`inferrsi` or `plain`)
+in both terminal receipts. Missing or conflicting observations exclude the pair.
+Collect both trials and run `"${compare[@]}" --action report` before leaving
+the shell. The container runner exports the comparison directory with the
+rest of `/work/result`.
+
+A verified independent final that meets quality requirements contributes its
+measured speedup even if the task verdict is `FAIL` for missing its target.
+The report retains that verdict. Missing or invalid evidence excludes the pair.
+The performance ratio divides InferRSI final speedup by plain final speedup.
+Baseline fallback counts as 1×. These measurements concern the selected agent
+and runtime. They do not certify a marketplace plugin installation.
+
 ## Resolve and freeze configuration
 
 CLI values override `.inferrsi/benchmarks.json` in the current workspace, then
@@ -33,7 +99,8 @@ built-ins. `--config` selects another non-secret JSON file. The resolved values
 and their sources are frozen in `experiment.json`; each job references its
 digest. Resume with the returned `--output`, never by preparing over that path.
 
-Built-in budgets are eight rounds, one repeat, 60 campaign minutes, 1,200 seconds
+Built-in budgets are eight rounds (two for `--focus inferrsi`), one repeat,
+60 campaign minutes, 1,200 seconds
 per evaluation/final reserve, and 90 minutes per Agent job. These are bounded
 run settings, not universal performance gates. Select a prepared execution
 environment before dispatch. An unconfigured entry returns
@@ -86,7 +153,7 @@ The CLI neither starts a hidden Agent CLI nor invents a conversation identity.
    collect for that attempt returns its first record with `already_collected:
    true`; it writes no new snapshot and changes neither its classification nor
    retry eligibility. Use `--action report` to re-verify current evidence.
-   By default, trials run in declared order, with on/off order alternating
+   By default, trials run in declared order, with arm order alternating
    between repeats. With sufficient devices, pass `--parallel` on dispatch for
    each trial you want to start while others are active. Keep each allocation
    separate and note concurrent execution when interpreting campaign wall time.
@@ -106,17 +173,17 @@ The CLI neither starts a hidden Agent CLI nor invents a conversation identity.
    `--action status` to resume. It shows each trial's current `attempt` and its
    `previous_attempts`. Reporting never executes missing rounds/finals.
 
-New comparisons freeze the same diagnosis requirement for both arms. Before
-search, each session profiles the frozen baseline or uses measurements from the
+All managed optimization arms require a diagnosis. Before
+search, each such session profiles the frozen baseline or uses measurements from the
 same workload and environment. It records the measured bottleneck with
 `session diagnose --session <campaign> --bottleneck '<observed-bottleneck>'
 --evidence <measurement-summary.txt>`. The UTF-8 input should contain the
-measured values and scope. Knowledge retrieval is optional when enabled and
-follows the diagnosis. The comparison JSON includes diagnosis IDs for each round.
+measured values and scope. Knowledge retrieval follows the diagnosis. It is optional unless the task or
+comparison focus requires delivery. The comparison JSON includes diagnosis IDs for each round.
 Collection verifies the retained summaries and the round-to-diagnosis links
 against the original round observations.
 
-All non-prepare actions require `--output`. Dispatch/bind/record/collect also
+All non-prepare actions require `--output`. Dispatch/bind/grade/record/collect also
 require `--trial`. Jobs are created just before dispatch so waiting for earlier
 trials does not consume their host deadlines. Native deadline cancellation
 still belongs to the initiating Agent and its supported host tools.
@@ -180,8 +247,8 @@ arbitrary summaries cannot substitute for retained evidence.
 
 Collection verifies the frozen task/protocol, budget, knowledge condition,
 runtime identity, raw evidence and independent final candidate binding. Paired
-actual model, effort and environment must match. Remote interpreter paths may
-differ. Compute the environment fingerprint from the observed Python
+actual model, effort and environment must match. For `--focus inferrsi`, both arms also use the
+same configured interpreter path. Compute the environment fingerprint from the observed Python
 implementation and version, framework and runtime versions, device model and
 allocator profile. `python` selects the executable in the launch command.
 Report generation verifies the campaign again to detect changes after collection.
@@ -207,8 +274,8 @@ The report counts the actual UTF-8 bytes of every delivered view, including
 repeated reads. Missing or late delivery and an exceeded allowance exclude the
 pair. A later retry cannot erase an overrun. Historical plans keep their
 original whole-card, page and requested-budget checks. A new scoped request
-cannot fall back to a whole card. Tasks without a required Record keep their
-original comparison rules.
+cannot fall back to a whole card. For tasks without a required Record, only the InferRSI arm of
+`--focus inferrsi` requires a linked Read.
 
 Each round can supply `--strategy <description>` and repeated
 `--knowledge-ref <delivered-context-path>` in addition to `--hypothesis`.
