@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "minimax-h3-dit-cuda-v1",
+  "title": "MiniMax-H3 FL2VA dense transformer forward",
+  "backend": "cuda",
+  "devices": 2,
+  "world_size": 2,
+  "model": "MiniMaxAI/MiniMax-H3",
+  "model_revision": "42ed227ee7df40d41602854ae760620d6eb651fe",
+  "entrypoint": "block(x, temb, tags, freqs, cu, layer)",
+  "baseline_role": "The first vLLM-Omni MiniMax-H3 implementation, with native FL2VA weights",
+  "candidate": "One Python file replacing the block implementation and its helpers",
+  "measurement": {
+    "scope": "One forward pass over 50 dense blocks with synthetic packed activations",
+    "dtype": "bfloat16",
+    "batch": 1,
+    "tokens": [1024, 4096, 8192, 16384],
+    "primary": "Geometric mean of per-length reference / candidate median CUDA latencies",
+    "aggregation": "Use the slower tensor-parallel rank on each timed forward"
+  },
+  "source_provenance": {
+    "protocol": "https://github.com/InferMatrixLab/omni-rsi-bench/tree/2b684874bf3dc792f49e792217a2b5832aebad08/tasks/minimax-h3-dit",
+    "starter": "https://github.com/InferMatrixLab/omni-rsi-bench/blob/2b684874bf3dc792f49e792217a2b5832aebad08/starter/runtime/blocks.py",
+    "runtime": "https://github.com/vllm-project/vllm-omni/commit/24741961ebdbdd0e87daf54737ceedb3d74dc1d1"
+  }
+}

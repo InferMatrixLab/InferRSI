@@ -14,6 +14,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
+    "minimax-h3-dit-cuda": "minimax-h3-dit-cuda-v1",
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
@@ -167,7 +168,9 @@ def test_cli_lists_the_packaged_workloads(capsys):
 
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
-    assert json.loads(capsys.readouterr().out) == ["moe-forward-npu", "qwen21-denoise-npu"]
+    assert json.loads(capsys.readouterr().out) == [
+        "minimax-h3-dit-cuda", "moe-forward-npu", "qwen21-denoise-npu",
+    ]
 
 
 def test_benchmark_list_help_documents_iterative(capsys):
@@ -183,7 +186,8 @@ def test_cli_show_reads_the_relocated_manifest(name, task_id, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["package"] == name
     assert result["manifest"]["id"] == task_id
-    assert result["manifest"]["backend"] == "ascend"
+    expected_backend = "cuda" if name == "minimax-h3-dit-cuda" else "ascend"
+    assert result["manifest"]["backend"] == expected_backend
     for resource in result["files"]:
         assert registry.task_resources(name).joinpath(resource).is_file()
     assert {"task.json", "TASK.md", "baseline.py", "LICENSE"} <= set(result["files"])
@@ -229,6 +233,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout
     markers = {
+        "minimax-h3-dit-cuda": ("--candidate", "--model", "--omni"),
         "moe-forward-npu": ("--pairs", "--candidate"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),

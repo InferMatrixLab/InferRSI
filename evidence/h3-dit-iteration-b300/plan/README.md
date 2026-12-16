@@ -1,0 +1,20 @@
+# H3 DiT iteration experiment
+
+Owner and freeze authority: david6666666, [acceptance issue #1486](https://github.com/InferMatrixLab/InferRSI/issues/1486). This preregistration concerns the Harness plane at L0–L2 only. Keep the fixed-panel experiment and the fresh model search separate.
+
+- InferRSI base `e15980edce0b15cde1d9827b474a87d462fa8e8d` has no H3 task. Both arms get the identical task directory and registry entry. The control keeps the base implementation of the rest of InferRSI. It starts a fresh two-rank process for every candidate. The treatment adds resident weight reuse, per-rank Box dispatch, an untimed block probe, profiling and a session-local content cache. The worker is for trusted code on a private host.
+- Use [Omni-RSI-Bench 2b68487](https://github.com/InferMatrixLab/omni-rsi-bench/tree/2b684874bf3dc792f49e792217a2b5832aebad08), its original [vLLM-Omni starter](https://github.com/vllm-project/vllm-omni/commit/24741961ebdbdd0e87daf54737ceedb3d74dc1d1) and the native FL2VA weights. Original pinned Python 3.12 / vLLM 0.26 / torch 2.11+cu130 / Triton 3.6 / cuDNN TP2 configuration on idle B300s. No human kernel edits between arms.
+- All four sequence lengths and 50 blocks are mandatory for a score. Public seed offset 1101. Only the supervisor creates a common, new random final offset after both frozen selections. Relative L2 at most 0.02 and cosine at least 0.9998 on both ranks, every measured full output. Each reference and candidate latency is the slower GPU's external CUDA event interval. For each of 1024, 4096, 8192 and 16384 packed tokens take the reference median divided by the candidate median. Aggregate via geometric mean. The median uses both measurements for the AB/BA screen and the middle two of six for the independent final. Screen and final are never pooled.
+- Public resident probe: one 128-row block, independently gathered dense FP32 reference and error distribution for both arms of the numerical comparison. The FP32 distance is diagnostic. Early rejection uses the same two tolerances against the starter. A pass cannot assign a score. Cache hits require an identical source SHA-256 within the same worker startup and never enter a final. Check dispatch witness and rollback on both ranks.
+
+## Panel
+
+Two counterbalanced visits on the same device pairs. Each visit uses the starter, a source-scope violation, a zero-output control, a candidate valid only at probe length, both externally frozen pilot patches and a byte-identical repeat of the last patch. In each arm include worker startup, diagnostics, process launch, GPU wait, rejects, evaluation and teardown. The cold path processes serially. The resident host accepts a bounded queue while serializing work on its exclusive pair. Compare per-visit elapsed time and classification agreement. Do not use the duplicate as a second independent measurement. Keep every failure and run an independent cold final on each selected patch.
+
+## Fresh search
+
+One matched pair. Codex CLI 0.177.4, gpt-6.3-astra, xhigh reasoning, same three-round cap, maximum 30 minutes of search per arm, 10 minutes reserved for final, 300-second evaluation timeout. Snapshot native Session state and use scoped knowledge receipts. Start from the unmodified block. Do not supply winning patches or other-arm feedback. Record generation, evaluation, diagnostics and token usage. Compare wall time and clean-final speedup separately. A faster iteration loop need not improve inference latency. A single pair cannot establish repeatability. No claims about a full video, service or other hardware.
+
+## Stop conditions
+
+Retain late, invalid or interrupted proposals. Never promote invalid or partial sweeps. Abort on runtime identity mismatch, failed rollback or disagreement between frozen and measured source. Safety and infrastructure failures leave the affected comparison inconclusive. No fixed gain target or repeated searches until a win. The initial setup and smoke checks are excluded from the formal runs.
