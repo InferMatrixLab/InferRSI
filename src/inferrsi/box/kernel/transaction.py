@@ -306,12 +306,12 @@ class TransactionLog:
         repair_root=None,
         pristine_field=None,
         auto_bind_modules: bool = False,
-        allowed_buffer_attachments: Iterable[tuple[str, str, str, str]] = (),
+        allow_buffer_attachments: bool = False,
     ):
         self.auto_bind_modules = auto_bind_modules
         self.repair_root = repair_root
         self.pristine_field = pristine_field
-        self.allowed_buffer_attachments = frozenset(allowed_buffer_attachments)
+        self.allow_buffer_attachments = allow_buffer_attachments
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
@@ -473,14 +473,9 @@ class TransactionLog:
         if any(entry.patch_id == patch_id for entry in self.stack):
             raise BoxError("conflict", "patch ID is already installed")
         edits = {patch.module: patch for patch in edits}
-        requested_buffers = {
-            (patch.module, owner, name, rule["source"])
-            for patch in edits.values()
-            for owner, bindings in patch.attach_buffers.items()
-            for name, rule in bindings.items()
-        }
-        if requested_buffers - self.allowed_buffer_attachments:
-            syntax.reject("buffer attachment is outside the enrolled CPU profile")
+        requested_buffers = any(patch.attach_buffers for patch in edits.values())
+        if requested_buffers and self.allow_buffer_attachments is not True:
+            syntax.reject("buffer attachments are disabled")
         created = self._created_modules(
             {name for name, patch in edits.items() if patch.action == "create"}
         )

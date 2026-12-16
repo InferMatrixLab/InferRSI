@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -90,7 +89,7 @@ class WorkerService:
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
         create_root: str | None = None,
-        allowed_buffer_attachments: Iterable[tuple[str, str, str, str]] = (),
+        allow_buffer_attachments: bool = False,
     ):
         self.worker, self.backend, self.config = worker, backend, config
         self.native_http, self.role, self.graphs = native_http, role, graphs
@@ -125,7 +124,7 @@ class WorkerService:
             },
             observe_check=self._observed,
             auto_bind_modules=config.auto_bind_modules,
-            allowed_buffer_attachments=allowed_buffer_attachments,
+            allow_buffer_attachments=allow_buffer_attachments,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 

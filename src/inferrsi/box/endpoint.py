@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from threading import Lock
 from time import monotonic
@@ -43,7 +43,7 @@ class Endpoint:
         pristine_field: Callable[[object, str], bool] | None = None,
         observe_check: Callable[[Command, dict], dict] | None = None,
         auto_bind_modules: bool = False,
-        allowed_buffer_attachments: Iterable[tuple[str, str, str, str]] = (),
+        allow_buffer_attachments: bool = False,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
             raise BoxError("restart_required", "worker requires registered modules")
@@ -60,7 +60,7 @@ class Endpoint:
             repair_root=repair_root,
             pristine_field=pristine_field,
             auto_bind_modules=auto_bind_modules,
-            allowed_buffer_attachments=allowed_buffer_attachments,
+            allow_buffer_attachments=allow_buffer_attachments,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}

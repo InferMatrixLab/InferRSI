@@ -258,15 +258,13 @@ Public diagnostics expose phase, role, rank, error code, field names, and state.
 
 ### Non-persistent CPU buffer attachment
 
-A trusted eager CPU profile can allow a fixed set of
-`(module, class, target_buffer, source_buffer)` tuples through
-`Endpoint(allowed_buffer_attachments=...)`. An empty set disables the operation.
-The profile owns the step gap and the full inventory of the target modules under
-its repair root, and controls their creation, destruction and storage lifetimes
-through the installed transaction.
+A trusted eager CPU participant can set `Endpoint(allow_buffer_attachments=True)`
+to enable non-persistent buffer attachment. The flag defaults to `False`.
+Once enabled, Box admits attachments for managed modules and targets that satisfy
+the constructor, buffer registration and CPU tensor checks. The participant owns the
+step gap and the target modules' inventory and storage lifetimes through the transaction.
 
-An opted-in edit specifies the exact attachment in `PatchSpec.attach_buffers`.
-For example:
+An edit declares its buffer attachments in `PatchSpec.attach_buffers`.
 
 ```python
 attach_buffers={"Layer": {
@@ -286,12 +284,12 @@ Uninstall checks tensor identity, storage, metadata, write version and content.
 After collective settlement releases the rollback checkpoint, the worker
 verifies that both the Python tensor and its underlying storage have expired.
 A retained tensor or storage view keeps the group isolated as `in_doubt`.
-This profile covers fresh, ordinary CPU tensors. Parameter and submodule
+Buffer attachment covers fresh, ordinary CPU tensors. Parameter and submodule
 registration, graph recapture and device resources require separate contracts.
 
 Run the two-participant regression with PyTorch installed using `python -m pytest tests/box/vllm_common/test_attach_buffer.py`.
 
-Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
+Run `python -m pytest tests/box` to verify CPU behavior. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process
 supervisor.
 

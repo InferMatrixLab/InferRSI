@@ -91,11 +91,11 @@ def _worker(pipe, root, identity, rank, enabled):
         allowed_targets=(f"{MODULE}:Layer.__init__", f"{MODULE}:Layer.forward"),
         preload_modules=(MODULE,),
     )
-    allowed = [(MODULE, "Layer", name, rule["source"]) for name, rule in RULES["Layer"].items()]
+    options = {"allow_buffer_attachments": True} if enabled else {}
     service = WorkerService(
         SimpleNamespace(model_runner=runner), _CPUBackend(), config, identity,
         native_http=True, prefix_cache_enabled=False,
-        allowed_buffer_attachments=allowed if enabled else (),
+        **options,
     )
     observations = []
     retained = []
@@ -185,7 +185,7 @@ def _worker(pipe, root, identity, rank, enabled):
             })
         elif name == "cold":
             scope = {}
-            exec(CANDIDATE, scope)
+            exec(args[0], scope)
             pipe.send([_state(scope["Layer"](rank * 10 + index + 1)) for index in range(2)])
         elif name == "inject":
             inject(*args)
@@ -305,8 +305,18 @@ def box_group(tmp_path):
         assert box.close()
 
 
-def test_attach_buffers_matches_cold_build_and_restores_parent(box_group):
+@pytest.mark.parametrize(("name", "source"), [("rotary", "seed"), ("derived", "factor")])
+def test_attach_buffers_matches_cold_build_and_restores_parent(box_group, name, source):
     lab, box, patch = box_group()
+    candidate = patch.source.replace('"rotary"', f'"{name}"').replace("self.rotary", f"self.{name}")
+    patch = replace(
+        patch,
+        source=candidate.replace("self.seed.clone()", f"self.{source}.clone()"),
+        attach_buffers={"Layer": {
+            name: {**RULES["Layer"]["rotary"], "source": source},
+            "scale": RULES["Layer"]["scale"],
+        }},
+    )
     before = [lab.ask(rank, "inspect")["states"] for rank in range(2)]
     assert len({before[0][0]["output"], before[1][0]["output"]}) == 2
     assert box.install(patch, rebuild=["recapture"])["code"] == "invalid_request"
@@ -318,11 +328,11 @@ def test_attach_buffers_matches_cold_build_and_restores_parent(box_group):
         receipt = result["details"]["participants"][f"workers/rank{rank}"]
         assert receipt["buffer_attachments"] == {key: {"instances": 2, "buffer_writes": 4}}
         hot = lab.ask(rank, "inspect")["states"]
-        assert hot == lab.ask(rank, "cold")
+        assert hot == lab.ask(rank, "cold", patch.source)
         assert [state["state_dict"] for state in hot] == [
             state["state_dict"] for state in before[rank]
         ]
-        assert all(state["non_persistent"] == ["rotary", "scale"] for state in hot)
+        assert all(state["non_persistent"] == [name, "scale"] for state in hot)
     result = box.uninstall()
     assert result["code"] == "ok", result["details"]
     assert [lab.ask(rank, "inspect")["states"] for rank in range(2)] == before
@@ -331,7 +341,7 @@ def test_attach_buffers_matches_cold_build_and_restores_parent(box_group):
 
 
 @pytest.mark.parametrize("fault", [
-    "disabled", "unapproved_source", "unknown_derivation", "constructor_mismatch", "null_slot",
+    "disabled", "unregistered_source", "unknown_derivation", "constructor_mismatch", "null_slot",
     "hook", "live_subclass", "partial_init", "unmanaged", "inventory_drift", "source_drift",
 ])
 def test_rank_preflight_failure_writes_neither_participant(box_group, fault):
@@ -340,10 +350,14 @@ def test_rank_preflight_failure_writes_neither_participant(box_group, fault):
         patch = replace(patch, attach_buffers={
             "Layer": {"rotary": {**RULES["Layer"]["rotary"], "derive": "caller_function"}},
         })
-    elif fault == "unapproved_source":
-        patch = replace(patch, attach_buffers={
-            "Layer": {"rotary": {**RULES["Layer"]["rotary"], "source": "factor"}},
-        })
+    elif fault == "unregistered_source":
+        patch = replace(
+            patch,
+            source=patch.source.replace("self.seed.clone()", "self.absent.clone()"),
+            attach_buffers={"Layer": {
+                **RULES["Layer"], "rotary": {**RULES["Layer"]["rotary"], "source": "absent"},
+            }},
+        )
     elif fault == "constructor_mismatch":
         patch = replace(
             patch, source=patch.source.replace("self.seed.clone()", "self.factor.clone()"),
@@ -353,6 +367,10 @@ def test_rank_preflight_failure_writes_neither_participant(box_group, fault):
     result = box.install(patch)
     assert result["code"] == ("invalid_request" if fault == "unknown_derivation" else
                               "restart_required"), result
+    if fault == "disabled":
+        assert result["details"]["reason"] == "buffer attachments are disabled"
+    elif fault == "unregistered_source":
+        assert "CPU tensor" in result["details"]["reason"]
     assert "commit" not in lab.calls
     for rank in range(2):
         observed = lab.ask(rank, "inspect")
