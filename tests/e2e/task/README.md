@@ -96,9 +96,9 @@ image. The three RSI Test jobs share a pinned checkout and the compatible
 and waits when none are available. The four jobs may run concurrently.
 
 Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
-The CPU builds require Python 3 and access to this secret. They read the public HTTPS
-Git URL from the corresponding rule's `upstream_repository` and pass only the URL
-to Docker. Include the mirror prefix in that URL when using a mirror.
+The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and
+`upstream_ref` (default `refs/heads/main`) from the selected rule and pass only
+the public HTTPS URL and branch name from that rule to Docker. Include the mirror prefix in that URL when using a mirror.
 Direct Codex selects `rules.qwen-a2-direct-codex` via `INFERRSI_E2E_CI_RULE`.
 Set `enabled` and `expires_at` on that rule.
 Choose exactly one of `inferrsi_branch` (all commits on that trusted branch)

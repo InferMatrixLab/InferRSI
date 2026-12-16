@@ -69,7 +69,6 @@ steps:
         env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
           INFERRSI_E2E_CI_RULE: qwen-a2-baseline
-          INFERRSI_E2E_OMNI_BRANCH: "baseline/qwen-image-2.1-turbo-basic-1024"
           INFERRSI_E2E_OMNI_COMMIT: "1c5684af1b6b1cf8a3b33c19e3c2351cd267a5d5"
         command: bash .buildkite/build_image.sh --rsi-test
       - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
