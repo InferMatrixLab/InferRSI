@@ -274,6 +274,73 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
 ATTEMPT_FAILURES = ("failed", "blocked")
 
 
+def allocation_seconds(export: dict, window: dict) -> tuple[float | None, str | None]:
+    """Union half-open intervals per device in one bound native session."""
+    if not isinstance(export, dict) or not isinstance(export.get("intervals"), list):
+        return None, "device_allocations_invalid"
+    if export.get("unit") != "seconds":
+        return None, "device_allocation_unit_invalid"
+    if len(export["intervals"]) > 4096:
+        return None, "device_allocations_too_large"
+    if export.get("complete") is not True:
+        return None, "device_allocations_incomplete"
+    by_device = {}
+    for row in export["intervals"]:
+        if not isinstance(row, dict):
+            return None, "device_interval_invalid"
+        device = row.get("device")
+        start, end = row.get("started_at"), row.get("ended_at")
+        if (not isinstance(device, str) or not device or device != device.strip()
+                or not _number(start) or not _number(end) or start >= end):
+            return None, "device_interval_invalid"
+        if not window["started_at"] <= start < end <= window["ended_at"]:
+            return None, "device_interval_outside_session"
+        by_device.setdefault(device, []).append((start, end))
+
+    spans = []
+    for intervals in by_device.values():
+        covered_until = window["started_at"]
+        for start, end in sorted(intervals):
+            if end > covered_until:
+                spans.append(end - max(start, covered_until))
+                covered_until = end
+    try:
+        total = math.fsum(spans)
+    except OverflowError:
+        return None, "device_seconds_overflow"
+    if not _number(total):
+        return None, "device_seconds_overflow"
+    return total, None
+
+
+def _device_accounting(attempts, reasons):
+    """Keep older projections without allocation fields unchanged."""
+    if not any("device_seconds" in row for row in attempts):
+        return {}
+    known, missing = [], []
+    for row in attempts:
+        seconds = row.get("device_seconds")
+        if _number(seconds) and seconds >= 0:
+            known.append(seconds)
+        else:
+            reason = (row.get("device_seconds_missing") or row.get("attempt_window_missing")
+                      or "device_allocations_not_exported")
+            missing.append(f"attempt {row['attempt']}: {reason}")
+    try:
+        subtotal = math.fsum(known) if known else None
+    except OverflowError:
+        subtotal = None
+        missing.append("arm total: device_seconds_overflow")
+    if missing:
+        reasons["device_seconds"] = missing
+    return {
+        "device_seconds": None if missing else subtotal,
+        "observed_device_seconds": subtotal,
+        "device_coverage": "complete" if not missing else "partial" if subtotal is not None
+                           else "unknown",
+    }
+
+
 def attempt_accounting(attempts: list[dict]) -> dict:
     """Count one arm's retained attempts without changing its selected result.
 
@@ -288,7 +355,8 @@ def attempt_accounting(attempts: list[dict]) -> dict:
     the successful campaign wall: the selected attempt has one only when its
     campaign completed and, if collected, its ``reverification`` still verifies.
     A token subtotal never becomes a complete arm total: tokens are known only
-    when every attempt has a complete session export.
+    when every attempt has a complete session export. Allocation totals follow
+    the same coverage rule, independently of tokens and campaign eligibility.
     """
     if not isinstance(attempts, list) or not attempts:
         raise ValueError("Attempt accounting requires at least one retained attempt")
@@ -345,7 +413,9 @@ def attempt_accounting(attempts: list[dict]) -> dict:
             f"attempt {number}: "
             f"{attempt.get('tokens_missing') or 'complete_session_usage_unavailable'}"
             for number, value, attempt in zip(numbers, tokens, attempts) if value is None]
+    devices = _device_accounting(attempts, reasons)
     return {
+        **devices,
         "attempts": len(attempts),
         "failed_attempts": sum(attempt["status"] in ATTEMPT_FAILURES
                                or attempt["status"] == "completed" and not attempt["eligible"]

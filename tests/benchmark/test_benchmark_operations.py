@@ -18,6 +18,7 @@ PACKAGED_WORKLOADS = {
     "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
+    "qwen4-35b-pd-decode-npu": "qwen4-35b-pd-decode-npu-v1",
     "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
     "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
@@ -239,6 +240,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
         "omni-http-e2e": ("measure-snapshot", "validate-snapshot", "profile-snapshot"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),
+        "qwen4-35b-pd-decode-npu": ("prepare", "serve", "collect", "assess"),
         "qwen4-35b-ttft-npu": ("prepare", "serve", "collect", "assess"),
         "vllm-omni-qwen-image-npu": ("--candidate", "--reference"),
     }

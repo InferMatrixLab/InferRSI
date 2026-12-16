@@ -20,6 +20,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
+| `qwen4-35b-pd-decode-npu` | Real Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend (4 NPUs on A2) | `inferrsi benchmarks run qwen4-35b-pd-decode-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
 | `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
@@ -34,6 +35,7 @@ inferrsi benchmarks show omni-http-e2e
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
+inferrsi benchmarks show qwen4-35b-pd-decode-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
 inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
@@ -60,6 +62,7 @@ inferrsi benchmarks run omni-http-e2e --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
+inferrsi benchmarks run qwen4-35b-pd-decode-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
 inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
@@ -89,6 +92,14 @@ inputs and supplies the executor to entries that use it.
 - [Qwen3-TTS](tts-benchmark.md) provides `prepare / serve / collect / assess`.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
+- [Qwen4-35B-A3B 1P1D Decode throughput](qwen4-35b-pd-decode-benchmark.md)
+  provides `prepare / serve / collect / assess` targeting direct edits to a
+  `vllm-ascend` source directory in 1P1D Prefill/Decode separation (Prefill +
+  Decode + PD Proxy with `MooncakeConnectorV2`). It enforces 3-process live
+  readiness and session continuity, measures concurrent Decode output
+  throughput with gated TPOT and TTFT P95, verifies genuine P/D execution via
+  Prometheus `/metrics` deltas, and runs a deterministic Needle quality probe
+  plus n-gram repetition guard.
 - [Qwen4-35B-A3B 128K TTFT](qwen4-35b-ttft-benchmark.md) provides
   `prepare / serve / collect / assess` targeting direct edits to a
   `vllm-ascend` source directory. It calibrates deterministic 128K prompts with
