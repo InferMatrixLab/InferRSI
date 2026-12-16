@@ -69,10 +69,11 @@ positive fractional primary gain when all scenarios improve within the
 guardrails, and one otherwise. The frozen `protocol.target_value` applies
 the configured floor to the independent final retest against the original
 baseline. Diagnostic profiles are collected separately before each edit.
-Both drivers require valid kernel timings for each scenario. An incomplete
+Both drivers collect diagnostic traces one scenario at a time. If pytest fails,
+a report is incomplete or the kernel timings are unusable, only the affected
 scenario gets one replay within the original deadline. A second failure
-stops the run. Profiler warnings and errors are archived separately from
-the streamed pytest output.
+stops the run. The profile log includes profiler warnings and errors plus
+redacted pytest output from the retry. Timed measurements never use this retry.
 
 Both drivers ask the agent to evaluate multiple approaches before editing.
 When pytest restarts Codex in an InferRSI session, it includes the latest
@@ -84,9 +85,10 @@ candidate is rejected. Both image variants fetch full revision history.
 Direct Codex can use up to three agent calls per retained snapshot if the
 agent returns no new patch. Retries start from a clean copy of that snapshot
 and reuse its profile. Only measured candidates consume round slots.
-The driver passes bounded, redacted agent summaries and measured outcomes
-to subsequent calls. After three empty attempts, it stops searching and
-retests the best available patch, if any.
+The driver passes the last eight attempts with redacted summaries and
+measured outcomes to subsequent calls. Empty attempts still spend wall time
+and tokens. Compare agent costs separately from measured candidate counts.
+After three empty attempts, it stops searching and retests the best available patch, if any.
 
 ### Nightly comparison
 
@@ -94,6 +96,17 @@ The rolling group uses the current upstream main by default with the 0.35
 image. The three RSI Test jobs share a pinned checkout and the compatible
 0.34 image. Each job requests one card. The runner reserves distinct cards
 and waits when none are available. The four jobs may run concurrently.
+
+The pinned fork is a common starting point for the three RSI Test jobs.
+Compare each candidate only against its own measured baseline. Results from
+this fork cannot establish a gain on current upstream main. Record the approved
+reference, its owner and the measured revision before publishing any claim.
+
+| Job | CI rule |
+| --- | --- |
+| Rolling image build and agent | `qwen-a2-nightly` |
+| Pinned image build and both InferRSI agents | `qwen-a2-baseline` |
+| Direct Codex | `qwen-a2-direct-codex` |
 
 Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
 The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and

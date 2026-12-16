@@ -6,10 +6,12 @@ import hashlib
 import json
 import math
 import re
+import subprocess
 import time
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
+from xml.etree.ElementTree import ParseError
 
 from .upstream_omni import run_upstream
 
@@ -170,14 +172,21 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
     scenarios = {}
     for attempt in range(2):
         output = directory if not attempt else directory / "retry"
-        run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
-                     deadline=deadline, profile_cases=pending)
         failed = []
         for name in pending:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Profiling deadline expired before the next scenario")
             try:
+                run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
+                             deadline=deadline, profile_case=name)
                 scenarios[name] = read_kernels(output / name)
-            except (OSError, ValueError, csv.Error) as exc:
-                print(f"Profile attempt {attempt + 1} failed for {name}: {exc}", flush=True)
+            except (OSError, ValueError, csv.Error, ParseError, subprocess.SubprocessError) as exc:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Profiling deadline expired during collection") from exc
+                reason = type(exc).__name__
+                if isinstance(exc, subprocess.CalledProcessError):
+                    reason += f" (exit {exc.returncode})"
+                print(f"Profile attempt {attempt + 1} failed for {name}: {reason}", flush=True)
                 failed.append(name)
         if not failed:
             return kernel_summary(scenarios)

@@ -1070,6 +1070,13 @@ def test_rolling_ci_policy_freezes_two_upstream_revisions(project, tmp_path, cap
         campaign_dir.rename(tmp_path / f"campaign-{version}")
         capsys.readouterr()
 
+    if branch != "main":
+        original = policy.read_text(encoding="utf-8")
+        for invalid in ("refs/tags/example", "refs/heads/a..b"):
+            policy.write_text(original.replace(f"refs/heads/{branch}", invalid), encoding="utf-8")
+            assert cli.main([*command, *authorization]) == 2
+            assert json.loads(capsys.readouterr().out)["reason"] == "ci_policy_denied"
+        policy.write_text(original, encoding="utf-8")
     assert receipts[0]["launch_scope_sha256"] == receipts[1]["launch_scope_sha256"]
     assert receipts[0]["launch_sha256"] != receipts[1]["launch_sha256"]
     _git_fixture(repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD^")

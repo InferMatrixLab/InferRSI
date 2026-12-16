@@ -127,8 +127,11 @@ def _stream_measurement_logs(campaign, patterns, private_values, *, profile_erro
                             text = line.decode("utf-8", errors="replace")
                             clean = _redact_log_line(text, private_values)
                             print(clean, end="", flush=True)
-                            if (profile_errors and "profiler.py:" in text
-                                    and ("[ERROR]" in text or "[WARNING]" in text)):
+                            retry = log.relative_to(campaign).parts[0] == "retry"
+                            warning = "profiler.py:" in text and (
+                                "[ERROR]" in text or "[WARNING]" in text
+                            )
+                            if profile_errors and (retry or warning):
                                 with profile_errors.open("a", encoding="utf-8") as errors:
                                     errors.write(f"{log.relative_to(campaign)} {clean}")
                             offsets[log] = stream.tell()
@@ -147,6 +150,18 @@ def _stream_measurement_logs(campaign, patterns, private_values, *, profile_erro
         stop.set()
         reader.join()
         drain(complete=True)
+
+
+def _check_image_policy(policy_json, rule_id, branch, pinned):
+    try:
+        rule = json.loads(policy_json)["rules"][rule_id]
+        expected = rule.get("upstream_ref", "refs/heads/main")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f"Missing or invalid CI policy rule: {rule_id}") from None
+    if expected != f"refs/heads/{branch}":
+        raise ValueError(f"Image branch does not match upstream_ref for {rule_id}")
+    if branch != "main" and not pinned:
+        raise ValueError("A non-main image requires a pinned Omni commit")
 
 
 def _find_omni_checkout():
@@ -307,7 +322,10 @@ def test_agent_optimization(tmp_path):
     source_revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=project, text=True,
     ).strip()
-    if pinned := os.getenv("INFERRSI_E2E_OMNI_COMMIT"):
+    pinned = os.getenv("INFERRSI_E2E_OMNI_COMMIT")
+    if ci_policy and (os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID")):
+        _check_image_policy(ci_policy, ci_rule, os.environ["VLLM_OMNI_BRANCH"], pinned)
+    if pinned:
         assert source_revision == pinned.lower(), "Image checkout differs from the pinned commit"
     task_prompt = config["prompt"]
     assert isinstance(task_prompt, str) and task_prompt.strip()

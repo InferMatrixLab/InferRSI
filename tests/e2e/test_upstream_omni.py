@@ -11,6 +11,7 @@ import pytest
 import test_direct_codex_optimization as direct
 from agent_measurement import _ready_for_retest
 from optimization_artifacts import metric_prefix
+from test_agent_optimization import _check_image_policy
 from test_direct_codex_optimization import _authorized_ci_revision, _retest_verdict
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
@@ -25,38 +26,111 @@ def test_metric_prefix_uses_beijing_start_date_and_step(monkeypatch):
     assert metric_prefix("task/model.json", started=started) == "model_20261217_direct_"
 
 
-@pytest.mark.parametrize("failure", ["missing", "partial", "persistent"])
+@pytest.mark.parametrize("key", ["../foo", "step:1", "step*", "step\\1"])
+def test_metric_prefix_rejects_unsafe_step_keys(monkeypatch, key):
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", key)
+    with pytest.raises(ValueError, match="step key"):
+        metric_prefix("task/model.json")
+
+
+def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
+    output = tmp_path / "profile.log"
+    retry = tmp_path / "retry/edit/pytest.log"
+    retry.parent.mkdir(parents=True)
+    with direct._stream_measurement_logs(
+        tmp_path, ["retry/*/pytest.log"], ["private-marker"], profile_errors=output,
+    ):
+        retry.write_text("Failed to start service: private-marker")
+    text = output.read_text()
+    assert "Failed to start service" in text and "private-marker" not in text
+
+
+@pytest.mark.parametrize("failure", [
+    "missing", "partial", "persistent", "exit", "invalid", "timeout", "expired", "always_exit",
+])
 def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure):
     frozen = tmp_path / "upstream-omni"
     frozen.mkdir()
     (frozen / "cases.json").write_text('[{"test_name":"t2i"},{"test_name":"edit"}]')
     (tmp_path / "diagnostic-profiling.json").write_text('{"requests":2}')
     calls = []
+    now = 100
+    monkeypatch.setattr(trial, "time", SimpleNamespace(monotonic=lambda: now))
 
-    def replay(snapshot, output, protocol, *, collect_only, profile, deadline, profile_cases):
+    def replay(snapshot, output, protocol, *, collect_only, profile, deadline, profile_case):
+        nonlocal now
         assert deadline == 123 and profile["requests"] == 2 and not collect_only
-        calls.append(profile_cases)
-        for case in profile_cases:
-            traces = output / case / "traces"
-            traces.mkdir(parents=True)
-            if case == "edit" and len(calls) == 1:
-                if failure != "partial":
-                    continue
-                (traces.parent / "pytest.log").write_text(
-                    "[ERROR] profiler.py: Task [KernelViewParser] run failed."
-                )
-            duration = "nan" if case == "edit" and failure == "persistent" else "12"
-            (traces / "kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
+        calls.append(profile_case)
+        traces = output / profile_case / "traces"
+        traces.mkdir(parents=True)
+        if profile_case == "edit" and (calls.count("edit") == 1 or failure == "always_exit"):
+            if failure in ("exit", "always_exit"):
+                raise subprocess.CalledProcessError(1, ["pytest"])
+            if failure == "invalid":
+                raise ValueError("No upstream server source receipt")
+            if failure == "expired":
+                now = deadline
+                raise subprocess.TimeoutExpired(["pytest"], 23)
+            if failure == "timeout":
+                raise TimeoutError("Transient timeout")
+            if failure != "partial":
+                return
+            (traces.parent / "pytest.log").write_text(
+                "[ERROR] profiler.py: Task [KernelViewParser] run failed."
+            )
+        duration = "nan" if profile_case == "edit" and failure == "persistent" else "12"
+        (traces / "kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
 
     monkeypatch.setattr(trial, "run_upstream", replay)
-    if failure != "persistent":
+    if failure == "expired":
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+        assert calls == ["t2i", "edit"]
+        return
+    if failure in ("persistent", "always_exit"):
+        with pytest.raises(ValueError, match="after retry: edit"):
+            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+    else:
         result = trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
         assert set(result["scenarios"]) == {"t2i", "edit"}
         assert result["kernels"] == [{"name": "MatMul", "count": 2, "total_us": 24}]
-    else:
-        with pytest.raises(ValueError, match="after retry: edit"):
-            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
-    assert calls == [["t2i", "edit"], ["edit"]]
+    assert calls == ["t2i", "edit", "edit"]
+
+
+def test_profile_runner_isolates_scenarios_and_retries_pytest_exit(tmp_path, monkeypatch):
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    cases = [
+        {"test_name": name, "server_params": {},
+         "benchmark_params": [{"max_concurrency": [1], "num_prompts": [20]}]}
+        for name in ("edit", "t2i")
+    ]
+    (frozen / "cases.json").write_text(json.dumps(cases))
+    (tmp_path / "diagnostic-profiling.json").write_text('{"requests":2}')
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    calls = []
+
+    def pytest_run(command, *, env, check, **kwargs):
+        assert check and "omni_profile" in command
+        case = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        calls.append(case.name)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, command)
+        (case / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+        (case / "service-source-1.json").write_text("{}")
+        (case / "reports/result_1.json").write_text(
+            '{"max_concurrency":1,"completed":2,"num_prompts":2,"failed":0}'
+        )
+        (case / "traces").mkdir()
+        (case / "traces/kernel_details.csv").write_text("Name,Duration(us)\nMatMul,12\n")
+
+    monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
+    summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert calls == ["edit", "t2i", "edit"]
+    assert set(summary["scenarios"]) == {"edit", "t2i"}
 
 
 def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monkeypatch):
@@ -141,6 +215,18 @@ def test_retest_requires_both_gains_to_exceed_large_baseline_spread():
     assert _retest_verdict(rows, gate) == ("INCONCLUSIVE", {"edit": 6, "generation": 0})
     gains["generation"] = 7
     assert _retest_verdict(rows, gate)[0] == "PASS"
+
+
+def test_image_branch_must_match_the_selected_policy():
+    policy = json.dumps({"rules": {"nightly": {}, "test": {"upstream_ref": "refs/heads/a/b"}}})
+    _check_image_policy(policy, "nightly", "main", None)
+    _check_image_policy(policy, "test", "a/b", "a" * 40)
+    with pytest.raises(ValueError, match="upstream_ref"):
+        _check_image_policy(policy, "test", "main", "a" * 40)
+    with pytest.raises(ValueError, match="pinned"):
+        _check_image_policy(policy, "test", "a/b", None)
+    with pytest.raises(ValueError, match="missing-rule"):
+        _check_image_policy(policy, "missing-rule", "main", None)
 
 
 def test_direct_policy_only_authorizes_the_selected_rule():

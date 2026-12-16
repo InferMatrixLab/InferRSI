@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,8 +18,8 @@ def metric_prefix(task, *, started=None):
     beijing = timezone(timedelta(hours=8))
     date = (started or datetime.now(beijing)).astimezone(beijing)
     step = os.environ.get("BUILDKITE_STEP_KEY")
-    if step and ("/" in step or "\\" in step):
-        raise ValueError("Expected a Buildkite step key without path separators")
+    if step and not re.fullmatch(r"[A-Za-z0-9_-]+", step):
+        raise ValueError("Invalid Buildkite step key for metric filename")
     prefix = f"{Path(task).stem}_{date:%Y%m%d}_"
     return f"{prefix}{step}_" if step else prefix
 
