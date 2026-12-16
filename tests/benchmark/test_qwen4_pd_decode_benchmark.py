@@ -983,13 +983,36 @@ def test_assess_requires_replayed_pd_summary(comparison, defect):
     assert any("pd_summary" in r for r in report["reasons"])
 
 
-def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(comparison):
-    plan, base, cand, bi, ci = comparison
+def _wildcard_candidate(cand, ci):
     ident = qwen4_pd.read(ci)
     ident["bind_host"] = "0.0.0.0"
     qwen4_pd.write(ci, ident)
     doc = qwen4_pd.read(cand / "result.json")
     doc["service_identity_sha256"] = qwen4_pd.sha(ci.read_bytes())
+    return doc
+
+
+@pytest.mark.parametrize("host", ["other.invalid", "localhost"])
+def test_assess_binds_wildcard_scrapes_to_exact_probe_host(comparison, host):
+    plan, base, cand, bi, ci = comparison
+    doc = _wildcard_candidate(cand, ci)
+    # Make readiness agree with the substitution. Only the launch probe can disprove it.
+    readiness = doc["endpoint_readiness"]["decode"]
+    readiness["models_url"] = readiness["models_url"].replace("127.0.0.1", host)
+    for phase in (doc["quality_probe"], *doc["cohorts"]):
+        for snapshot in phase["pd_metrics"]["decode"].values():
+            snapshot["metrics_url"] = snapshot["metrics_url"].replace("127.0.0.1", host)
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("decode before metrics_url" in r for r in report["reasons"])
+
+
+def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = _wildcard_candidate(cand, ci)
     for snapshot in doc["cohorts"][0]["pd_metrics"]["decode"].values():
         snapshot["counters"]["generation_tokens_total"] += 5
         snapshot["present_metrics"].remove("num_preemptions_total")

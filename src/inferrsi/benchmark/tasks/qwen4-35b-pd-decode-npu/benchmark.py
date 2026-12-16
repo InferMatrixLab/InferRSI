@@ -2248,7 +2248,7 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
     """Replay one launch in collection order, starting after warmup."""
     previous = None
     previous_name = "quality"
-    probe = _probe_host(ident["bind_host"]).lower()
+    probe = _probe_host(ident["bind_host"]).casefold()
     for phase in (document["quality_probe"], *document["cohorts"]):
         name = "quality" if previous is None else f"C={phase['concurrency']}"
         metrics = phase.get("pd_metrics")
@@ -2275,7 +2275,8 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
                     url.scheme != "http"
                     or url.scheme != models.scheme
                     or url.hostname != models.hostname
-                    or not _hosts_compatible(url.hostname, probe)
+                    or not url.hostname
+                    or url.hostname.casefold() != probe
                     or url.username is not None
                     or url.query
                     or url.fragment
