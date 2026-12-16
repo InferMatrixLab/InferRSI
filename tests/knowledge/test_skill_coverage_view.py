@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from tools import build_skill_coverage as coverage
+from tools.knowledge import build_skill_coverage as coverage
 
 PROJECT = Path(__file__).resolve().parents[2]
 OUTPUT = PROJECT / coverage.OUTPUT
@@ -120,7 +120,7 @@ def test_regeneration_is_byte_identical():
 def test_committed_view_matches_its_sources():
     rendered = coverage.render(*coverage.collect(PROJECT))
     assert OUTPUT.read_text(encoding="utf-8") == rendered, (
-        "docs/skill-coverage.md is stale; rerun tools/build_skill_coverage.py"
+        "docs/skill-coverage.md is stale; rerun tools/knowledge/build_skill_coverage.py"
     )
 
 
@@ -264,7 +264,7 @@ def test_recommendations_default_only_when_the_owner_is_silent():
 
 def test_resource_layer_decisions_preserve_unknown_na_and_conflicts(tmp_path):
     from inferrsi.knowledge.skill_catalog import skill_metadata
-    from tools import build_skill_index as index_builder
+    from tools.knowledge import build_skill_index as index_builder
 
     library = tmp_path / coverage.LIBRARY
     names = ("unknown", "process", "covered", "guidance", "conflict")

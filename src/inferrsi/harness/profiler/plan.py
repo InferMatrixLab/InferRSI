@@ -1,9 +1,32 @@
 """Validate the diagnostic contract independently of the formal sampling policy."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from ..records.profile_evidence import DecoderVersion, raw_limit
 from ..records.service_io import positive_number
+
+
+def validate_trace_pattern(pattern: object) -> str:
+    if (
+        not isinstance(pattern, str)
+        or not pattern
+        or not pattern.strip()
+        or len(pattern) > 128
+        or "/" in pattern
+        or "\\" in pattern
+        or ".." in pattern
+        or any(ord(ch) < 32 or ord(ch) == 127 or not ch.isprintable() for ch in pattern)
+    ):
+        raise ValueError("invalid profiler trace_pattern")
+    return pattern
+
+
+_TORCH_NPU_DIR_DECODERS = (
+    DecoderVersion.TORCH_NPU_DIRECTORY,
+    DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+)
 
 
 @dataclass(frozen=True)
@@ -19,6 +42,22 @@ class ProfilerPlan:
     options: dict
     metric: str
     unit: str
+    trace_pattern: str | None = None
+    allow_box_search: bool = False
+
+    def __post_init__(self) -> None:
+        if self.decoder in _TORCH_NPU_DIR_DECODERS and self.driver != "http":
+            raise ValueError(f"{self.decoder.value} requires the http capture driver")
+        if self.trace_pattern is not None:
+            validate_trace_pattern(self.trace_pattern)
+        elif self.decoder in _TORCH_NPU_DIR_DECODERS:
+            raise ValueError(f"{self.decoder.value} requires an explicit trace_pattern")
+        if type(self.allow_box_search) is not bool:
+            raise ValueError("profiler allow_box_search must be boolean")
+        if self.allow_box_search and self.driver != "http":
+            raise ValueError("profiler allow_box_search requires the http capture driver")
+        if self.allow_box_search and self.window.get("kind") != "requests":
+            raise ValueError("profiler allow_box_search requires a requests window")
 
     @classmethod
     def parse(cls, spec, settings):
@@ -33,7 +72,15 @@ class ProfilerPlan:
             "timeout_seconds",
             "max_raw_bytes",
         }
-        optional = {"activities", "record_shapes", "with_stack", "metric", "unit"}
+        optional = {
+            "activities",
+            "record_shapes",
+            "with_stack",
+            "metric",
+            "unit",
+            "trace_pattern",
+            "allow_box_search",
+        }
         if (
             not isinstance(spec, dict)
             or not required <= spec.keys()
@@ -53,8 +100,18 @@ class ProfilerPlan:
             DecoderVersion.KINETO_DIRECTORY,
             DecoderVersion.KINETO_SUMMARY,
             DecoderVersion.TORCH_NPU,
+            DecoderVersion.TORCH_NPU_DIRECTORY,
+            DecoderVersion.TORCH_NPU_V2,
+            DecoderVersion.TORCH_NPU_DIRECTORY_V2,
         ):
             raise ValueError("unsupported HTTP decoder")
+        if decoder in _TORCH_NPU_DIR_DECODERS and driver != "http":
+            raise ValueError(f"{decoder.value} requires the http capture driver")
+        trace_pattern = None
+        if "trace_pattern" in spec:
+            trace_pattern = validate_trace_pattern(spec["trace_pattern"])
+        elif decoder in _TORCH_NPU_DIR_DECODERS:
+            raise ValueError(f"{decoder.value} requires an explicit trace_pattern")
         window = spec["window"]
         if (
             not isinstance(window, dict)
@@ -106,6 +163,13 @@ class ProfilerPlan:
             or any(a not in ("cpu", "device") for a in options["activities"])
         ):
             raise ValueError("invalid profiler activities")
+        allow_box_search = spec.get("allow_box_search", False)
+        if type(allow_box_search) is not bool:
+            raise ValueError("profiler allow_box_search must be boolean")
+        if allow_box_search and driver != "http":
+            raise ValueError("profiler allow_box_search requires the http capture driver")
+        if allow_box_search and window["kind"] != "requests":
+            raise ValueError("profiler allow_box_search requires a requests window")
         return cls(
             driver,
             names[0],
@@ -118,4 +182,6 @@ class ProfilerPlan:
             options,
             names[2],
             names[3],
+            trace_pattern,
+            allow_box_search,
         )

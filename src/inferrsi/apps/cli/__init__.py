@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -20,23 +21,104 @@ from ..legacy.reporting import write_report
 from ..workflows.campaign import create_campaign
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
-from .arguments import SUPPLIED, command_parser, device_ids, make_spec, parser
+from .arguments import (
+    SUPPLIED,
+    _read_parser,
+    _session_parser,
+    command_parser,
+    device_ids,
+    make_spec,
+    parser,
+)
 
 
-def _print(value: object, *, compact: bool = False) -> None:
-    print(
-        json.dumps(
+def _print(value: object, *, compact: bool = False, canonical: bool = False) -> None:
+    if canonical:
+        from ...knowledge.atomic.json import stable_json
+
+        text = stable_json(value).decode("utf-8")
+    else:
+        text = json.dumps(
             value,
             ensure_ascii=False,
             allow_nan=False,
             indent=None if compact else 2,
             separators=(",", ":") if compact else None,
         )
-    )
+    # Isolated Python can use a legacy locale on pipes. Keep the JSON wire
+    # encoding independent of it without reconfiguring the caller's stream.
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper) and stream.encoding != "utf-8" and not stream.isatty():
+        stream.flush()
+        stream.buffer.write((text + "\n").encode("utf-8"))
+        stream.buffer.flush()
+    else:
+        print(text)
+
+
+def _skill_library(root: Path | None, bundled_seal: str | None):
+    if root is not None:
+        return root, None
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+    if atomic is not None:
+        return atomic.source.skill_root, atomic
+    return Path(files("inferrsi").joinpath("knowledge", "data", "skill_library")), None
+
+
+def _read_primary_task(
+    name: str,
+    root: Path | None,
+    bundled_seal: str | None,
+    *,
+    native: str | None = None,
+    target_revision: str | None = None,
+    target_checkout: Path | None = None,
+    target_context: str | None = None,
+) -> int:
+    from ...knowledge.atomic.skill_catalog import primary_task_instructions
+
+    skill_root, atomic = _skill_library(root, bundled_seal)
+    result: dict[str, object] = {"name": name}
+    if native is not None:
+        from .native_operator import native_operator_preflight
+
+        if name != "task-performance" or root is not None or not target_revision:
+            raise ValueError("--native requires installed task-performance and --target-revision")
+        preflight = native_operator_preflight(
+            atomic, target=native, revision=target_revision,
+            context=target_context or "", target_checkout=target_checkout,
+        )
+        result["native_preflight"] = preflight
+        if preflight["status"] != "guide_ready":
+            result["next_action"] = (
+                "Report the failed preflight and stay in read-only preparation. "
+                "Keep the requested target revision. Confirm the intended checkout "
+                "and use it at the requested revision, or obtain an explicit "
+                "target change."
+            )
+            _print(result)
+            return 2
+    elif any(value is not None for value in (
+        target_revision, target_checkout, target_context,
+    )):
+        raise ValueError(
+            "--target-revision, --target-checkout and --target-context require --native"
+        )
+    result["instructions"] = primary_task_instructions(skill_root, name)
+    _print(result)
+    return 0
 
 
 def run_find(args, *, bundled_seal: str | None = None):
     """Run standalone Find over the selected sources."""
+    from .atomic_knowledge import AtomicKnowledgeCLI, bind_decision_reads, decision_query
+
+    decision = decision_query(args)
+    if decision and (args.input is not None or args.platform or args.external_source
+                     or args.external_limit is not None or args.external_timeout != 8.0):
+        raise ValueError("Record decisions use only the installed generation")
     if (args.query is None) == (args.input is None):
         raise ValueError("Supply a question or --input FILE for a native MindIE request")
     if args.input is not None:
@@ -62,24 +144,18 @@ def run_find(args, *, bundled_seal: str | None = None):
             raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
     from ...knowledge.atomic.generation import GENERATION_SELECTOR
     from ...knowledge.atomic.knowledge_find import find
-    from .atomic_knowledge import AtomicKnowledgeCLI
 
     release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
-    hosted_catalog = bundled_seal is not None and any(
-        value is not None for value in (args.repo_type, args.tier, args.scenario)
-    )
     alternate_source = any(
         value is not None for value in (
             args.store, args.skill_root, args.searchspace_coordinate,
         )
     ) or (
         args.revisions or args.show_searchspace_coordinates
-        or (not (release_default or hosted_catalog)
+        or (bundled_seal is None and not release_default
             and args.external_source and not args.no_external)
     )
-    use_bundle = bundled_seal is not None and not (
-        alternate_source or (backend and not args.no_external and not hosted_catalog)
-    )
+    use_bundle = bundled_seal is not None and not alternate_source
     hosted_local_source = bundled_seal is not None and (
         args.skill_root is not None or args.store is not None
     )
@@ -90,18 +166,20 @@ def run_find(args, *, bundled_seal: str | None = None):
             release_default=release_default and not alternate_source,
         )
     )
+    if decision and atomic is None:
+        raise ValueError("Record decisions require an installed generation")
     if atomic is not None:
         if alternate_source:
             raise ValueError("Pinned generation find only supports the installed catalog")
-        live_channels = release_default or (hosted_catalog and (backend or args.external_source))
+        live_channels = release_default or (use_bundle and (backend or args.external_source))
         registry = (
             _channels(source=args.external_source, standalone_find=True)
-            if live_channels and not args.no_external else None
+            if live_channels and not args.no_external and not decision else None
         )
         result = find(
             args.query,
             atomic.corpus(kinds, backend=backend, repo=args.repo_type, tier=args.tier,
-                          scenario=args.scenario),
+                          scenario=args.scenario, decision=decision),
             limit=args.limit,
             explain=args.explain,
             platform=args.platform,
@@ -113,6 +191,8 @@ def run_find(args, *, bundled_seal: str | None = None):
             render=atomic.find_view,
         )
         result["knowledge_generation"] = atomic.generation
+        if decision:
+            bind_decision_reads(result, decision)
         return result
 
     coordinate = None
@@ -144,7 +224,7 @@ def run_find(args, *, bundled_seal: str | None = None):
 
 def _session_find(args):
     from ..workflows.session_knowledge import find_in_session
-    from .atomic_knowledge import AtomicKnowledgeCLI
+    from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
     if args.query is None or (
         args.decision_cards or args.input or args.external_source is not None or args.platform
@@ -158,8 +238,57 @@ def _session_find(args):
         "explain": args.explain, "no_external": args.no_external,
         "revisions": _revisions(args.revisions or []),
     }
-    return find_in_session(args, _knowledge_reader(args), options,
+    if decision := decision_query(args):
+        if args.skill_root or args.store or options["revisions"]:
+            raise ValueError("Session decisions require the installed generation")
+        options.update(no_external=True, decision={
+            "target": decision.target, "purpose": decision.purpose,
+        })
+    if args.delegate_indexer:
+        from ..workflows.delegated_find import issue_ticket
+
+        if args.skill_root or args.store:
+            raise ValueError("Delegated Find uses the installed generation")
+        return issue_ticket(args.session, options)
+    reader = _knowledge_reader(args, include_package=_include_legacy_catalog(None))
+    return find_in_session(args, reader, options, sealed_source_for=AtomicKnowledgeCLI.installed)
+
+
+def _session_read(args):
+    from ..workflows.session_knowledge import read_in_session
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    if args.input is not None or args.sha256 is not None:
+        raise ValueError("Session reads use the pins in the search receipt")
+    return read_in_session(args, _knowledge_reader(args),
                            sealed_source_for=AtomicKnowledgeCLI.installed)
+
+
+def _session_assist(args, argument_parser):
+    from ...harness.manager import consult_session
+    from ...knowledge.atomic.knowledge_find import require_find_limit
+    from ..integrations.session_assist import make_provider
+
+    provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
+                             api_key_env=args.api_key_env)
+
+    require_find_limit(args.limit)
+    if args.limit > 20:
+        raise ValueError("Knowledge consultation allows at most 20 hits per query")
+
+    def find(session, query):
+        argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
+                "--", query]
+        return _session_find(argument_parser.parse_args(argv))
+
+    def read(argv):
+        # Manager selects from the pinned Read arguments emitted by this session's Find.
+        if argv[0] != "read":
+            raise ValueError("Expected a scoped Read from Find")
+        return _session_read(argument_parser.parse_args(argv))
+
+    return consult_session(args.session, args.question, provider=provider, find=find, read=read,
+                           advice=args.advice)
 
 
 def _session_request(args):
@@ -174,30 +303,42 @@ def _session_request(args):
             manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
             manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,
+            manager.WaitSession,
         )
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
     if getattr(args, "ranking_policy_file", None) is not None:
-        values = {**values, "ranking_policy": _ranking_configuration(args.ranking_policy_file)}
+        values = {**values, "ranking_policy": _policy_configuration(
+            args.ranking_policy_file, flag="--ranking-policy-file",
+        )}
+    if getattr(args, "analysis_policy_file", None) is not None:
+        values = {**values, "analysis_policy": _policy_configuration(
+            args.analysis_policy_file, flag="--analysis-policy-file",
+        )}
     return operation(**{field.name: values[field.name] for field in fields(operation)
                         if field.name in values})
 
 
-def _ranking_configuration(path: Path) -> dict:
-    """Read a candidate ranking configuration; Knowledge validates its content."""
+def _policy_configuration(path: Path, *, flag: str) -> dict:
+    """Read a candidate policy configuration; rule module validates its content."""
     if path.is_symlink() or not path.is_file():
-        raise ValueError("--ranking-policy-file must name a regular JSON file")
+        raise ValueError(f"{flag} must name a regular JSON file")
     with path.open("rb") as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
-        raise ValueError("--ranking-policy-file exceeds 64 KiB")
+        raise ValueError(f"{flag} exceeds 64 KiB")
     try:
         configuration = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object") from error
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object") from error
     if not isinstance(configuration, dict):
-        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object")
+        raise ValueError(f"{flag} must contain a UTF-8 JSON object")
     return configuration
+
+
+def _ranking_configuration(path: Path) -> dict:
+    """Read a candidate ranking configuration; Knowledge validates its content."""
+    return _policy_configuration(path, flag="--ranking-policy-file")
 
 
 def _box_search_profile(path: Path):
@@ -225,6 +366,7 @@ def _box_search_profile(path: Path):
     optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
     if not compound:
         optional = set()
+    optional.update(("round_qualification", "native_serve"))
     expected = {field.name for field in fields(cls)}
     if set(payload) - expected or expected - optional - set(payload):
         missing = sorted(expected - optional - set(payload))
@@ -263,6 +405,11 @@ def _box_search_profile(path: Path):
     warmup = payload["warmup_requests"]
     if type(warmup) is not int or warmup < 0:
         raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    qualification = payload.get("round_qualification")
+    if qualification is not None and (
+        not isinstance(qualification, str) or not qualification.strip()
+    ):
+        raise ValueError("--box-profile round_qualification must name qualification evidence")
     return cls(**{**payload, "reset_items": tuple(reset_items)})
 
 
@@ -330,6 +477,7 @@ def _optimization_session(
             _session_request(args), project=False if args.command == "benchmarks" else None,
             round_receipt=getattr(args, "round_receipt", None),
             cannbot_platform=getattr(args, "cannbot_platform", None),
+            external_source=getattr(args, "external_source", None),
             complete_project=complete_project,
             box_search_profiles=box_search_profiles,
             box_search_lease=box_search_lease,
@@ -551,6 +699,11 @@ def _print_decision_link(entry: dict) -> None:
         print(f"     L1 unavailable: {card['reason']}")
 
 
+def _print_hints(result: dict) -> None:
+    for hint in result.get("retrieval_hints") or ():
+        print(f"  hint [{hint['code']}]: {_clip(hint['message'], 160)}")
+
+
 def _print_find(result: dict) -> None:
     """Lead with what was tried and how far the evidence goes, then the path."""
     if coordinate := result.get("searchspace_filter"):
@@ -563,6 +716,7 @@ def _print_find(result: dict) -> None:
         scope = "local_no_match" if result.get("external") else "no_match"
         print(f"{scope}\t{result['corpus_size']} entries searched; try another query or scope")
         _print_external(result)
+        _print_hints(result)
         return
     for item in result["items"]:
         labels = [_FIND_KIND.get(item["kind"], item["kind"]), _tsv(item["state"])]
@@ -626,6 +780,7 @@ def _print_find(result: dict) -> None:
         for token, gain in item.get("matched", {}).items():
             print(f"     [{token}] {gain}")
     _print_external(result)
+    _print_hints(result)
 
 
 def _context(records: list[dict]) -> str:
@@ -638,6 +793,13 @@ def _context(records: list[dict]) -> str:
         "",
     ]
     for record in records:
+        if "decision_view" in record or record.get("requires_decision"):
+            from ...knowledge.atomic.json import stable_json
+
+            lines.extend([
+                f"## {record['id']}", "", "```json", stable_json(record).decode("utf-8"), "```", "",
+            ])
+            continue
         lines.extend(
             [
                 f"## {record['title']}",
@@ -694,6 +856,11 @@ def _task_command(args) -> int:
         return 0
     if args.task_action == "validate":
         result = task_input.check(args.task_file)
+    elif args.stdin:
+        raw = sys.stdin.buffer.read(task_input.MAX_BYTES + 1)
+        result = task_input.preview_bytes(
+            raw, base_dir=args.base_dir, overrides=task_input.overrides_from(args),
+        )
     else:
         result = task_input.preview(args.task_file, task_input.overrides_from(args))
     if args.json:
@@ -773,10 +940,25 @@ def _check_baseline_revision(task: dict, environment: dict) -> None:
 
 def main(
     argv: list[str] | None = None, *, entry_protocol: str | None = None,
-    bundled_seal: str | None = None,
+    bundled_seal: str | None = None, bundle_identity: dict | None = None,
 ) -> int:
-    argument_parser = parser(entry_protocol=entry_protocol)
     argv = sys.argv[1:] if argv is None else argv
+    build_parser = parser
+    if argv and argv[0] == "read":
+        build_parser = _read_parser
+    elif argv and argv[0] == "session":
+        build_parser = _session_parser
+    argument_parser = build_parser(entry_protocol=entry_protocol)
+    if argv[:1] == ["skills"] and (
+        argv[1:2] == ["enter"]
+        or (argv[1:2] == ["--root"] and argv[3:4] == ["enter"])
+        or (len(argv) > 2 and argv[1].startswith("--root=") and argv[2] == "enter")
+    ):
+        argument_parser.error(
+            "skills enter has retired. Use inferrsi read --task NAME [--root DIR]. "
+            "For native preflight keep --native, --target-revision, --target-checkout "
+            "and --target-context as applicable."
+        )
     replacements = {
         ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
         ("knowledge", "research"): "find QUERY for each research question",
@@ -794,10 +976,30 @@ def main(
             message += ". Use find QUERY to search for material"
         argument_parser.error(message)
     task = None
+    if args.command == "task" and args.task_action == "preview":
+        if args.stdin:
+            if args.base_dir is None or not args.base_dir.is_absolute():
+                argument_parser.error("task preview --stdin requires an absolute --base-dir")
+        elif args.base_dir is not None:
+            argument_parser.error("task preview --base-dir requires --stdin")
     if args.command in ("plan", "run"):
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "plugin":
+            from .plugin import capabilities
+
+            result = capabilities(bundle_identity)
+            if args.json:
+                _print(result)
+            else:
+                print(f"plugin protocol: {result['protocol_major']}.{result['protocol_minor']}")
+                print(f"runtime: {result['runtime_version']}")
+                print(f"content sha256: {result['content_sha256']}")
+                for operation in result["operations"]:
+                    state = "available" if operation["available"] else operation["reason_code"]
+                    print(f"{operation['id']}: {state} ({operation['effect']})")
+            return 0
         if args.command == "video-quality":
             from ..workflows.video_quality import command as video_quality_command
 
@@ -821,6 +1023,19 @@ def main(
                                      agent_job=args.agent_job)
             _print(delivery)
             return 0 if delivery["status"] == "published" else 2
+        if args.command == "upstream":
+            from ..workflows.upstream import prepare_review, publish_review
+
+            if args.upstream_action == "review":
+                result = prepare_review(
+                    args.session, args.repo, target=args.target, base=args.base,
+                    account=args.account, fork=args.fork, candidate=args.candidate,
+                    title=args.title, body_file=args.body_file,
+                )
+            else:
+                result = publish_review(args.session, args.approved_review)
+            _print(result)
+            return 0
         if args.command == "mindie":
             from ..integrations.mindie.project import dispatch
 
@@ -839,18 +1054,8 @@ def main(
                 )
             elif action == "disable":
                 result = cannbot.project.disable()
-            elif action == "describe":
-                result = cannbot.project.describe()
             else:
-                channel = _channels().named(cannbot.CHANNEL_NAME)
-                if channel is None:
-                    raise cannbot.project.ChannelFailure(
-                        "The CANNBot knowledge channel is unavailable", state="not_enabled",
-                    )
-                result = channel.read_page(
-                    args.locator, page=args.page, expected_sha256=args.sha256,
-                    expected_revision=args.revision,
-                )
+                result = cannbot.project.describe()
             _print(result)
             return 0
         if args.command == "agents":
@@ -886,12 +1091,17 @@ def main(
             if args.benchmark_action == "compare":
                 from ..workflows.benchmark_compare import compare_command
 
-                _print(compare_command(args))
+                _print(compare_command(args, bundled_seal=bundled_seal))
                 return 0
             if args.benchmark_action == "indexer-compare":
                 from ..workflows.indexer_comparison import indexer_compare_command
 
                 _print(indexer_compare_command(args, bundled_seal=bundled_seal))
+                return 0
+            if args.benchmark_action == "analyzer-compare":
+                from ..workflows.analyzer_comparison import analyzer_compare_command
+
+                _print(analyzer_compare_command(args))
                 return 0
             if args.benchmark_action == "indexer-evolve":
                 from ..workflows.indexer_evolution import indexer_evolve_command
@@ -921,28 +1131,18 @@ def main(
                 _print(describe_task(args.task))
             return 0
         if args.command == "skills":
-            # Optional dependencies load only for the skills command; the core
-            # CLI stays independent of them.
             from ...knowledge.atomic.skill_catalog import (
                 get_skill,
-                primary_task_instructions,
                 skill_instructions,
                 skill_records,
                 skill_reference,
                 skill_resource,
             )
-            from .atomic_knowledge import AtomicKnowledgeCLI
 
-            root = args.root
-            installed_skills = None
-            if root is None:
-                atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
-                if atomic is not None and atomic.skills.owners:
-                    installed_skills = atomic.skills
-                root = (
-                    atomic.source.skill_root if atomic is not None else
-                    Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
-                )
+            root, atomic = _skill_library(args.root, bundled_seal)
+            installed_skills = (
+                atomic.skills if atomic is not None and atomic.skills.owners else None
+            )
             if args.skills_action == "list":
                 records = (installed_skills.records() if installed_skills is not None
                            else skill_records(root))
@@ -951,9 +1151,6 @@ def main(
                 else:
                     for record in records:
                         print(f"{record['name']}\t{record['description']}")
-            elif args.skills_action == "enter":
-                instructions = primary_task_instructions(root, args.name)
-                _print({"name": args.name, "instructions": instructions})
             elif args.skills_action == "show":
                 if installed_skills is None:
                     record = get_skill(root, args.name)
@@ -973,7 +1170,7 @@ def main(
                 _print({"path": str(skill_resource(root, args.name, args.path))})
             return 0
         if args.command in {"knowledge", "context"}:
-            from .atomic_knowledge import AtomicKnowledgeCLI
+            from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
             if args.command == "knowledge" and args.knowledge_action == "navigation":
@@ -981,11 +1178,25 @@ def main(
                     raise ValueError("Knowledge navigation requires a sealed installed library")
                 _print(atomic.navigation())
                 return 0
-            lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
-            catalog_records = atomic.records.catalog_records() if atomic is not None else None
+            decision = decision_query(args)
+            if decision and atomic is None:
+                raise ValueError("Record decisions require a sealed installed library")
+
+            def lookup_record(identity):
+                if atomic is None:
+                    return get_knowledge(identity)
+                if decision and not atomic.records.scoped(f"package:{identity}"):
+                    raise ValueError("Record decision unavailable")
+                return atomic.records.catalog_record(identity, decision=decision)
+
+            catalog_records = None
+            if atomic is not None:
+                catalog_records = atomic.records.catalog_records(decision=decision)
+                if decision:
+                    catalog_records = (item for item in catalog_records if "decision_view" in item)
         if args.command == "knowledge":
             if args.knowledge_action == "show":
-                _print(lookup_record(args.id))
+                _print(lookup_record(args.id), canonical=decision is not None)
             else:
                 records = list_knowledge(
                     repo=args.repo_type,
@@ -996,8 +1207,8 @@ def main(
                     explain=args.explain,
                     records=catalog_records,
                 )
-                if args.json or args.explain:
-                    _print(records)
+                if args.json or args.explain or decision:
+                    _print(records, canonical=decision is not None)
                 else:
                     for record in records:
                         print(
@@ -1005,20 +1216,29 @@ def main(
                         )
             return 0
         if args.command == "find":
+            from .arguments import DEFAULT_FIND_LIMIT
+            from .retrieval_hints import with_retrieval_hints
+
+            if args.delegate_indexer and not args.session:
+                raise ValueError("--delegate-indexer requires --session")
             if args.backend is not None and args.backend not in BACKENDS:
                 raise ValueError(f"Unknown package backend {args.backend!r}. "
                                  f"Choose one of {', '.join(BACKENDS)}")
             if args.input is not None and args.limit is not None:
                 raise ValueError("Supply the native MindIE limit in the --input JSON")
             if args.limit is None:
-                args.limit = 5
+                args.limit = DEFAULT_FIND_LIMIT
             if args.session is not None:
                 result = _session_find(args)
             else:
                 result = run_find(args, bundled_seal=bundled_seal)
-            if args.json or args.session or args.input:
+            result = with_retrieval_hints(
+                result, no_external=args.no_external or bool(args.purpose),
+            )
+            if args.json or args.session or args.input or args.purpose:
                 _print(
                     result,
+                    canonical=bool(args.purpose),
                     compact=(
                         args.session is None
                         and args.input is None
@@ -1036,13 +1256,21 @@ def main(
                 confirm_catalog_evidence,
                 prepare_catalog_selection,
             )
+            from .atomic_knowledge import decision_query
 
+            decision = decision_query(args) if args.purpose else None
             catalog = open_catalog_selection(
                 skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
+                decision=decision,
             )
-            conditions = (json.loads(args.conditions.read_text(encoding="utf-8"))
-                          if args.conditions else {})
+            if decision:
+                conditions = decision.target
+            else:
+                conditions = (json.loads(args.conditions.read_text(encoding="utf-8"))
+                              if args.conditions else {})
             scope = {"backend": args.backend, "kinds": tuple(args.kinds.split(","))}
+            if decision and "record" not in scope["kinds"]:
+                raise ValueError("A Record decision requires record in --kinds")
             token_counter = None
             if args.tokenizer:
                 try:
@@ -1074,13 +1302,14 @@ def main(
                 }
                 if "assessments" in selection:
                     result = confirm_catalog_evidence(result, selection["assessments"])
-                _print(result)
+                _print(result, canonical=bool(decision))
             else:
                 print(encoded(prepared).decode())
             return 0
         if args.command == "collect":
-            from .atomic_knowledge import AtomicKnowledgeCLI
+            from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
+            decision = decision_query(args)
             if args.relevance is not None and not args.ids:
                 raise ValueError("--relevance selects attachments within --id; "
                                  "use find QUERY to search for material")
@@ -1106,10 +1335,13 @@ def main(
                 decision_cards=_decision_cards(args.decision_card or []),
                 include_package=_include_legacy_catalog(bundled_seal),
             )
+            if decision and atomic is None:
+                raise ValueError("Record decisions require an installed generation")
             if atomic is not None:
                 if args.archive is not None:
                     raise ValueError("Installed Collect capture requires --skill-root or --store")
-                result = atomic.collect_inventory(args, revisions)
+                result = (atomic.collect_decisions(decision, **options) if decision
+                          else atomic.collect_inventory(args, revisions))
             else:
                 reader = _knowledge_reader(args, include_package=options["include_package"])
                 if args.archive is not None:
@@ -1119,9 +1351,10 @@ def main(
                                            reader=reader, **options))
                     return 0
                 result = reader.collect(**options)
-            if args.json:
+            if args.json or decision:
                 summary = _collect_summary(result)
-                _print({"context_delivery": summary, **result} if summary else result)
+                _print({"context_delivery": summary, **result} if summary else result,
+                       canonical=bool(decision))
             else:
                 if summary := _collect_summary(result):
                     print(f"Context assembly: {summary['items_returned']} items returned, "
@@ -1178,17 +1411,56 @@ def main(
                     )
             return 0
         if args.command == "read":
+            scoped = (args.purpose is not None or args.conditions is not None or args.history
+                      or args.decision_binding is not None)
+            if scoped and (not args.revision or args.task is not None or args.session is not None
+                           or args.locator is not None or args.input is not None):
+                raise ValueError("Record decisions and history require a pinned local --revision")
+            if args.task is not None:
+                other_options = (
+                    args.id, args.session, args.search_ref, args.locator, args.input, args.sha256,
+                    args.page, args.layer, args.finding, args.max_bytes, args.revision,
+                    args.byte_range, args.resource, args.skill_root, args.store,
+                )
+                if (any(value is not None for value in other_options) or args.compact
+                        or args.material or args.omit_resources or args.installed_library):
+                    raise ValueError("--task cannot be combined with Knowledge read options")
+                return _read_primary_task(
+                    args.task, args.root, bundled_seal,
+                    native=args.native, target_revision=args.target_revision,
+                    target_checkout=args.target_checkout, target_context=args.target_context,
+                )
+            if args.root is not None:
+                raise ValueError("--root requires --task")
+            if args.native or any(value is not None for value in (
+                args.target_revision, args.target_checkout, args.target_context,
+            )):
+                raise ValueError("--native and --target-* require --task")
             if args.session is not None:
-                from ..workflows.session_knowledge import read_in_session
-                from .atomic_knowledge import AtomicKnowledgeCLI
-
-                _print(read_in_session(args, _knowledge_reader(args),
-                                       sealed_source_for=AtomicKnowledgeCLI.installed))
+                result = _session_read(args)
+                _print(result, canonical="decision_receipt" in result)
                 return 0
-            if any(value is not None for value in (args.search_ref, args.locator, args.page)):
-                raise ValueError("--search-ref, --locator and --page require --session")
+            if args.search_ref is not None:
+                raise ValueError("--search-ref requires --session")
+            if args.locator is not None or args.input is not None:
+                from ..integrations.external_channels import external_read
+
+                local_selectors = (
+                    args.id, args.layer, args.finding, args.max_bytes, args.resource,
+                    args.byte_range, args.skill_root, args.store,
+                )
+                if (any(value is not None for value in local_selectors) or args.material
+                        or args.compact or args.omit_resources or args.installed_library):
+                    raise ValueError("External reads cannot include local knowledge options")
+                _print(external_read(
+                    locator=args.locator, input_path=args.input, page=args.page,
+                    expected_sha256=args.sha256, expected_revision=args.revision,
+                ))
+                return 0
+            if args.page is not None or args.sha256 is not None:
+                raise ValueError("--page and --sha256 require an external --locator")
             if args.id is None:
-                argument_parser.error("read requires a knowledge ID or an external session locator")
+                argument_parser.error("read requires a knowledge ID, --locator or --input")
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             explicit_source = args.skill_root is not None or args.store is not None
@@ -1204,8 +1476,10 @@ def main(
                     raise ValueError(
                         "--byte-range is unavailable for a pinned installed generation"
                     )
-                _print(atomic.read(args), compact=True)
+                _print(atomic.read(args), compact=True, canonical=scoped and not args.history)
                 return 0
+            if scoped:
+                raise ValueError("Record decisions and history require a sealed installed library")
             if args.layer is not None and args.layer != "L1":
                 raise ValueError("L0, L2 and L3 require a pinned installed generation")
             include_package = not explicit_source or _include_legacy_catalog(bundled_seal)
@@ -1282,7 +1556,7 @@ def main(
             if args.output:
                 destination = Path(args.output)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(text, encoding="utf-8")
+                destination.write_bytes(text.encode("utf-8"))
                 _print({"context": str(destination.resolve()), "records": len(records)})
             else:
                 print(text, end="")
@@ -1320,6 +1594,14 @@ def main(
             return 0
 
         if args.command == "session":
+            if args.session_action == "indexer-ticket":
+                from ..workflows.delegated_find import ticket_command
+
+                _print(ticket_command(args))
+                return 0
+            if args.session_action == "assist":
+                _print(_session_assist(args, parser(entry_protocol=entry_protocol)))
+                return 0
             return _session_command(args)
 
         if args.command == "evidence":

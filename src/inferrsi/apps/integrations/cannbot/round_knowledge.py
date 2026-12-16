@@ -65,17 +65,25 @@ def search_metadata(record):
 
 def read_metadata(record):
     """Validate the identity and page of a retained read receipt."""
-    card = _card_identity(record)
+    if not isinstance(record, dict):
+        return None
+    digest = record.get("content_sha256", record.get("card_sha256"))
+    card = _card_identity({**record, "card_sha256": digest})
     if (card is None or record.get("channel") != CHANNEL_NAME
             or not _hex(record.get("revision"), 40)
+            or record.get("status", "delivered") != "delivered"
             or type(record.get("page")) is not int or record["page"] < 1):
         return None
-    return {**card, **{key: record[key] for key in ("channel", "revision", "page")}}
+    return {**card, "content_sha256": digest,
+            **{key: record[key] for key in ("channel", "revision", "page")}}
 
 
 class CannbotRoundKnowledge:
     def __init__(self, channel):
         self.channel = channel
+
+    def assert_current(self) -> None:
+        self.channel.assert_current()
 
     def search(self, query, *, settings, limit, timeout):
         # Process cleanup runs after a timeout and must fit in the search budget too.
@@ -99,15 +107,17 @@ class CannbotRoundKnowledge:
             "score_scale": result.score_scale,
         })
 
-    def read(self, locator, *, revision, card_sha256, page, timeout):
+    def read(self, locator, *, revision, expected_sha256, page, timeout):
         timeout = min(15.0, timeout - _WORKER_CLEANUP_SECONDS)
         if timeout <= 0:
             raise ValueError("CANNBot read has insufficient time before the final reserve")
         if self.channel is None:
             raise ValueError("CANNBot read failed (not_enabled). Check the grant or search again")
+        if not _hex(expected_sha256, 64):
+            raise ValueError("The recorded CANNBot hit is missing its card digest")
         try:
             result = self.channel.read_page(
-                locator, expected_revision=revision, expected_sha256=card_sha256, page=page,
+                locator, expected_revision=revision, expected_sha256=expected_sha256, page=page,
                 timeout=timeout,
             )
         except project.ChannelFailure as exc:
@@ -116,7 +126,7 @@ class CannbotRoundKnowledge:
             raise ValueError(reason) from None
         if (
             result.get("state") != "ok" or result.get("locator") != locator
-            or result.get("card_sha256") != card_sha256 or result.get("revision") != revision
+            or result.get("card_sha256") != expected_sha256 or result.get("revision") != revision
             or type(result.get("page")) is not int or result["page"] != page
             or type(result.get("pages")) is not int
         ):
@@ -125,4 +135,10 @@ class CannbotRoundKnowledge:
             raise ValueError("CANNBot page is outside the card")
         if not isinstance(result.get("text"), str) or not result["text"].strip():
             raise ValueError("CANNBot returned an empty card page")
-        return {key: result[key] for key in ("text", "page", "pages")}
+        return {
+            **{
+                key: result[key]
+                for key in ("state", "locator", "revision", "text", "page", "pages")
+            },
+            "content_sha256": result["card_sha256"],
+        }

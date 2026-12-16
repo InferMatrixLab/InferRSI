@@ -23,8 +23,8 @@ from ...protocol import (
     receipt,
     validate_receipt,
 )
-from ..vllm_common.core_hook import remaining as _remaining_seconds
-from ..vllm_common.host import write_ready as _write_ready
+from ..vllm_common.owned import remaining as _remaining_seconds
+from ..vllm_common.owned import write_ready as _write_ready
 from .config import VllmAscendConfig, parse_workload
 
 

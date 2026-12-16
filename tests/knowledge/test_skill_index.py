@@ -11,8 +11,14 @@ from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
-from tools import build_skill_index as index_builder
-from tools.build_skill_index import DESTINATION, LIBRARY, build_index, render_index, source_inputs
+from tools.knowledge import build_skill_index as index_builder
+from tools.knowledge.build_skill_index import (
+    DESTINATION,
+    LIBRARY,
+    build_index,
+    render_index,
+    source_inputs,
+)
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / LIBRARY

@@ -1,11 +1,11 @@
 import json
-import runpy
 import sys
 from pathlib import Path
 
 import pytest
 
 from inferrsi.apps import cli
+from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal
 from inferrsi.apps.workflows import catalog_selection
 from inferrsi.knowledge import atomic_generation, knowledge_find
 from inferrsi.knowledge.atomic import catalog as atomic_catalog
@@ -181,18 +181,34 @@ def test_host_find_keeps_an_explicit_checkout_source(bundled, tmp_path, monkeypa
     assert item["read_args"][:2] == ["read", "checkout:analysis-example"]
 
 
+@pytest.mark.parametrize("catalog_args, source", [
+    ([], None),
+    ([], "mindie-agent"),
+    (["--repo-type", "inferrsi"], "mindie-agent"),
+])
 def test_host_find_combines_its_bundled_catalog_with_selected_live_channels(
-    bundled, monkeypatch, capsys,
+    bundled, monkeypatch, capsys, catalog_args, source,
 ):
     _, generation, seal = bundled
     channels = []
     monkeypatch.setattr(cli, "_channels", lambda **options: channels.append(options))
-    args = [*DEFAULT_FIND, "--repo-type", "inferrsi", "--backend", "ascend",
-            "--external-source", "mindie-agent"]
-    for extra in ([], ["--no-external"]):
-        assert cli.main([*args, *extra], bundled_seal=seal) == 0
-        assert json.loads(capsys.readouterr().out)["knowledge_generation"] == generation
-    assert channels == [{"source": "mindie-agent", "standalone_find": True}]
+    args = [*DEFAULT_FIND, "--backend", "ascend", *catalog_args]
+    if source:
+        args.extend(["--external-source", source])
+    assert cli.main([*args, "--no-external"], bundled_seal=seal) == 0
+    local = json.loads(capsys.readouterr().out)
+    assert channels == []
+    assert cli.main(args, bundled_seal=seal) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["knowledge_generation"] == local["knowledge_generation"] == generation
+    assert found["items"] == local["items"]
+    assert channels == [{"source": source, "standalone_find": True}]
+    if not catalog_args:
+        [hit] = found["items"]
+        assert cli.main(hit["read_args"], bundled_seal=seal) == 0
+        read = json.loads(capsys.readouterr().out)
+        assert read["status"] == "delivered"
+        assert (read["revision"], read["knowledge_generation"]) == (hit["read_args"][3], generation)
 
 
 def test_inventory_limits_and_exact_revisions_use_the_installed_source(installed_selection, capsys):
@@ -294,14 +310,11 @@ def test_unavailable_standalone_generation_fails_closed(
 
 
 def test_host_manifest_preserves_the_legacy_default_until_cutover():
-    project = Path(__file__).resolve().parents[2]
-    launcher = project / "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py"
-    source = runpy.run_path(str(launcher))["_bundled_knowledge_seal"]
     staged = {"inferrsi/_atomic/" + SEAL: "seal-digest"}
     legacy = {"inferrsi/knowledge/data/skill_library/records/record.json": "old-digest"}
 
-    assert source(staged) == "seal-digest"
-    assert source(legacy) is None
-    assert source({**staged, **legacy}) is None
+    assert bundled_knowledge_seal(staged) == "seal-digest"
+    assert bundled_knowledge_seal(legacy) is None
+    assert bundled_knowledge_seal({**staged, **legacy}) is None
     with pytest.raises(ValueError, match="missing its bundled Knowledge generation seal"):
-        source({"inferrsi/_atomic/skills/task-day-0/SKILL.md": "payload-digest"})
+        bundled_knowledge_seal({"inferrsi/_atomic/skills/task-day-0/SKILL.md": "payload-digest"})

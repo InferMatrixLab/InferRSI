@@ -28,7 +28,7 @@ QUERIES = (
 
 def _run(*args):
     argv = [sys.executable, "-m", "inferrsi", *args]
-    if args[0] != "cannbot":          # `cannbot` subcommands print JSON already
+    if args[0] == "find":
         argv.append("--json")
     result = subprocess.run(argv, capture_output=True, text=True, cwd=PROJECT)
     if result.returncode:
@@ -107,7 +107,7 @@ def test_channel_returns_locators_with_a_pin():
     for hit in entry["items"]:
         assert hit["locator"] and "/" in hit["locator"]
         assert hit["card_sha256"]
-        assert hit["open"].startswith("inferrsi cannbot read ")
+        assert hit["open"].startswith("inferrsi read ")
 
 
 @pytest.mark.skipif(not _approved(), reason="no approved cannbot checkout with a built index")
@@ -146,11 +146,13 @@ def test_read_returns_one_pinned_card():
     result = _run("find", "CeilDivision", "--backend", "ascend")
     entry = next(item for item in result["external"] if item["channel"] == "cannbot-knowledge")
     hit = entry["items"][0]
-    locator = hit["locator"]
-    card = _run("cannbot", "read", locator, "--sha256", hit["card_sha256"],
-                "--revision", entry["revision"])
+    assert hit["read_args"] == [
+        "read", "--locator", hit["locator"], "--sha256", hit["card_sha256"],
+        "--revision", entry["revision"],
+    ]
+    card = _run(*hit["read_args"])
     assert card["card_sha256"] == hit["card_sha256"]
     assert card["revision"] == entry["revision"]
     assert card["state"] == "ok"
-    assert card["locator"] == locator
+    assert card["locator"] == hit["locator"]
     assert card["text"].strip()

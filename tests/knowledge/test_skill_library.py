@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
+from inferrsi.knowledge.catalog import authored_records, search_knowledge
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
 LIBRARY = PACKAGE / "knowledge/data/skill_library"
@@ -16,7 +16,7 @@ REPOSITORIES = ("strata", "vllm", "sglang", "sglang_omni", "vllm_omni")
 
 
 @pytest.mark.parametrize("repo", REPOSITORIES)
-def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path):
+def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path, legacy_records):
     records = search_knowledge(repo=repo, backend="cpu", limit=100)
     imported = [record for record in records if "skill_documents" in record]
     assert len(imported) == 3
@@ -59,6 +59,7 @@ def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path):
 
 
 def test_previous_twelve_records_keep_their_ids_and_scopes():
+    authored = {record["id"]: record for record in authored_records(LIBRARY)}
     original = {
         "ascend": (
             "minimax_h3_reference_kv_reuse",
@@ -81,7 +82,7 @@ def test_previous_twelve_records_keep_their_ids_and_scopes():
     }
     for backend, names in original.items():
         for name in names:
-            record = get_knowledge(f"vllm_omni.{backend}.diffusion.{name}")
+            record = authored[f"vllm_omni.{backend}.diffusion.{name}"]
             assert (record["repo"], record["backend"], record["component"]) == (
                 "vllm_omni",
                 backend,
@@ -98,7 +99,7 @@ def test_previous_twelve_records_keep_their_ids_and_scopes():
 
 def test_english_documents_are_packaged_local_and_repository_owned():
     records = [
-        record for record in knowledge_records()
+        record for record in authored_records(LIBRARY)
         if "en" in record.get("skill_documents", {})
     ]
     assert {record["repo"] for record in records} == set(REPOSITORIES)

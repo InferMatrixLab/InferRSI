@@ -33,7 +33,7 @@ New documents use **schema_version 2**, illustrated by
 [artifacts.example.json](../../evidence/_template/results/artifacts.example.json).
 Replace placeholders with measured values, including integer byte/file counts.
 The executable format contract is `normalize_manifest` in
-[tools/evidence_archives.py](../../tools/evidence_archives.py).
+[tools/evidence/evidence_archives.py](../../tools/evidence/evidence_archives.py).
 
 | Field | Contract |
 | --- | --- |
@@ -74,17 +74,17 @@ From the repository root (replace angle-bracket placeholders):
 
 ```bash
 # Offline metadata only. Never downloads or certifies content.
-python tools/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json
-python tools/validate_evidence.py
+python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json
+python tools/evidence/validate_evidence.py
 
 # Explicit network operation, bounded bytes/hash/member verification.
-python tools/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --download
+python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --download
 
 # Controlled storage: retrieve through its authorized client, then verify offline.
-python tools/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --archive <local-archive>
+python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --archive <local-archive>
 
 # Separately run the reviewed, pinned replay command from the manifest, then:
-python tools/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json \
+python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json \
   --archive <local-archive> --recomputed <new-output-directory>
 ```
 
@@ -122,7 +122,7 @@ Generate the byte reporter's inventory view from the current checkout:
 
 ```bash
 budget_view=$(mktemp)
-python tools/validate_evidence.py --budget-assets > "$budget_view"
+python tools/evidence/validate_evidence.py --budget-assets > "$budget_view"
 ```
 
 Keep the generated view temporary. The separate byte reporter and its
@@ -164,7 +164,7 @@ use v2 for their explicitly requested cleanup. Their full originals, including
 superseded cumulative checkpoints and repeated diagnostic code, remain in the
 archives. This is not blanket authorization to migrate other frozen campaigns.
 
-`tools/rebuild_model_evidence.py` regenerates compact views from authenticated
+`tools/evidence/rebuild_model_evidence.py` regenerates compact views from authenticated
 originals. `archive.key_files.snapshot` identifies the original per-file hash map;
 `archive.key_files.projection` identifies the declarative source/metric selection.
 Both and the replay code are pinned by `verification.inputs`. The replayer uses

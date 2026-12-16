@@ -1,5 +1,6 @@
 """Controlled paired efficiency conclusions over retained normalized observations."""
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
+    attempt_accounting,
     summarize,
     validate_policy,
 )
@@ -227,3 +229,57 @@ def test_validated_policy_is_independent_of_input_and_defaults():
 def test_duplicate_or_out_of_matrix_records_are_rejected(records):
     with pytest.raises(ValueError):
         summarize(records, ["task"], 1, DEFAULT_POLICY)
+
+
+def _attempt(number=1, *, status="completed", eligible=True, wall_seconds=4.0, window=None):
+    record = {"attempt": number, "status": status, "eligible": eligible,
+              "wall_seconds": wall_seconds}
+    if window is not None:
+        record["attempt_window"] = window
+    return record
+
+
+@pytest.mark.parametrize("bad_number", [True, 1.0, "1", None])
+def test_attempt_accounting_rejects_bool_and_non_int_attempt_number(bad_number):
+    with pytest.raises(ValueError, match="consecutive"):
+        attempt_accounting([_attempt(bad_number, window={"started_at": 0.0, "ended_at": 5.0})])
+
+
+@pytest.mark.parametrize("bad_window", [None, [0.0, 5.0], "0..5", 123, True])
+def test_attempt_accounting_handles_non_dict_attempt_window_without_attribute_error(bad_window):
+    single_bad = attempt_accounting([_attempt(1, window=bad_window)])
+    assert single_bad["total_wall_seconds"] is None
+    assert single_bad["missing_reasons"]["total_wall_seconds"] == [
+        "attempt 1: attempt_window_unknown"
+    ]
+    assert single_bad["success_wall_seconds"] == 4.0
+
+    two_attempts = attempt_accounting([
+        _attempt(1, status="failed", eligible=False, window={"started_at": 0.0, "ended_at": 2.0}),
+        _attempt(2, window=bad_window),
+    ])
+    assert two_attempts["total_wall_seconds"] is None
+    assert two_attempts["missing_reasons"]["total_wall_seconds"] == [
+        "attempt 2: attempt_window_unknown"
+    ]
+
+
+@pytest.mark.parametrize(("start", "end"), [(-1e308, 1e308), (-10**308, 10**308)])
+def test_attempt_accounting_rejects_nonfinite_total_wall_seconds_overflow(start, end):
+    result = attempt_accounting([
+        _attempt(1, wall_seconds=1.0, window={"started_at": start, "ended_at": end})
+    ])
+    assert result["total_wall_seconds"] is None
+    assert result["missing_reasons"]["total_wall_seconds"] == ["attempt_window_span_nonfinite"]
+    assert result["success_wall_seconds"] == 1.0
+    assert json.dumps(result, allow_nan=False)
+
+
+def test_attempt_accounting_accepts_int_attempt_number_and_finite_window():
+    result = attempt_accounting([
+        _attempt(1, wall_seconds=10.0, window={"started_at": 10.0, "ended_at": 25.5})
+    ])
+    assert result["attempts"] == 1
+    assert result["total_wall_seconds"] == pytest.approx(15.5)
+    assert result["success_wall_seconds"] == 10.0
+    assert "total_wall_seconds" not in result["missing_reasons"]

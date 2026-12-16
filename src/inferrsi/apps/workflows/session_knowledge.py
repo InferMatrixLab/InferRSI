@@ -17,6 +17,10 @@ def _operate(args, reader, action, options, *, sealed_source_for):
     )
 
 
+def _external_read_args(session, search_ref, locator):
+    return ["read", "--session", str(session), "--search-ref", search_ref, "--locator", locator]
+
+
 def _response(args, saved):
     document = saved["context"]
     request = document["request"]
@@ -30,10 +34,10 @@ def _response(args, saved):
     )
     if "external" in saved:
         external = saved["external"]
-        read = ["read", "--session", str(args.session),
-                "--search-ref", external["reference"]["path"], "--locator"]
+        search_ref = external["reference"]["path"]
         view["external"] = {**external, "items": [
-            {**hit, "read_args": [*read, hit["locator"]]} for hit in external["items"]
+            {**hit, "read_args": _external_read_args(args.session, search_ref, hit["locator"])}
+            for hit in external["items"]
         ]}
     return view
 
@@ -52,16 +56,23 @@ def _read_external(args, source_flags, *, locator, page):
     )) or args.compact or args.material or args.omit_resources):
         raise ValueError("Use only --session, --search-ref, --locator and --page for external Read")
     if page is not None and (type(page) is not int or page < 1):
-        raise ValueError("CANNBot page must be a positive integer")
+        raise ValueError("page must be a positive integer")
 
     from inferrsi.harness.executor import assess_packaged_task
 
-    return run_session(
+    result = run_session(
         ReadSessionKnowledge(session=args.session, search_ref=args.search_ref,
                              locator=locator, page=1 if page is None else page),
         assess_packaged=assess_packaged_task, ranking_policy_for=managed_ranking_policy,
         external_provider_for=round_provider,
     )
+    context = result["context"]
+    if context["page"] < context["pages"]:
+        result["next_read_args"] = [
+            *_external_read_args(args.session, args.search_ref, locator),
+            "--page", str(context["page"] + 1),
+        ]
+    return result
 
 
 def read_in_session(args, reader, *, sealed_source_for=None):

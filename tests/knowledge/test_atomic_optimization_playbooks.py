@@ -13,8 +13,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from inferrsi.knowledge.knowledge_operations import Bundle
-from tests.knowledge.pinned_library_fixtures import read_v034_library_original, stage_library_atom
+from tests.knowledge.pinned_library_fixtures import stage_library_atom, stage_v034_skill_registry
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -43,16 +42,7 @@ def installed(tmp_path_factory):
     author = make_author_root(root)
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
-    selector = ATOMS / "skill-library.v0-3-4.index.json"
-    registry = json.loads(selector.read_bytes())
-    (filename,) = registry["content"]
-    raw = read_v034_library_original("skill-index.json")
-    shutil.copy2(selector, author / "atoms" / selector.name)
-    (release / LIBRARY / "skill-index.json").write_bytes(raw)
-    index = Bundle(registry["metadata"], {filename: raw}, {})
-    (author / "skill-registry.json").write_bytes(canonical({
-        "ref": "package:" + index.metadata["id"], "revision": index.revision,
-    }))
+    stage_v034_skill_registry(author, release)
     task = author / "compositions/task-accuracy.json"
     spec = json.loads(task.read_bytes())
     spec["metadata"]["composition"]["skill"]["frontmatter"] = "host.yaml"

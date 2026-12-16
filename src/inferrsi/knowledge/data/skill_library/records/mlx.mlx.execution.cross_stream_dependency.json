@@ -1,28 +1,27 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "id": "mlx.mlx.execution.cross_stream_dependency",
+  "title": "MLX streams: preserve producer-consumer dependency ordering",
   "tier": "dependency",
   "repo": "mlx",
   "backend": "mlx",
   "component": "execution",
-  "status": "imported",
-  "license": "MIT",
-  "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
-  "skill_documents": {
-    "original": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md"
-  },
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  },
-  "id": "mlx.mlx.execution.cross_stream_dependency",
   "scenario": "execution.stream_dependency",
-  "title": "MLX streams: preserve producer-consumer dependency ordering",
+  "tags": ["mlx", "stream", "fence", "event"],
   "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
-  "tags": [
-    "mlx",
-    "stream",
-    "fence",
-    "event"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "software": ["ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"],
+    "conditions": [
+      "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+      "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+    ]
+  },
+  "limitations": [
+    "Ordering a consumer does not itself prove a host-completion wait or permission to release its storage.",
+    "CPU/Metal/CUDA implementations require separate execution qualification; this source observation establishes neither cross-device compatibility nor throughput."
   ],
   "sources": [
     {
@@ -30,56 +29,67 @@
       "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L130-L159",
       "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
       "accessed_at": "2026-10-21",
-      "rechecked_at": "2026-10-23",
-      "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      "rechecked_at": "2026-12-13",
+      "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+      "id": "collect",
+      "locator": "Lines 130–159. Stream comparison and the cross-device fence flag."
     },
     {
       "type": "source_code",
       "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L255-L275",
       "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
       "accessed_at": "2026-10-21",
-      "rechecked_at": "2026-10-23",
-      "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      "rechecked_at": "2026-12-13",
+      "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+      "id": "wait",
+      "locator": "Lines 255–275. Fence and event waits before dispatch."
     },
     {
       "type": "source_code",
       "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/scheduler.cpp#L14-L32",
       "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
       "accessed_at": "2026-10-21",
-      "rechecked_at": "2026-10-23",
-      "content_sha256": "eb155cffd2b8715be847447037f3a0245ffc062d9b091e25d22647b801cebc63"
+      "rechecked_at": "2026-12-13",
+      "content_sha256": "eb155cffd2b8715be847447037f3a0245ffc062d9b091e25d22647b801cebc63",
+      "id": "sync",
+      "locator": "Lines 14–32. Explicit and default stream synchronization."
     }
   ],
-  "applicability": {
-    "software": [
-      "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
-    ],
-    "conditions": [
-      "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
-      "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
-    ]
-  },
   "claims": [
     {
+      "id": "dependencies",
       "kind": "source_observation",
-      "description": "Dependency collection records stream differences and tracks device switches separately. Consumers wait on a same-evaluation fence or an unfinished event from a different stream before primitive dispatch."
+      "use": "mechanism",
+      "description": "MLX records a cross-stream dependency and tracks device switches separately. Before dispatch, a consumer waits on the evaluation fence or on an unfinished event from a different stream.",
+      "when": {},
+      "evidence_refs": ["collect", "wait"],
+      "limitations": ["These waits depend on the evaluation graph and the input event state."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:11:06Z", "reason": "The fence path covers dependencies within one evaluation. The event path checks completion and stream identity.", "revisit_when": ["The scheduler changes fence collection or waits across evaluations."]}
     },
     {
+      "id": "sync-target",
       "kind": "source_observation",
-      "description": "synchronize(Stream) selects one stream; the no-argument overload selects the default stream of the default device."
+      "use": "mechanism",
+      "description": "synchronize(Stream) selects one stream. Calling synchronize() selects the default stream of the default device.",
+      "when": {},
+      "evidence_refs": ["sync"],
+      "limitations": ["The default stream can differ from the stream producing the result."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:11:06Z", "reason": "The no-argument overload resolves the stream from the default device.", "revisit_when": ["Default stream resolution or synchronization semantics change."]}
     }
   ],
-  "downstream_impact": [
-    "An InferRSI transfer hypothesis for a matching MLX workload; no implicit vLLM, MLX-LM or other engine compatibility is claimed."
-  ],
+  "downstream_impact": ["An InferRSI transfer hypothesis for a matching MLX workload; no implicit vLLM, MLX-LM or other engine compatibility is claimed."],
   "recommendations": [
-    "Record producer and consumer streams and preserve the existing fence/event path before changing stream placement."
+    {
+      "id": "trace-streams",
+      "text": "Record producer and consumer streams and preserve the existing fence/event path before changing stream placement.",
+      "when": {},
+      "requires": [{"ref": "package:mlx.mlx.execution.cross_stream_dependency", "id": "dependencies"}, {"ref": "package:mlx.mlx.execution.cross_stream_dependency", "id": "sync-target"}],
+      "limitations": ["Identify the active backend and all dependency edges before reasoning about overlap."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:11:06Z", "reason": "A device label alone leaves the stream and completion path ambiguous.", "revisit_when": ["Placement, thread-local streams or evaluation boundaries change."]}
+    }
   ],
-  "validation_plan": [
-    "On a separately authorized matching backend, vary same-stream and cross-stream producer-consumer placement with identical inputs and check outputs after the declared completion boundary."
-  ],
-  "limitations": [
-    "Ordering a consumer does not itself prove a host-completion wait or permission to release its storage.",
-    "CPU/Metal/CUDA implementations require separate execution qualification; this source observation establishes neither cross-device compatibility nor throughput."
-  ]
+  "validation_plan": ["On a separately authorized matching backend, vary same-stream and cross-stream producer-consumer placement with identical inputs and check outputs after the declared completion boundary."],
+  "license": "MIT",
+  "skill_documents": {"original": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md"},
+  "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied."
 }

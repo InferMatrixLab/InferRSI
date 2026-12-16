@@ -1,33 +1,57 @@
 ---
 name: inferrsi
-description: Use InferRSI for day-zero model support, performance optimization, debugging, accuracy repair, engine and plugin version alignment, derived-engine development and independent runtime bring-up. Use it to research bottlenecks, run benchmark sessions and inspect controlled comparisons and evidence.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI in WorkSwarm
 
+## Look up knowledge
+
+For questions about how something works, fact checks and source requests, call
+`inferrsi_find` with the engine and feature or symptom. Call `inferrsi_read`
+with the exact `read.target` from a relevant result before answering. Continue
+a partial read with `next_read.target` when needed. Use the opened material
+and cite its source. These tools use the installed bundle and its pinned
+knowledge. They can be called directly from a chat with the plugin enabled.
+
+## Launch the CLI for a Task or setup
+
 Open this Skill with the host reader when only its discovery description is
 visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolute
 `launcher` path and the user's target workspace as cwd. Run
-`python -X utf8 "<launcher>" <args>` with Python 3.10+. For setup, check
-`--plugin-info` and `--help` and report readiness for the intended workspace.
+`python -X utf8 "<launcher>" <args>` or `python3 -X utf8 "<launcher>" <args>`,
+whichever runs Python 3.10+ on the host. For setup, check `--plugin-info` and
+`--help` and report readiness for the intended workspace.
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
 
+## Check a task without starting it
+
+For "only check this task" or a `task.preview` request, use the
+[read-only preview procedure](references/task-preview.md). After
+`inferrsi_runtime_info({})`, use the returned launcher with the backend executor
+and the same interpreter for `plugin capabilities --json` and
+`task preview <authorized-file> --json`. The file and cwd must be readable by
+that backend. The locator only discovers paths; its success is not a preview.
+Return `errors`, `blockers` and `sources` without filling missing requirements
+or starting a session.
+
 ## Load the primary inference task
 
-Choose one row by the requested acceptance result. Run it through the same
-launcher and **read its `instructions` before the first evidence search**.
+Use this workflow when the user asks you to carry out an inference Task with
+a deliverable below. Choose a row by the requested acceptance result and
+**read its `instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
-| Requested deliverable | First knowledge command |
+| Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload and gates. Load supporting material
 only when the Task calls for it. Frozen evaluations use their assigned Task and
@@ -115,14 +139,13 @@ complete that delivery before the first round. Use the managed round procedure
 above, complete the frozen budget and run `session final`. Report `summary.json`,
 round data and observed usage.
 
-## Research and diagnose
+## Gather evidence for a Task
 
-After entering the Task, use `find "<problem or symptom>"` and `--kinds case`
-for past observations. Execute the hit's `open` command or `open_argv`, keeping
-its source and revision. Browse sealed libraries with `knowledge navigation`
-and source builds with `knowledge list`.
-Continue a partial read with the returned `next_read_args`. Use
-`read <ref> --revision <revision>` to list bundle resources and `read --resource
+For Task evidence outside a managed round, run `find "<question>" --json`
+through the CLI and open the selected hit with its returned `read_args`.
+Add `--kinds case` for past observations. Browse sealed libraries
+with `knowledge navigation` and source builds with `knowledge list`.
+Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
 <key>` to read one. Use `resource` at the same source and revision for exact
 bytes. `collect --id` batches known materials. Use command help for flags.
 Assess applicability to the actual workload. Add external sources when selected

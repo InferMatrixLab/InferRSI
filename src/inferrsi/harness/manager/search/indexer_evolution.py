@@ -20,11 +20,15 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from ...records import service_io
+from ...records import decision_capture, service_io
 from ...records.artifact_primitives import digest, file_lock, sha256
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.evidence import sanitized_text
-from ...records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, verify_capture
+from ...records.knowledge_capture import (
+    MAX_CONTEXT_CAPTURE_BYTES,
+    delivered_resources,
+    verify_capture,
+)
 from ...records.optimization_trace import read_optimization_trace
 from .._agent_sessions import (
     agent_session_status,
@@ -94,7 +98,7 @@ def _read_json_dict(path: Path, *, label: str, max_bytes: int = _MAX_NON_CAPTURE
 
 
 def _verify_service_capture(raw: bytes) -> tuple[dict | None, str]:
-    """Verify a retained ``service_reuse`` knowledge capture without weakening integrity checks."""
+    """Verify a retained service knowledge capture without weakening integrity checks."""
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
@@ -125,6 +129,12 @@ def _verify_service_capture(raw: bytes) -> tuple[dict | None, str]:
         return None, "invalid_format"
     if any(not isinstance(item, dict) for item in items):
         return None, "invalid_format"
+    if decision_capture.requires_verification(parsed):
+        try:
+            decision_capture.verify(parsed, service=True)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            return None, "invalid_format"
+        return parsed, "verified"
     total_bytes = 0
     for ctx in contexts:
         if not isinstance(ctx, dict):
@@ -214,7 +224,7 @@ def _service_capture_payload(
     for ctx in parsed["contexts"]:
         ref = ctx["ref"]
         delivered_refs.append(ref)
-        for resource in ctx["resources"]:
+        for resource in delivered_resources(ctx):
             parts.append(f"=== {ref} :: {resource['path']} ===\n{resource['content']}")
     assembled_text = "\n\n".join(parts)
     return {
@@ -222,6 +232,8 @@ def _service_capture_payload(
         "kind": kind,
         "capture_kind": _SERVICE_CAPTURE_KIND,
         "entrypoint": "read",
+        **({"source_recheck": "unavailable_in_detached_capture",
+            "prepared_not_consumed": True} if "decision" in parsed["request"] else {}),
         "sha256": actual_sha,
         "context_id": parsed["context_id"],
         "delivered_refs": delivered_refs,
@@ -282,23 +294,22 @@ def _load_and_validate_dev_session(
     if campaign_path.is_file() and not campaign_path.is_symlink():
         campaign_doc = _read_json_dict(campaign_path, label=f"{tag}/campaign.json")
 
-    is_service_reuse = (
-        plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or (campaign_doc is not None and campaign_doc.get("evaluation_mode") == "service_reuse")
+    is_service = service_io.is_service_record(plan) or (
+        campaign_doc is not None and service_io.is_service_record(campaign_doc)
     )
-    if is_service_reuse:
+    if is_service:
+        format_name = (
+            "service_reuse" if plan.get("schema_version") == service_io.LEGACY_PLAN_SCHEMA
+            else "attempt-scoped evaluation"
+        )
         if campaign_doc is None:
-            raise ValueError(f"{tag}: service_reuse session requires campaign.json")
+            raise ValueError(f"{tag}: {format_name} session requires campaign.json")
         eval_settings = plan.get("evaluation_settings")
         plan_protocol_id = (
             eval_settings.get("protocol_id") if isinstance(eval_settings, Mapping) else None
         )
         if (
-            plan.get("evaluation_mode") != "service_reuse"
-            or plan.get("schema_version") != 3
-            or state.get("schema_version") != 2
-            or campaign_doc.get("evaluation_mode") != "service_reuse"
+            not service_io.service_record_versions_match(plan, state, campaign_doc)
             or not isinstance(plan_protocol_id, str)
             or campaign_doc.get("protocol_id") != plan_protocol_id
             or (
@@ -308,18 +319,16 @@ def _load_and_validate_dev_session(
             or campaign_doc.get("diagnosis_required", False)
             != plan.get("diagnosis_required", False)
         ):
-            raise ValueError(f"{tag}: incompatible service_reuse campaign records")
-        if "ranking_policy" in campaign_doc or "ranking_policy" in plan:
-            if campaign_doc.get("ranking_policy") != plan.get("ranking_policy"):
-                raise ValueError(
-                    f"{tag}: frozen ranking policy differs between campaign and plan"
-                )
+            raise ValueError(f"{tag}: incompatible {format_name} campaign records")
+        if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+            service_io.require_frozen_execution_policy(plan, campaign_doc)
+            service_io.require_frozen_ranking_configuration(plan, campaign_doc)
+        elif campaign_doc.get("ranking_policy") != plan.get("ranking_policy"):
+            raise ValueError(f"{tag}: frozen ranking policy differs between campaign and plan")
         if campaign_doc.get("ranking_policy_source") != plan.get("ranking_policy_source"):
             raise ValueError(
                 f"{tag}: frozen ranking policy source differs between campaign and plan"
             )
-        # Consistent with service_io.no_fingerprints: service_reuse state (including contexts)
-        # must not carry fingerprint/sha256/digest fields.
         service_io.no_fingerprints(state)
     else:
         if digest(plan) != state.get("plan_digest"):
@@ -335,7 +344,7 @@ def _load_and_validate_dev_session(
     if any(split in (HELDOUT_SPLIT, heldout_split) for split in splits):
         raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
 
-    return session_root, plan, state, campaign_doc, is_service_reuse
+    return session_root, plan, state, campaign_doc, is_service
 
 
 def _extract_service_metrics(
@@ -426,7 +435,7 @@ def _collect_one_session(
     development_split: str,
     heldout_split: str,
 ) -> tuple[dict, list[dict], list[dict]]:
-    session_root, plan, state, campaign_doc, is_service_reuse = _load_and_validate_dev_session(
+    session_root, plan, state, campaign_doc, is_service = _load_and_validate_dev_session(
         session_dir, tag=tag, heldout_split=heldout_split,
     )
     campaign_id = campaign_doc.get("campaign_id") if campaign_doc is not None else None
@@ -452,7 +461,7 @@ def _collect_one_session(
             raise ValueError(f"{tag}: knowledge capture escapes session directory")
         eid = f"{tag}:capture:{path.stem}"
         is_find = False
-        if is_service_reuse:
+        if is_service:
             service_io.no_fingerprints(dict(ref))
             seen_paths.add(resolved)
             entry: dict = {
@@ -521,7 +530,7 @@ def _collect_one_session(
     if timing_path.is_file() and not timing_path.is_symlink():
         timing = _read_json_dict(timing_path, label=f"{tag}/experiment-timing.json")
 
-    if is_service_reuse:
+    if is_service:
         attempts = [a for a in state.get("attempts", []) if isinstance(a, Mapping)]
         accepted_ids = {
             aid for aid in state.get("accepted_attempt_ids", []) if isinstance(aid, str)
@@ -585,7 +594,6 @@ def _collect_one_session(
             "task": sanitized_text(
                 plan.get("task") or state.get("protocol_id"), "unknown", 128,
             ),
-            "evaluation_mode": "service_reuse",
             "ranking_policy": plan.get("ranking_policy"),
             "ranking_policy_source": plan.get("ranking_policy_source"),
             "state": state.get("state"),
@@ -598,6 +606,13 @@ def _collect_one_session(
             "final": final_summary,
             "timing": timing,
         }
+        if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
+            trace_doc.update(
+                comparison={"protocol": plan["comparison"]["protocol"]},
+                service_lifetime={"scope": plan["service_lifetime"]["scope"]},
+            )
+        else:
+            trace_doc["evaluation_mode"] = plan["evaluation_mode"]
     else:
         # Extract sanitized per-round trajectory, optimization_trace steps, final and timing.
         rounds_summary = []

@@ -478,3 +478,107 @@ def test_partial_admission_requires_bound_qualification_evidence(incremental, tm
     assert vbench.assess(plan, tmp_path / "r1/baseline-evidence", directory,
                          result["baseline_identity"], result["candidate_identity"])[
                              "verdict"] == "INCONCLUSIVE"
+
+
+def test_decision_empty_confidence_sequence_retains_inconclusive_instead_of_false_pass():
+    metadata = [{"prompt_en": "exact anchor",
+                 "dimension": [d for d in vbench.DIMENSIONS if d != "scene"]}]
+    metadata += [{"prompt_en": f"scene {i}", "dimension": ["scene"]} for i in range(100)]
+    plan = vbench.make_plan(metadata, constants(), prompt_count=101, selection_seed=7,
+                            max_loss_pct=1.9, generation={"layout": "batch1", "steps": 8},
+                            media_contract={"width": 8, "height": 8, "frames": 16, "fps": "8/1"},
+                            provenance={"fixture": "synthetic quality only"})
+    plan["sequential"] = {"method": "finite-betting-v1", "risk_pct": 1, "batch_size": 10,
+                          "bounded_dimensions": ["scene"]}
+    exact, first, order = seq.layout(plan)
+    scores = {d: [1.0, []] for d in vbench.DIMENSIONS}
+    base_values = {"scene": {key: seq.rational(1) for key in order}}
+    exact_scope = {"request_ids": first, "dimensions": exact}
+    exact_scores = {d: [1.0, []] for d in exact}
+
+    # Lower-tail empty CS: previously collapsed hi down to lo and returned false PASS.
+    lower_engine = seq.Decision(plan, scores, base_values, order, {"alpha": ".05"})
+    lower_engine.add(exact_scope, exact_scores, {})
+    lower_engine.add(
+        {"request_ids": order[:20], "dimensions": ["scene"]},
+        {"scene": [0.0, []]},
+        {"scene": {key: seq.rational(0) for key in order[:20]}},
+    )
+    assert lower_engine.result()["verdict"] == "INCONCLUSIVE"
+    previous_lower = (lower_engine.cs["scene"].lower, lower_engine.cs["scene"].upper)
+    lower_engine.add(
+        {"request_ids": order[20:70], "dimensions": ["scene"]},
+        {"scene": [1.0, []]},
+        {"scene": {key: seq.rational(1) for key in order[20:70]}},
+    )
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        lower_engine.result()
+    assert (lower_engine.cs["scene"].lower, lower_engine.cs["scene"].upper) == previous_lower
+
+    # Upper-tail empty CS: previously collapsed lo up to hi and returned false PASS.
+    upper_engine = seq.Decision(plan, scores, base_values, order, {"alpha": ".005"})
+    upper_engine.add(exact_scope, exact_scores, {})
+    upper_engine.add(
+        {"request_ids": order[:10], "dimensions": ["scene"]},
+        {"scene": [1.0, []]},
+        {"scene": {key: seq.rational(1) for key in order[:10]}},
+    )
+    upper_engine.result()
+    previous_upper = (upper_engine.cs["scene"].lower, upper_engine.cs["scene"].upper)
+    upper_engine.add(
+        {"request_ids": order[10:62], "dimensions": ["scene"]},
+        {"scene": [0.0, []]},
+        {"scene": {key: seq.rational(0) for key in order[10:62]}},
+    )
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        upper_engine.result()
+    assert (upper_engine.cs["scene"].lower, upper_engine.cs["scene"].upper) == previous_upper
+
+
+def test_online_app_and_replay_retain_inconclusive_on_bisection_empty_cs(
+        incremental, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from inferrsi.apps.workflows.video_quality import run as app_run
+    from inferrsi.harness.executor.trials import external
+
+    plan, protocol, baseline, candidate, workers, ledger, run = incremental
+    plan["max_loss_pct"] = 1.4
+    write_json(protocol / "quality.json", plan)
+    resources = vbench.executable_files_identity(protocol)
+    resources.pop("resources.json", None)
+    write_json(protocol / "resources.json", resources)
+    _, _, order = seq.layout(plan)
+    random.Random(19).shuffle(order)
+    pattern = [0] * len(plan["requests"])
+    for key in order[:8]:
+        pattern[int(key)] = 1
+    write_json(candidate / "config.json", {"quality": 1, "scene_quality": 1,
+                                           "scene_pattern": pattern})
+    monkeypatch.setattr(random.SystemRandom, "shuffle",
+                        lambda self, values: values.__setitem__(slice(None), order))
+    monkeypatch.setattr(external, "execute_trial", workers)
+    args = Namespace(result=tmp_path / "bisect-online/result.json", cache=tmp_path / "cache",
+                     candidate=candidate, baseline=baseline, risk_ledger=ledger, full_target=False,
+                     side="candidate", phase="search", attempt="bisect-online")
+    online = app_run(args, protocol)
+    assert online["verdict"] == "INCONCLUSIVE"
+    assert online["quality_passed"] is None
+    assert "Empty confidence sequence" in online["detail"]
+    assert online["completed"]["videos"] == 57
+    assert sum(source == "candidate" for source, _ in workers.generated) == 57
+    exact = run(force_full=True, attempt="bisect-exact-control")
+    assert exact["verdict"] == "FAIL"
+    report = seq.replay(
+        plan, tmp_path / "bisect-exact-control/baseline-evidence",
+        tmp_path / "bisect-exact-control/candidate-evidence",
+        identity(plan, baseline, phase="baseline_cache", attempt="immutable_baseline"),
+        identity(plan, candidate, phase="search", attempt="bisect-exact-control"),
+        repetitions=1, order_seed=19, alpha=.005)
+    simulated = report["runs"][0]
+    assert report["full_verdict"] == "FAIL"
+    assert simulated["verdict"] == online["verdict"] == "INCONCLUSIVE"
+    assert simulated["observations"] == online["completed"]["videos"] == 57
+    assert simulated["statistical_prefix"] == 56
+    assert simulated["quality_passed"] is None
+    assert report["coverage_failures"] == report["inconclusive_runs"] == 1

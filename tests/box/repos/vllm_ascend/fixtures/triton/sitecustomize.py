@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-if os.environ.get("INFERRSI_BOX_SOCKET") and os.environ.get("BOX_TEST_GRAPH_FAULT") == "1":
+if os.environ.get("VLLM_SERVER_DEV_MODE") == "1" and os.environ.get("BOX_TEST_GRAPH_FAULT") == "1":
     from inferrsi.box.protocol import BoxError
     from inferrsi.box.repos.vllm_common.recapture import Recapture
 
@@ -30,7 +30,7 @@ if os.environ.get("INFERRSI_BOX_SOCKET") and os.environ.get("BOX_TEST_GRAPH_FAUL
     Recapture.rebuild = report_lost_rank_capture
 
 
-if os.environ.get("INFERRSI_BOX_SOCKET") and os.environ.get("BOX_TEST_TRITON_TRACE") == "1":
+if os.environ.get("VLLM_SERVER_DEV_MODE") == "1" and os.environ.get("BOX_TEST_TRITON_TRACE") == "1":
     from triton.runtime.jit import JITFunction
 
     compile_kernel = JITFunction._do_compile

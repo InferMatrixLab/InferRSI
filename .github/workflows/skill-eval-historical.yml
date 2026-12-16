@@ -32,19 +32,19 @@ jobs:
       - name: Freeze fixed inputs, protocol and accounting approval before calls
         env:
           PYTHONPATH: src
-        run: python -m tools.skill_eval_historical_job prepare --output "$RUNNER_TEMP/historical"
+        run: python -m tools.skill_eval.historical.job prepare --output "$RUNNER_TEMP/historical"
       - name: Generate two bounded sources through durable admission
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ github.token }}
           SKILL_EVAL_YIBUAPI_KEY: ${{ secrets.SKILL_EVAL_YIBUAPI_KEY }}
-        run: python -m tools.skill_eval_historical_job execute --output "$RUNNER_TEMP/historical"
+        run: python -m tools.skill_eval.historical.job execute --output "$RUNNER_TEMP/historical"
       - name: Retain bounded public evidence without secrets or source execution
         if: always()
         shell: bash
         run: |
           env -i PATH="$PATH" LANG=C.UTF-8 PYTHONPATH=src \
-            python -m tools.skill_eval_historical_job package --output "$RUNNER_TEMP/historical"
+            python -m tools.skill_eval.historical.job package --output "$RUNNER_TEMP/historical"
       - name: Upload fixed data-only evidence, including partial capture
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -22,7 +22,7 @@ from .knowledge_operations import (
     _json,
     safe_path,
 )
-from .source_catalog import COMPILED, knowledge_records, packaged_skill_id
+from .source_catalog import COMPILED, authored_records, packaged_skill_id
 
 
 def _protected(skill_root: Path | None) -> list[Path]:
@@ -121,7 +121,8 @@ class KnowledgeStore:
         registry = json.loads(raw)
         if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
             raise ValueError("Invalid packaged skill registry")
-        ids = {record["id"] for record in knowledge_records(include_skill_views=False)}
+        # A Record hidden from legacy readers still owns its package identity.
+        ids = {record["id"] for record in authored_records(root)}
         for name, registration in registry["skills"].items():
             identity = packaged_skill_id(name, registration["backend"])
             if identity in ids:

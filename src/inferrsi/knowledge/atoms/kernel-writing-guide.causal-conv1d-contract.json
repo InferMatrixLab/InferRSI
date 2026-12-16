@@ -45,7 +45,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/causal-conv1d-contract.md",
         "sha256": "b3a6245cf5e9deeba0dffd4a15ddcf97da6a4315f4d3131921779438832663ad"
       },

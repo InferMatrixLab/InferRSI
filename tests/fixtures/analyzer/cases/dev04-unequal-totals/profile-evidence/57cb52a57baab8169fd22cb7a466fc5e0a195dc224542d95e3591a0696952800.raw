@@ -1,0 +1,1 @@
+{"distributedInfo":{"rank":0},"traceEvents":[{"cat":"user_annotation","dur":50,"name":"stage-a","ph":"X","pid":1,"tid":1,"ts":0},{"cat":"user_annotation","dur":50,"name":"stage-b","ph":"X","pid":1,"tid":1,"ts":60},{"cat":"user_annotation","dur":50,"name":"stage-c","ph":"X","pid":1,"tid":1,"ts":120}]}

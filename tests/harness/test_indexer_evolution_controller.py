@@ -29,6 +29,7 @@ from inferrsi.harness.records.knowledge_capture import (
     prepare_capture,
     verify_capture,
 )
+from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
 from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, RankingSpace
 
 SPACE = RankingSpace(bounds={"applicability": (0.0, 8.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
@@ -1021,6 +1022,61 @@ def test_service_reuse_session_trace_and_captures_ingested_and_tamper_rejected(t
     (heldout_svc / "state.json").write_text(json.dumps(state), encoding="utf-8")
     with pytest.raises(ValueError, match="held-out session"):
         validate_dev_session_dirs([heldout_svc])
+
+
+@pytest.mark.parametrize(("damage", "error"), [
+    ("missing-weight", "Frozen ranking policy"),
+    ("unknown-weight", "Frozen ranking policy"),
+    ("unsupported-version", "Frozen ranking policy"),
+    ("invalid-id", "Frozen ranking policy"),
+    ("rounded-weight", "Frozen ranking policy"),
+    ("missing-guard", "Incompatible frozen service execution policy"),
+    ("boolean-guard", "max_rounds_without_refresh must be a positive integer"),
+    ("boolean-frozen-guard", "max_rounds_without_refresh must be a positive integer"),
+])
+def test_attempt_session_rejects_conflicting_frozen_policy_before_trace(tmp_path, damage, error):
+    ranking = DEFAULT_RANKING_POLICY.configuration()
+    guard = {"max_rounds_without_refresh": 1}
+    comparison = {"protocol": "reference_then_candidate", "reference_guard": guard}
+    if damage == "missing-weight":
+        del ranking["weights"]["title"]
+    elif damage == "unknown-weight":
+        ranking["weights"]["unknown"] = 1.0
+    elif damage == "unsupported-version":
+        ranking["version"] += 1
+    elif damage == "invalid-id":
+        ranking["id"] = "invalid id"
+    elif damage == "rounded-weight":
+        ranking["weights"]["title"] = 2**53 + 1
+    elif damage == "missing-guard":
+        del comparison["reference_guard"]
+    elif damage == "boolean-guard":
+        comparison["reference_guard"] = {"max_rounds_without_refresh": True}
+    elif damage == "boolean-frozen-guard":
+        guard["max_rounds_without_refresh"] = True
+
+    header = {
+        "comparison": comparison,
+        "service_lifetime": {"scope": "attempt"},
+        "ranking_policy": ranking,
+    }
+    plan = {
+        **header, "schema_version": ATTEMPT_PLAN_SCHEMA,
+        "evaluation_settings": {"protocol_id": "dev-proto", "reference_guard": guard},
+    }
+    campaign = {**header, "managed_optimization": True, "protocol_id": "dev-proto"}
+    state = {"schema_version": 2, "protocol_id": "dev-proto", "state": "active"}
+    root = tmp_path / "attempt"
+    root.mkdir()
+    for name, record in (("plan", plan), ("campaign", campaign), ("state", state)):
+        (root / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    output = tmp_path / "traces"
+    with pytest.raises(ValueError, match=error):
+        validate_dev_session_dirs([root])
+    with pytest.raises(ValueError, match=error):
+        collect_session_trace_evidence([root], output_dir=output)
+    assert not output.exists()
 
 
 def test_session_collector_prioritizes_traces_and_finds_ahead_of_large_reads(tmp_path):

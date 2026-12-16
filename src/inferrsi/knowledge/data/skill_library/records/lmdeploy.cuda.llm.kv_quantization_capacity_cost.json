@@ -1,21 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "lmdeploy.cuda.llm.kv_quantization_capacity_cost",
+  "title": "LMDeploy KV quantization: preserve capacity gains and latency counterexamples",
   "tier": "peer",
   "repo": "lmdeploy",
   "backend": "cuda",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "LMDeploy KV quantization: preserve capacity gains and latency counterexamples",
-  "status": "imported",
+  "tags": ["kv_quantization", "turboquant", "capacity", "latency_regression", "quality", "transfer_hypothesis"],
   "summary": "KV compression can increase cache capacity yet reduce throughput; distinguish engine-specific quantizers and validate long-context quality.",
-  "tags": [
-    "kv_quantization",
-    "turboquant",
-    "capacity",
-    "latency_regression",
-    "quality",
-    "transfer_hypothesis"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {},
+  "applicability": {
+    "hardware": ["INT4/INT8 source support spans NVIDIA Volta and later; the TurboQuant example is specifically H200"],
+    "software": ["InternLM/lmdeploy at 822dddb8b3bc895eaf6cffb45a5514768e7ecb84; later revisions need reinspection"],
+    "conditions": ["Record engine, quant_policy, attention architecture, head dimension and quantizer dependencies"]
+  },
+  "limitations": [
+    "Source quality slogans are not exactness guarantees. INT4/INT8 and TurboQuant are distinct techniques with different engine support.",
+    "The reported table is not accompanied here by raw request samples or frozen validators; its numbers are neither locally reproduced nor a general gain claim.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -23,28 +28,31 @@
       "type": "technical_document",
       "commit": "822dddb8b3bc895eaf6cffb45a5514768e7ecb84",
       "accessed_at": "2026-10-15",
-      "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3"
+      "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3",
+      "id": "quantization",
+      "locator": "KV quantization guide lines 3–15, 58–80, 100–102 and 122–129. INT4/8, H200 comparison, K4V2 limitations and engine selector."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "INT4/INT8 source support spans NVIDIA Volta and later; the TurboQuant example is specifically H200"
-    ],
-    "software": [
-      "InternLM/lmdeploy at 822dddb8b3bc895eaf6cffb45a5514768e7ecb84; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Record engine, quant_policy, attention architecture, head dimension and quantizer dependencies"
-    ]
-  },
   "claims": [
     {
+      "id": "quantizer-modes",
       "kind": "upstream_reported",
-      "description": "INT4/INT8 uses online per-head/per-token asymmetric quantization. The documented TurboQuant K4V2 path is PyTorch-engine-only, excludes MLA and speculative decoding, and requires power-of-two head dimensions."
+      "use": "mechanism",
+      "description": "INT4/INT8 uses online per-head/per-token asymmetric quantization. The documented TurboQuant K4V2 path is PyTorch-engine-only, excludes MLA and speculative decoding, and requires power-of-two head dimensions.",
+      "when": {},
+      "evidence_refs": ["quantization"],
+      "limitations": ["Use LMDeploy policy numbers only inside the matching engine. Verify quantizer dependencies and supported head dimensions."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The guide distinguishes asymmetric per-token INT4/8 from policy 42 and gives separate engine and attention limits.", "revisit_when": ["Engine selection, attention support or head constraints change."]}
     },
     {
+      "id": "capacity-counterexample",
       "kind": "upstream_reported",
-      "description": "Upstream unverified counterexample: H200, Qwen3-30B-A3B-Base, ShareGPT, concurrency 64, 5000 requests, quant_policy=42 versus 0 reports output throughput 2186.7 to 2027.0 tokens/s and mean E2E latency 5.888 to 6.348 seconds. Compression did not improve latency in this configuration."
+      "use": "observation",
+      "description": "On H200 with Qwen3-30B-A3B-Base, ShareGPT, concurrency 64 and 5000 requests, LMDeploy reports a regression from policy 0 to 42. Output throughput fell from 2186.7 to 2027.0 tokens/s and mean end-to-end latency rose from 5.888 to 6.348 seconds.",
+      "when": {"hardware": "H200", "model": "Qwen3-30B-A3B-Base", "workload": "ShareGPT-c64-n5000"},
+      "evidence_refs": ["quantization"],
+      "limitations": ["A single upstream table for PyTorch TurboQuant K4V2 against an unquantized baseline. No raw samples or quality validation are attached. The source commit identifies the document, not a tested engine build."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Checked policies 0 and 42, output tokens per second and mean end-to-end seconds in their original order.", "revisit_when": ["The table, workload attribution or underlying samples are corrected."]}
     }
   ],
   "downstream_impact": [
@@ -52,19 +60,17 @@
     "Compare achievable concurrency and quality as well as per-request latency; preserve regressions when ranking candidates."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "qualify-capacity",
+      "text": "Confirm the attention layout and engine support the chosen mode. Compare concurrency at a fixed memory limit, latency, throughput and long-context quality with quantization disabled.",
+      "when": {},
+      "requires": [{"ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost", "id": "quantizer-modes"}],
+      "limitations": ["Cache compression alone does not demonstrate a throughput gain. Do not transfer numeric policy values between engines."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The modes have different engine and attention restrictions. Their capacity and request latency need separate measurement.", "revisit_when": ["Engine support, quantization strategy or workload distribution changes."]}
+    }
   ],
   "validation_plan": [
     "Measure actual KV bytes including scales/metadata, peak allocation and concurrency under equal total memory.",
     "Test long-context retrieval and generation quality, then serving throughput/latency with both ample-memory and constrained-memory workloads."
-  ],
-  "limitations": [
-    "Source quality slogans are not exactness guarantees. INT4/INT8 and TurboQuant are distinct techniques with different engine support.",
-    "The reported table is not accompanied here by raw request samples or frozen validators; its numbers are neither locally reproduced nor a general gain claim.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

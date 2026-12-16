@@ -166,8 +166,8 @@ metadata:
       "applicability": {
         "scope": "Deciding whether to write a custom inference kernel, routing a kernel pattern to Triton, CuTe DSL, CUDA C++, AscendC or TileIR, applying framework-independent correctness rules, and verifying the executing kernel against a reference before benchmarking; covers fused elementwise chains, reductions, tiled GEMM, attention variants, custom collectives, causal convolution and stateful serving-operator qualification",
         "prerequisites": "The applicable operator, caller/state and layout contracts are read before substitution, including the causal-conv1d contract and HF Qwen3.5 GDN binding; the CuTe DSL environment uses Linux x86_64, Python 3.10–3.13 and Ampere+ (SM80+) with nvidia-cutlass-dsl installed and no NPU target; the CANN programming guide for the specific SoC is consulted for AscendC",
-        "input_contract": "The candidate operation or operation chain, its shapes, dtypes, quantization and layout requirements, and the target execution phase; the target accelerator and framework constraints; for serving operators, the concrete caller, effective phase and backend, state-row mapping, cache or buffer lifetime and in-place-write behavior; a reference implementation with the same signature, a callable kernel wrapper and fresh CUDA or NPU test tensors; verification shapes and dtypes plus profiler output for the target metric",
-        "produced_artifact": "A write-or-decline decision for the candidate operation with the profiled bottleneck, fusable pair or required dtype, shape or quantization variant unsupported by the standard implementation that justifies it, a framework choice routed by pattern and accelerator, a correctness checklist covering fp32 transcendental round-trips, sync-free wrappers, C division semantics, pre-allocated outputs, fp32 matmul accumulators and masked boundary loads and stores, a starting block or tile size with its autotune and warmup cost noted, a kernel shipping kernel_fn, reference_fn and get_inputs, a reference-parity result across the verification shapes and dtypes, and a post-verification profiler reading on the target metric; for an existing causal-convolution or stateful serving operator, a qualification record naming the caller, phase, backend, state rows and in-place writes, with source selection kept apart from executed dispatch; a routing and correctness decision, not a complete implementation or a measured speedup",
+        "input_contract": "The operation, shapes, dtypes, quantization, layout, execution phase, accelerator and framework. For serving operators, resolve the caller, phase, backend, state rows, buffer lifetime and in-place writes. Supply a compatible reference, a callable wrapper and verification inputs. Performance changes use evidence for the target metric. Explicitly requested native operators also need the target revision, toolchain and authorized scope.",
+        "produced_artifact": "A framework selection, correctness checklist, tile or block starting point where applicable, and a reference-parity result across verification shapes and dtypes. Record the bottleneck and post-verification profiler result for performance changes. For explicitly requested native operators, record target build, numerical parity and actual registered caller dispatch. For an existing causal-convolution or stateful serving operator, qualify the caller, phase, backend, state rows and in-place writes, with source selection kept apart from executed dispatch. The guide supplies a routing and verification procedure.",
         "failure_modes": [
           "A kernel is written for a standalone elementwise op, a standalone matmul or standard attention where the vendor library already wins",
           "Host-side scheduling cost is treated as a kernel problem instead of being routed to host-overhead-profiling",
@@ -183,12 +183,12 @@ metadata:
           "A causal-conv1d or GDN operator is substituted on build success, import success or matching names without resolving dtype, strides, packed boundaries, state rows and cursors",
           "An in-tree vLLM wrapper, a GDN prefill flag or a cache-free classification adapter is read as establishing the executed convolution path or generation-state support"
         ],
-        "refusal_point": "Declines to start a kernel until a profiler puts the target on the critical path near its hardware ceiling, a concrete fusable pair is identified, or the required dtype, shape or quantization variant is unsupported by the standard implementation, and sends host-bound cases elsewhere; refuses to benchmark an unverified kernel and withholds a gain whose profiler metric did not move; keeps operator source selection separate from executed dispatch, numerical parity and hardware qualification, so build or import success qualifies nothing; treats AscendC and TileIR content as source-inferred pending CANN and SoC verification with no local NPU run, treats the AKG Affine FileCheck expectations as IR structure rather than executed CUDA correctness, and reads author-reported overlap and FP8 cases as counterexamples to unconditional tuning rules; claims no Ascend support from NVIDIA primitives",
+        "refusal_point": "For performance changes, require a profiled device bottleneck, concrete fusable pair or a required variant unsupported by the standard implementation. Send host-bound cases to host diagnosis. For explicitly requested native operators, require a frozen caller contract and authorized scope. Verify numerical parity before benchmarking and capture real dispatch before claiming device qualification. AscendC and TileIR guidance remains source-derived until checked on the target CANN and SoC. AKG Affine FileCheck covers IR structure. Author-reported overlap and FP8 cases bound the tuning rules. NVIDIA primitives only apply to their supported targets.",
         "hardware": "CUDA Ampere+ and Ascend NPU have separate framework routes for each kernel pattern; CuTe DSL requires Linux x86_64, Python 3.10-3.13 and SM80+ with nvidia-cutlass-dsl and is unavailable on NPU; profiling uses ncu on CUDA and msprof on Ascend; the AscendC and TileIR guidance is source-inferred with no local NPU verification and requires validation against the specific CANN version and SoC"
       },
       "recommendations": [
-        "Confirm with nsys/ncu or msprof that the target kernel sits on the critical path near its hardware ceiling, name the adjacent operations whose shared data would otherwise round-trip through DRAM, or identify a required dtype, shape or quantization variant unsupported by the standard implementation, before writing any kernel.",
-        "Ship every kernel with kernel_fn, reference_fn and get_inputs, pass reference parity across the verification shapes and dtypes first, and profile afterwards to confirm the target metric actually moved.",
+        "For a performance change, confirm the critical path with nsys/ncu or msprof, name the adjacent operations that can share intermediate data, or identify the required variant unsupported by the standard implementation.",
+        "Verify reference parity across the supported shapes and dtypes. For a new native operator, replay its registered caller. For a performance change, profile after correctness verification to check the target metric.",
         "Cast fp16/bf16 to fp32 and back for any math beyond +, -, * and /, declare tl.dot accumulators as tl.float32, and mask every load and store whose shape does not divide the block size.",
         "Start Triton at BLOCK_SIZE 1024 on Hopper and 512 on Ampere using powers of two, take GEMM tiles from the source skeleton configs (128/256/64 for Hopper, 64/128/32 for smaller cards) and autotune from there.",
         "On Ascend, reach for TileIR before raw AscendC, size tiles to fit the AI Core Unified Buffer and check cube-unit alignment against the CANN guide for the specific SoC.",
@@ -217,9 +217,9 @@ metadata:
 
 # Kernel Writing Guide
 
-Status: candidate. Source-grounded from TensorRT-LLM `kernel-triton-writing`
-and `kernel-cute-writing` skills @ f33e0e5f (NVIDIA/Apache-2.0). NPU-specific
-content inferred from architecture parallels; verify against CANN/TileIR docs.
+Status: candidate. The general guidance draws on TensorRT-LLM's
+`kernel-triton-writing` and `kernel-cute-writing` skills @ f33e0e5f
+(NVIDIA/Apache-2.0). The Ascend integration guides cite fixed upstream sources.
 
 ## SearchSpace mapping
 
@@ -230,9 +230,11 @@ chains, reduction kernels.
 
 ## When to write a custom kernel
 
-Writing a kernel is expensive. Verify the bottleneck before starting.
+For a performance change, verify the bottleneck before starting. For an
+explicitly requested new native operator, confirm the caller's contract and
+functional acceptance first.
 
-**Write a custom kernel when:**
+**For a performance change, write a custom kernel when any of these applies.**
 - A profiler (nsys/ncu or CANN msprof) confirms a specific kernel is on the
   critical path and near its hardware ceiling.
 - Two or more adjacent operations can fuse: they share data that would otherwise
@@ -241,7 +243,7 @@ Writing a kernel is expensive. Verify the bottleneck before starting.
 - A standard implementation exists but the specific dtype, shape, or quantization
   variant you need is not covered.
 
-**Do NOT write a custom kernel when:**
+**Keep the existing implementation for these performance cases.**
 - A single elementwise operation (relu, sigmoid on its own): the vendor library
   is already optimal.
 - A standalone matmul: cuBLAS/CANN is better than a handwritten GEMM in almost
@@ -282,6 +284,33 @@ CuTe DSL requires Linux x86_64, Python 3.10–3.13, Ampere+ (SM80+), and
 `pip install nvidia-cutlass-dsl`. It is not available on NPU.
 
 Source: TRT-LLM kernel-triton-writing + kernel-cute-writing @ f33e0e5f.
+
+## Use the target's Ascend integration guide
+
+Choose by the caller and package that must ship the implementation. Use the
+[CANN custom operator guide](references/cann-custom-operator-development.md)
+for an Ascend C operator exposed through CANN/ACLNN. Use the
+[vLLM-Ascend custom operator guide](references/vllm-ascend-custom-operator-development.md)
+when vLLM-Ascend must build, register and call the operator. Use both if the
+deliverable adds a CANN operator and its vLLM-Ascend integration.
+
+From the installed launcher, first use local Find for the applicable guide.
+Add the actual operation, target version or SoC when it helps choose a hit.
+
+```text
+find "cann-custom-operator-development AscendC ACLNN op_host op_kernel" --backend ascend --no-external --json
+find "vllm-ascend-custom-operator-development csrc torch_binding ACLGraph" --backend ascend --no-external --json
+```
+
+Choose the hit for the target and run its `read_args` exactly as returned. When
+the result supplies section routes, open the implementation and verification
+section at the same revision. Follow any returned `next_read_args` to finish a
+partial read. When the linked resources are available with this skill, use
+`skills resource kernel-writing-guide references/<filename>.md` to resolve one.
+If the installation has no matching guide or resource, record the catalog gap
+and use the authorized target checkout and its versioned upstream docs for
+implementation evidence. Record the pinned sources and compare the paths and
+ABI with the target checkout before editing.
 
 ## Universal correctness rules (apply to all frameworks)
 
@@ -402,14 +431,16 @@ its PPLX context follows the default GVA forward and the state-free adapter.
 
 **Phase 1: Write the kernel with a reference function**
 
-Every kernel must ship with three exports (used by companion verification and
-benchmark scripts):
+The companion verification and benchmark scripts use three exports.
 
 ```python
 kernel_fn = my_kernel_wrapper       # the implementation
 reference_fn(*args) -> Tensor       # PyTorch reference with identical signature
 get_inputs() -> list                # returns fresh CUDA/NPU tensors for testing
 ```
+
+For a CANN or vLLM-Ascend native integration, use the corresponding guide's
+target build and caller replay with the same reference contract.
 
 **Phase 2: Verify against reference**
 
@@ -422,7 +453,7 @@ Common verification failures:
 - Accumulator dtype (fp16 accumulation in matmul)
 - Transcendental precision (forgot fp32 cast)
 
-**Phase 3: Profile to confirm bottleneck**
+**Phase 3: Profile an approved performance change**
 
 After verification, profile with ncu (CUDA) or msprof (Ascend) to confirm the
 kernel has improved the target metric. An optimization that passes verification
@@ -492,7 +523,8 @@ are counterexamples to unconditional tuning rules, not local successes.
   reference. The source TRT-LLM skills contain full implementations for common
   patterns (fused GELU+dropout, softmax, LayerNorm, tiled GEMM, Flash Attention).
 - CuTe DSL patterns are NVIDIA CUDA-only (Linux x86_64, SM80+).
-- AscendC/TileIR patterns are source-inferred for this skill — verify against
-  your specific CANN version and SoC before use. No local NPU verification done.
+- Verify Ascend C and TileIR patterns against the installed CANN version and
+  target SoC. The integration guides have source evidence and still need
+  target-device replay.
 - Autotune (Triton `@triton.autotune`) adds substantial first-run compile cost.
   For serving, pre-warm the kernel at startup or cache the compiled binary.

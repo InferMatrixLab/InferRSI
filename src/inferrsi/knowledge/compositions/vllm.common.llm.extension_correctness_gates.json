@@ -31,27 +31,33 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
-        "sha256": "9434c947b8512332db9cece2d7ff5bf1578dc5797194e9c2991361e022d62aca"
+        "sha256": "cbc2679c013ac300260ea813b0b2ebdb15c241f4d4c1575516ae0efadf264a32"
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
       }
     ],
     "attribution": [
@@ -59,19 +65,25 @@
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
       }
     ],
     "id": "vllm.common.llm.extension_correctness_gates",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:vllm.common.llm.extension_correctness_gates.original",
-          "revision": "sha256:b226e9a3d3b4948ffe53c5e3a012238d68827f4961f77377d716b31b3893b960"
-        },
-        "identity": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity",
-          "revision": "sha256:b290f6f3a6a998e124381e5abd97ded19b778bbdf927978681e272b58dce7e99"
-        },
-        "status": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.status",
-          "revision": "sha256:de6cfb7a8af5119cedd9f37d5c83ec602f97d4f47155e5ce7c25db75820b0a17"
-        },
-        "summary": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.summary",
-          "revision": "sha256:366f64d61afdc52d443662d512de2190f42aed18846d75486b0e0078c6b8fe5d"
-        },
-        "translation": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.translation",
-          "revision": "sha256:0cba17a82d698c8d757d6ddef8e6b926317e1cb17ab4ab9018cab5ad953a7da0"
-        },
-        "identity-2": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity-2",
-          "revision": "sha256:8b1a4a5ce82d2c2e904d3dbcaadefb8d7a6e9f22261d631e62d834ecd44c3353"
-        },
-        "sources": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.sources",
-          "revision": "sha256:fa9996329f177e0f9c22ee2e2af03b8325fb3500405ebde9ab6f1166cf61cfef"
-        },
-        "skill-documents": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.skill-documents",
-          "revision": "sha256:3d9f784c7a97d142823d7a85ea9ddd35d92f6740cc9e554f8850cbc70d736cba"
-        },
-        "scope": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.scope",
-          "revision": "sha256:4d9838057fe62d442ced4b52bc752b9c44881eac06cedb99b838e561896ff1f8"
-        },
-        "actions": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.actions",
-          "revision": "sha256:40d6e35962ededf2766534df33d9f04555f48bf1f7bf55ea3e69f59991e619d2",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.validation",
-          "revision": "sha256:24aff92d3ffd29ab35033746da2b6aa197ee3a2e48a803fe3718e77e10d93b21"
-        },
-        "limits": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.limits",
-          "revision": "sha256:459b6abaa9cc735b32d3f2bf773f60c69ec78727d816b2a8b78f6958a9392969"
-        },
-        "verification": {
-          "ref": "package:vllm.common.llm.extension_correctness_gates.original.verification",
-          "revision": "sha256:b1e7bf7c5dfeb222b5e67fa11d91b584a3705b51e3f72e9d58ea51d1cd6a6089"
+          "revision": "sha256:ac8889d2680f440458c7cfc548486fc80e6e5611d263462e6b01f3cf3a4d2128"
         },
         "attachment-1": {
           "ref": "package:engine-directory.vllm.extension-guide.original",
-          "revision": "sha256:757ff4989f69ff5a3cdd1dd5c6898e94dbb6124edbc4197f7bccfb97ecc376b3"
+          "revision": "sha256:bfeb26952c194b95f970974453561c4cb7253fa41d1116facc3174b64b3c501d"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity",
+          "revision": "sha256:7a82eaccd9719f4e74485a4d359ea420c62603aab51b1ca704a7fd35f7fb21d8"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.status",
+          "revision": "sha256:bda72458ca0fa38e9533e13b1244b2b9a750929d9aff575391719f129f7b6ff9"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.summary",
+          "revision": "sha256:54b55624f00434c51180ada14dd7d28ce5fffb51992cf4e0597d6a17f8e8cfcc"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.translation",
+          "revision": "sha256:dcb6ca81a562906498453b786d931d2665c754d7564666ee515e80a7df395cfc"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.skill-documents",
+          "revision": "sha256:a329e4ee651b751b93c503d38a093cb2360f38c57df10b1809e1e4aa3334eaad"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:d58dc27d236f18960f8faa5ec845dc802a3a4baecc065b80a57546a5416990e2"
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.validation",
+          "revision": "sha256:3545ba6cf3e7fc04d395fe60a2ae058c63f2275dc1823cef6db97d7216a54528"
+        },
+        "when": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.when",
+          "revision": "sha256:f8cbcdbfdbda6dbfb3f1ca76deff73bb7bcb76ab30e205a7690f028d426bf82c"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

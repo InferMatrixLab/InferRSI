@@ -13,6 +13,7 @@ import re
 import shlex
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from inferrsi.harness.records import service_io
 from inferrsi.harness.records.evidence import (
     STAGES,
     file_ref,
@@ -883,13 +884,11 @@ def load_dashboard(source: Path) -> dict:
             raise ValueError("Invalid campaign manifest") from None
         if not isinstance(header, dict):
             raise ValueError("Campaign manifest must be an object")
-        service_mode = header.get("evaluation_mode") == "service_reuse"
-        if header.get("managed_optimization") and (root / "plan.json").is_file():
-            plan_header = json.loads((root / "plan.json").read_text(encoding="utf-8"))
-            service_mode |= (
-                plan_header.get("evaluation_mode") == "service_reuse"
-                or plan_header.get("schema_version") == 3
-            )
+        service_mode = service_io.is_service_record(header)
+        plan_path = root / "plan.json"
+        if (not service_mode and plan_path.is_file()
+                and (header.get("managed_optimization") or (root / "state.json").is_file())):
+            service_mode = service_io.is_service_record(json.loads(plan_path.read_bytes()))
         if service_mode:
             from inferrsi.harness.manager import observe_service_records
 

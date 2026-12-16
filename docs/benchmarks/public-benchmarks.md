@@ -92,7 +92,7 @@ scored set.
 `--inferrsi-plugin DIR` (agent mode, rootless executor) runs the same agent with
 InferRSI, using the [Codex plugin](../guides/plugins/codex-plugin.md) the
 standard way for a client that cannot import the plugin archive: the built
-plugin directory (`tools/build_codex_plugin.py`, or the unpacked Release ZIP) is
+plugin directory (`tools/plugins/build_codex_plugin.py`, or the unpacked Release ZIP) is
 placed at `/opt/inferrsi-plugin`, and a short note appended to
 `/app/instruction.md` tells the agent to use InferRSI through that directory's
 `SKILL.md` and launcher. Choosing skills and searching knowledge stay with the

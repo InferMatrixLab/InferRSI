@@ -1,85 +1,201 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
   "title": "MiniMax-H3 Ref2VA TeaCache needs task-specific calibration and step defaults",
+  "repo": "vllm_omni",
   "backend": "cuda",
+  "component": "diffusion",
   "scenario": "diffusion.video_generation",
-  "summary": "A Ref2VA TeaCache candidate calibrates a conservative late-step budget; quality and speed depend on task/step policy, and some cases produce zero hits and no gain.",
-  "tags": [
-    "minimax_h3",
-    "ref2va",
-    "teacache",
-    "approximation",
-    "quality",
-    "request_isolation",
-    "counterexample"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
-      "merge_commit": null,
-      "status": "open_draft",
-      "accessed_at": "2026-10-09"
-    }
-  ],
+  "tags": ["minimax_h3", "ref2va", "teacache", "approximation", "quality", "request_isolation", "counterexample"],
+  "summary": "The Ref2VA proposal uses its own residual calibration. Verify the effective schedule, request state and hit count before comparing outputs.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "MiniMax-H3"},
   "applicability": {
-    "hardware": [
-      "1× NVIDIA B300"
-    ],
+    "hardware": ["1× NVIDIA B300"],
     "software": [
       "Unmerged source revision at import f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
       "BF16, CUDNN_ATTN, task-specific TeaCache coefficients"
     ],
-    "models": [
-      "MiniMax-H3 Ref2VA"
-    ],
+    "models": ["MiniMax-H3 Ref2VA"],
     "conditions": [
       "448×256, 107 output frames, 50 configured steps; fixed-seed comparison",
       "Calibration uses 15 full-compute Ref2VA cases: 6 image, 6 image+audio, 3 video+audio",
       "35 initial full-compute denoise calls, then at most five cache hits; other step counts remain uncached"
     ]
   },
+  "limitations": [
+    "Historical proposal f86bd6ad7. Confirm target support before use.",
+    "The same-seed examples leave perception and temporal quality open.",
+    "Check cache backend exclusivity on the target branch before attempting composition with Cache-DiT."
+  ],
+  "sources": [
+    {
+      "id": "report",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5952",
+      "type": "upstream_report",
+      "authors": ["lishunyang12"],
+      "content_sha256": "a41efc844a96520fc2c67b12fd0472427277dd98c9987a86ffd6bb84b691cebe",
+      "locator": "UTF-8 body, Summary and B300 validation. Reviewed head f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2.",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "policy",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/quality_policy.py",
+      "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+      "type": "source_code",
+      "locator": "Lines 40–78, calibrated limits and partition-specific hooks",
+      "content_sha256": "ccb83a3ad333457889a8f35038e1a9d91a8d3b4d200fe290719d15d49b042f88",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "refresh",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/backend.py",
+      "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+      "type": "source_code",
+      "locator": "Lines 150–154 and 231–251, component registration and request refresh",
+      "content_sha256": "5a4b8802381b234ab744e058db31bfaff7fa72b5b5a36d78afa278d88d000da1",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "fallback",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/config.py",
+      "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+      "type": "source_code",
+      "locator": "Lines 154–161, mismatched request lengths",
+      "content_sha256": "99e9aeefaf357d59c22d9fcd266a968a47127de886761560e14057ae90e788b2",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "pipeline",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/pipeline_minimax_h3.py",
+      "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+      "type": "source_code",
+      "locator": "Lines 557 and 1811–1828, uniform default versus distilled schedules",
+      "content_sha256": "7a054c9e352cb6e34da6dc9b10afc5fdba1814e85bfee8cd2b4cb89dea85e100",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "mismatch",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3756706344",
+      "type": "review_guidance",
+      "authors": ["david6666666"],
+      "content_sha256": "5e62c4ea961487a83366f4ef64d81905ba133048bec9a98f9fd28ef658938228",
+      "locator": "UTF-8 body, omitted step count on d99674dd",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "corrected",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5288600990",
+      "type": "upstream_report",
+      "authors": ["lishunyang12"],
+      "content_sha256": "8b38a18fae31a1d6a0bd66237f8079e53f699aca8a8f29c443f49401a10c7b08",
+      "locator": "UTF-8 body, 0d9594f21 rebased as f86bd6ad7 and regression status",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "video-audio",
       "kind": "upstream_reported",
-      "description": "Video+audio example: 5/49 cache hits; latency 244190→221240 ms, video SSIM 0.9795/PSNR 41.60 dB and audio PSNR 168.8 dB. This demonstrates a speed/quality tradeoff, not exact equivalence."
+      "use": "observation",
+      "description": "Video+audio had 5/49 cache hits and latency 244190→221240 ms. Video SSIM 0.9795 and PSNR 41.60 dB, audio PSNR 168.8 dB.",
+      "when": {"hardware": "B300", "dtype": "BF16", "workload": "ref2va-video-audio"},
+      "evidence_refs": ["report"],
+      "limitations": ["Same seed, B300, BF16 Ref2VA with CUDNN attention, 448×256, 107 frames and 50 steps. One illustrated pair. No general quality acceptance."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Matched hits and latency to the video and audio row.", "revisit_when": ["Revisit corrections or new matched measurements for this input type."]}
     },
     {
+      "id": "image-only",
       "kind": "counterexample",
-      "description": "Image-only example: 0/49 hits; 53340→53260 ms, SSIM 1.000 and sample-identical audio. No meaningful speed gain was observed."
+      "use": "observation",
+      "description": "Image-only had 0/49 hits and latency 53340→53260 ms. Video SSIM 1.000 and sample-identical audio. No clear speed gain.",
+      "when": {"hardware": "B300", "dtype": "BF16", "workload": "ref2va-image"},
+      "evidence_refs": ["report"],
+      "limitations": ["Same seed, B300, BF16 Ref2VA with CUDNN attention, 448×256, 107 frames and 50 steps. One illustrated pair. No general quality acceptance."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "The image-only comparison had no hits.", "revisit_when": ["Revisit corrections or new matched measurements for this input type."]}
     },
     {
+      "id": "peak",
       "kind": "upstream_reported",
-      "description": "Both video+audio runs peak at 140972 MiB; caching reduces compute and is not a weight-memory solution."
+      "use": "observation",
+      "description": "Both video+audio runs peaked at 140972 MiB. This comparison showed no weight-memory relief.",
+      "when": {"hardware": "B300", "dtype": "BF16", "workload": "ref2va-video-audio"},
+      "evidence_refs": ["report"],
+      "limitations": ["Same seed, B300, BF16 Ref2VA with CUDNN attention, 448×256, 107 frames and 50 steps. One illustrated pair. No general quality acceptance."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "The report gives equal peaks with and without caching.", "revisit_when": ["Revisit corrections or new matched measurements for this input type."]}
     },
     {
+      "id": "missing-steps",
       "kind": "review_finding",
-      "description": "An omitted num_inference_steps initially resolved to 0 in cache refresh while the pipeline used 50, bypassing calibrated warmup. Author reports a fix at 0d9594f21 preserved in f86bd6ad7, with shared effective defaults and regressions."
+      "use": "observation",
+      "description": "With steps omitted, cache refresh saw 0 while the pipeline used 50, bypassing warmup. The author reports regression coverage after rebasing 0d9594f21 as f86bd6ad7.",
+      "when": {},
+      "evidence_refs": ["mismatch", "corrected"],
+      "limitations": ["Historical review of the uniform schedule before the fix. No claim about other revisions."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "The reviewer identified the divergent defaults and the author reported the rebase.", "revisit_when": ["Revisit corrections to the fix history."]}
+    },
+    {
+      "id": "uniform-steps",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The uniform path defaults to 50 steps. A checkpoint with a distilled sigma schedule selects its own step count.",
+      "when": {},
+      "evidence_refs": ["pipeline", "corrected"],
+      "limitations": ["Proposal f86bd6ad7. Confirm the target revision and checkpoint policy."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Checked the class default and the alternative checkpoint branch.", "revisit_when": ["Check changes to default resolution, runner refresh or distilled schedules."]}
+    },
+    {
+      "id": "hit-budget",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "At 50 configured Ref2VA steps, compute at least the first 35 calls and allow at most five hits. A different positive length reserves the whole request for computation.",
+      "when": {},
+      "evidence_refs": ["policy", "fallback", "report"],
+      "limitations": ["Proposal f86bd6ad7. Confirm the target revision and checkpoint policy. Calibrated on 15 BF16 Ref2VA cases."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Verified the thresholds and full-compute fallback for other positive lengths.", "revisit_when": ["Check changes to calibration, thresholds or step resolution."]}
+    },
+    {
+      "id": "partition-hooks",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The combined pipeline routes FL2VA and Ref2VA through separate transformer entries. The backend prepares and resets the hook on each target.",
+      "when": {},
+      "evidence_refs": ["policy", "refresh"],
+      "limitations": ["Proposal f86bd6ad7. Confirm the target revision and checkpoint policy. Isolation under concurrent requests needs a separate test."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Confirmed separate component mappings and per-hook refresh.", "revisit_when": ["Inspect changes in component ownership or reset order."]}
     }
   ],
   "recommendations": [
-    "Treat residual reuse as approximate; keep task-specific calibrated policies and explicit step fallback.",
-    "Maintain separate hooks/request state for FL2VA and Ref2VA; do not copy residuals across tasks or concurrent requests.",
-    "Record actual cache hits and effective step schedule, not just an enabled flag; validate custom thresholds across video and audio."
+    {
+      "id": "verify-effective-steps",
+      "text": "Treat residual reuse as approximate. Compare refresh and sampling step counts when omitted, explicit or checkpoint-defined. Disable reuse on a mismatch.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache", "id": "uniform-steps"}, {"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache", "id": "hit-budget"}],
+      "limitations": ["Qualify custom policies and checkpoint schedules independently."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Mismatched lengths can invalidate the calibration.", "revisit_when": ["Recheck runner defaults and schedule selection."]}
+    },
+    {
+      "id": "isolate-hooks",
+      "text": "Keep separate FL2VA and Ref2VA hooks. Ensure residuals never cross requests, including concurrent requests.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache", "id": "partition-hooks"}],
+      "limitations": ["Exercise mixed tasks and overlapping requests."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "Partition-specific hooks own residual state.", "revisit_when": ["Recheck when hooks, batching or request ownership change."]}
+    },
+    {
+      "id": "measure-hits",
+      "text": "Record actual cache hits and the effective schedule. Compare video and audio quality at each threshold.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache", "id": "hit-budget"}],
+      "limitations": ["Validate on paired video, audio and image-only inputs."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:07:05Z", "reason": "The policy caps hits without guaranteeing any.", "revisit_when": ["Recheck workload, threshold or hit policy changes."]}
+    }
   ],
   "validation_plan": [
     "Use the exact source revision or verify target-source task support; the candidate was unmerged at import.",
     "Test explicit 50 steps, omitted steps, non-50 steps, task alternation and error/abort reset behavior.",
     "Same-seed A/B across multiple prompt/media types; measure video, temporal and audio metrics with an explicit acceptance threshold.",
     "Run at least three unprofiled warm repetitions and measure device/host memory separately from compute reduction."
-  ],
-  "limitations": [
-    "Unmerged candidate at import; no claim of main support or InferRSI reproduction.",
-    "Reported quality results are a small same-seed sample set; full perception/temporal quality acceptance remains user-specific.",
-    "TeaCache and Cache-DiT are separate mutually exclusive backend choices in the reviewed branch."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

@@ -1,8 +1,8 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 stacked VAE tiling trades activation memory for fewer decode calls",
-    "summary": "A stacked-tiling candidate batches rank-local spatial tiles into one decoder call per temporal window; measured decode gains are exact for the reported latent but PP1 memory rises.",
+    "title": "MiniMax-H3 stacked VAE tiling and decoder memory",
+    "summary": "The candidate batches rank-local tiles for each temporal window. Compare decode time, output identity and memory at each parallel size.",
     "applicability": {
       "hardware": [
         "NVIDIA B300 SXM6, SM103; PP4 uses GPUs 0–3"
@@ -22,9 +22,9 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; branch/default/options may differ from current main.",
-      "Clean current-branch PP2/PP8 latency is reported pending.",
-      "Reported exactness applies to this latent, autocast mode and decoder revision; portability is unverified."
+      "This proposal was a draft at import. Check CLI forwarding, registry and decoder tests on the target revision.",
+      "The cited table covers PP1 and PP4. The report gives call counts alone for PP2 and PP8.",
+      "Output identity covers one latent, autocast setting and decoder revision."
     ],
     "state": "imported",
     "verification": {
@@ -38,27 +38,69 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.json",
-        "sha256": "8cc18eacbbfd8fc4d3a6b4152c4b584d559fc9b15377da56ef072e542d807c93"
+        "sha256": "d21d3ef787130ebeebeb75fdeb2f9f370b8935728b0b949be475ebb4e7f4645b"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7024",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "9f529f1aaf489649d03596cab07e126e495ec66ed75d274822d26bf56e52ebec",
+        "locator": "UTF-8 body, Purpose and Test Result, fixed latent and sequential versus stacked rows. Reviewed head b188874539903ecc04a8874b782d7d1a898d191c.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "decoder",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/models/minimax_h3/vae.py",
         "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 158–181 and 397–428, mode, rank handling and restoration",
+        "content_sha256": "bd25d8fa924df93731965dd05a19d4f45ce72ab047415c75f4dbfb7f5ebc661b",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "registry",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/registry.py",
+        "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
+        "type": "source_code",
+        "locator": "Lines 390–419 and 463, mode validation and VAE dispatch",
+        "content_sha256": "c1b665f3fd35c998f05830200b02bf5706b635335618e6338ac20f76fdfb92f3",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7024",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "9f529f1aaf489649d03596cab07e126e495ec66ed75d274822d26bf56e52ebec",
+        "locator": "UTF-8 body, Purpose and Test Result, fixed latent and sequential versus stacked rows. Reviewed head b188874539903ecc04a8874b782d7d1a898d191c.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "decoder",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/models/minimax_h3/vae.py",
         "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 158–181 and 397–428, mode, rank handling and restoration",
+        "content_sha256": "bd25d8fa924df93731965dd05a19d4f45ce72ab047415c75f4dbfb7f5ebc661b",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "registry",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/registry.py",
+        "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
+        "type": "source_code",
+        "locator": "Lines 390–419 and 463, mode validation and VAE dispatch",
+        "content_sha256": "c1b665f3fd35c998f05830200b02bf5706b635335618e6338ac20f76fdfb92f3",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling",
@@ -77,91 +119,75 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original",
-          "revision": "sha256:44d70d739775626a354ac34c0798c2c8bc3b371eb3b4b9a508cf4384001737df"
+          "revision": "sha256:1e2307d765da4dee99d8ecbec8f0e41575ed60d85a99b995808a7a293c2098ce"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.identity",
-          "revision": "sha256:9aca9ea5cc32b8a0ee11df57acf9f0cfb8fabb6f2dbf3b7a2b475f34a05b9878"
+          "revision": "sha256:3800f66dd26ad4cca802394c4cce0dfdf5e8751d7a432d238271a506e2014d85"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.summary",
-          "revision": "sha256:15403f349773c95aeabb97c74ec6fb8e5ba44ff900aded6275201d73a28584e1"
+          "revision": "sha256:dbbb842cdd2c37427b26e3199ea961f8e48b2301650dac2160920eef67b9040d"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.identity-2",
-          "revision": "sha256:1f3a2817aaa8bef52c3aa0ddfd7782502065a4f4b89cab90daa3b5926e767aa5"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.sources",
-          "revision": "sha256:580147e92448fed3126c1684fdffedd0f4cdd5aa181b2a05205b6151f3ce6aac"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.scope",
-          "revision": "sha256:adc3fd64a6da95dd620bf9fa10415695b28c9d788dd8746c66136af78c95f697"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-0",
-          "revision": "sha256:55f10f68bb3b73ba3f289d326a7cd99beed9e3803005800552b46c574d830a68",
+        "claim-single-rank": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-single-rank",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:a802606e5c5ff9ea18f5cabbbdbf8f3e1872ebdcb0303f7e03f2e3234c00fe42"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-1",
-          "revision": "sha256:e98f770ab1b107eb9bbfb2d1540c4981891cbf902943567cea1849484a74e42c",
+        "claim-four-ranks": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-four-ranks",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:42774574fd74bbdb23843148b7d21fdddd2265fa3b64777b61582b084b77dfe7"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-2",
-          "revision": "sha256:2bba332a6e270b3675ca6f697877aa94e4cbe2ed449bfd6fb300b0269af7e284",
+        "claim-auto-grid": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-auto-grid",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:3c7e0749bbf7527f2d7ef008830c4d5e62c71eb7b6845abcdc576126a3a38a7b"
+        },
+        "claim-support": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-support",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:afeb21236c23f6332dbb6856f30a5a562d019963259552ba7d4cd4f62d0ca6a6"
+        },
+        "claim-peak-cost": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.claim-peak-cost",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6eabc78ccfb19e7443a280b3ad342438240e1c025a13142bea871868081ac340"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.actions",
-          "revision": "sha256:1b53ea37e75deabb94406d3b11200a8fe2a64c9344a4fc93bc1ef09f1e1dadb4",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:e47bee49bc57a99fcc40ec26f4c324be688bae0c70f8347a9b2c7bdcb982290c"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.validation",
-          "revision": "sha256:826247f11559f69d58ec33864b7b45dff65c07fd6059b3472cb954a5efc24855"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.limits",
-          "revision": "sha256:efae33a9c17ca61479fd23998d774d77e8468631208ad9c7676be09de6ccc49b"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.identity-3",
-          "revision": "sha256:8109ad76bccef6480b58cb677a1854fbf9e2b0eae9eb21190b3d8e4dfb9cff5c"
+          "revision": "sha256:fb6573917656ba9aeebc002b73b2ef28211b29128d98f5149e79b276257797a3"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.status",
-          "revision": "sha256:d05c1ddec0f2398142f1a8f935c34959e5a37eab2e9f7af043b3a3d4a3b68282"
+          "revision": "sha256:0f37eddddb3d0160b883eda9959c11414b59bbf8067bde201480efbb3d7153c9"
         },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.verification",
-          "revision": "sha256:232d1e32b644dd44cff83a8f4a482d9cb3b4a64b5291500b8a4edea1e69f74b8"
+        "when": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original.when",
+          "revision": "sha256:bbb729551f791a2584e5e26434a45013ca79b9810c028c8ead487098f6b45483"
         }
       },
       "routes": {
@@ -170,19 +196,18 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
+            "claim-single-rank",
+            "claim-four-ranks",
+            "claim-auto-grid",
+            "claim-support",
+            "claim-peak-cost",
             "actions",
             "validation"
           ]

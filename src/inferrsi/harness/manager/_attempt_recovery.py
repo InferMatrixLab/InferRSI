@@ -5,8 +5,11 @@ import json
 import time
 import uuid
 
+from inferrsi.box.protocol import is_sha256
+
 from ..executor.launch_records import inspect_launch_record
-from ..records.atomic_json import durable_write_json
+from ..records.atomic_json import durable_write_json, sync_directory
+from ..records.box_transactions import AttemptTransactions
 from ..records.evidence import bounded_record_bytes
 
 _CLEAR = {"not_spawned", "recorded_empty", "observed_empty"}
@@ -52,6 +55,8 @@ def retained(root, reference, attempt):
     if (record.get("schema_version") != 1 or record.get("session") != root.name
             or record.get("attempt") != attempt):
         raise ValueError("Retained recovery record belongs to another attempt")
+    if "box_transactions" in record:
+        AttemptTransactions(root, attempt, record["attempt_id"]).verify(record["box_transactions"])
     return record
 
 
@@ -68,6 +73,30 @@ def capture(root, attempt, launches, receipt_present):
     if (root / path).exists():
         path = f"{attempt}/recovery-{uuid.uuid4().hex}.json"
     return _write(root, path, attempt, launches=launches, execution_receipt_present=receipt_present)
+
+
+def capture_box(root, attempt, references):
+    directory = attempt["path"]
+    staged = f"{directory}/.box-recovery-{uuid.uuid4().hex}.pending"
+    ref = _write(root, staged, directory, attempt_id=attempt["attempt_id"],
+                 box_transactions=references)
+    path = f"{directory}/box-recovery-{ref['sha256']}.json"
+    (root / staged).replace(root / path)
+    sync_directory((root / path).parent)
+    return path
+
+
+def retained_box(root, path, attempt, attempt_id):
+    prefix = f"{attempt}/box-recovery-"
+    if not isinstance(path, str) or not path.startswith(prefix) or not path.endswith(".json"):
+        raise ValueError("Invalid Box recovery record path")
+    digest = path[len(prefix):-len(".json")]
+    if not is_sha256(digest):
+        raise ValueError("Invalid Box recovery record checksum")
+    record = retained(root, {"path": path, "sha256": digest}, attempt)
+    if record.get("attempt_id") != attempt_id or "box_transactions" not in record:
+        raise ValueError("Retained Box recovery belongs to another attempt")
+    return record
 
 
 def _identity(entry):

@@ -324,6 +324,12 @@ async function main() {
     const search = await manager.run(sessionId, id, { operation: 'cli', args: findArgs });
     assert.equal(search.exitCode, 0);
     assert.deepEqual(payloads.at(-1).args, findArgs);
+    const beforeUnsupported = commands.length;
+    for (const args of [['plugin', 'capabilities', '--json'], ['task', 'preview', '/remote/task.yaml', '--json'], ['evaluate']]) {
+      await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args }),
+        error => error.code === 'invalid_cli');
+    }
+    assert.equal(commands.length, beforeUnsupported, 'unsupported remote operations opened a channel');
     assert.ok(commands.every(command => command === 'uname -s' || command === commands.find(item => item !== 'uname -s')),
       'user data changed the SSH shell command');
     assert.ok(!JSON.stringify(payloads).includes(fakePassword));

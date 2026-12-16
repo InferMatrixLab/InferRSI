@@ -2,8 +2,6 @@
 
 import json
 import sys
-from importlib.resources import files
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +15,6 @@ from inferrsi.knowledge.knowledge_operations import (
     UnavailableRevision,
 )
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
-
-ROOT = Path(files("inferrsi.knowledge").joinpath("data", "skill_library"))
 
 
 def cli(capsys, args):
@@ -220,14 +216,14 @@ def test_find_reports_safe_decision_source_failure(tmp_path, monkeypatch, failur
     assert read["card"]["revision"] == link["revision"]
 
 
-def test_stale_package_record_cannot_link_updated_owner(tmp_path, monkeypatch):
+def test_stale_package_record_cannot_link_updated_owner(tmp_path, monkeypatch, legacy_records):
     from inferrsi.knowledge import catalog
 
     identity = "xdit.cuda.diffusion.parallelism_freshness_and_topology"
     name = identity + ".json"
     path = tmp_path / "knowledge" / "data" / "skill_library" / "records" / name
     path.parent.mkdir(parents=True)
-    record = json.loads((ROOT / "records" / name).read_text(encoding="utf-8"))
+    record = json.loads((legacy_records / name).read_bytes())
     record["summary"] = "oldquartz"
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(catalog, "files", lambda _: tmp_path)
@@ -422,9 +418,9 @@ def test_author_id_reordering_and_missing_checkout_revision(tmp_path, capsys):
     assert new["revision"] != old["revision"]
 
 
-def test_package_record_original_evidence_and_legacy_read(capsys):
+def test_package_record_original_evidence_and_legacy_read(capsys, legacy_records):
     identity = "xdit.cuda.diffusion.parallelism_freshness_and_topology"
-    raw = json.loads((ROOT / "records" / f"{identity}.json").read_text(encoding="utf-8"))
+    raw = json.loads((legacy_records / f"{identity}.json").read_bytes())
     hit, = cli(capsys, ["find", identity, "--kinds", "record", "--limit", "1",
                         "--no-external", "--decision-cards", "--json"])["items"]
     link = hit["decision_card"]

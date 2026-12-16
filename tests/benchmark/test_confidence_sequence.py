@@ -94,3 +94,81 @@ def test_true_null_capital_is_a_martingale_and_records_nonzero_rare_crossings():
         crossed += ever
     assert all(total / len(orders) == 1 for side in totals for total in side)
     assert 0 < Fraction(crossed, len(orders)) <= Fraction(1, 2)
+
+
+def test_empty_confidence_sequence_raises_without_mutating_bounds():
+    # Upper-tail empty CS: positive-side martingale rejects even the feasible hi.
+    upper_empty = FiniteBettingCS(100, ".01")
+    for _ in range(20):
+        upper_empty.append(0)
+    before_upper = upper_empty.interval()
+    for _ in range(26):
+        upper_empty.append(1)
+    lo_u = max(upper_empty.lower, upper_empty.total / upper_empty.size)
+    hi_u = min(
+        upper_empty.upper,
+        (upper_empty.total + upper_empty.size - len(upper_empty.values)) / upper_empty.size,
+    )
+    assert lo_u <= hi_u
+    assert upper_empty._crossed(hi_u, True)
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        upper_empty.interval()
+    assert (upper_empty.lower, upper_empty.upper) == before_upper
+
+    # Lower-tail empty CS: negative-side martingale rejects even the feasible lo.
+    lower_empty = FiniteBettingCS(100, ".01")
+    for _ in range(20):
+        lower_empty.append(1)
+    before_lower = lower_empty.interval()
+    for _ in range(26):
+        lower_empty.append(0)
+    lo_l = max(lower_empty.lower, lower_empty.total / lower_empty.size)
+    hi_l = min(
+        lower_empty.upper,
+        (lower_empty.total + lower_empty.size - len(lower_empty.values)) / lower_empty.size,
+    )
+    assert lo_l <= hi_l
+    assert lower_empty._crossed(lo_l, False)
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        lower_empty.interval()
+    assert (lower_empty.lower, lower_empty.upper) == before_lower
+
+    # Carried-state lo == hi singleton (0 < n < N) must raise when rejected on either side,
+    # while remaining valid when neither side crosses.
+    singleton_neg = FiniteBettingCS(100, ".01")
+    for _ in range(25):
+        singleton_neg.append(0)
+    singleton_neg.lower = singleton_neg.upper = Fraction(1, 2)
+    assert not singleton_neg._crossed(Fraction(1, 2), True)
+    assert singleton_neg._crossed(Fraction(1, 2), False)
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        singleton_neg.interval()
+    assert (singleton_neg.lower, singleton_neg.upper) == (Fraction(1, 2), Fraction(1, 2))
+
+    singleton_pos = FiniteBettingCS(100, ".01")
+    for _ in range(25):
+        singleton_pos.append(1)
+    singleton_pos.lower = singleton_pos.upper = Fraction(1, 2)
+    assert singleton_pos._crossed(Fraction(1, 2), True)
+    with pytest.raises(ValueError, match="Empty confidence sequence; retain INCONCLUSIVE evidence"):
+        singleton_pos.interval()
+    assert (singleton_pos.lower, singleton_pos.upper) == (Fraction(1, 2), Fraction(1, 2))
+
+    singleton_ok = FiniteBettingCS(10, ".01")
+    for value in (0, 1, 0, 1):
+        singleton_ok.append(value)
+    singleton_ok.lower = singleton_ok.upper = Fraction(1, 2)
+    assert singleton_ok.interval() == (Fraction(1, 2), Fraction(1, 2))
+
+    # Non-empty positive control still narrows and updates stored bounds.
+    valid = FiniteBettingCS(100, ".01")
+    for _ in range(20):
+        valid.append(0)
+    lo1, hi1 = valid.interval()
+    for _ in range(10):
+        valid.append(0)
+    lo2, hi2 = valid.interval()
+    assert lo1 <= lo2 <= hi2 <= hi1
+    assert not valid._crossed(hi2, True)
+    assert not valid._crossed(lo2, False)
+    assert (valid.lower, valid.upper) == (lo2, hi2)

@@ -1,76 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "vllm_omni.common.audio.streaming_serving_measurement",
   "title": "vLLM-Omni streaming audio, deployment and measurement boundaries",
   "repo": "vllm_omni",
   "backend": "common",
   "component": "audio",
   "scenario": "audio.*",
-  "status": "imported",
+  "tags": ["audio", "streaming", "deployment", "ttft", "media_quality", "serving"],
   "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
-  "translations": {
-    "zh-CN": {
-      "title": "vLLM-Omni 流式音频、部署与测量边界",
-      "summary": "解析受支持的阶段部署和后端配置，将首媒体包、分块连续性与完整输出及质量一起测量。"
-    }
-  },
-  "tags": [
-    "audio",
-    "streaming",
-    "deployment",
-    "ttft",
-    "media_quality",
-    "serving"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-serving/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
-    ],
+    "software": ["vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"],
     "conditions": [
       "Start from the selected model supported default with compatible dependency versions.",
       "Record the effective configuration after model/platform/YAML/CLI resolution and confirm active placement/backend in logs."
     ]
   },
-  "recommendations": [
-    "Establish a fixed short request before concurrency and separate compile/warmup, queueing, inference, transport and output encoding.",
-    "Use first media packet, chunk gaps, audio duration/continuity, errors and quality to diagnose stage bottlenecks before increasing resources."
-  ],
-  "validation_plan": [
-    "Compare complete streamed/non-streamed output, audio/text agreement and repeated-request cleanup on target hardware.",
-    "Run matched repeated workloads with controlled warmup/cache state and retain errors and quality regressions."
-  ],
   "limitations": [
     "Text token throughput alone does not describe audio latency, continuity or media quality.",
     "Parser acceptance does not certify the selected stage/runtime/backend combination.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "deploy",
+      "locator": "Lines 15–25 and 65–78, chunk configuration and stage connector"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "quickstart",
+      "locator": "Lines 33–40, installation and CLI compatibility"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "metrics",
+      "locator": "Lines 45–59, media latency, duration and streaming stages"
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "baseline-audio",
+      "text": "Start with a fixed short audio request before increasing concurrency. Separate warmup, queueing, model execution, transport and encoding when instrumented.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["quickstart", "deploy", "metrics"],
+      "limitations": ["Check the active engine versions and resolved stages. The deployment example is model-specific."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "The example separates chunking and stage placement. Timing them independently helps isolate queueing.", "revisit_when": ["Review changes to startup, stage placement or batching."]}
+    },
+    {
+      "id": "measure-stream",
+      "text": "Use first media packet, chunk gaps, audio duration/continuity, errors and quality to diagnose stage bottlenecks before increasing resources.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["metrics", "deploy"],
+      "limitations": ["A text token timestamp cannot establish playable audio latency or quality."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "The metric table distinguishes first media, completion and duration. Chunking also needs a continuity check.", "revisit_when": ["Review packet boundaries or stream format changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Compare complete streamed/non-streamed output, audio/text agreement and repeated-request cleanup on target hardware.",
+    "Run matched repeated workloads with controlled warmup/cache state and retain errors and quality regressions."
+  ],
+  "translations": {"zh-CN": {"title": "vLLM-Omni 流式音频、部署与测量边界", "summary": "解析受支持的阶段部署和后端配置，将首媒体包、分块连续性与完整输出及质量一起测量。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-serving/SKILL.md"}
 }

@@ -252,16 +252,14 @@ def _is_entry_delegation(node: ast.stmt, package: str) -> bool:
     )
 
 
-def _modules_in_source(
-    source: str, package_parts: list[str], module_entry: bool = False
+def _modules_in_tree(
+    tree: ast.Module, package: str, module_entry: bool = False
 ) -> list[str]:
     """Resolve import targets, including ``from package import name`` forms.
 
     For the module entry only, its admitted delegation statement is left out where it
     stands at module level. Every other import in that file is resolved as usual.
     """
-    package = ".".join(package_parts)
-    tree = ast.parse(source)
     admitted = {
         id(node)
         for node in tree.body
@@ -294,15 +292,6 @@ def _core_of(module: str) -> str | None:
         if _matches(module, f"inferrsi.{name}"):
             return name
     return None
-
-
-def _imported_modules(path: Path, root: Path) -> list[str]:
-    relative = path.relative_to(root)
-    return _modules_in_source(
-        path.read_text(encoding="utf-8"),
-        ["inferrsi", *relative.parts[:-1]],
-        module_entry=relative.as_posix() == MODULE_ENTRY,
-    )
 
 
 def _module_name(relative: Path) -> str:
@@ -338,12 +327,27 @@ def cross_core_violations(
     exact statement in that exact root file, and no other import in it.
     """
     modules = _module_index(root)
+    trees = {path: ast.parse(path.read_text(encoding="utf-8"))
+             for path in sorted(root.rglob("*.py"))}
+    return _cross_core_violations(root, allowed, modules, trees)
+
+
+def _cross_core_violations(
+    root: Path,
+    allowed: frozenset[tuple[str, str]],
+    modules: dict[str, Path],
+    trees: dict[Path, ast.Module],
+) -> list[str]:
+    """Check every physical file, including files sharing a module name."""
     found: set[tuple[str, str]] = set()
-    for path in sorted(root.rglob("*.py")):
+    for path, tree in trees.items():
         relative = path.relative_to(root)
         importer = relative.parts[0] if len(relative.parts) > 1 else ""
         importer_module = _module_name(relative)
-        for module in _imported_modules(path, root):
+        package = ".".join(("inferrsi", *relative.parts[:-1]))
+        for module in _modules_in_tree(
+            tree, package, module_entry=relative.as_posix() == MODULE_ENTRY
+        ):
             target = _core_of(module)
             if target is None or importer == "apps" or importer == target:
                 continue
@@ -393,6 +397,9 @@ class _Graph:
     trees: dict[str, ast.Module]
     packages: dict[str, str]
     edges: dict[str, set[str]]
+    direct_targets: dict[str, set[str]]
+    dynamic_imports: frozenset[str]
+    cross_core: tuple[str, ...]
 
 
 def _package_ancestors(name: str, modules: dict[str, Path]) -> set[str]:
@@ -425,9 +432,8 @@ def _direct_targets(tree: ast.Module, package: str, modules: dict[str, Any]) -> 
     return {name for name in found if name.startswith("inferrsi.")}
 
 
-def _edges(tree: ast.Module, package: str, modules: dict[str, Path]) -> set[str]:
+def _edges(resolved: set[str], modules: dict[str, Path]) -> set[str]:
     """Resolved ``inferrsi.*`` targets of every import in one module."""
-    resolved = _direct_targets(tree, package, modules)
     ancestors: set[str] = set()
     for name in resolved:
         ancestors.update(_package_ancestors(name, modules))
@@ -437,12 +443,19 @@ def _edges(tree: ast.Module, package: str, modules: dict[str, Path]) -> set[str]
 def _scan(root: Path, pairs: frozenset[tuple[str, str]]) -> _Graph:
     """The ``src/inferrsi/**`` transfer graph plus manifest-declared edges."""
     modules = _module_index(root)
-    trees = {name: ast.parse(path.read_text(encoding="utf-8")) for name, path in modules.items()}
+    # All analysis is owned by this invocation. A later scan reads source and
+    # policy again, even when paths, sizes and modification times are unchanged.
+    file_trees = {path: ast.parse(path.read_text(encoding="utf-8"))
+                  for path in sorted(root.rglob("*.py"))}
+    trees = {name: file_trees[path] for name, path in modules.items()}
     packages = {
         name: ".".join(("inferrsi", *path.relative_to(root).parts[:-1]))
         for name, path in modules.items()
     }
-    edges = {name: _edges(trees[name], packages[name], modules) for name in modules}
+    direct_targets = {
+        name: _direct_targets(trees[name], packages[name], modules) for name in modules
+    }
+    edges = {name: _edges(direct_targets[name], modules) for name in modules}
     # Importing a module also executes its own parent package inits, even
     # when the module body has no imports of its own.
     for name in modules:
@@ -451,7 +464,13 @@ def _scan(root: Path, pairs: frozenset[tuple[str, str]]) -> _Graph:
     for importer, target in pairs:
         if importer in modules and target in modules:
             edges[importer].add(target)
-    return _Graph(trees, packages, edges)
+    dynamic_imports = frozenset(
+        name for name in modules if _has_dynamic_import(trees[name], name, trees)
+    )
+    return _Graph(
+        trees, packages, edges, direct_targets, dynamic_imports,
+        tuple(_cross_core_violations(root, pairs, modules, file_trees)),
+    )
 
 
 def _is_bundle_program(module: str, trees: dict[str, Any]) -> bool:
@@ -519,7 +538,7 @@ def _closure_violations(
     found += [
         f"{start} reaches an undeclared dynamic import in {node}"
         for node in expanded
-        if node in graph.trees and _has_dynamic_import(graph.trees[node], node, graph.trees)
+        if node in graph.dynamic_imports
     ]
     return found
 
@@ -759,7 +778,7 @@ def _contracts_errors(graph: _Graph) -> list[str]:
         else:
             errors += [
                 f"{name} imports {target}"
-                for target in sorted(_direct_targets(tree, package, graph.trees))
+                for target in sorted(graph.direct_targets[name])
             ]
             if _has_dynamic_import(tree):
                 errors.append(f"{name} has a dynamic import")
@@ -812,7 +831,7 @@ def first_wave_report(
     graph = _scan(root, pairs)
     modules = sorted(graph.trees)
 
-    violations = cross_core_violations(root, pairs)
+    violations = list(graph.cross_core)
     violations += [
         f"{name} is a retired root module"
         for name in modules
@@ -865,7 +884,7 @@ def first_wave_report(
     for name in modules:
         if not (_matches(name, profiler) or _matches(name, records)):
             continue
-        for target in sorted(_direct_targets(graph.trees[name], graph.packages[name], graph.trees)):
+        for target in sorted(graph.direct_targets[name]):
             if _matches(name, profiler) and not (_matches(target, profiler)
                                                   or _matches(target, records)):
                 violations.append(f"{name} imports {target} outside Profiler and Records")
@@ -892,9 +911,7 @@ def first_wave_report(
         f"{name} imports {target}; Knowledge may import only {CANONICAL_ENCODER} there"
         for name in modules
         if _core_of(name) == "knowledge"
-        for target in sorted(
-            _direct_targets(graph.trees[name], graph.packages[name], graph.trees)
-        )
+        for target in sorted(graph.direct_targets[name])
         if _matches(target, CONTRACTS_PACKAGE) and target != CANONICAL_ENCODER
     ]
     encoder_closure = (CANONICAL_ENCODER, CONTRACTS_PACKAGE, CONTRACTS_INIT_EXPORT[0])

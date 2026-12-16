@@ -162,8 +162,8 @@ def test_round_help_names_both_citation_modes(capsys):
     text = " ".join(capsys.readouterr().out.split())
     assert "A one-shot benchmark or AB/BA round accepts a path, path#item-ref or CANNBot" in text
     assert (
-        "a service-reuse round accepts only a local Read receipt from this session and "
-        "the current reference epoch" in text
+        "A round with a per-attempt service instance accepts only a local Read receipt "
+        "from this session and the current reference epoch" in text
     )
 
 

@@ -28,4 +28,4 @@ records; the campaign review and adversarial coverage tests establish that.
 
 Record commands, input digests, completeness checks, comparison results and gaps.
 Download/hash success alone does not establish experiment reproducibility or
-campaign acceptance. See [the shared tool](../../../tools/verify_evidence_archive.py).
+campaign acceptance. See [the shared tool](../../../tools/evidence/verify_evidence_archive.py).

@@ -79,23 +79,32 @@ class InspectionTests(unittest.TestCase):
         rows = "0, GPU-A, NVIDIA A100, 999.0\n1, GPU-B, NVIDIA H200, 999.0\n"
         result = self.inspect_cuda(rows, ids=("1",), model="H200")
         self.assertEqual(result["device"]["status"], "available")
+        self.assertIs(result["device"]["selection_verified"], True)
         self.assertEqual(result["device"]["devices"][1]["driver_version"], "999.0")
         self.assertEqual(result["compatibility"], "unverified")
         mismatch = self.inspect_cuda(rows, ids=("0",), model="H200")
         self.assertEqual(mismatch["device"]["status"], "device_model_mismatch")
+        self.assertIs(mismatch["device"]["selection_verified"], False)
 
     def test_cuda_model_must_be_a_whole_token_of_the_reported_name(self):
         rows = "0, GPU-A, NVIDIA L40S, 999.0\n"
         shorter = self.inspect_cuda(rows, model="L4")
         self.assertEqual(shorter["device"]["status"], "device_model_mismatch")
+        self.assertIs(shorter["device"]["selection_verified"], False)
+        for blank_model in (" ", "   "):
+            blank = self.inspect_cuda(rows, model=blank_model)
+            self.assertEqual(blank["device"]["status"], "device_model_mismatch")
+            self.assertIs(blank["device"]["selection_verified"], False)
         exact = self.inspect_cuda(rows, model="l40s")
         self.assertEqual(exact["device"]["status"], "available")
+        self.assertIs(exact["device"]["selection_verified"], True)
 
     def test_successful_tool_without_requested_gpu_is_not_available(self):
         empty = self.inspect_cuda("")
+        self.assertIs(empty["device"]["selection_verified"], False)
         self.assertEqual(empty["device"]["status"], "unavailable")
         missing = self.inspect_cuda("0, GPU-A, NVIDIA H200, 999.0\n", ids=("8",))
-        self.assertFalse(missing["device"]["selection_verified"])
+        self.assertIs(missing["device"]["selection_verified"], False)
         self.assertEqual(missing["device"]["status"], "unavailable")
 
     def inspect_tool(self, backend, stdout, ids=(), model=None):

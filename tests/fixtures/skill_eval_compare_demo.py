@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient, configuration
-from tools.skill_eval_compare import execute, prepare
+from tools.skill_eval.compare.core import execute, prepare
 
 
 def main():

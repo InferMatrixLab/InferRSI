@@ -1,8 +1,8 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 stacked VAE tiling trades activation memory for fewer decode calls",
-    "summary": "A stacked-tiling candidate batches rank-local spatial tiles into one decoder call per temporal window; measured decode gains are exact for the reported latent but PP1 memory rises.",
+    "title": "MiniMax-H3 stacked VAE tiling and decoder memory",
+    "summary": "The candidate batches rank-local tiles for each temporal window. Compare decode time, output identity and memory at each parallel size.",
     "applicability": {
       "hardware": [
         "NVIDIA B300 SXM6, SM103; PP4 uses GPUs 0–3"
@@ -22,9 +22,9 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import; branch/default/options may differ from current main.",
-      "Clean current-branch PP2/PP8 latency is reported pending.",
-      "Reported exactness applies to this latent, autocast mode and decoder revision; portability is unverified."
+      "This proposal was a draft at import. Check CLI forwarding, registry and decoder tests on the target revision.",
+      "The cited table covers PP1 and PP4. The report gives call counts alone for PP2 and PP8.",
+      "Output identity covers one latent, autocast setting and decoder revision."
     ],
     "state": "imported",
     "verification": {
@@ -38,27 +38,69 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.json",
-        "sha256": "8cc18eacbbfd8fc4d3a6b4152c4b584d559fc9b15377da56ef072e542d807c93"
+        "sha256": "d21d3ef787130ebeebeb75fdeb2f9f370b8935728b0b949be475ebb4e7f4645b"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7024",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "9f529f1aaf489649d03596cab07e126e495ec66ed75d274822d26bf56e52ebec",
+        "locator": "UTF-8 body, Purpose and Test Result, fixed latent and sequential versus stacked rows. Reviewed head b188874539903ecc04a8874b782d7d1a898d191c.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "decoder",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/models/minimax_h3/vae.py",
         "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 158–181 and 397–428, mode, rank handling and restoration",
+        "content_sha256": "bd25d8fa924df93731965dd05a19d4f45ce72ab047415c75f4dbfb7f5ebc661b",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "registry",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/registry.py",
+        "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
+        "type": "source_code",
+        "locator": "Lines 390–419 and 463, mode validation and VAE dispatch",
+        "content_sha256": "c1b665f3fd35c998f05830200b02bf5706b635335618e6338ac20f76fdfb92f3",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7024",
         "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "9f529f1aaf489649d03596cab07e126e495ec66ed75d274822d26bf56e52ebec",
+        "locator": "UTF-8 body, Purpose and Test Result, fixed latent and sequential versus stacked rows. Reviewed head b188874539903ecc04a8874b782d7d1a898d191c.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "decoder",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/models/minimax_h3/vae.py",
         "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
-        "merge_commit": null,
-        "status": "open_draft",
-        "accessed_at": "2026-10-09"
+        "type": "source_code",
+        "locator": "Lines 158–181 and 397–428, mode, rank handling and restoration",
+        "content_sha256": "bd25d8fa924df93731965dd05a19d4f45ce72ab047415c75f4dbfb7f5ebc661b",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "registry",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/b188874539903ecc04a8874b782d7d1a898d191c/vllm_omni/diffusion/registry.py",
+        "commit": "b188874539903ecc04a8874b782d7d1a898d191c",
+        "type": "source_code",
+        "locator": "Lines 390–419 and 463, mode validation and VAE dispatch",
+        "content_sha256": "c1b665f3fd35c998f05830200b02bf5706b635335618e6338ac20f76fdfb92f3",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.original",
@@ -80,9 +122,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_vae_stacked_tiling.json",
         "byte_range": [
           0,
-          3508
+          9579
         ],
-        "sha256": "8cc18eacbbfd8fc4d3a6b4152c4b584d559fc9b15377da56ef072e542d807c93"
+        "sha256": "d21d3ef787130ebeebeb75fdeb2f9f370b8935728b0b949be475ebb4e7f4645b"
       }
     }
   },
@@ -95,16 +137,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        223
+        357
       ],
-      "sha256": "22aefa79777cd9dc6a121051d6f3a605d20260407ea6387d96c2853aa47fcbef"
+      "sha256": "42552a1e6aa40455d96633f1d82c5c78e170f0586327c1f3a57af7d758f038f7"
     },
     "summary": {
       "layer": "L1",
@@ -112,79 +158,65 @@
         "/summary"
       ],
       "byte_range": [
-        227,
-        420
+        361,
+        509
       ],
-      "sha256": "5db6d0786c8b8640085a4168a4e9c4506e8bd6de02fc47ab88e35db22560a2a0"
+      "sha256": "318823a068812b99f7fcf3406f391a4df129ba0b60c08722da8aa36e0b93a4b9"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        424,
-        537
-      ],
-      "sha256": "494c11538654be0777bc72bcf13d58c60043868ddf22bccbbb55ff4ab429950d"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        541,
-        813
-      ],
-      "sha256": "a82b69d2a13156c7b560794c38c087174a963ac90905b6e9fcba73aa97226d9f"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        817,
-        1510
-      ],
-      "sha256": "c0551ea13f94204ec2dca5379f6935b9001cabb0bdacb1861edcd03098a19358"
-    },
-    "claim-0": {
-      "summary": "PP1 sequential→stacked median decode: 4387→3838 ms, peak allocated 11.83→16.73 GiB. PP4: 1198→1055 ms, peak 12.49 GiB unchanged; reported torch.equal=True and max abs diff 0 for both comparisons.",
+    "claim-single-rank": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1530,
-        1799
+        3109,
+        4029
       ],
-      "sha256": "6e1c16c82282ae6e3b1fc47b49c85bc1e2510cb25227d8ed5b84f4aa505da60c"
+      "sha256": "8ed8688f6155a40741ec7a96e2d93bd70d303a9f85ef24a8d1510d71fb5af29e"
     },
-    "claim-1": {
-      "summary": "Default false keeps sequential behavior; auto checks global tile count relative to parallel size. The model's previous stack_tiling state is restored in finally.",
+    "claim-four-ranks": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1805,
-        2031
+        4035,
+        4982
       ],
-      "sha256": "3f5edfe64e70721c31346f84cdc20be86bf257bee71047da693160b1157c3a1f"
+      "sha256": "f70b8fef0d345ee9837e01c62c78ebebc09c5beee031dfcbc4f28ea62bce6e50"
     },
-    "claim-2": {
-      "summary": "Fewer decoder calls improve stage latency while PP1 activations consume about 4.90 GiB more. A decode microbenchmark does not establish complete generation or HTTP speedup.",
+    "claim-auto-grid": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2037,
-        2272
+        4988,
+        5710
       ],
-      "sha256": "1b5ffa392f45500f49a32e0dd8d857fadf2bbf292d6281c3363ceaaebd211aba"
+      "sha256": "a0f819b6a084e520e83beed64385a6bc689215e1f7a2325e59e9a01419b92147"
+    },
+    "claim-support": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        5716,
+        6375
+      ],
+      "sha256": "a00c2dd6742f598854ce2c15e9af9442d445357de3339499e1cd1a9b2d527823"
+    },
+    "claim-peak-cost": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        6381,
+        7211
+      ],
+      "sha256": "58e2ba81a72d8fa286584f5036b5ce7cd4813e30b156eb1623c2fa59d2458d42"
     },
     "actions": {
       "layer": "L2",
@@ -192,10 +224,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2280,
-        2576
+        7219,
+        9134
       ],
-      "sha256": "79cad491de4bbd6aa504632d0c2ea2154d9f1a0aa9459cc1c7a3f3dfa7a78ab9"
+      "sha256": "81c8b176e8b3cbe68329e85c0e607680f184b69f00119c44493433b55b80fe23"
     },
     "validation": {
       "layer": "L2",
@@ -203,56 +235,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2580,
-        3018
+        9138,
+        9576
       ],
       "sha256": "3940330d7ea06ab610f0b01ec446fba8416975f10638b837d3e569ad251f59cc"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3022,
-        3309
-      ],
-      "sha256": "a41d0c6d0bd49475180c74fdb34766435064dca464bb9d9ad8ac00878066f58e"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        3313,
-        3383
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        3387,
-        3407
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        3411,
-        3505
+        513,
+        619
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        623,
+        3089
+      ],
+      "sha256": "957c6f393230f8de153d5a338e58b429e123f209fc5ffd6bca4b98210cdc525e"
     }
   }
 }

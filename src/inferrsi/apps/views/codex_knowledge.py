@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -13,6 +14,7 @@ from inferrsi.harness.records.evidence import relative_location, sanitized_text
 from inferrsi.harness.records.knowledge_capture import ranking_identity, valid_content_range
 
 from .codex_tool_returns import _output_lines
+from .retrieval_hints import HINT_CODES
 
 _SEARCHES = ("find", "knowledge search", "knowledge research", "context", "cannbot search")
 _READS = ("read", "knowledge show", "cannbot read")
@@ -22,6 +24,7 @@ _CAPTURE_SEARCHES = (
 _QUALIFIED = re.compile(r"(?:package|checkout|store):[A-Za-z0-9][A-Za-z0-9_.-]*")
 _REVISION = re.compile(r"sha256:[a-f0-9]{64}")
 _FIND_ROW = re.compile(r"([^\t]+)\t\[(case|skill|record) · [^\t]+\]\tscore [\d.]+")
+_FIND_HINT = re.compile(r"  hint \[(?:" + "|".join(HINT_CODES) + r")\]: .+")
 _EXTERNAL_HEADING = "external (not locally verified; scores are not comparable across channels)"
 _MAX_RESULT = 1_000_000
 
@@ -87,6 +90,8 @@ def _ref(value):
 def _external_ref(channel, locator):
     if channel == "mindie-agent":
         return _mindie_locator(locator)[0]
+    if channel == "cannbot-knowledge" and isinstance(locator, str):
+        locator = locator.removeprefix("cannbot://")
     if (isinstance(channel, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", channel)
             and isinstance(locator, str) and relative_location(locator) == locator):
         ref = f"{channel}:{locator}"
@@ -209,7 +214,7 @@ def _find_json(args, text):
     if external and (args.no_external or args.external_source == "none"):
         raise ValueError("An offline Find has no external return")
     if (args.session is not None and isinstance(external, dict)
-            and external.get("channel") == "cannbot-knowledge"):
+            and external.get("channel") in ("cannbot-knowledge", "mindie-agent")):
         # Session Find sends the same redacted query to its local and frozen external sources.
         query = sanitized_text(query, "", limit=None)
     if (result["query"] != query or not isinstance(items, list)
@@ -264,6 +269,8 @@ def _find_text(text):
     for line in _output_lines(text):
         if not line:
             continue
+        if (no_match or local) and not remaining and _FIND_HINT.fullmatch(line):
+            continue
         if line == _EXTERNAL_HEADING:
             channel = ""
         elif channel is not None:
@@ -277,6 +284,8 @@ def _find_text(text):
             elif channel == "mindie-agent" and re.fullmatch(
                 r"     withheld by conditions: \d+ condition_unknown, \d+ mismatched", line,
             ):
+                continue
+            elif channel and line.startswith(("     open: ", "     open (PowerShell): ")):
                 continue
             elif remaining:
                 row = r"     [^\t]*\t([^\t]+)" if channel == "mindie-agent" else (
@@ -351,6 +360,59 @@ def _read_result(args, output):
     return material, (path, body) if body else None
 
 
+def _external_read_result(args, output):
+    view = json.loads(output)
+    if args.input is not None:
+        from ..integrations.mindie.context import delivered_units
+
+        refs = view["delivered_refs"]
+        if not isinstance(refs, list):
+            raise ValueError("Invalid MindIE delivery references")
+        domain = _mindie_locator(refs[0])[1]["domain"] if refs else ""
+        rows, _, _ = delivered_units(view["result"], domain, refs)
+        if refs != [row[2] for row in rows]:
+            raise ValueError("Invalid MindIE delivery references")
+        return [_external_material(_mindie_locator(row[2])[0]) for row in rows]
+
+    channel = ("mindie-agent" if args.locator.startswith("mindie://")
+               else "cannbot-knowledge")
+    scoped = args.session is not None
+    if scoped:
+        receipt = view["receipt"]
+        reference = view["reference"]
+        if (receipt["channel"] != channel or receipt["status"] != "delivered"
+                or receipt["search_ref"] != args.search_ref or reference["kind"] != "external_read"
+                or not isinstance(reference["path"], str)
+                or relative_location(reference["path"]) != reference["path"]
+                or not re.fullmatch(r"[a-f0-9]{64}", reference["sha256"])):
+            raise ValueError("Invalid external read receipt")
+        digest, context = receipt["content_sha256"], view["context"]
+    else:
+        if view["state"] != "ok":
+            raise ValueError("External read did not deliver content")
+        receipt, digest, context = view, view["card_sha256"], view
+
+    ref = _external_ref(channel, receipt["locator"])
+    revision = receipt["revision"]
+    body, page, pages = context["text"], context["page"], context["pages"]
+    if (ref != _external_ref(channel, args.locator)
+            or (args.revision is not None and revision != args.revision)
+            or (args.sha256 is not None and digest != args.sha256)
+            or type(page) is not int or type(pages) is not int
+            or not 1 <= page <= pages or page != receipt["page"] or page != (args.page or 1)
+            or not isinstance(body, str) or not body.strip()
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ValueError("External read result does not match the requested material")
+    if channel == "mindie-agent":
+        _, unit = _mindie_locator(receipt["locator"])
+        body_digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        if unit["revision"] != revision or digest != body_digest:
+            raise ValueError("MindIE read returned a different revision")
+    elif not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid CANNBot revision")
+    return [{"ref": ref, "revision": revision}]
+
+
 def decode(call, code, output):
     tool, argv = call
     if argv[-1] in ("--help", "-h") and "--" not in argv:
@@ -418,6 +480,8 @@ def decode(call, code, output):
             event["materials"] = _find_json(args, output) if structured else _find_text(output)
         elif tool == "knowledge research":
             event["materials"] = _legacy_model_materials(args, output)
+        elif tool == "read" and (args.locator is not None or args.input is not None):
+            event["materials"] = _external_read_result(args, output)
         elif tool == "read":
             material, spec["resource"] = _read_result(args, output)
             event["materials"] = [material]
@@ -425,7 +489,8 @@ def decode(call, code, output):
             # Compatibility tools have separate output shapes. A recognized
             # invocation must not pass a complete-coverage check as zero.
             return event, False, spec
-        if getattr(args, "session", None) is not None and tool in ("find", "read"):
+        if (getattr(args, "session", None) is not None
+                and (tool == "find" or (tool == "read" and args.locator is None))):
             returned = json.loads(output)
             reference = returned["reference"]
             kinds = ("knowledge_search",) if tool == "find" else ("delivered_context",)

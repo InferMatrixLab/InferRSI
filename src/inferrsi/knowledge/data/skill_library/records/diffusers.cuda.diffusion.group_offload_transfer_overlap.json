@@ -1,21 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "diffusers.cuda.diffusion.group_offload_transfer_overlap",
+  "title": "Diffusers group offload exchanges VRAM for host memory and transfer scheduling",
   "tier": "dependency",
   "repo": "diffusers",
   "backend": "cuda",
   "component": "diffusion",
   "scenario": "diffusion.*",
-  "title": "Diffusers group offload exchanges VRAM for host memory and transfer scheduling",
-  "status": "imported",
+  "tags": ["offload", "prefetch", "cpu_memory", "stream", "vae", "dependency_compatibility"],
   "summary": "Group/leaf offload and asynchronous prefetch offer different memory-latency tradeoffs; hook compatibility and host allocation must be evaluated.",
-  "tags": [
-    "offload",
-    "prefetch",
-    "cpu_memory",
-    "stream",
-    "vae",
-    "dependency_compatibility"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["CUDA GPU with asynchronous transfer streams, sufficient CPU memory and measured host-device bandwidth"],
+    "software": ["huggingface/diffusers at efe46a5b177af67c64b3666da8ddddac7ee12163; later revisions need reinspection"],
+    "conditions": ["The model supports the relevant group-offload hooks and its forward device casts do not conflict with them"]
+  },
+  "limitations": [
+    "The source warns about weight-dependent input device casting and a tiled-VAE warmup requirement; warmup belongs in preparation, not a substituted readiness response.",
+    "Insufficient CPU RAM or transfer bandwidth can erase latency gains.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -23,28 +28,31 @@
       "type": "technical_document",
       "commit": "efe46a5b177af67c64b3666da8ddddac7ee12163",
       "accessed_at": "2026-10-15",
-      "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6"
+      "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6",
+      "id": "offload",
+      "locator": "Group offloading, lines 287–299 and 376–389. Block and leaf hooks, streaming, tiled VAE preparation and pinning."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "CUDA GPU with asynchronous transfer streams, sufficient CPU memory and measured host-device bandwidth"
-    ],
-    "software": [
-      "huggingface/diffusers at efe46a5b177af67c64b3666da8ddddac7ee12163; later revisions need reinspection"
-    ],
-    "conditions": [
-      "The model supports the relevant group-offload hooks and its forward device casts do not conflict with them"
-    ]
-  },
   "claims": [
     {
+      "id": "prefetch",
       "kind": "upstream_reported",
-      "description": "Group offload moves internal module groups or leaves. CUDA streams can prefetch subsequent work while the current layer executes."
+      "use": "mechanism",
+      "description": "Group offload moves internal module groups or leaves. CUDA streams can prefetch subsequent work while the current layer executes.",
+      "when": {},
+      "evidence_refs": ["offload"],
+      "limitations": ["Check for forward casts that depend on weights. Asynchronous CUDA streams and transfer bandwidth are required for overlap."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The hooks move groups or leaves and can prefetch the next layer while the current layer runs.", "revisit_when": ["Hook ownership, forward casting or stream semantics change."]}
     },
     {
+      "id": "pinning",
       "kind": "upstream_reported",
-      "description": "Pre-pinning can raise host memory substantially; low_cpu_mem_usage trades on-demand pinning for additional execution time. Block-level streaming requires num_blocks_per_group=1 in this documentation."
+      "use": "mechanism",
+      "description": "Pre-pinning can increase host memory. low_cpu_mem_usage pins on demand and may add execution time. For streamed block groups the guide recommends num_blocks_per_group=1 and warns on other values.",
+      "when": {},
+      "evidence_refs": ["offload"],
+      "limitations": ["Tiled VAEs may need a dummy forward before inference. Host memory and transfer costs can dominate."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The guide specifies a warning for larger streamed blocks. On-demand pinning is an option when CPU memory is tight.", "revisit_when": ["Pinning, group-size warnings or VAE preparation change."]}
     }
   ],
   "downstream_impact": [
@@ -53,19 +61,17 @@
     "vllm-ascend: revalidate transfer/event semantics with its own backend; a CUDA stream recipe is not an NPU result."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "measure-overlap",
+      "text": "Confirm the model uses the inspected hooks. Compare stream prefetch on and off under equal load, recording host PSS, peak device memory and latency.",
+      "when": {},
+      "requires": [{"ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap", "id": "prefetch"}, {"ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap", "id": "pinning"}],
+      "limitations": ["Time preparation, the first real request and steady denoising separately. A warmup does not establish readiness or downstream compatibility."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Prefetch adds host allocation and transfer work whose overlap depends on the active hooks.", "revisit_when": ["The target changes hook placement, memory limits or its transfer path."]}
+    }
   ],
   "validation_plan": [
     "Compare resident, group-offload and streamed variants with fixed model/dtype/shape and report preparation, first request and warm requests.",
     "Exercise VAE tiling, cancellation and repeated requests; retain output parity and allocator/host-memory traces."
-  ],
-  "limitations": [
-    "The source warns about weight-dependent input device casting and a tiled-VAE warmup requirement; warmup belongs in preparation, not a substituted readiness response.",
-    "Insufficient CPU RAM or transfer bandwidth can erase latency gains.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

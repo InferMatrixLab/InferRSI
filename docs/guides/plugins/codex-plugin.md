@@ -26,7 +26,8 @@ inferrsi/
   skills/inferrsi-grilling/references/brief-template.md
   skills/inferrsi-grilling/references/grilling-LICENSE
   runtime/manifest.json
-  runtime/inferrsi/
+  runtime/launcher.py
+  runtime/payload.zip
   LICENSE
   README.md
 ```
@@ -37,6 +38,8 @@ on its original white background.
 
 The downloaded archive bundles the same-version InferRSI runtime and knowledge;
 installation requires no source checkout, package build or separate pip install.
+The runtime payload is one ZIP entry in the installation package, keeping the
+outer archive within the [Codex submission limit](https://developers.openai.com/plugins/deploy/submission-errors#archive-errors).
 There is no marketplace catalog, registration step or distribution branch.
 
 If your Codex client offers **Plugins → Add → Upload plugin archive**, use it
@@ -77,7 +80,7 @@ Or:
 
 The default InferRSI entry checks its bundle and interpreter. For an inference
 engineering task, it selects one of the seven primary task skills
-and reads the procedure returned by `skills enter <task-id>` before its first
+and reads the procedure returned by `read --task <task-id>` before its first
 supporting evidence search. It uses the current CLI's help to prepare operations. Its optional onboarding
 action invokes the same entry skill. Setup does not start benchmarks.
 
@@ -88,11 +91,21 @@ python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --plugin-info
 python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --help
 ```
 
-The bundled runtime serves `skills enter <task-id>`, `knowledge`, packaged
+The bundled runtime serves `read --task <task-id>`, `knowledge`, packaged
 `collect/read`, `doctor`, `plan/run` and `status/report` with the base
 interpreter. Commands that parse skill frontmatter, including direct reads of
 checkout skills, require PyYAML in the selected interpreter.
 Image validators and target engines retain their own optional dependencies.
+
+On first use, the launcher verifies the payload and expands it into a per-bundle
+cache in the system temporary directory. Later invocations verify and reuse
+that directory as long as it exists. On Windows with the default profile Temp,
+a read-only Codex session can use a verified cache for the installed bundle. If
+the bundle has no cache yet, run InferRSI once in a writable Codex session to
+initialize it.
+If the launcher reports a runtime cache verification failure, stop InferRSI
+invocations and remove the named cache entry. The next invocation recreates it
+from the installed plugin.
 
 ## Optional Grilling interview
 
@@ -207,7 +220,7 @@ explicit `--backend`. `--platform` applies to CANNBot in ordinary Find.
 The MindIE section shows matched references and `withheld` counts for
 `condition_unknown` and `mismatched`. The native condition gate counts exclusions
 in the approved domain before ranking, so these counts describe domain filtering.
-Use `mindie explain` with an exact versioned ref to inspect a hit. Use
+Run a hit's `read_args` with `inferrsi` to open the exact version. Use
 `--no-external` for local results alone.
 
 Round search import recognizes local hits and versioned MindIE references in
@@ -230,13 +243,17 @@ For the plugin ZIP, set `command` to the Python executable and prepend the
 absolute bundled launcher path to `args`.
 
 For the native MindIE request, use Find with a JSON file that supplies the
-`query` and observed `conditions`. Pass relevant versioned `ref` values
-as `refs` to explain and read the returned `units` and `requires`.
+`query` and observed `conditions`. Each returned `read_args` points to an
+`explain-<n>.json` in the private local `query-*` Find receipt directory.
+The file contains one versioned entry in `refs`, an empty `known_refs` list,
+the query conditions, and the token budget. For a custom batch, pass relevant
+versioned `ref` values as `refs` to `read --input` and inspect the returned
+`units` and `requires`.
 MCP clients can send the same arguments using the two configured tools.
 
 ```sh
 inferrsi find --input query.json
-inferrsi mindie explain --input explain.json
+inferrsi read --input explain.json
 ```
 
 The reader automatically stores receipts under
@@ -290,7 +307,7 @@ candidate, round, and independent evaluation `run_id`.
 ## Build from the InferRSI source checkout
 
 ```text
-python tools/build_codex_plugin.py
+python tools/plugins/build_codex_plugin.py
 ```
 
 This writes a fresh `dist/codex-plugin/` standalone plugin directory and
@@ -335,7 +352,8 @@ carry forward an old runtime by hand.
 For older installations managed through Plugin Creator, file updates overlay
 existing files. Compare the old and new runtime manifests and explicitly remove
 obsolete runtime files and resources while retaining the same plugin identity
-and audience. Files omitted from that update archive remain installed. Verify
+and audience, including the previous `runtime/inferrsi/` tree when switching to
+the compact payload. Files omitted from that update archive remain installed. Verify
 how native ZIP replacement behaves on your target client.
 
 Disable InferRSI in the desktop plugin UI when you want to retain its installation
@@ -351,9 +369,10 @@ registers no MCP server, hooks, daemon or scheduled task.
 
 | Observation | Next step |
 | --- | --- |
+| `Plugin archive exceeds supported limits` | Use the current release ZIP or rebuild with `tools/plugins/build_codex_plugin.py` from the updated source. |
 | Python cannot be found or is too old | Select/install Python 3.10+ and use its executable consistently |
 | Incomplete bundle or version mismatch | Rebuild/reinstall the distribution; do not substitute an unrelated installed runtime |
-| PyYAML is missing | Use `skills enter <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
+| PyYAML is missing | Use `read --task <task-id>` for a primary procedure. For lookup, run `find` and follow the returned read command for the packaged Skill. Install PyYAML to open a custom checkout Skill. |
 | No knowledge match | Inspect the query/source selection; no match does not establish lack of an optimization |
 | Target backend unavailable | Local knowledge lookup with `find` is available while you repair the target environment. |
 | Interrupted experiment | Inspect its existing status/evidence before deciding on a new run |

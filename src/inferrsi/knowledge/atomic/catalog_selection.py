@@ -330,13 +330,20 @@ class CatalogSelection:
             if backend is not None and doc.backend not in (backend, "common"):
                 excluded["backend_or_missing_backend"] += 1
                 continue
+            if doc.requires_decision and (
+                doc.decision is None or not doc.decision.receipt["delivered"]
+            ):
+                excluded["no_eligible_items"] += 1
+                continue
             projection = self._packaged_projection(doc, reader)
             ref = f"package:{projection['id']}" if projection is not None else doc.qualified
             if ref in docs:
                 raise SelectionError("ambiguous_identity", f"Duplicate catalog reference: {ref}")
             docs[ref] = doc
             summary, clipped = _preview(doc.summary)
-            keywords, keywords_clipped = _preview(doc.fields.get("tags", ""))
+            keywords, keywords_clipped = _preview(
+                "" if doc.requires_decision else doc.fields.get("tags", "")
+            )
             applicability, app_clipped = _preview(doc.applicability)
             limitations, lim_clipped = _preview(list(doc.limitations))
             card = {
@@ -365,6 +372,16 @@ class CatalogSelection:
                 "read_bytes": None,
                 "references": [],
             }
+            if doc.requires_decision:
+                # Stable selection coordinates, never an L3 preview or a
+                # cached decision. Re-evaluate against the clock on completion.
+                binding = doc.decision.receipt["binding"]
+                card.update(
+                    decision_binding=binding, revision=binding["revision"],
+                    conditions={}, condition_locators={}, missing_conditions=list(CONDITION_FIELDS),
+                )
+                cards.append(card)
+                continue
             try:
                 if ref.startswith("store:"):
                     bundle = doc.stored_bundle
@@ -405,6 +422,10 @@ class CatalogSelection:
         references = {}
         for card in cards:
             doc = docs[card["ref"]]
+            if doc.requires_decision:
+                references[card["ref"]] = []
+                card["references_withheld"] = 0
+                continue
             refs = []
             for match in re.finditer(
                 r"\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)", doc.fields.get("body", "")
@@ -627,6 +648,9 @@ class CatalogSelection:
             # Returned source metadata must not become mutable input to a later call.
             self._prepared = None
 
+    def _decision_context(self, card, available):
+        raise SelectionError("decision_required", "No authorized Record decision source")
+
     def _complete(
         self,
         snapshot_id,
@@ -649,6 +673,7 @@ class CatalogSelection:
         ):
             if type(value) is not int or value < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
+        explicit_conditions = conditions is not None
         conditions = {} if conditions is None else conditions
         compare_conditions({}, conditions)
         prepared = self._checked(snapshot_id, scope)
@@ -676,6 +701,16 @@ class CatalogSelection:
                 raise ValueError("Each selection needs a questions list (possibly empty)")
             if "revision" in selection and selection["revision"] != cards_by_ref[ref]["revision"]:
                 raise SelectionError("revision_mismatch", f"Revision outside catalog: {ref}")
+            binding = cards_by_ref[ref].get("decision_binding")
+            if binding is not None:
+                if (selection.get("purpose", binding["purpose"]) != binding["purpose"]
+                        or explicit_conditions and hashlib.sha256(encoded(conditions)).hexdigest()
+                        != binding["target_sha256"]):
+                    raise SelectionError("stale_snapshot", "Record query changed. Repeat Find")
+                if selection.get("layer", "L1") != "L1" or "finding" in selection:
+                    raise ValueError("A Record decision cannot expand raw layers or findings")
+                selections_by_ref[ref] = selection
+                continue
             compare_conditions({}, conditions, purpose=selection.get("purpose", "conclusion"))
             if "layer" in selection or "finding" in selection:
                 if selection.get("layer") != "L1":
@@ -705,7 +740,7 @@ class CatalogSelection:
             if depth and expansion_items_used >= expansion_items:
                 paths.append({"ref": ref, "via": via, "stop": "item_budget"})
                 return None
-            if ref not in bundles:
+            if ref not in bundles and "decision_binding" not in card:
                 omissions.append({"ref": ref, "scope": "entry", "reason": "unreadable",
                                   "detail": card["unreadable"]})
                 return None
@@ -713,6 +748,27 @@ class CatalogSelection:
                 context_bytes - context_bytes_used if not depth
                 else expansion_bytes - expansion_bytes_used
             )
+            if "decision_binding" in card:
+                context = self._decision_context(card, available)
+                amount = context["content_bytes"]
+                if not amount:
+                    omissions.append({"ref": ref, "scope": "entry", "reason": "context_limit",
+                                      "available_bytes": available, "revision": card["revision"]})
+                    return None
+                # Record decisions have no implicit resource expansion. The
+                # same body already contains each item's evidence and limits.
+                context_bytes_used += amount
+                delivered_contexts.append(context)
+                judgment = {
+                    "ref": ref, "revision": card["revision"], "verdict": "unknown",
+                    "purpose": card["decision_binding"]["purpose"],
+                    "scope": "See individual items in the decision view",
+                    "questions": selections_by_ref[ref]["questions"],
+                }
+                judgments.append(judgment)
+                paths.append({"ref": ref, "revision": card["revision"], "via": via,
+                              "depth": depth, "status": "delivered", "bytes": amount})
+                return context, judgment
             reader = readers[ref]
             resolved = reader.read_resolved(ref, revision=card["revision"])
             context, omission = self._context(

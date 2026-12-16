@@ -63,6 +63,30 @@ def _payload(value, required, locator=""):
     raise ValueError("Unsupported or missing MindIE business payload")
 
 
+def delivered_units(value: dict, domain: str, requested: list[str]):
+    delivered, pointer = _payload(value, {"units", "requires", "unresolved"})
+    if any(not isinstance(delivered[key], list) for key in ("units", "requires", "unresolved")):
+        raise ValueError("MindIE delivery must contain units, requires and unresolved lists")
+    rows, seen = [], set()
+    for key in ("requires", "units"):
+        for index, row in enumerate(delivered[key]):
+            if not isinstance(row, dict):
+                raise ValueError("Invalid MindIE delivered unit")
+            identity, revision, content = row.get("id"), row.get("revision"), row.get("content")
+            if (not isinstance(identity, str) or not _ID.fullmatch(identity)
+                    or type(revision) is not int or revision < 1
+                    or not isinstance(content, str) or not content.strip()):
+                raise ValueError("MindIE delivered unit needs id, revision and full content")
+            ref = f"mindie://{domain}/units/{identity}@{revision}"
+            if row.get("ref", ref) != ref or ref in seen:
+                raise ValueError("MindIE delivered unit reference is inconsistent or duplicated")
+            if key == "units" and ref not in requested:
+                raise ValueError("MindIE delivered unit does not match the explain request")
+            seen.add(ref)
+            rows.append((key, index, ref, revision, content))
+    return rows, delivered["unresolved"], pointer
+
+
 def export_context(root: Path, *, context_id: str, query_input: Path, query_result: Path,
                    explain_input: Path, explain_result: Path, query_exit_code: int,
                    explain_exit_code: int) -> Path:
@@ -117,42 +141,25 @@ def export_context(root: Path, *, context_id: str, query_input: Path, query_resu
     if len(domains) != 1:
         raise ValueError("MindIE explain refs must share one domain")
     domain = next(iter(domains))
-    delivered, pointer = _payload(documents["explain-result"], {"units", "requires", "unresolved"})
-    if any(not isinstance(delivered[key], list) for key in ("units", "requires", "unresolved")):
-        raise ValueError("MindIE delivery must contain units, requires and unresolved lists")
-    sources, sections, seen = [], [], set()
+    rows, unresolved, pointer = delivered_units(documents["explain-result"], domain, requested)
+    sources, sections = [], []
     response_hash = hashlib.sha256(originals["explain-result.json"]).hexdigest()
-    for key in ("requires", "units"):
-        for index, row in enumerate(delivered[key]):
-            if not isinstance(row, dict):
-                raise ValueError("Invalid MindIE delivered unit")
-            identity, revision, content = row.get("id"), row.get("revision"), row.get("content")
-            if (not isinstance(identity, str) or not _ID.fullmatch(identity)
-                    or type(revision) is not int or revision < 1
-                    or not isinstance(content, str) or not content.strip()):
-                raise ValueError("MindIE delivered unit needs id, revision and full content")
-            ref = f"mindie://{domain}/units/{identity}@{revision}"
-            if row.get("ref", ref) != ref or ref in seen:
-                raise ValueError("MindIE delivered unit reference is inconsistent or duplicated")
-            if key == "units" and ref not in requested:
-                raise ValueError("MindIE delivered unit does not match the explain request")
-            seen.add(ref)
-            locator = (f"{relative}/explain-result.json (sha256:{response_hash})"
-                       f"#{pointer}/{key}/{index}/content")
-            # Keep query-time provenance visible through the existing strict
-            # source schema and text-only consumers, without judging applicability.
-            note = (
-                "Query-time navigation (not a final applicability assessment): "
-                + json.dumps(hits.get(ref, []))
-                + "\nExplain request conditions (caller supplied): "
-                + json.dumps(documents["explain-input"].get("conditions", {}))
-            )
-            locator = f"{note}\nBody: {locator}"
-            sources.append({"ref": ref, "revision": str(revision), "locator": locator})
-            sections.append(f"## {ref} ({key})\n\n{note}\n\n{content}\n")
+    for key, index, ref, revision, content in rows:
+        locator = (f"{relative}/explain-result.json (sha256:{response_hash})"
+                   f"#{pointer}/{key}/{index}/content")
+        # Keep query-time provenance visible to text-only consumers.
+        note = (
+            "Query-time navigation (not a final applicability assessment): "
+            + json.dumps(hits.get(ref, []))
+            + "\nExplain request conditions (caller supplied): "
+            + json.dumps(documents["explain-input"].get("conditions", {}))
+        )
+        locator = f"{note}\nBody: {locator}"
+        sources.append({"ref": ref, "revision": str(revision), "locator": locator})
+        sections.append(f"## {ref} ({key})\n\n{note}\n\n{content}\n")
     if not sources:
         raise ValueError("MindIE explain delivered no full bodies")
-    omitted = bool(delivered["unresolved"]) or not set(requested) <= seen
+    omitted = bool(unresolved) or not set(requested) <= {source["ref"] for source in sources}
     text = "\n".join(sections)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("MindIE context exceeds 2 MiB")
@@ -164,7 +171,7 @@ def export_context(root: Path, *, context_id: str, query_input: Path, query_resu
                "context_id": context_id, "query_exit_code": query_exit_code,
                "explain_exit_code": explain_exit_code, "requested_refs": requested,
                "delivered_refs": [source["ref"] for source in sources],
-               "unresolved": delivered["unresolved"],
+               "unresolved": unresolved,
                "attribution": "caller_supplied_tool_responses_not_authenticated",
                "sha256": {name: hashlib.sha256(raw).hexdigest()
                           for name, raw in originals.items()}}

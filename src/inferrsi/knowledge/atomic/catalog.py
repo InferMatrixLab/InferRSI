@@ -9,7 +9,7 @@ from .decision_cards import UnknownFinding
 from .knowledge_find import Corpus, find
 from .knowledge_store import KnowledgeStore
 from .library import InstalledKnowledge
-from .read_contract import PinnedRead
+from .read_contract import DecisionQuery, PinnedRead
 
 _KINDS = ("case", "skill", "record")
 _SKILL_ROOT = "src/inferrsi/knowledge/data/skill_library/"
@@ -18,30 +18,47 @@ _SKILL_ROOT = "src/inferrsi/knowledge/data/skill_library/"
 class _InstalledCatalog(CatalogSelection):
     """Enumerate and read one verified generation with ordinary public grants."""
 
-    def __init__(self, atomic: InstalledKnowledge):
+    def __init__(self, atomic: InstalledKnowledge, decision: DecisionQuery | None = None):
         super().__init__()
         self.atomic = atomic
+        self.decision = decision
 
     def _reader(self):
         return self
 
     def _source_version(self):
         # The verified installation retains immutable pin-addressed bytes in memory.
-        return self.atomic.generation, True
+        # Neither current grants nor item expiry are properties of the generation.
+        return self.atomic.generation, self.decision is None
 
     def _library_scope(self):
         return {"sources": ["installed"], "library": "installed",
                 "knowledge_generation": self.atomic.generation}
 
     def documents(self):
-        return self.atomic.corpus(_KINDS).documents
+        return self.atomic.corpus(_KINDS, decision=self.decision).documents
 
     def read(self, ref):
         revision = self.atomic.catalog[ref]["revision"]
         return self.read_resolved(ref, revision=revision)[1]
 
     def read_resolved(self, ref, *, revision):
+        if self.atomic.records.scoped(ref):
+            raise SelectionError("decision_required", "Cannot expand a reviewed Record as L3")
         return self.atomic.source.read_resolved(ref, revision=revision)
+
+    def _decision_context(self, card, available):
+        view = self.atomic.records.decision_view(PinnedRead(
+            ref=card["ref"], revision=card["revision"], decision=self.decision,
+            registered=card["decision_binding"], max_bytes=available,
+        ))
+        return view.context()
+
+    def complete(self, snapshot_id, selections, **options):
+        result = super().complete(snapshot_id, selections, **options)
+        if self.decision is not None:
+            self.atomic.records.refresh_contexts(self.decision, result["contexts"])
+        return result
 
     def record(self, identity):
         if self.atomic.records.supports(f"package:{identity}"):
@@ -165,13 +182,15 @@ class _InstalledCatalog(CatalogSelection):
         ) if key in view}
 
 
-def open_catalog_selection(*, skill_root=None, store_root=None, bundled_seal=None):
+def open_catalog_selection(*, skill_root=None, store_root=None, bundled_seal=None, decision=None):
     """Choose the same sealed source as public Find unless an explicit source was supplied."""
     if skill_root is None and store_root is None:
         atomic = InstalledKnowledge.for_request(bundled_seal)
         if atomic is not None:
-            return _InstalledCatalog(atomic)
+            return _InstalledCatalog(atomic, decision=decision)
 
+    if decision is not None:
+        raise ValueError("Record decisions require an installed generation")
     store = (KnowledgeStore(store_root, skill_root=skill_root, read_only=True)
              if store_root is not None else None)
     return CatalogSelection(skill_root=skill_root, store=store)

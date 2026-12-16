@@ -51,7 +51,7 @@ def _reported_median(value):
 
 
 def _invalid_measurement(sample: dict) -> bool:
-    """A measurement is a finite number marked ok. Booleans and infinities are not."""
+    """A measurement is a finite positive number marked ok. Booleans and infinities are not."""
     value = sample.get("value")
     if (
         sample.get("ok") is not True
@@ -60,7 +60,7 @@ def _invalid_measurement(sample: dict) -> bool:
     ):
         return True
     try:
-        return not math.isfinite(value)
+        return not math.isfinite(value) or value <= 0
     except OverflowError:
         return True
 
@@ -101,7 +101,7 @@ def _hashable(value) -> bool:
 
 
 def _copies_disagree(group: list[dict]) -> bool:
-    """Every copy of one receipt must share one finite value and validity true."""
+    """Every copy of one receipt must share one finite positive value and validity true."""
     if any(_invalid_measurement(sample) for sample in group):
         return True
     unhashable = any(
@@ -278,10 +278,10 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
 
 
 def _exact_improvement_pct(incumbent, candidate, better: str) -> Fraction | None:
-    """Percent gain from exact medians. Zero incumbent is not a ratio."""
+    """Percent gain from exact medians. Non-positive incumbent is not a ratio."""
     inc = incumbent if isinstance(incumbent, Fraction) else Fraction(incumbent)
     cand = candidate if isinstance(candidate, Fraction) else Fraction(candidate)
-    if inc == 0:
+    if inc <= 0:
         return None
     change = (cand - inc) / inc * 100
     if better == "lower":
@@ -295,12 +295,13 @@ def validate_joint_gate(minimum_pairs: int, better: str, min_improvement_pct) ->
         raise ValueError("better must be lower or higher")
     if type(minimum_pairs) is not int or minimum_pairs < 1:
         raise ValueError("minimum_pairs must be a positive integer")
-    if (
-        type(min_improvement_pct) not in (int, float)
-        or isinstance(min_improvement_pct, bool)
-        or not math.isfinite(min_improvement_pct)
-        or min_improvement_pct < 0
-    ):
+    if type(min_improvement_pct) not in (int, float) or isinstance(min_improvement_pct, bool):
+        raise ValueError("min_improvement_pct must be a finite non-negative number")
+    try:
+        finite = math.isfinite(min_improvement_pct)
+    except OverflowError:
+        finite = False
+    if not finite or min_improvement_pct < 0:
         raise ValueError("min_improvement_pct must be a finite non-negative number")
 
 

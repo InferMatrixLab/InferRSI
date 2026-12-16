@@ -20,9 +20,9 @@ from tests.fixtures.skill_eval_compare_support import (
 from tests.fixtures.skill_eval_compare_support import (
     configuration as comparison_configuration,
 )
-from tools import skill_eval_compare as compare
-from tools import skill_eval_pilot
-from tools import skill_eval_verifier as verifier
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare import pilot as skill_eval_pilot
+from tools.skill_eval.compare import verifier
 
 SNAPSHOT_GIT_VERSION = subprocess.check_output(("git", "--version"), text=True)
 
@@ -213,7 +213,7 @@ def test_real_client_runtime_resolution_only_probes_version_without_models(tmp_p
     script = tmp_path / "runtime.py"
     script.write_text(
         "import json, sys\n"
-        "from tools.skill_eval_compare import CodexClient, resolve_client\n"
+        "from tools.skill_eval.compare.core import CodexClient, resolve_client\n"
         "client, runtime = resolve_client(CodexClient('never-called', 'test', 60, sys.argv[1]))\n"
         "print(json.dumps({'executable': client.executable, 'runtime': runtime}))\n",
         encoding="utf-8",
@@ -493,8 +493,9 @@ def test_default_audit_boundary_runs_before_output_and_covers_explicit_grader_co
     original = json.loads((tmp_path / "cases.json").read_text())
     raw = json.loads(config.read_text())
     copied = tmp_path / "copied_grader.py"
-    shutil.copyfile(ROOT / "tools/skill_eval_verifier.py", copied)
-    for index, grader in enumerate((None, str(ROOT / "tools/skill_eval_verifier.py"), copied.name)):
+    shutil.copyfile(ROOT / "tools/skill_eval/compare/verifier.py", copied)
+    graders = (None, str(ROOT / "tools/skill_eval/compare/verifier.py"), copied.name)
+    for index, grader in enumerate(graders):
         if grader is not None:
             raw["grader"] = grader
         write_json(config, raw)
@@ -581,7 +582,7 @@ def test_missing_promisor_objects_fail_locally_without_lazy_fetch(tmp_path, miss
                    "PYTHONPATH": os.pathsep.join((str(ROOT), str(ROOT / "src")))}
     output = tmp_path / "run"
     process = subprocess.run(
-        (sys.executable, "-m", "tools.skill_eval_compare", "prepare", "--config", str(config),
+        (sys.executable, "-m", "tools.skill_eval.compare", "prepare", "--config", str(config),
          "--repo", str(repo), "--output", str(output)), cwd=ROOT, env=environment,
         capture_output=True, text=True,
     )
@@ -644,7 +645,7 @@ def test_request_counts_reject_unaccounted_or_inconsistent_evidence(tmp_path, ro
 def test_prepare_and_report_cli_are_model_free(tmp_path):
     config, repo = configuration(tmp_path, "addition", ids=("one",))
     output = tmp_path / "run"
-    prefix = [sys.executable, "-m", "tools.skill_eval_compare"]
+    prefix = [sys.executable, "-m", "tools.skill_eval.compare"]
     # Match pytest's source path in child processes without requiring an editable install.
     environment = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     subprocess.run([*prefix, "prepare", "--config", str(config), "--repo", str(repo),
@@ -996,12 +997,12 @@ def test_git_replacement_refs_do_not_substitute_snapshot_or_diff(tmp_path):
 def test_changed_runtime_controllers_reject_execution_and_report_without_calls(tmp_path):
     # Load a real controller copy so filesystem changes cannot affect concurrent tests.
     runtime = tmp_path / "runtime"
-    for name in (*compare.CONTROLLERS, "tools/skill_eval_verifier.py"):
+    for name in compare.CONTROLLERS:
         target = runtime / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
     spec = importlib.util.spec_from_file_location(
-        "comparison_runtime", runtime / "tools/skill_eval_compare.py")
+        "comparison_runtime", runtime / "tools/skill_eval/compare/core.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     config, repo = configuration(tmp_path, ids=("one",))
@@ -1012,7 +1013,7 @@ def test_changed_runtime_controllers_reject_execution_and_report_without_calls(t
     assert "src/inferrsi/harness/executor/local_process.py" in module.CONTROLLERS
     assert "src/inferrsi/apps/storage/artifacts.py" in module.CONTROLLERS
     assert "src/inferrsi/apps/integrations/anthropic/request_guard.py" in module.CONTROLLERS
-    assert "tools/skill_eval_artifact_guidance.py" in module.CONTROLLERS
+    assert "tools/skill_eval/compare/artifact_guidance.py" in module.CONTROLLERS
     # Each owner of the split trial path is frozen: composed entry, rules and host.
     for owner in ("apps/workflows", "benchmark", "harness/executor"):
         assert f"src/inferrsi/{owner}/skill_evaluation.py" in module.CONTROLLERS
@@ -1065,7 +1066,7 @@ def test_unverifiable_custom_grader_cannot_produce_a_pair_outcome(tmp_path):
     # by hash, so this exam has no trusted re-derivation.
     grader = tmp_path / "custom_verifier.py"
     grader.write_text(
-        (ROOT / "tools/skill_eval_verifier.py").read_text(encoding="utf-8")
+        (ROOT / "tools/skill_eval/compare/verifier.py").read_text(encoding="utf-8")
         + "\n# custom exam marker\n",
         encoding="utf-8",
     )

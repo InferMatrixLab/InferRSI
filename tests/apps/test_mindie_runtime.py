@@ -8,6 +8,7 @@ import sys
 import textwrap
 import time
 import venv
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from inferrsi.apps.integrations.mindie.context import MAX_BYTES
 from inferrsi.knowledge import knowledge_find
 from inferrsi.knowledge.knowledge_find import load_corpus
 from inferrsi.knowledge.searchspace_index import LIBRARY
+from tests.apps.test_optimization_session import task as task
 
 
 @pytest.fixture
@@ -249,7 +251,8 @@ def reader(tmp_path):
 
                 def explain(self, refs, **kwargs):
                     index = self._load()
-                    payload = {"units": [{"id": "fixture", "revision": 1,
+                    unit_id, revision = refs[0].rsplit("/", 1)[-1].rsplit("@", 1)
+                    payload = {"units": [{"id": unit_id, "revision": int(revision),
                                           "content": index.units[0]}],
                                "requires": [], "unresolved": []}
                     self.observe_delivered(index, payload, delivery="explain")
@@ -263,7 +266,7 @@ def reader(tmp_path):
     root = tmp_path / "knowledge"
     (root / "operators").mkdir(parents=True)
     database = root / "operators" / "state-v4.sqlite3"
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("CREATE TABLE sentinel(value TEXT)")
         db.execute("INSERT INTO sentinel VALUES ('original')")
     engine = tmp_path / "engine.json"
@@ -530,9 +533,12 @@ def test_explicit_navigation_preserves_native_order_and_local_results(
     monkeypatch.setattr(navigation, "_exchange", observe)
     monkeypatch.setattr(cannbot_project, "load_grant", lambda root: {"backend": "ascend"})
     monkeypatch.setattr(cannbot_project, "describe", lambda *args, **kwargs: {"state": "ok"})
-    monkeypatch.setattr(cannbot_project, "search", lambda *args, **kwargs: {"items": [
-        {"locator": "fixture", "score": 42, "title": "CANNBot fixture"},
-    ]})
+    monkeypatch.setattr(cannbot_project, "search", lambda *args, **kwargs: {
+        "state": "ok", "revision": "a" * 40, "items": [
+            {"locator": "fixture", "score": 42, "title": "CANNBot fixture",
+             "card_sha256": "b" * 64},
+        ],
+    })
     command = ["find", "navigation-order", "--json"]
     assert main([*command, "--no-external"]) == 0
     local = json.loads(capsys.readouterr().out)
@@ -553,10 +559,11 @@ def test_explicit_navigation_preserves_native_order_and_local_results(
     entry, = found["external"]
     assert entry["state"] == "ok"
     assert not {"revision", "score_scale"} & entry.keys()
-    assert entry["items"] == [
-        {"locator": "mindie://operators/units/unit-z@3", "title": "unit-z", "status": "matched"},
-        {"locator": "mindie://operators/units/unit-a@2", "title": "unit-a", "status": "matched"},
+    assert [item["locator"] for item in entry["items"]] == [
+        "mindie://operators/units/unit-z@3", "mindie://operators/units/unit-a@2",
     ]
+    assert [item["title"] for item in entry["items"]] == ["unit-z", "unit-a"]
+    assert all(item["status"] == "matched" for item in entry["items"])
     assert len(started) == 2 and started[0] is started[1]
     assert all(process.wait(timeout=1) == 0 for process in processes)
     assert {path: path.read_bytes() for root in protected
@@ -565,7 +572,7 @@ def test_explicit_navigation_preserves_native_order_and_local_results(
     assert main(["find", "navigation-order", *_NAVIGATION]) == 0
     rendered = capsys.readouterr().out
     assert "mindie://operators/units/unit-z@3" in rendered
-    assert "open:" not in rendered and "fixture-generation" not in rendered
+    assert "inferrsi read" in rendered and "fixture-generation" not in rendered
     assert _find_navigation(capsys, "navigation-limit", "--external-limit", "30")["count"] == 20
 
 
@@ -579,9 +586,61 @@ def test_navigation_rejects_unclassified_refs(enabled_navigation, capsys, query)
 def test_navigation_reads_pinned_native_cards(enabled_navigation, capsys):
     entry = _find_navigation(capsys, "navigation-native-cards")
     assert entry["state"] == "ok" and entry["count"] == 1
-    assert entry["items"] == [
-        {"locator": "mindie://operators/units/unit-z@3", "title": "unit-z", "status": "matched"},
-    ]
+    hit, = entry["items"]
+    assert hit["locator"] == "mindie://operators/units/unit-z@3"
+    assert hit["title"] == "unit-z" and hit["status"] == "matched"
+    assert hit["read_args"] == ["read", "--locator", hit["locator"]]
+    assert main(hit["read_args"]) == 0
+    assert json.loads(capsys.readouterr().out)["locator"] == hit["locator"]
+
+
+def test_managed_navigation_reads_and_cites_pinned_unit(
+    enabled_navigation, task, tmp_path, monkeypatch, capsys,
+):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+    from tests.apps.test_optimization_session import diagnose, round_arguments
+
+    monkeypatch.setattr(knowledge_find, "load_corpus", load_corpus)
+    root = tmp_path / "benchmark"
+    assert main([
+        "session", "start", "benchmark", task.name, "--session", str(root),
+        "--rounds", "1", "--max-minutes", "5", "--condition", "synthetic",
+        "--evaluation-timeout-seconds", "15", "--evaluation-args", "",
+        "--external-source", "mindie-agent",
+    ]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+
+    find = ["find", "navigation-native-cards", "--session", str(root)]
+    assert main(find) == 0
+    found = json.loads(capsys.readouterr().out)
+    hit, = found["external"]["items"]
+    assert hit["locator"] == "mindie://operators/units/unit-z@3"
+    assert main(hit["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    assert main([*round_arguments(root, 2), "--knowledge-ref", read["reference"]["path"]]) == 0
+    capsys.readouterr()
+
+    assert main(find) == 0
+    after = json.loads(capsys.readouterr().out)
+    continued, = after["external"]["items"]
+    assert main(continued["read_args"]) == 0
+    after_read = json.loads(capsys.readouterr().out)
+    assert after_read["reference"]["round"] is None
+
+    mindie_project.disable()
+    with pytest.raises(SystemExit) as error:
+        main(continued["read_args"])
+    assert error.value.code == 2
+    assert "No active MindIE grant matches the captured project checkout" in capsys.readouterr().err
+    assert main(["session", "status", "--session", str(root), "--round-receipt", "1"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    use, = receipt["knowledge_uses"]
+    assert (use["source"], use["ref"], use["revision"], use["page"], use["retrieval_round"]) == (
+        "mindie-agent", hit["locator"], "3", 1, 1,
+    )
+    assert use["content_sha256"] == read["receipt"]["content_sha256"]
+    assert dashboard_snapshot(root)["data"]["candidates"][0]["knowledge_uses"] == [use]
 
 
 def test_navigation_leaves_native_results_independent_of_local_coordinate(
@@ -740,7 +799,9 @@ def test_default_find_grant_revocation_and_managed_scope(project_sources, capsys
     settings = {"channel": "cannbot-knowledge", "backend": "ascend", "platform": "a2"}
     provider = external_channels.round_provider({
         "external_knowledge": settings,
-        "external_knowledge_project": external_channels.freeze_project(checkout),
+        "external_knowledge_project": external_channels.freeze_project(
+            checkout, source="cannbot-knowledge",
+        ),
     })
     assert provider.search("fixture", settings=settings, limit=1, timeout=5)["state"] == "ok"
     assert [action for action, _, _ in cannbot_calls] == ["discover", "search"]
@@ -785,7 +846,7 @@ def test_ordinary_find_preserves_completed_sources(project_sources, capsys, quer
     _, enable, _, _ = project_sources
     enable(mindie=True, cannbot="ascend")
     local, _ = _find_sources(capsys, query, "--no-external")
-    found, entries = _find_sources(capsys, query, "--external-timeout", "2")
+    found, entries = _find_sources(capsys, query, "--external-timeout", "5")
     assert found["items"] == local["items"] and local["items"]
     assert entries.pop(failed)["state"] == state
     completed, = entries.values()

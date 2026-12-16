@@ -18,10 +18,12 @@ from inferrsi.benchmark import registry
 from inferrsi.harness import manager
 from inferrsi.harness.manager import session_runtime_identity
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
 
 
 @pytest.fixture
-def experiment(tmp_path, monkeypatch, capsys, request):
+def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
     source = tmp_path / "source/inferrsi"
     source.mkdir(parents=True)
     from importlib.resources import files
@@ -41,11 +43,12 @@ def experiment(tmp_path, monkeypatch, capsys, request):
     if card_budget is not None:
         qwen = actual / "benchmark/tasks/qwen21-denoise-npu/task.json"
         requirement = json.loads(qwen.read_text(encoding="utf-8"))["knowledge_delivery"]
+        requirement.pop("decision")  # Replay the v1 request along with the v1 bytes.
         requirement["scenario"] = "diffusion.t2i"
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True)
-        shutil.copyfile(actual / "knowledge/data" / card, corpus / card)
+        (corpus / card).write_bytes((legacy_records / Path(card).name).read_bytes())
         if card_budget == "one-card":
             card_budget = len(KnowledgeReader().read(requirement["ref"]).content["record.json"])
         requirement["context_bytes"] = card_budget
@@ -376,13 +379,14 @@ def test_required_card_delivery_controls_pair_eligibility(
             assert "Delivered UTF-8 bytes" in text and "Requested bytes" not in text
 
 
-def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
+def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path, legacy_records):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.apps.workflows.campaign import capture_context, create_campaign
 
     create_campaign(tmp_path, "single-delivery")
     task = "qwen21-denoise-npu"
     manifest = json.loads((compare.task_resources(task) / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, task)
     reader = KnowledgeReader()
     for budget in (frozen["context_bytes"], 1024):
@@ -417,12 +421,15 @@ def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
     (1024, [65536], "differs"), (1024, [1024, 65536], "exceeded"),
     (65536, [65536, 131072], "differs"),
 ])
-def test_historical_find_keeps_retry_limits(tmp_path, limit, declared, expected_gap):
+def test_historical_find_keeps_retry_limits(
+    tmp_path, limit, declared, expected_gap, legacy_records,
+):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.harness.records.knowledge_capture import prepare_capture, store_capture
     from inferrsi.knowledge.context_projection import assemble_context_text
 
     manifest = json.loads((compare.task_resources("qwen21-denoise-npu") / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, "qwen21-denoise-npu")
     del frozen["budget_source"]
     frozen["context_bytes"] = limit
@@ -617,7 +624,36 @@ def test_default_cli_requires_environment_and_discovers_both_tasks(capsys, monke
     assert not list(tmp_path.iterdir())
 
 
-def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
+def test_unspecified_target_cannot_freeze_authored_actions(tmp_path, capsys, monkeypatch):
+    task = "qwen21-denoise-npu"
+    directory = tmp_path / task
+    shutil.copytree(compare.task_resources(task), directory)
+    path = directory / "task.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = compare.task_resources
+    monkeypatch.setattr(compare, "task_resources",
+                        lambda n: directory if n == task else original(n))
+    root = tmp_path / "unscoped"
+    with pytest.raises(SystemExit) as refused:
+        main(["benchmarks", "compare", "--environment-id", "software-control",
+              "--output", str(root)])
+    assert refused.value.code == 2
+    assert "qwen_image_21_eager_t2i" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_legacy_unsealed_preparation_and_off_runtime_boots(
+    tmp_path, capsys, legacy_package, monkeypatch,
+):
+    monkeypatch.setattr(compare, "files", lambda _: legacy_package)
+    tasks = legacy_package / "benchmark/tasks"
+    monkeypatch.setattr(compare, "task_resources", lambda name: tasks / name)
+    task = tasks / "qwen21-denoise-npu/task.json"
+    manifest = json.loads(task.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    task.write_text(json.dumps(manifest), encoding="utf-8")
     root = tmp_path / "real-corpus-comparison"
     assert main(["benchmarks", "compare", "--environment-id", "software-control",
                  "--output", str(root)]) == 0
@@ -627,6 +663,12 @@ def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
     plan = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
     assert "knowledge_delivery" in plan["task_settings"]["qwen21-denoise-npu"]
     assert "knowledge_delivery" not in plan["task_settings"]["moe-forward-npu"]
+    on = next(t for t in prepared["trials"]
+              if t["condition"] == "on" and t["task"] == "qwen21-denoise-npu")
+    card = plan["task_settings"][on["task"]]["knowledge_delivery"]
+    path = "knowledge/data/skill_library/records/" + card["ref"].split(":", 1)[1] + ".json"
+    on_root = compare._io_path(root / on["workspace"] / "runtime/inferrsi")
+    assert (on_root / path).read_bytes() == (legacy_package / path).read_bytes()
     off = next(trial for trial in prepared["trials"]
                if trial["condition"] == "off" and trial["task"] == "qwen21-denoise-npu")
     assert "Knowledge argv" not in compare._prompt(root, plan, off, root / off["workspace"])
@@ -688,6 +730,46 @@ def test_preparation_separates_corpus_and_preserves_shared_runtime(experiment):
         assert corpus.exists() is (trial["condition"] == "on")
     status = operation(experiment, "status")
     assert [trial["state"] for trial in status["trials"]] == ["pending", "pending"]
+
+
+def test_off_runtime_omits_installed_and_authored_knowledge(tmp_path):
+    source = tmp_path / "package"
+    private = {"_release_intake_generation.txt", "_atomic/knowledge/seal.json",
+               "_atomic/skills/card.md", "knowledge/data/card.json",
+               "knowledge/atoms/claim.json", "knowledge/compositions/card.json"}
+    shared = {"knowledge/atomic/reader.py", "benchmark/tasks/task/task.json"}
+    for name in private | shared:
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"fixture")
+    root = tmp_path / "plan"
+    root.mkdir()
+    decision = {"purpose": "mechanism", "target": {"backend": "ascend"}}
+    settings = {"task": {"knowledge_delivery": {"decision": decision}}}
+    compare._prepare_at({"tasks": ["task"], "repeats": 1}, {}, source, settings, root)
+    plan, _ = compare._load(root)
+    assert set(plan["runtime_files"]) == shared
+    assert set(plan["knowledge_files"]) == private
+    on, off = plan["trials"]
+    conditions = root / on["workspace"] / on["knowledge_conditions_file"]
+    assert json.loads(conditions.read_bytes()) == decision["target"]
+    assert "knowledge_conditions_file" not in off
+    assert not (root / off["workspace"] / conditions.name).exists()
+    conditions.write_bytes(b"{}")
+    assert compare._runtime_error(root, plan, on, 1) == "changed_knowledge_conditions"
+    with pytest.raises(ValueError, match="Frozen comparison runtime changed"):
+        compare._load(root)
+    conditions.unlink()
+    assert compare._runtime_error(root, plan, on, 1) == "missing_knowledge_conditions"
+    for trial, expected in ((on, shared | private), (off, shared)):
+        runtime = root / trial["workspace"] / "runtime/inferrsi"
+        assert set(compare._manifest(runtime)) == expected
+    # A previously frozen common manifest could put the seal and pin in both arms.
+    plan["runtime_files"].update(plan["knowledge_files"])
+    for name in private:
+        (runtime / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(source / name, runtime / name)
+    assert compare._runtime_error(root, plan, off, 1) == "changed"
 
 
 def test_dispatch_once_and_serial_order(experiment):

@@ -9,8 +9,8 @@ from pathlib import Path
 
 from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import DATA, ROOT, source_repo
-from tools import skill_eval_compare as compare
-from tools import skill_eval_improve as improve
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.compare import improve as improve
 
 
 def configuration(root):

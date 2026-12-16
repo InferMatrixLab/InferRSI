@@ -1,75 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "vllm_omni.common.omni.stage_ownership_and_search",
   "title": "vLLM-Omni stage ownership and constrained execution search",
   "repo": "vllm_omni",
   "backend": "common",
   "component": "omni",
   "scenario": "omni.*",
-  "status": "imported",
+  "tags": ["pipeline", "stage_config", "replica_affinity", "transport", "search_space"],
   "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
-  "translations": {
-    "zh-CN": {
-      "title": "vLLM-Omni 阶段所有权与受约束执行搜索",
-      "summary": "调整部署、并行、批处理或执行模式前，先梳理流水线契约、副本亲和性与传输生命周期。"
-    }
-  },
-  "tags": [
-    "pipeline",
-    "stage_config",
-    "replica_affinity",
-    "transport",
-    "search_space"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
-      "type": "source",
-      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
-    ],
+    "software": ["vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"],
     "conditions": [
       "Choose one concrete model pipeline and record input/output, state, schedule unit, device and termination per stage.",
       "Separate immutable model topology from resolved deployment configuration."
     ]
   },
-  "recommendations": [
-    "Classify each candidate as an existing setting, implementation change or research extension with feasibility and correctness constraints.",
-    "Preserve request/segment identity, replica affinity and producer/consumer completion when changing stage placement or buffering."
-  ],
-  "validation_plan": [
-    "Check config merge/registry and stage completion/abort behavior before exercising actual connectors and ranks.",
-    "Hold workload and model semantics fixed for execution comparisons and validate real output quality before performance claims."
-  ],
   "limitations": [
     "Lower resolution, fewer diffusion steps, quantization and approximate caches require their own quality budgets.",
     "A schema field or accepted configuration is not proof of runtime support for every model/backend combination.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "stages",
+      "locator": "Lines 229–275 and 302–399, stage contracts and terminal-stage validation"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "affinity",
+      "locator": "Lines 465–509, replica binding, release and invalidation"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+      "type": "source",
+      "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+      "accessed_at": "2026-10-14",
+      "id": "connector",
+      "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "classify-change",
+      "text": "Compare the resolved deployment with the model’s stage contracts. Classify each proposal as an available setting, a code change or an unproven extension, and list its constraints.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["stages"],
+      "limitations": ["A configuration field alone cannot establish runtime support."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "The stage schema separates fixed topology from deployment choices.", "revisit_when": ["Review registry or topology validation changes."]}
+    },
+    {
+      "id": "trace-ownership",
+      "text": "Preserve request/segment identity, replica affinity and producer/consumer completion when changing stage placement or buffering.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["stages", "affinity", "connector"],
+      "limitations": ["Verify actual connector completion on the target transport before reusing buffers."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:47:19Z", "reason": "Binding, delivery and reclamation use distinct operations.", "revisit_when": ["Check changes in chunk keys, binding or resource ownership."]}
+    }
+  ],
+  "validation_plan": [
+    "Check config merge/registry and stage completion/abort behavior before exercising actual connectors and ranks.",
+    "Hold workload and model semantics fixed for execution comparisons and validate real output quality before performance claims."
+  ],
+  "translations": {"zh-CN": {"title": "vLLM-Omni 阶段所有权与受约束执行搜索", "summary": "调整部署、并行、批处理或执行模式前，先梳理流水线契约、副本亲和性与传输生命周期。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md"}
 }

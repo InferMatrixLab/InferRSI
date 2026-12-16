@@ -540,7 +540,7 @@ A2 (#408) deleted two more root modules the same way:
 | `inferrsi.summary_chart` | `inferrsi.apps.views.summary_chart` |
 | `inferrsi.benchmark_operations` | `inferrsi.apps.workflows.benchmark_operations` |
 
-`tools/campaign_summary_chart.py` keeps its command line and calls
+`tools/evidence/campaign_summary_chart.py` keeps its command line and calls
 `inferrsi.apps.views.summary_chart:main`, so its arguments, exit codes, output and
 the SVG and Markdown bytes it writes are unchanged. The dashboard, the HTML report
 and the CLI `benchmarks run` command import the canonical modules.

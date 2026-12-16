@@ -1,0 +1,315 @@
+"""Scope and provenance checks over the authored Records, without a device or network."""
+
+import json
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from inferrsi.knowledge.atomic.decision_view import DecisionReader, RecordPin
+from inferrsi.knowledge.atomic.source_catalog import decode_record
+
+RECORDS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library/records"
+CUDA = "vllm_omni.cuda.diffusion.minimax_h3_"
+KV = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
+SP = "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets"
+QWEN = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
+METHOD = "vllm_omni.common.diffusion.measurement_and_profiling"
+
+
+def _read(identity, purpose, *, expect_absent=False, **target):
+    path = RECORDS / (identity + ".json")
+    raw = path.read_bytes()
+    doc = decode_record(path.name, raw)
+    ref = "package:" + identity
+    pin = RecordPin.from_reviewed(ref, "candidate", sha256(raw).hexdigest(), doc)
+    assert pin.verified and not pin.measured
+    last = max(row["review"]["checked_through"] for group in ("claims", "recommendations")
+               for row in doc.get(group, []))
+    now = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    source = {("candidate", ref): raw}
+    reader = DecisionReader("candidate", (pin,), lambda gen, item: source.get((gen, item.ref)))
+    view = reader.read(ref, target=target, purpose=purpose, as_of=now)
+    if expect_absent:
+        assert view is None
+        return
+    assert view is not None
+    assert view.receipt["sha256"] == sha256(view.body).hexdigest()
+    body = json.loads(view.body)
+    assert [r["id"] for r in body["items"]] == [r["id"] for r in view.receipt["delivered"]]
+    assert all(item["limitations"] for item in body["items"])
+    source.clear()
+    assert reader.read(ref, target=target, purpose=purpose, as_of=now) is None
+    return view.body, {item["id"]: item for item in body["items"]}
+
+
+@pytest.mark.parametrize(("identity", "model", "amount", "source", "qualifier"), [
+    (KV, "MiniMax-H3", b"15.80%", b"85d63868", b"One request"),
+    (SP, "MiniMax-H3", b"4.174%", b"c36a9b69", b"hashes differ"),
+    (QWEN, "Qwen-Image-2.1-Turbo", b"2459.6", b"399cc01d1", b"726b21a5e"),
+    (CUDA + "adaln_schedule_cache", "MiniMax-H3", b"1298497", b"635215a9", b"One steady"),
+    (CUDA + "cuda_mxfp8", "MiniMax-H3", b"0.00080053", b"0c248c84", b"One prompt"),
+    (CUDA + "fp32_modulation", "MiniMax-H3", b"39.55", b"7d74126f", b"SKU"),
+    (CUDA + "qk_norm_rope", "MiniMax-H3", b"3.18%", b"0d0d42fe", b"One warmup"),
+    (CUDA + "ref2va_teacache", "MiniMax-H3", b"221240", b"f86bd6ad", b"One illustrated"),
+    (CUDA + "vae_stacked_tiling", "MiniMax-H3", b"4387", b"b1888745", b"three decodes"),
+])
+def test_author_reports_remain_historical(identity, model, amount, source, qualifier):
+    target = {"backend": identity.split(".")[1], "model": model, "engine_version": "0.30.0"}
+    body, items = _read(identity, "observation", **target)
+    assert amount in body and source in body and qualifier in body
+    assert all(item["restrictions"] == ["historical_only"] and item["evidence"]
+               for item in items.values())
+    for purpose in ("effect", "quality"):
+        warning, items = _read(identity, purpose, **target)
+        assert not items and b"missing_measurement" in warning and amount not in warning
+    action, _ = _read(identity, "action", **target)
+    assert amount not in action
+
+
+@pytest.mark.parametrize("version", ["0.28.0", "0.30.0", None])
+def test_layout_audit_tracks_the_port_instead_of_the_measured_revision(version):
+    target = {"model": "MiniMax-H3", "backend": "ascend"}
+    if version:
+        target["engine_version"] = version
+    body, items = _read(KV, "action", **target)
+    assert "check-refresh-accuracy" in items and b"15.80%" not in body
+    if version == "0.30.0":
+        assert [row["id"] for row in items["audit-shards"]["requires"]] == ["kv-layout"]
+    else:
+        assert "audit-shards" not in items
+
+
+def test_qwen_action_cannot_generalize_a_reported_oom_to_another_device():
+    target = dict(model="Qwen-Image-2.1-Turbo", backend="ascend", engine_version="0.31.0",
+                  dtype="BF16", workload="eager-t2i-1280x704-8")
+    for hardware in ("910B1", "910B3"):
+        body, items = _read(QWEN, "action", hardware=hardware, **target)
+        assert "compare-pairs" in items and b"2425.5" not in body
+        assert ("budget-residency" in items) == (hardware == "910B1")
+        assert ("qualify-vae" in items) == (hardware == "910B1")
+
+
+def test_compression_regression_stays_historical_and_separate_from_capacity_checks():
+    identity = "lmdeploy.cuda.llm.kv_quantization_capacity_cost"
+    body, observed = _read(identity, "observation", backend="cuda")
+    assert observed["capacity-counterexample"]["restrictions"] == ["historical_only"]
+    assert b"2186.7 to 2027.0" in body and b"5.888 to 6.348" in body
+    target = dict(model="Qwen3-30B-A3B-Base", hardware="H200",
+                  workload="ShareGPT-c64-n5000", backend="cuda")
+    for purpose in ("effect", "quality"):
+        warning, items = _read(identity, purpose, **target)
+        assert not items and b"missing_measurement" in warning and b"2186.7" not in warning
+    body, items = _read(identity, "action", **target)
+    assert [row["id"] for row in items["qualify-capacity"]["requires"]] == ["quantizer-modes"]
+    assert b"2027.0" not in body
+
+
+def test_fa3_hardware_gate_does_not_hide_the_dispatch_audit():
+    identity = "flashattention.cuda.attention.generation_specific_dispatch"
+    for hardware in ("H100", "H800", "B200"):
+        target = dict(backend="cuda", hardware=hardware)
+        _, claims = _read(identity, "mechanism", **target)
+        assert "entry-points" in claims
+        assert ("fa3-capability" in claims) == (hardware in {"H100", "H800"})
+        _, actions = _read(identity, "action", **target)
+        assert "audit-dispatch" in actions
+
+
+def test_triton_tutorial_restricts_kernel_advice_to_the_reviewed_backends():
+    identity = "triton.common.kernel.bandwidth_fusion_resource_limits"
+    for backend in ("cuda", "rocm", "ascend"):
+        _, actions = _read(identity, "action", backend=backend)
+        assert ("test-fusion" in actions) == (backend in {"cuda", "rocm"})
+
+
+def test_profiling_method_needs_no_claim_of_device_performance():
+    _, methods = _read(METHOD, "procedure", backend="rocm")
+    assert len(methods) == 4 and all(m["use"] == "procedure" for m in methods.values())
+    _, actions = _read(METHOD, "action", backend="rocm")
+    assert [r["id"] for r in actions["split-traces"]["requires"]] == [
+        "timing-boundaries", "stage-attribution",
+    ]
+    assert all(row["evidence"] for row in actions["split-traces"]["requires"])
+
+
+def test_upstream_review_keeps_trial_payloads_with_the_source_project():
+    review = "vllm_omni.common.diffusion.upstream_review_gates"
+    body, actions = _read(review, "action", backend="cuda")
+    assert b"campaign" not in body.lower()
+    item = actions["link-evidence"]
+    assert "with the source project" in item["text"] and "digest" in item["text"]
+    assert {r["id"] for r in item["requires"]} == {
+        "source-identity", "output-ownership", "final-checks", "revision-pair",
+    }
+    refs = [source for row in item["requires"] for source in row["evidence"]]
+    assert refs and all(len(source["content_sha256"]) == 64 for source in refs)
+    assert {r["id"] for r in actions["freeze-evaluator"]["requires"]} == {
+        "independent-evaluator", "revision-pair",
+    }
+
+
+def test_mxfp8_conversion_advice_is_bound_to_the_reviewed_engine():
+    target = dict(model="MiniMax-H3", backend="cuda")
+    for version in ("0.29.0", "0.30.0"):
+        _, actions = _read(CUDA + "cuda_mxfp8", "action", engine_version=version, **target)
+        assert "record-device" in actions
+        for name in ("verify-conversion", "separate-paths"):
+            assert (name in actions) == (version == "0.29.0")
+
+
+def test_bf16_reference_and_dispatch_are_separate_checks():
+    target = dict(model="MiniMax-H3", backend="cuda")
+    for dtype in ("BF16", "FP16"):
+        _, actions = _read(CUDA + "qk_norm_rope", "action", dtype=dtype, **target)
+        assert "verify-dispatch" in actions
+        assert ("validate-tolerance" in actions) == (dtype == "BF16")
+
+
+def test_modulation_guard_keeps_both_review_findings():
+    _, actions = _read(CUDA + "fp32_modulation", "action", model="MiniMax-H3", backend="cuda")
+    requirements = actions["guard-kernel"]["requires"]
+    assert {r["id"] for r in requirements} == {"platform-guard", "column-stride"}
+    comments = {e["url"].rsplit("/", 1)[-1] for r in requirements for e in r["evidence"]
+                if "/pulls/comments/" in e["url"] and len(e["content_sha256"]) == 64}
+    assert comments == {"3809815474", "3809815639"}
+
+
+@pytest.mark.parametrize(("record", "action", "requirements"), [
+    ("codec_constants_and_state", "isolate-codec", {"codebooks", "stream-history"}),
+    ("fixed_customvoice_prompt", "check-prompt", {"prefix-key", "request-text"}),
+    ("graph_batching_state_ownership", "check-replay", {"slot-ownership", "prefill-padding"}),
+])
+def test_qwen_tts_visible_only_for_the_reviewed_model_and_backend(record, action, requirements):
+    identity = "qwen3_tts_engine.ascend.audio." + record
+    model = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    target = dict(model=model, backend="ascend")
+    _, actions = _read(identity, "action", **target)
+    assert set(actions) == {action}
+    assert {row["id"] for row in actions[action]["requires"]} == requirements
+    for other in ({"backend": "ascend"}, dict(model=model, backend="cuda")):
+        _, actions = _read(identity, "action", **other)
+        assert not actions
+    for purpose in ("effect", "quality"):
+        _read(identity, purpose, expect_absent=True, **target)
+    if action == "isolate-codec":
+        for dtype in ("BF16", "FP16"):
+            _, items = _read(identity, "mechanism", dtype=dtype, **target)
+            assert set(items) == requirements | ({"snake-dispatch"} if dtype == "BF16" else set())
+
+
+def test_audio_diagnostics_keep_archived_failures_scoped_to_fish_guidance():
+    identity = "vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap"
+    target = dict(model="fishaudio/drama-3", backend="cuda")
+    _, actions = _read(identity, "action", **target)
+    assert len(actions) == 42
+    for action in actions.values():
+        report, = (source for source in action["evidence"]
+                   if source["url"].endswith("/diagnostic-lessons.md"))
+        assert "INCONCLUSIVE" in report["locator"]
+        assert report["commit"] in report["url"]
+        assert report["content_sha256"] == (
+            "e102d4f08ad6d67dee5c061c6cc1685e70b097fb936b81dbf0ec6d50abbc68e7"
+        )
+        assert any("B300 diagnostics, lines " in limit for limit in action["limitations"])
+    assert "652–662" in actions["align-padding-history"]["limitations"][0]
+    assert "zero replacements" in actions["count-replacements"]["limitations"][0]
+    assert len(actions["check-mixed-state"]["evidence"]) == 3
+    for purpose in ("effect", "quality"):
+        _read(identity, purpose, expect_absent=True, **target)
+    _, other = _read(identity, "action", model="MiniMax-H3", backend="cuda")
+    assert not other
+
+
+@pytest.mark.parametrize(("identity", "action", "basis"), [
+    ("sglang.common.llm.parallelism_and_extension", "trace-placement", {"groups", "pd"}),
+    ("sglang.common.llm.runtime_radix_hicache", "balance-cache-refs", {"radix", "components"}),
+    ("sglang.common.llm.tuning_and_validation", "retain-failures",
+     {"warmup", "reporting", "metrics"}),
+    ("vllm.common.llm.bounded_serving_measurement", "freeze-config",
+     {"parallel-rules", "world-size", "sampling"}),
+    ("vllm.common.llm.extension_correctness_gates", "check-boundaries", {"connector", "sampler"}),
+    ("vllm.common.llm.runtime_and_kv_ownership", "account-draft-and-kv",
+     {"step", "pool", "draft-slots", "delay-release", "send-complete"}),
+    ("sglang_omni.common.audio.serving_and_streaming_quality", "investigate-load",
+     {"outcomes", "tts-run"}),
+    ("sglang_omni.common.omni.extension_lifecycle_validation", "test-late-result",
+     {"integration", "lifetime", "races"}),
+    ("sglang_omni.common.omni.pipeline_state_and_transport", "check-handoff",
+     {"transport", "abort"}),
+    ("strata.common.llm.architecture_search_space", "budget-window",
+     {"residency", "verification"}),
+    ("strata.common.llm.controlled_execution_tuning", "repeat-pairs",
+     {"calibration", "bench"}),
+    ("strata.common.llm.engine_validation_contract", "freeze-gates",
+     {"paired-run", "report"}),
+])
+def test_engine_guidance_cites_the_action_without_delivering_linked_skills(identity, action, basis):
+    body, actions = _read(identity, "action", backend="cuda")
+    assert len(actions) == 2
+    evidence = actions[action]["evidence"]
+    doc = json.loads((RECORDS / (identity + ".json")).read_bytes())
+    expected = {item["url"]: item["locator"] for item in doc["sources"] if item["id"] in basis}
+    assert len(expected) == len(evidence) == len(basis)
+    assert {item["url"]: item["locator"] for item in evidence} == expected
+    assert all(item["commit"] in item["url"] and "#L" in item["url"] for item in evidence)
+    assert b"skill_documents" not in body and b"data/skill_library" not in body
+    for purpose in ("effect", "quality"):
+        _read(identity, purpose, expect_absent=True, backend="cuda")
+
+
+@pytest.mark.parametrize(("slug", "action", "basis"), [
+    ("cross_stream_dependency", "trace-streams", {"dependencies", "sync-target"}),
+    ("evaluation_completion", "time-completion", {"submission", "completion"}),
+    ("post_detachment_buffer_lifetime", "trace-owner", {"graph-release", "backend-retention"}),
+])
+def test_mlx_action_keeps_its_backend_and_both_implementation_constraints(slug, action, basis):
+    identity = "mlx.mlx.execution." + slug
+    _, claims = _read(identity, "mechanism", backend="mlx")
+    assert set(claims) == basis
+    _, actions = _read(identity, "action", backend="mlx")
+    assert set(actions) == {action}
+    assert {item["id"] for item in actions[action]["requires"]} == basis
+    _, other = _read(identity, "action", backend="cuda")
+    assert not other
+    for purpose in ("quality", "effect"):
+        _read(identity, purpose, expect_absent=True, backend="mlx")
+
+
+@pytest.mark.parametrize(("slug", "action", "basis", "invariant"), [
+    ("bounded_windowed_replay", "check-keep", {"retention", "guards", "ring-size"},
+     b"keep_tokens >= window_size + max_backtracking_tokens"),
+    ("speculative_verification_budget", "sweep-cost", {"prefix", "objective", "minimum"},
+     b"empty curve"),
+    ("zero_overhead_deferred_scheduling", "audit-overlap", {"order", "stale", "default"},
+     b"EngineArgs"),
+])
+def test_deepinfer_actions_preserve_code_preconditions_without_measured_claims(
+    slug, action, basis, invariant,
+):
+    identity = "deepinfer.common.llm." + slug
+    body, claims = _read(identity, "mechanism", backend="cuda")
+    assert invariant in body
+    _, actions = _read(identity, "action", backend="cuda")
+    assert {row["id"] for row in actions[action]["requires"]} == basis
+    for key in basis:
+        assert claims[key]["evidence"]
+        for source in claims[key]["evidence"]:
+            assert source["commit"] in source["url"]
+            assert len(source["content_sha256"]) == 64
+    for purpose in ("quality", "effect"):
+        _read(identity, purpose, expect_absent=True, backend="cuda")
+
+
+def test_xdit_allows_zero_warmup_without_promising_quality_or_ascend_support():
+    identity = "xdit.cuda.diffusion.parallelism_freshness_and_topology"
+    body, items = _read(identity, "mechanism", backend="cuda")
+    assert set(items) == {"usp", "cfg", "warmup", "freshness"}
+    assert b"warmup_steps=0" in body and b"PixArt" in body
+    _, actions = _read(identity, "action", backend="cuda")
+    assert [r["id"] for r in actions["qualify-pipeline"]["requires"]] == ["freshness", "warmup"]
+    for purpose in ("quality", "effect"):
+        _read(identity, purpose, backend="cuda", expect_absent=True)
+    body, items = _read(identity, "action", backend="ascend")
+    assert not items and b"warmup_steps=0" not in body

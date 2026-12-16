@@ -23,7 +23,7 @@ git show v0.1.4:tests/fixtures/kv_reclamation/candidate.py
 - [Live pilot inputs and results record](../evidence/kv-live-pilot-20261031/results/README.md)
 
 The bundles retain eleven references to removed paths. Resolve those paths at
-`v0.1.4`. To verify the retained hashes, run `python -m tools.validate_evidence`.
+`v0.1.4`. To verify the retained hashes, run `python -m tools.evidence.validate_evidence`.
 
 ## What the evidence does and does not show
 

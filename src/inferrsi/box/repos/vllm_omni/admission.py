@@ -1,14 +1,17 @@
-"""Cross-process HTTP admission middleware for native vLLM-Omni video serving."""
+"""Cross-process HTTP admission gate and middleware for native vLLM-Omni video serving."""
 
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from hmac import compare_digest
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
-from ..vllm_common.admission import ALWAYS_OPEN, WINDOW_HEADER, Admission
-from .engine_hook import SOCKET_ENV
+from .engine_hook import SOCKET_ENV, remaining
 
+WINDOW_HEADER = b"x-inferrsi-box-window"
+ALWAYS_OPEN = frozenset({"/health", "/metrics"})
 ADMITTED_HEADER = b"x-inferrsi-box-admitted-monotonic"
 OMNI_EVAL_PATHS = frozenset({"/v1/videos/sync", "/v1/models"})
 OMNI_PUBLIC_READ = frozenset({"/v1/models", "/version", "/load", "/ping"})
@@ -16,6 +19,63 @@ OMNI_PUBLIC_READ = frozenset({"/v1/models", "/version", "/load", "/ping"})
 # Async POST /v1/videos spawns background work that outlives the HTTP response and
 # is therefore refused (404) before reaching the ASGI app.
 OMNI_PUBLIC_POST = frozenset({"/v1/videos/sync"})
+
+
+class Admission:
+    """Atomically switch HTTP mode and drain all flock leases before an engine change."""
+
+    def __init__(self, directory: Path):
+        self.mode = directory / "gate.mode"
+        self.lock = directory / "gate.lock"
+        self.isolation = directory / "gate.isolated"
+
+    def initialize(self) -> None:
+        self.lock.touch(mode=0o600, exist_ok=False)
+        self.set_mode(b"open")
+
+    def isolate(self) -> None:
+        self.isolation.touch(mode=0o600)
+
+    def set_mode(self, mode: bytes) -> None:
+        temporary = self.mode.with_suffix(".tmp")
+        temporary.write_bytes(mode)
+        temporary.replace(self.mode)
+
+    @contextmanager
+    def drain(self, deadline: float):
+        from fcntl import LOCK_EX, LOCK_NB, flock
+
+        self.set_mode(b"closed")
+        with self.lock.open("rb") as lock:
+            while True:
+                remaining(deadline)
+                try:
+                    flock(lock, LOCK_EX | LOCK_NB)
+                    break
+                except BlockingIOError:
+                    sleep(min(remaining(deadline), 0.01))
+            yield
+
+    @contextmanager
+    def admit(self, tokens: list[bytes]):
+        from fcntl import LOCK_NB, LOCK_SH, flock
+
+        try:
+            lock = self.lock.open("rb")
+        except FileNotFoundError:
+            yield False
+            return
+        with lock:
+            try:
+                flock(lock, LOCK_SH | LOCK_NB)
+                mode = self.mode.read_bytes()
+            except (BlockingIOError, FileNotFoundError):
+                yield False
+            else:
+                yield not self.isolation.exists() and (
+                    (not tokens and mode == b"open")
+                    or (len(tokens) == 1 and len(mode) == 32 and compare_digest(tokens[0], mode))
+                )
 
 
 def _public_omni_route(method: str, path: str) -> bool:

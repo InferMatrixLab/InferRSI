@@ -9,11 +9,15 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_evolution import run_indexer_evolution
+from inferrsi.harness.manager.search.indexer_evolution import collect_session_trace_evidence
+from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
 from inferrsi.knowledge.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     RankingPolicy,
     RankingSpace,
 )
+from tests.fixtures.service_reuse import begin
+from tests.fixtures.service_reuse import campaign as campaign
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_FIXTURE = REPO_ROOT / "tests/fixtures/indexer/development.json"
@@ -163,7 +167,7 @@ def test_cli_refuses_existing_output_and_incomplete_provider_flags(tmp_path, cap
     assert not (tmp_path / "missing_provider").exists()
 
 
-def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys):
+def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys, legacy_records):
     """CLI ``--dev-session`` ingests a real-layout service_reuse session and emits H1 policy."""
     svc = tmp_path / "svc_session"
     (svc / "knowledge").mkdir(parents=True)
@@ -273,6 +277,53 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
         json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))
     )
     assert cand.receipt() == report["frozen_candidate"]["candidate_receipt"]
+
+
+def test_indexer_ingests_scoped_captures_from_new_attempt_plan(campaign, tmp_path, capsys):
+    args = campaign["start"]
+    legacy_option = args.index("--evaluation-mode")
+    del args[legacy_option:legacy_option + 2]
+    config = json.loads(campaign["config"].read_text(encoding="utf-8"))
+    guard = {"max_rounds_without_refresh": 3}
+    _write_json(campaign["config"], {**config, "reference_guard": guard})
+    begin(campaign)
+
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    manifest = json.loads((root / "campaign.json").read_bytes())
+    assert plan["schema_version"] == ATTEMPT_PLAN_SCHEMA
+    assert "evaluation_mode" not in plan and "evaluation_mode" not in manifest
+    assert plan["ranking_policy"] == DEFAULT_RANKING_POLICY.configuration()
+
+    assert main(["find", "前缀缓存", "--session", str(root), "--limit", "1", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert main(found["items"][0]["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    captures = [root / receipt["reference"]["path"] for receipt in (found, read)]
+    retained = [path.read_bytes() for path in captures]
+
+    summary, find_entry, read_entry = collect_session_trace_evidence(
+        [root], output_dir=tmp_path / "trace",
+    )
+    assert [find_entry["path"], read_entry["path"]] == captures
+    trace = json.loads(summary["path"].read_bytes())
+    assert "evaluation_mode" not in trace
+    assert trace["comparison"] == {"protocol": "reference_then_candidate"}
+    assert trace["service_lifetime"] == {"scope": "attempt"}
+    assert trace["ranking_policy"] == DEFAULT_RANKING_POLICY.configuration()
+    assert [query["entrypoint"] for query in trace["knowledge_queries"]] == ["find", "read"]
+    assert [path.read_bytes() for path in captures] == retained
+
+    for name, ranking in (
+        ("empty-policy", {}),
+        ("ordinary-receipt", DEFAULT_RANKING_POLICY.receipt()),
+    ):
+        _write_json(root / "plan.json", {**plan, "ranking_policy": ranking})
+        _write_json(root / "campaign.json", {**manifest, "ranking_policy": ranking})
+        output = tmp_path / name
+        with pytest.raises(ValueError, match="Frozen ranking policy"):
+            collect_session_trace_evidence([root], output_dir=output)
+        assert not output.exists()
 
 
 def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):
@@ -826,26 +877,13 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
     from inferrsi.knowledge.atomic_build import build_generation
     from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
     from inferrsi.knowledge.catalog import packaged_skill_id
-    from inferrsi.knowledge.knowledge_operations import Bundle
-    from tests.knowledge.pinned_library_fixtures import read_v034_library_original
-    from tests.knowledge.test_atomic_casebooks import ATOMS, canonical
+    from tests.knowledge.pinned_library_fixtures import stage_v034_skill_registry
     from tests.knowledge.test_atomic_reader import allow
-    from tests.knowledge.test_atomic_workflows import LIBRARY, RELEASE, workflow_sources
+    from tests.knowledge.test_atomic_workflows import RELEASE, workflow_sources
 
     skill_names = ("cite-check-downstream-pr", "claim-contract")
     author, pinned = workflow_sources(tmp_path, skill_names)
-    selector = ATOMS / "skill-library.v0-3-4.index.json"
-    registry_atom = json.loads(selector.read_bytes())
-    (filename,) = registry_atom["content"]
-    raw_registry = read_v034_library_original("skill-index.json")
-    shutil.copy2(selector, author / "atoms" / selector.name)
-    (pinned / LIBRARY / "skill-index.json").parent.mkdir(parents=True, exist_ok=True)
-    (pinned / LIBRARY / "skill-index.json").write_bytes(raw_registry)
-    index_bundle = Bundle(registry_atom["metadata"], {filename: raw_registry}, {})
-    (author / "skill-registry.json").write_bytes(canonical({
-        "ref": "package:" + index_bundle.metadata["id"], "revision": index_bundle.revision,
-    }))
-    subset_skills = json.loads(raw_registry)["skills"]
+    subset_skills = json.loads(stage_v034_skill_registry(author, pinned))["skills"]
     staged_atomic = tmp_path / "staged-atomic"
     generation = build_generation(
         author,
@@ -862,7 +900,7 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
         rel = Path(directory).relative_to(src_pkg).as_posix()
         ignored = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
         if rel == "knowledge":
-            ignored |= {"atoms", "compositions", "skill-registry.json"}
+            ignored |= {"atoms", "compositions"}
         elif rel == "knowledge/data":
             ignored.add("skill_library")
         return ignored

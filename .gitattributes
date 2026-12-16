@@ -35,9 +35,6 @@
 /plugins/inferrsi-dsh/vendor/yaml.cjs linguist-generated=true linguist-vendored=true
 
 # Keep held historical originals out of newly exported source archives.
-/src/inferrsi/knowledge/atoms/platforms/ascend-operator-profiling.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md export-ignore
-/src/inferrsi/knowledge/atoms/platforms/ascend-operator-tuning.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-tuning/SKILL.md export-ignore
-/src/inferrsi/knowledge/atoms/platforms/ascendc-tiling-design.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md export-ignore

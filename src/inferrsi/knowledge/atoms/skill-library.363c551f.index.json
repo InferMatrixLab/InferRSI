@@ -1,5 +1,6 @@
 {
   "authority": "package",
+  "register_skills": true,
   "metadata": {
     "id": "skill-library.363c551f.index",
     "kind": "knowledge",

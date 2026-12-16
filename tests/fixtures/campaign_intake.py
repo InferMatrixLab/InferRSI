@@ -66,7 +66,8 @@ def write_start_record(arguments, *, overrides=None):
                 "protocol.quality_comparator": cmp,
                 "protocol.quality_limit": q["tolerance" if relative else "threshold"],
                 "protocol.service_lifecycle": "fixture owned process",
-                "protocol.profiling": "yes" if "profile" in cfg["commands"] else "no",
+                "protocol.profiling": "yes"
+                if "profile" in cfg["commands"] or "profiler" in cfg else "no",
                 "optimization.workload": cfg["conditions"]["workload"],
                 "optimization.model": cfg["conditions"]["model"],
                 "protocol.timing_boundary": cfg["conditions"]["timing_scope"],

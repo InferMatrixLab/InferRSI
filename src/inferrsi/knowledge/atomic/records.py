@@ -5,35 +5,199 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterator
+from datetime import datetime, timezone
+from functools import cached_property
 
 from .decision_cards import DecisionSource
+from .decision_view import DecisionReader, DecisionView, RecordPin
 from .generation import InstalledGeneration
 from .knowledge_find import Document, launcher, load_documents
 from .knowledge_operations import Bundle, _json, _sources
-from .read_contract import PinnedRead
+from .read_contract import DecisionQuery, PinnedRead
 from .reader import AtomicReader, GroupDelivery
 from .source_catalog import _scoped_records
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class InstalledRecords:
-    def __init__(self, source: InstalledGeneration, reader: AtomicReader) -> None:
+    def __init__(
+        self, source: InstalledGeneration, reader: AtomicReader, *, retain: bool = False,
+    ) -> None:
         self.source = source
         self.reader = reader
+        self._operations = ("retain",) if retain else ()
 
-    def catalog_record(self, record_id: str) -> dict:
+    @cached_property
+    def _pins(self) -> dict[str, RecordPin]:
+        """Classify immutable composition inputs, never cache a grant or decision."""
+        pins = {}
+        for ref, entry in self.source.compositions.items():
+            if not ref.startswith("package:") or entry["kind"] != "knowledge":
+                continue
+            revision = entry["revision"]
+            _, bundle = self.source.read_resolved(ref, revision=revision)
+            if (bundle.metadata.get("entrypoint") != "record.json"
+                    or bundle.metadata.get("index_type") == "packaged-skill"):
+                continue
+            record = json.loads(bundle.content["record.json"])
+            if record.get("schema_version") == 1:
+                continue
+            if record.get("schema_version") != 2 or not self.supports(ref):
+                raise ValueError("Unsupported installed Record composition")
+            original = bundle.metadata["sources"][0]["sha256"]
+            pins[ref] = RecordPin.from_reviewed(ref, revision, original, record)
+        return pins
+
+    def scoped(self, ref: str) -> bool:
+        return ref in self._pins
+
+    def _open_reviewed(self, generation: str, pin: RecordPin) -> bytes | None:
+        if (not self.source.release_pinned or self.source.generation != generation
+                or self._pins.get(pin.ref) != pin):
+            return None
+        ref, revision = pin.ref, pin.revision
+        if self._selection(ref, revision, "L0").receipt["status"] != "delivered":
+            return None
+        card = self._assemble_l1(ref, revision)
+        if card is None:
+            return None
+        _, bundle = self.source.read_resolved(ref, revision=revision)
+        resource = "record.json" if bundle.metadata.get("skill_documents") else None
+        original = self._selection(ref, revision, "L3", resource=resource)
+        if original.receipt["status"] != "delivered":
+            return None
+        atom, = original.receipt["delivered"]
+        if atom.get("source_range_verification") != "verified_at_build":
+            return None
+        raw, = original.bodies
+        record = json.loads(raw)
+        # Reassemble the complete L1 route before filtering. A partially
+        # readable claim list must never be filled in from the L3 original.
+        required = {"claims", "recommendations", "sources", "verification",
+                    "limitations", "when"} & record.keys()
+        if (_json(record) != _json(json.loads(bundle.content["record.json"]))
+                or not required <= card.record.keys()
+                or any(k not in record or _json(record[k]) != _json(v)
+                       for k, v in card.record.items())):
+            raise ValueError("Installed Record decision inputs disagree")
+        return raw
+
+    def decision_reader(self, *, by_value: bool = False) -> DecisionReader:
+        """Share the installation's exact pins and grants with Knowledge operations."""
+        def allow_actions(pin):
+            return self._selection(pin.ref, pin.revision, "L2").receipt["status"] == "delivered"
+
+        return DecisionReader(self.source.generation, tuple(self._pins.values()),
+                              self._open_reviewed, allow_actions, by_value=by_value)
+
+    def allows_history(self, request: PinnedRead) -> bool:
+        return (request.history is True and request.layer == "L3" and request.decision is None
+                and request.registered is None
+                and request.revision == self._pins[request.ref].revision
+                and self.decision_reader().allows_original(request.ref))
+
+    def documents(
+        self, query: DecisionQuery | None, *, repo: str | None = None, tier: str | None = None,
+        scenario: str | None = None, backend: str | None = None,
+    ) -> dict[str, Document]:
+        if query is None or not self._pins:
+            return {}
+        docs = self.decision_reader().documents(
+            target=query.target, purpose=query.purpose, as_of=_now(), clock=_now,
+            repo=repo, tier=tier, scenario=scenario, backend=backend,
+        )
+        return {doc.qualified: doc for doc in docs}
+
+    def decision_view(self, request: PinnedRead) -> DecisionView:
+        ref, revision = request.ref, request.revision
+        query = request.decision
+        if (query is None or request.history or request.layer not in (None, "L0", "L1", "L2")
+                or request.material or request.resource is not None or request.omit_resources
+                or request.compact or request.finding is not None):
+            raise ValueError("Record v2 requires a decision query or an explicit historical read")
+        if revision != self._pins[ref].revision:
+            raise ValueError("Record decision revision unavailable")
+        if request.layer == "L2" and query.purpose != "action":
+            raise ValueError("Record action unavailable")
+        view = self.decision_reader().read(
+            ref, target=query.target, purpose=query.purpose, as_of=_now,
+            max_bytes=request.max_bytes, registered=request.registered,
+        )
+        if view is None:
+            raise ValueError("Record decision unavailable")
+        return view
+
+    def refresh_contexts(self, query: DecisionQuery, contexts: list[dict]) -> None:
+        self.decision_reader().refresh_contexts(query, _now, contexts)
+
+    def _catalog_header(self, ref: str) -> dict | None:
+        """Inventory is not a historical request. Exclude all free-text fields."""
+        pin = self._pins[ref]
+        if (not self.source.release_pinned
+                or self._selection(ref, pin.revision, "L0").receipt["status"] != "delivered"):
+            return None
+        _, bundle = self.source.read_resolved(ref, revision=pin.revision)
+        record = json.loads(bundle.content["record.json"])
+        fields = ("id", "repo", "tier", "backend", "status", "scenario")
+        header = {k: record[k] for k in fields if k in record}
+        header.update(title=record["id"], summary="", sources=[], revision=pin.revision,
+                      knowledge_generation=self.source.generation, requires_decision=True)
+        return header
+
+    @staticmethod
+    def _with_decision(header: dict, view: DecisionView) -> dict:
+        del header["requires_decision"]
+        header.update(decision_view=json.loads(view.body), decision_receipt=view.receipt)
+        return header
+
+    def catalog_record(self, record_id: str, *, decision: DecisionQuery | None = None) -> dict:
         ref = f"package:{record_id}"
-        if self.supports(ref):
+        if self.scoped(ref):
+            header = self._catalog_header(ref)
+            if header is not None:
+                if decision is None:
+                    return header
+                view = self.decision_reader().read(
+                    ref, target=decision.target, purpose=decision.purpose, as_of=_now,
+                )
+                if view is None:
+                    raise ValueError("Record decision unavailable")
+                return self._with_decision(header, view)
+        elif self.supports(ref):
             record = self._material(ref, self.source.compositions[ref]["revision"])
             if record is not None:
                 return record
         raise ValueError(f"Unknown knowledge ID: {record_id}")
 
-    def catalog_records(self) -> Iterator[dict]:
+    def _inventory(self) -> Iterator[tuple[str, dict]]:
         for ref, entry in self.source.compositions.items():
-            if self.supports(ref):
+            if self.scoped(ref):
+                record = self._catalog_header(ref)
+            elif self.supports(ref):
                 record = self._material(ref, entry["revision"])
-                if record is not None:
-                    yield record
+            else:
+                continue
+            if record is not None:
+                yield ref, record
+
+    def catalog_records(self, *, decision: DecisionQuery | None = None) -> Iterator[dict]:
+        if decision is None or not self._pins:
+            for _, record in self._inventory():
+                yield record
+            return
+        inventory = dict(self._inventory())
+        views = self.decision_reader().read_many(
+            [ref for ref in inventory if self.scoped(ref)],
+            target=decision.target, purpose=decision.purpose, clock=_now,
+        )
+        for ref, record in inventory.items():
+            if not self.scoped(ref):
+                yield record
+            elif (view := views.get(ref)) is not None and view.receipt["delivered"]:
+                yield self._with_decision(record, view)
 
     def supports(self, ref: str) -> bool:
         entry = self.source.compositions.get(ref)
@@ -63,10 +227,13 @@ class InstalledRecords:
             layer=layer,
             max_bytes=sys.maxsize,
             context={},
+            operations=self._operations,
             resource=resource,
         )
 
     def _material(self, ref: str, revision: str) -> dict | None:
+        if self.scoped(ref):
+            return None
         if revision != self.source.compositions[ref]["revision"]:
             return None
         _, bundle = self.source.read_resolved(ref, revision=revision)
@@ -95,6 +262,11 @@ class InstalledRecords:
         return (documents[0], len(_json(record))) if documents else None
 
     def decision_source(self, ref: str, revision: str) -> DecisionSource | None:
+        if self.scoped(ref):
+            return None
+        return self._assemble_l1(ref, revision)
+
+    def _assemble_l1(self, ref: str, revision: str) -> DecisionSource | None:
         delivery = self._selection(ref, revision, "L1")
         if delivery.receipt["status"] != "delivered":
             return None
@@ -137,6 +309,10 @@ class InstalledRecords:
         material_bytes: int,
     ) -> dict:
         ref = document.qualified
+        if self.scoped(ref):
+            if not document.requires_decision:
+                raise ValueError("Record v2 requires a scoped decision view")
+            return document.view(score=score)
         revision = self.source.compositions[ref]["revision"]
         args = ("read", ref, "--revision", revision, "--material", "--omit-resources")
         view = document.view(score=score, query_tokens=query_tokens, read_args=args)
@@ -161,6 +337,8 @@ class InstalledRecords:
 
     def read(self, request: PinnedRead) -> dict:
         ref, revision = request.ref, request.revision
+        if self.scoped(ref):
+            return self.decision_view(request).payload()
         if request.layer == "L1":
             return self._decision(request)
         if request.compact or request.finding is not None or request.max_bytes is not None:

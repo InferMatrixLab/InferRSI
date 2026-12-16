@@ -1,21 +1,29 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "cache_dit.common.diffusion.residual_cache_calibration",
+  "title": "Cache-DiT residual reuse needs model- and schedule-specific calibration",
   "tier": "peer",
   "repo": "cache_dit",
   "backend": "common",
   "component": "diffusion",
   "scenario": "diffusion.*",
-  "title": "Cache-DiT residual reuse needs model- and schedule-specific calibration",
-  "status": "imported",
+  "tags": ["dbcache", "residual_reuse", "approximation", "calibration", "request_state", "transfer_hypothesis"],
   "summary": "DBCache skips intermediate transformer work using residual similarity, with computed boundary blocks and warmup controlling approximation.",
-  "tags": [
-    "dbcache",
-    "residual_reuse",
-    "approximation",
-    "calibration",
-    "request_state",
-    "transfer_hypothesis"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["Upstream advertises NVIDIA, AMD and Ascend support; individual model/backend combinations remain unverified here"],
+    "software": ["vipshop/cache-dit at a57c826d3527736a0d1f1b0243d47568c350eb5f; later revisions need reinspection"],
+    "conditions": [
+      "A supported block adapter/forward pattern and explicit request-local cache state",
+      "Model, dtype, CFG branches, scheduler, step count and thresholds are fixed for an evaluation"
+    ]
+  },
+  "limitations": [
+    "Residual reuse is approximate; thresholds from example prompts are not portable quality guarantees.",
+    "Combined README speedup illustrations do not isolate the contribution of caching, and are not imported as local gains.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -23,36 +31,46 @@
       "type": "technical_document",
       "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
       "accessed_at": "2026-10-15",
-      "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265"
+      "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265",
+      "id": "cache-api",
+      "locator": "CACHE_API.md lines 214–250 and 290–321. Per-block overrides, DBCache boundary blocks, disabled caching during warmup and the residual threshold."
     },
     {
       "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/README.md",
       "type": "technical_document",
       "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
       "accessed_at": "2026-10-15",
-      "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30"
+      "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30",
+      "id": "feature-matrix",
+      "locator": "README lines 15 and 93. Combined caching, calibration, parallelism, quantization and offloading features."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "Upstream advertises NVIDIA, AMD and Ascend support; individual model/backend combinations remain unverified here"
-    ],
-    "software": [
-      "vipshop/cache-dit at a57c826d3527736a0d1f1b0243d47568c350eb5f; later revisions need reinspection"
-    ],
-    "conditions": [
-      "A supported block adapter/forward pattern and explicit request-local cache state",
-      "Model, dtype, CFG branches, scheduler, step count and thresholds are fixed for an evaluation"
-    ]
-  },
   "claims": [
     {
+      "id": "boundary-blocks",
       "kind": "upstream_reported",
-      "description": "DBCache uses computed leading blocks to estimate change and optional trailing blocks to refine approximate hidden states; warmup and residual thresholds alter reuse."
+      "use": "mechanism",
+      "description": "DBCache computes leading blocks to estimate residual change and can run trailing blocks to refine the reused hidden state. Warmup and the residual threshold control reuse.",
+      "when": {},
+      "evidence_refs": ["cache-api"],
+      "limitations": ["The API describes an approximation. A threshold or block count in the example does not establish an acceptable quality loss for a new pipeline."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-12T23:55:38Z",
+        "reason": "Fn supplies the initial blocks for estimating the L1 difference. Bn refines the approximate state. The example configures both alongside warmup and a residual threshold.",
+        "revisit_when": ["The adapter changes how it computes the residual, runs boundary blocks or bypasses reuse during warmup."]
+      }
     },
     {
+      "id": "context-overrides",
       "kind": "upstream_reported",
-      "description": "The source supports per-transformer settings for multi-transformer models and shows distinct settings for separate block groups."
+      "use": "mechanism",
+      "description": "cache-dit gives each blocks instance a cache context. ParamsModifier can override the shared configuration for individual groups.",
+      "when": {},
+      "evidence_refs": ["cache-api"],
+      "limitations": ["Separate cache contexts share a configuration by default. Distinct settings require explicit overrides for the corresponding block groups."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:55:38Z", "reason": "The API describes multiple transformers and block groups and shows ParamsModifier assigning different thresholds.", "revisit_when": ["The cache context owner or ParamsModifier precedence changes."]}
     }
   ],
   "downstream_impact": [
@@ -61,20 +79,25 @@
     "vllm-ascend: calibrate with the NPU dtype/kernel stack instead of inheriting CUDA thresholds."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "isolate-cache",
+      "text": "Record the effective configuration per block group. Keep prompts, seeds, scheduler, precision, parallelism and calibrator fixed. Compare cache disabled with one cache configuration at a time, checking output quality and latency on the target stack.",
+      "when": {},
+      "requires": [{"ref": "package:cache_dit.common.diffusion.residual_cache_calibration", "id": "boundary-blocks"}, {"ref": "package:cache_dit.common.diffusion.residual_cache_calibration", "id": "context-overrides"}],
+      "evidence_refs": ["feature-matrix"],
+      "limitations": ["Treat this as an experiment for a supported diffusion adapter. The upstream feature matrix combines techniques and provides no isolated gain or transferable quality bound."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-12T23:55:38Z",
+        "reason": "The effective thresholds depend on per-group overrides. A comparison that also changes the calibrator or parallel layout cannot attribute the difference to DBCache.",
+        "revisit_when": ["The model, scheduler, branch layout, adapter or precision changes."]
+      }
+    }
   ],
   "validation_plan": [
     "Evaluate diverse prompts/seeds/resolutions and short/long schedules; retain final image/video quality and intermediate residual/cache-hit diagnostics.",
     "Reset state between requests, CFG branches and transformers; test cancellation and a subsequent uncached request.",
     "Measure denoise and end-to-end latency separately; isolate cache, compile, quantization and parallelism before testing a combined recipe."
-  ],
-  "limitations": [
-    "Residual reuse is approximate; thresholds from example prompts are not portable quality guarantees.",
-    "Combined README speedup illustrations do not isolate the contribution of caching, and are not imported as local gains.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

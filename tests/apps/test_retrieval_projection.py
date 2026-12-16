@@ -201,6 +201,13 @@ def test_public_redaction_preserves_complete_text(private, replacement):
     assert public_value({"text": text}) == {"text": expected}
 
 
+def test_public_value_preserves_safe_pinned_mindie_locator():
+    locator = "mindie://operators/units/unit-z@3"
+    assert public_value(locator) == locator
+    assert public_value(f"{locator}?token=synthetic-secret") == "mindie:/[redacted-path]"
+    assert public_value("mindie://secret/units/unit-z@3") == "mindie:/[redacted-path]"
+
+
 @pytest.mark.parametrize("declarations", [None, False, {}, [None], ["invalid"]])
 def test_v1_ignores_unsupported_top_level_declarations(campaign, declarations):
     path = campaign / "search/round-2.json"

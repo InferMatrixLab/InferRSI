@@ -2,16 +2,22 @@
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from ..evaluator.measurement import explain, profile_evidence, validate_mechanism
-from ..profiler import project
+from ..profiler.summary import project_with_paths, select_trace
 from ..records import load_profile_receipt, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
+from .analysis_policy import (
+    DEFAULT_ANALYSIS_POLICY,
+    AnalysisPolicy,
+    managed_analysis_policy,
+)
+from .attribution import bounded_json
 from .profile import replay_profile
 
 
@@ -71,6 +77,7 @@ def compare_diagnostics(
     manifest_sha256: str | None = None,
     reference_regions: Sequence[str] = (),
     family_size: int = 1,
+    scope_domain: str | None = None,
 ) -> dict:
     """Compare elapsed quantities on matching retained trace windows."""
     return _compare_profiles(
@@ -78,12 +85,24 @@ def compare_diagnostics(
         baseline_revision=baseline_revision, candidate_revision=candidate_revision,
         repetitions=repetitions, scopes=scopes, manifest=manifest,
         manifest_sha256=manifest_sha256, reference_regions=reference_regions,
-        family_size=family_size,
+        family_size=family_size, scope_domain=scope_domain,
     ).evidence
 
 
 def _unavailable(reason: str, *, coverage_gap: str | None = None) -> _Comparison:
     return _Comparison({"status": "unavailable", "reason": reason}, coverage_gap=coverage_gap)
+
+
+def _matches_binding(
+    binding: object, capture: DiagnosticCapture, revision: str, scope_domain: str | None
+) -> bool:
+    if not isinstance(binding, dict) or type(binding.get("repetition")) is not int:
+        return False
+    fields = {"member": None, **binding}
+    # Leave an undeclared domain (even null) in fields so exact equality rejects it.
+    if scope_domain is not None and fields.pop("scope_domain", None) != scope_domain:
+        return False
+    return fields == {**asdict(capture), "revision": revision}
 
 
 def _compare_profiles(
@@ -100,6 +119,7 @@ def _compare_profiles(
     reference_regions: Sequence[str] = (),
     family_size: int = 1,
     include_analysis: bool = False,
+    scope_domain: str | None = None,
 ) -> _Comparison:
     if (
         not repetitions
@@ -170,38 +190,16 @@ def _compare_profiles(
                     raise ValueError("Diagnostic workload, rank, clock, window or metric mismatch")
                 contract = identity
                 summary = replay_profile(root, receipt)
-                member = c.member
-                if "traces" in summary:
-                    choices = [t for t in summary["traces"]
-                               if (c.member == t["member"] if c.member is not None else
-                                   str(t["summary"]["coverage"]["rank"]) == c.rank)]
-                    if len(choices) != 1:
-                        raise ValueError("Select one unambiguous archive member or trace rank")
-                    member, summary = choices[0]["member"], choices[0]["summary"]
-                elif c.member is not None:
-                    raise ValueError("Single trace cannot select an archive member")
+                member, summary = select_trace(summary, member=c.member, rank=c.rank)
                 if c.clock != summary["coverage"]["clock"]:
                     raise ValueError("Diagnostic clock does not match the trace")
-                trace_rank = summary["coverage"]["rank"]
-                if trace_rank is not None and c.rank != str(trace_rank):
-                    raise ValueError("Diagnostic rank does not match the trace")
                 binding = planned.get(receipt.attempt_id)
-                entry = {**asdict(c), "revision": receipt.revision}
-                if (
-                    not isinstance(binding, dict)
-                    or type(binding.get("repetition")) is not int
-                    or {"member": None, **binding} != entry
-                ):
+                if not _matches_binding(binding, c, receipt.revision, scope_domain):
                     return _unavailable(
                         "Capture does not match its frozen diagnostic binding",
                         coverage_gap=f"Frozen binding mismatch for {arm} repetition {rep}",
                     )
-                projected = project(summary, scopes)
-                paths = sorted(
-                    (row["domain"], tuple(row["path"]))
-                    for row in summary["scopes"]
-                    if row["path"][-1] in projected["breakdown"]
-                )
+                projected, paths = project_with_paths(summary, scopes, scope_domain=scope_domain)
                 if scope_identity is not None and paths != scope_identity:
                     raise ValueError("Diagnostic scope path or clock domain mismatch")
                 scope_identity = paths
@@ -221,10 +219,82 @@ def _compare_profiles(
         evidence = profile_evidence(
             *sides, reference_regions=reference_regions, family_size=family_size
         )
-        scope_paths = {path[-1]: (domain, path) for domain, path in scope_identity or ()}
-        return _Comparison(evidence, references, scope_paths)
+        return _Comparison(evidence, references, scope_identity or {})
     except (OSError, ValueError, RecursionError) as error:
         return _unavailable(str(error))
+
+
+# All non-decisive observed values from evaluator.measurement._paired_change,
+# including "undefined" when any baseline repetition is zero.
+_UNCERTAIN_OBSERVATIONS = frozenset({
+    "insufficient_pairs",
+    "no_clear_change",
+    "raw_normalized_conflict",
+    "undefined",
+})
+
+DEFAULT_PAIRED_METHOD = "paired_scope_medians_ranked_by_candidate_duration"
+POLICY_PAIRED_METHOD = "analysis_policy_v1_paired_hotspot_ranking"
+
+
+def _resolve_policy(policy: AnalysisPolicy | Mapping | str | None) -> AnalysisPolicy:
+    if policy is None:
+        return DEFAULT_ANALYSIS_POLICY
+    if isinstance(policy, AnalysisPolicy):
+        return policy
+    return managed_analysis_policy(policy)
+
+
+def rank_paired_regions(
+    regions: Mapping[str, Mapping],
+    policy: AnalysisPolicy = DEFAULT_ANALYSIS_POLICY,
+) -> tuple[list[str], dict[str, float]]:
+    """Order paired ``profile_evidence`` regions under ``policy``.
+
+    Computes ``paired_candidate_share`` strictly from one fixed denominator
+    ``sum(max(0, candidate_median))`` across the projected regions (never from
+    ``measurement.py``'s median of per-repetition shares), so default H0 is
+    strictly order-equivalent to ``(-candidate_median, name)`` even when
+    per-repetition totals vary. Returns ``(ranked_names, policy_scores)``,
+    where ``policy_scores`` are the policy's own scores (not fields of
+    ``profile_evidence``).
+    """
+    weights = policy.weights
+    w_cand = weights["paired_candidate_share"]
+    w_reg = weights["paired_confirmed_regression"]
+    w_unc = weights["paired_uncertain_share"]
+    min_share = weights["min_share"]
+
+    total_cand = sum(
+        max(0.0, float(regions[name]["candidate_median"])) for name in regions
+    )
+    scored: list[tuple[float, float, str]] = []
+    policy_scores: dict[str, float] = {}
+    for name in sorted(regions):
+        entry = regions[name]
+        base_med = float(entry["baseline_median"])
+        cand_med = float(entry["candidate_median"])
+        duration_share = cand_med / total_cand if total_cand > 0.0 and cand_med > 0.0 else 0.0
+        if duration_share < min_share:
+            continue
+        observed = entry.get("observed")
+        # observed == "increase" comes from paired per-repetition ratio intervals
+        # (measurement.py:_paired_change), whereas cand_med and base_med are
+        # separate arm medians. When they disagree (observed == "increase" yet
+        # cand_med <= base_med), the median-duration delta is non-positive and
+        # intentionally contributes 0.0 here via max(0.0, cand_med - base_med).
+        reg_delta_share = (
+            max(0.0, cand_med - base_med) / total_cand
+            if observed == "increase" and total_cand > 0.0
+            else 0.0
+        )
+        uncertain_share = duration_share if observed in _UNCERTAIN_OBSERVATIONS else 0.0
+        score = w_cand * duration_share + w_reg * reg_delta_share + w_unc * uncertain_share
+        policy_scores[name] = score
+        scored.append((score, cand_med, name))
+
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    return [item[2] for item in scored], policy_scores
 
 
 def _analysis_report(
@@ -232,6 +302,8 @@ def _analysis_report(
     baseline: list[DiagnosticCapture],
     options: dict,
     bindings_sha256: str | None,
+    *,
+    policy: AnalysisPolicy = DEFAULT_ANALYSIS_POLICY,
 ) -> AnalysisReport:
     evidence = comparison.evidence
     regions = evidence.get("regions", {})
@@ -240,9 +312,12 @@ def _analysis_report(
         "candidate_revision": options["candidate_revision"],
         "scopes": list(options["scopes"]),
         "repetitions": sorted(rep for rep in options["repetitions"] if type(rep) is int),
+        "analysis_policy": policy.receipt(),
     }
     if comparison.references:
         capture = baseline[0]
+        if "scope_domain" in options:
+            conditions["scope_domain"] = options["scope_domain"]
         conditions.update({
             "bindings_sha256": bindings_sha256,
             "comparison": capture.comparison,
@@ -250,15 +325,17 @@ def _analysis_report(
             "rank": capture.rank,
             "clock": capture.clock,
             "window": capture.window,
-            "reference_regions": evidence.get("reference_regions", []),
+            "reference_regions": list(evidence.get("reference_regions", [])),
         })
     if evidence["status"] != "available":
         gap = comparison.coverage_gap or evidence["reason"]
     else:
         gap = None if regions else "No projected stage scopes in the retained pairs"
     hotspots = []
+    filtered_scope_count = 0
     if gap is None:
-        ranked = sorted(regions, key=lambda name: (-regions[name]["candidate_median"], name))
+        ranked, _ = rank_paired_regions(regions, policy)
+        filtered_scope_count = len(regions) - len(ranked)
         for name in ranked:
             domain, path = comparison.scopes[name]
             hotspots.append({
@@ -268,15 +345,19 @@ def _analysis_report(
                 "baseline_median_us": regions[name]["baseline_median"],
                 "candidate_median_us": regions[name]["candidate_median"],
             })
+    conditions["filtered_scope_count"] = filtered_scope_count
+    method = (
+        DEFAULT_PAIRED_METHOD if policy == DEFAULT_ANALYSIS_POLICY else POLICY_PAIRED_METHOD
+    )
     return {
         "schema_version": 1,
         "source": "retained_profile_replay",
         "formal_evidence": False,
         "required_formal_evidence": ["executor_performance_samples", "executor_quality_samples"],
         "status": "available" if gap is None else "unavailable",
-        "method": "paired_scope_medians_ranked_by_candidate_duration",
+        "method": method,
         "conditions": conditions,
-        "evidence_references": comparison.references,
+        "evidence_references": [dict(ref) for ref in comparison.references],
         "hotspots": hotspots,
         "coverage_gaps": [gap] if gap else [],
         "retest_request": {"action": "replay_with_matching_retained_profiles", "reason": gap}
@@ -284,8 +365,7 @@ def _analysis_report(
     }
 
 
-def compare_manifest(root, doc, *, bindings_sha256=None, include_analysis=False):
-    """Replay frozen diagnostic bindings, optionally with a versioned Analyzer report."""
+def _replay_manifest(root, doc, *, bindings_sha256, include_analysis):
     if not isinstance(doc, dict):
         raise ValueError("expected diagnostic comparison object")
     options = {key: doc[key] for key in ("baseline_revision", "candidate_revision", "repetitions",
@@ -310,9 +390,16 @@ def compare_manifest(root, doc, *, bindings_sha256=None, include_analysis=False)
                          for s in mechanism["expect"] if "region" in s):
         raise ValueError("mechanism cites a scope outside the projection")
     try:
+        if "scope_domain" in doc:
+            if doc["scope_domain"] not in ("host", "device"):
+                raise ValueError("expected scope_domain to be host or device")
+            options["scope_domain"] = doc["scope_domain"]
         frozen = root / "plan.json"
-        if frozen.exists():
-            spec = service_io.read(frozen).get("profiler")
+        if frozen.is_symlink() or frozen.exists():
+            plan_doc, _ = bounded_json(frozen, service_io.JSON_SIZE_LIMIT)
+            if service_io.is_service_record(plan_doc):
+                service_io.no_fingerprints(plan_doc)
+            spec = plan_doc.get("profiler")
             if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
                          or any(c.get("workload") != spec["workload"]
                                 for c in [*doc["baseline"], *doc["candidate"]])):
@@ -324,7 +411,47 @@ def compare_manifest(root, doc, *, bindings_sha256=None, include_analysis=False)
         )
     except (OSError, ValueError) as error:
         comparison = _unavailable(str(error))
+    return comparison, base, options, mechanism
+
+
+def paired_analysis_reports(
+    root: Path,
+    doc: dict,
+    *,
+    bindings_sha256: str | None,
+    baseline_policy: AnalysisPolicy,
+    candidate_policy: AnalysisPolicy,
+) -> tuple[AnalysisReport, AnalysisReport]:
+    """Rank one verified manifest order twice. Replay other orders independently."""
+    comparison, base, options, _ = _replay_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=True
+    )
+    return (
+        _analysis_report(comparison, base, options, bindings_sha256, policy=baseline_policy),
+        _analysis_report(comparison, base, options, bindings_sha256, policy=candidate_policy),
+    )
+
+
+def compare_manifest(
+    root,
+    doc,
+    *,
+    bindings_sha256=None,
+    include_analysis=False,
+    analysis_policy: AnalysisPolicy | Mapping | str | None = None,
+):
+    """Replay frozen diagnostic bindings, optionally with a versioned Analyzer report."""
+    resolved_policy = (
+        _resolve_policy(analysis_policy)
+        if (include_analysis or analysis_policy is not None)
+        else None
+    )
+    comparison, base, options, mechanism = _replay_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=include_analysis
+    )
     result = {"evidence": comparison.evidence, "mechanism": explain(mechanism, comparison.evidence)}
     if include_analysis:
-        result["analysis_report"] = _analysis_report(comparison, base, options, bindings_sha256)
+        result["analysis_report"] = _analysis_report(
+            comparison, base, options, bindings_sha256, policy=resolved_policy
+        )
     return result

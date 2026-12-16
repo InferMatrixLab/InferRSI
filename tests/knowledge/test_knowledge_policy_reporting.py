@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 
 SHA = "a" * 40
 
@@ -209,13 +209,14 @@ class RunnerTests(unittest.TestCase):
 from pathlib import Path
 from unittest.mock import Mock, patch
 sys.path.insert(0, os.environ["FIXTURE_ROOT"])
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 args = sys.argv[2:]
 def arg(name): return args[args.index(name) + 1]
 if "--report-exit" in args:
     sys.argv = [sys.argv[1]] + args
-    runpy.run_path(str(Path(os.environ["FIXTURE_ROOT"]) / "tools/check_knowledge_model_policy.py"),
-                   run_name="__main__")
+    script = Path(os.environ["FIXTURE_ROOT"]) / "tools/governance/check_knowledge_model_policy.py"
+    sys.path.insert(0, str(script.parent))
+    runpy.run_path(str(script), run_name="__main__")
 counter = Path(os.environ["RUNNER_TEMP"]) / "count"
 count = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(count))
@@ -242,7 +243,7 @@ sys.exit(2)
                    "GITHUB_REPOSITORY": "owner/repo", "FIXTURE_ROOT": str(root),
                    "FIXTURE_MODE": mode, "PYTHONDONTWRITEBYTECODE": "1"}
             completed = subprocess.run(
-                ["/bin/bash", str(root / "tools/run_knowledge_model_policy.sh")],
+                ["/bin/bash", str(root / "tools/governance/run_knowledge_model_policy.sh")],
                 cwd=root, env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual((temp / "count").read_text(), "3", completed.stderr)
             self.assertFalse(list(temp.glob("knowledge-model-policy-*.json")))

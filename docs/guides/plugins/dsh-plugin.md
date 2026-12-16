@@ -11,7 +11,7 @@ runs and campaigns. The manual-install preview implements the DSH slice of
 From the InferRSI source checkout, build the native bundle with Python 3.10+.
 
 ```text
-python -m tools.build_dsh_plugin
+python -m tools.plugins.build_dsh_plugin
 ```
 
 The command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256. Use
@@ -37,9 +37,40 @@ Put `pnpm` on `PATH` for plugin management. For DSH and Node.js setup, see the
 [DeepSeek Harness bundle guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md).
 
 Python 3.10+ must be available to the session's terminal. Core InferRSI
-operations and `skills enter <task-id>` run from the bundled runtime with the base
+operations and `read --task <task-id>` run from the bundled runtime with the base
 interpreter. Install PyYAML for commands that parse skill frontmatter, including
 explicit checkout-skill sources. Comparisons also require Git and a prepared target.
+
+## Check a draft without starting it
+
+In a local Web conversation, open **InferRSI** and click **检查任务** (Check task).
+Incomplete fields are allowed. The button sends a read-only preview request to
+the current Agent, with a unique `request_id` and an inline public Task v1 draft.
+The Agent discovers the installed runtime and passes the draft as UTF-8 JSON on
+stdin to `task preview --stdin --base-dir <absolute-session-cwd> --json`.
+It returns the actual exit code and full preview in the conversation; sending
+the message does not authorize an experiment or install dependencies.
+Local preview also works when the Web page is opened over LAN HTTP. A confirmed
+admission refusal (such as a removed session or unavailable model) leaves the
+form available for correction; a missing or unrecognized receipt remains unknown.
+
+The adapter maps rounds and minutes to numeric `environment.rounds` and
+`environment.max_minutes`. Measurement `repetitions` stays independently missing.
+`vllm-omni` maps to `vllm_omni`; auto, other and PyTorch remain unspecified.
+GPU/NPU, device descriptions and script paths are host hints: they do not choose
+a public backend or invent command arguments. Use a standard Task file to
+specify those inputs. SSH settings and credentials never enter the preview.
+Remote mode disables the button because the SSH allowlist does not support
+`task.preview`; opening or importing the form does not connect SSH.
+
+Repeated clicks cannot resend the same preview. After an unknown delivery,
+choose **查看原会话**, find the original `request_id` and tool receipts, and only
+then explicitly choose a new check if needed. The pending/unknown correlation
+survives a form remount in memory. A full page reload stores no draft or receipt;
+use the original host conversation to recover the delivered request. If no
+record can be found, delivery remains unknown. Nothing is replayed automatically.
+A confirmed preview has separate state from **启动迭代**; **新建检查** allows an
+explicit new preview without changing iteration or SSH connection ownership.
 
 ## Start an iteration from the form
 
@@ -235,7 +266,7 @@ the launcher is `scripts/inferrsi.py`.
   `package.json` `version` and `plugin_version` are `0.0.0+source`, which marks
   it as not a release.
 - For an inference engineering task, select the primary skill by the requested
-  outcome. For example, load `skills enter task-performance` for a performance
+  outcome. For example, load `read --task task-performance` for a performance
   goal and read its returned procedure. Record the actual workload, device,
   engine and benchmark before choosing a supporting query.
 - Use `find "<question>"` to search supporting Cases, Skills and Records. Follow the

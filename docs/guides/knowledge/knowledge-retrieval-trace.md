@@ -211,7 +211,7 @@ Retained older `campaign knowledge`, `benchmarks session knowledge` and
 `campaign capture-context` invocations keep their historical interpretation.
 A path-only receipt records preparation. A matching resource block in a
 verified tool return establishes visibility. Queryless inventory and explicit
-ID assemblies contribute zero searches. [Service-reuse campaigns](../service-reuse-campaigns.md#records-compatibility-and-validation)
+ID assemblies contribute zero searches. [Evaluations with a per-attempt service instance](../service-reuse-campaigns.md#records-compatibility-and-validation)
 retain their source revisions and prepared resources in their own receipt format.
 
 Reasons in a submitted managed hypothesis or a manual optimization log can

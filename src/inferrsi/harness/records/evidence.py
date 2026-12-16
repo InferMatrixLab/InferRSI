@@ -63,6 +63,14 @@ _SENSITIVE_PATH = re.compile(
 )
 
 
+def validate_quality_unit(value) -> None:
+    """Require a named scoring unit, including for dimensionless results."""
+    if not isinstance(value, str) or value.strip().casefold() in {
+        "", "unknown", "unspecified", "n/a"
+    }:
+        raise ValueError("A concrete quality unit is required")
+
+
 def relative_location(value: object) -> str | None:
     """Accept a source location, never a host path or a credential-like filename."""
     if not isinstance(value, str) or not value or len(value) > 240:

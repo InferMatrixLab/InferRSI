@@ -7,8 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import configuration, git
-from tools import skill_eval_compare as compare
-from tools import skill_eval_pr as integration
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.pr import core as integration
 
 
 def dispatch_event(monkeypatch, root, output, inputs, mode, run_id=11):

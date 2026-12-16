@@ -1,0 +1,29 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "claimed-no-pr",
+  "issue": {
+    "number": 1203,
+    "labels": [
+      "kind:task",
+      "status:accepted"
+    ],
+    "owner": "@owner",
+    "progress": {
+      "current_state": "active",
+      "decision_needed": "none",
+      "next_action": "implementer opens a draft PR"
+    }
+  },
+  "claims": [
+    {
+      "author": "@driver",
+      "artifact": "draft PR",
+      "expires": "2026-12-09T09:00:00Z"
+    }
+  ],
+  "pull_requests": [],
+  "stop": {
+    "labels": [],
+    "comments": []
+  }
+}

@@ -1,0 +1,237 @@
+"""Relay fixed InferRSI measurement actions from the agent sandbox to pytest."""
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from uuid import uuid4
+
+
+def _measurement_args(request, project):
+    action = request["action"]
+    if action == "round":
+        hypothesis = request.get("hypothesis")
+        if isinstance(hypothesis, str) and hypothesis.strip():
+            return ["--candidate", str(project), f"--hypothesis={hypothesis}"]
+    elif action == "final":
+        reason = request.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            return [f"--reason={reason}"]
+    raise ValueError("Invalid measurement action or missing declaration")
+
+
+def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign):
+    mailbox = campaign.parent / "agent-measurement"
+    mailbox.mkdir()
+    deadline = time.monotonic() + timeout
+    original_prompt = prompt.read_text(encoding="utf-8")
+    last_round_count = -1
+    retried_without_progress = False
+    final_initiators = {}
+
+    with log.open("wb") as output:
+        while True:
+            returncode = _run_agent_turn(
+                command, prompt, output, project, environment, sandbox_env,
+                deadline, timeout, cli, campaign, mailbox, final_initiators,
+            )
+            status = _session_status(cli, campaign, project, environment, deadline, timeout)
+            if status["state"] == "completed":
+                return None, final_initiators
+
+            remaining = status["round_limit"] - status["allocated_rounds"]
+            if status["blocked_action"]:
+                stop_reason = f"session blocked ({status['blocked_action']})"
+                break
+            if status["remaining_seconds"] <= 0:
+                stop_reason = "session time budget exhausted"
+                break
+            if status["can_finalize"] and not status["no_candidate_selected"]:
+                completed = subprocess.run(
+                    [*cli, "session", "final", "--directory", str(campaign),
+                     "--reason=Independently retest the selected candidate after the agent exited"],
+                    cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
+                    capture_output=True, encoding="utf-8", check=False,
+                )
+                print(completed.stdout, end="", flush=True)
+                if completed.stderr:
+                    print(completed.stderr, end="", flush=True)
+                if completed.returncode:
+                    print("Pytest fallback final retest failed.", flush=True)
+                    completed.check_returncode()
+                _record_final_initiator(final_initiators, campaign, "pytest_fallback")
+                return None, final_initiators
+            if remaining <= 0:
+                stop_reason = "round budget exhausted"
+                break
+            if status["remaining_search_seconds"] <= 0:
+                stop_reason = "search time budget exhausted"
+                break
+
+            completed = status["completed_rounds"]
+            if completed == last_round_count:
+                if retried_without_progress:
+                    stop_reason = "agent retries made no progress"
+                    break
+                retried_without_progress = True
+            else:
+                retried_without_progress = False
+            last_round_count = completed
+            message = f"\n[pytest] Resuming agent with {remaining} round slots remaining.\n"
+            output.write(message.encode("utf-8"))
+            output.flush()
+            prompt.write_text(
+                original_prompt + "\nContinue this campaign without rerunning the baseline. "
+                "The previous agent process exited. Read the settled session state below, "
+                "use its measurement feedback, and try a different hypothesis if needed. "
+                f"Round slots remaining: {remaining}.\n"
+                + json.dumps({key: status[key] for key in (
+                    "state", "next_action", "completed_rounds", "remaining_search_seconds",
+                    "latest_observation", "summary",
+                )}, indent=2),
+                encoding="utf-8",
+            )
+    completed = status["completed_rounds"]
+    allocated = status["allocated_rounds"]
+    limit = status["round_limit"]
+    best = status.get("best")
+    selection = best["kind"] if best else "none"
+    summary = (
+        f"Optimization search stopped: {stop_reason}. "
+        f"Rounds: {completed} completed, {allocated}/{limit} allocated. "
+        f"Selected code: {selection}. Independent retest not completed. "
+        f"Agent exit code: {returncode}."
+    )
+    print(summary, flush=True)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
+    return summary, final_initiators
+
+
+def _record_final_initiator(initiators, campaign, initiator):
+    from inferrsi.harness.manager import read_session_records
+
+    _, state, _ = read_session_records(campaign)
+    for attempt in state["attempts"]:
+        if attempt["kind"] == "final":
+            initiators.setdefault(attempt["attempt_id"], initiator)
+
+
+def _remaining(deadline, command, timeout):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, timeout)
+    return remaining
+
+
+def _session_status(cli, campaign, project, environment, deadline, timeout):
+    completed = subprocess.run(
+        [*cli, "session", "status", "--directory", str(campaign)],
+        cwd=project, env=environment, capture_output=True, encoding="utf-8",
+        timeout=_remaining(deadline, cli, timeout), check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def _unchanged_candidate(campaign, project):
+    from inferrsi.harness.executor import candidates
+    from inferrsi.harness.manager import read_session_records
+
+    plan, state, _ = read_session_records(campaign)
+    parent = state["comparison_parent"]
+    return parent is not None and candidates.identity(
+        project, plan["candidate_includes"],
+    ) == parent["sha256"]
+
+
+def _run_agent_turn(
+    command, prompt, output, project, environment, sandbox_env, deadline, timeout,
+    cli, campaign, mailbox, final_initiators,
+):
+    with prompt.open("rb") as stdin, subprocess.Popen(
+        command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
+        cwd=project, env=sandbox_env,
+    ) as agent:
+        try:
+            while True:
+                returncode = agent.poll()
+                for request in sorted(mailbox.glob("*.request.json")):
+                    response = request.with_name(request.name.replace(".request.", ".response."))
+                    if response.exists():
+                        continue
+                    try:
+                        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                        with os.fdopen(os.open(request, flags), "rb") as stream:
+                            data = json.loads(stream.read(16_384))
+                        action = data["action"]
+                        extra = _measurement_args(data, project)
+                        unchanged = action == "round" and _unchanged_candidate(campaign, project)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
+                    else:
+                        if unchanged:
+                            result = {
+                                "returncode": 2, "stdout": "",
+                                "stderr": "Candidate source is unchanged from the current "
+                                          "comparison reference. Edit files within the frozen "
+                                          "candidate scope before submitting a round.",
+                            }
+                        elif action == "final" and _session_status(
+                            cli, campaign, project, environment, deadline, timeout,
+                        )["no_candidate_selected"]:
+                            result = {
+                                "returncode": 2, "stdout": "",
+                                "stderr": "No optimized candidate selected. "
+                                          "Continue searching while budget permits.",
+                            }
+                        else:
+                            completed = subprocess.run(
+                                [*cli, "session", action, "--directory", str(campaign), *extra],
+                                cwd=project, env=environment, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace",
+                                timeout=_remaining(deadline, command, timeout), check=False,
+                            )
+                            if action == "final":
+                                _record_final_initiator(final_initiators, campaign, "agent")
+                            result = {"returncode": completed.returncode,
+                                      "stdout": completed.stdout, "stderr": completed.stderr}
+                    with tempfile.NamedTemporaryFile(dir=mailbox, delete=False, mode="w",
+                                                     encoding="utf-8") as stream:
+                        json.dump(result, stream)
+                    Path(stream.name).replace(response)
+                if returncode is not None:
+                    return returncode
+                time.sleep(min(0.25, _remaining(deadline, command, timeout)))
+        finally:
+            if agent.poll() is None:
+                agent.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mailbox", type=Path)
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("round").add_argument("--hypothesis", required=True)
+    actions.add_parser("final").add_argument("--reason", required=True)
+    args = parser.parse_args()
+    request_id = uuid4().hex
+    request = args.mailbox / f"{request_id}.request.json"
+    temporary = request.with_suffix(".tmp")
+    request_data = {key: value for key, value in vars(args).items() if key != "mailbox"}
+    temporary.write_text(json.dumps(request_data), encoding="utf-8")
+    temporary.replace(request)
+    response = args.mailbox / f"{request_id}.response.json"
+    while not response.is_file():
+        time.sleep(0.25)
+    result = json.loads(response.read_text(encoding="utf-8"))
+    print(result["stdout"], end="")
+    if result["stderr"]:
+        parser.exit(result["returncode"], result["stderr"])
+    return result["returncode"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

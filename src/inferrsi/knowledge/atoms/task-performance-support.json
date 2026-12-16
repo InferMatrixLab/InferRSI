@@ -16,9 +16,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+        "commit": "85baa5263b92ff871ddec4e87638bd3f77381b08",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
+        "sha256": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
       }
     ],
     "attribution": "InferRSI contributors",
@@ -40,10 +40,10 @@
         "source_index": 0,
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "byte_range": [
-          7280,
-          8933
+          10694,
+          12909
         ],
-        "sha256": "727eaed8281f319c876b739990bc4a9cbd4a2a960dfc67e934967ba448914c26"
+        "sha256": "02bf9fc8dd1495af109a6d3bda6d1f724d46b502cb6550938dc19ee332a15a90"
       }
     }
   },

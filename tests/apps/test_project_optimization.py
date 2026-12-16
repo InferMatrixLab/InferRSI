@@ -482,6 +482,11 @@ def test_cannbot_timeout_keeps_local_ranking_and_final_budget(project, capsys, m
     local = search(local_only[-1])
     assert not budgets and "external" not in local
 
+    def load_grant(root):
+        assert root == source.resolve()
+        return {"backend": "ascend"}
+
+    monkeypatch.setattr(channel, "load_grant", load_grant)
     start(project, capsys, extra=("--cannbot-platform", "a3"))
     state_path = root / "state.json"
     deadline = json.loads(state_path.read_bytes())["deadline"]

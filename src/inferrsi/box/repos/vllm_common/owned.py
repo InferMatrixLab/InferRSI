@@ -16,6 +16,26 @@ from uuid import uuid4
 from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, identifier
 
 
+def remaining(deadline: float) -> float:
+    seconds = deadline - monotonic()
+    if seconds <= 0:
+        raise TimeoutError("Box operation expired")
+    return seconds
+
+
+def read_frame(stream):
+    frame = stream.readline(MAX_MESSAGE_BYTES + 2)
+    if not frame.endswith(b"\n") or len(frame) > MAX_MESSAGE_BYTES + 1:
+        raise BoxError("malformed", "invalid Box control frame")
+    return frame[:-1]
+
+
+def write_ready(directory: Path, *, name: str = "ready.json", **details) -> None:
+    temporary = directory / f"{name}.tmp"
+    temporary.write_text(json.dumps({"pid": os.getpid(), **details}), encoding="utf-8")
+    temporary.replace(directory / name)
+
+
 class OwnedLab:
     def __init__(self, config, lease_id, launch):
         self.config = config
@@ -106,6 +126,7 @@ class OwnedLab:
                     "pid": self._process.pid,
                     "process_group_id": self._owner.get("process_group_id"),
                     "domain_empty": self._owner.get("domain_empty") is True,
+                    "domain_members": self._owner.get("domain_members"),
                     "returncode": self._process.poll(),
                 }
                 self._domain = None

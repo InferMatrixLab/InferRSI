@@ -38,6 +38,8 @@ class PatchSpec:
     role: str = "worker"
     action: Literal["edit", "create"] = "edit"
     repairs: dict[str, dict] = field(default_factory=dict, hash=False)
+    stage_id: int | None = None
+    model_role: str | None = None
 
     def payload(self) -> dict:
         value = asdict(self)
@@ -47,15 +49,37 @@ class PatchSpec:
             del value["role"]
         if self.action == "edit":
             del value["action"]
+        if self.stage_id is None:
+            del value["stage_id"]
+        if self.model_role is None:
+            del value["model_role"]
         return value
 
     @classmethod
     def parse(cls, value: object) -> PatchSpec:
         if isinstance(value, dict):
-            value = {"role": "worker", "action": "edit", "targets": (), "repairs": {}, **value}
+            value = {
+                "role": "worker",
+                "action": "edit",
+                "targets": (),
+                "repairs": {},
+                "stage_id": None,
+                "model_role": None,
+                **value,
+            }
         value = fields(value, set(cls.__dataclass_fields__))
         if value["role"] not in ("worker", "core", "all"):
             raise BoxError("invalid_request", "patch role must be worker, core or all")
+        stage_id = value["stage_id"]
+        model_role = value["model_role"]
+        if (stage_id is None) != (model_role is None):
+            raise BoxError(
+                "invalid_request", "stage_id and model_role must be specified together"
+            )
+        if stage_id is not None:
+            if type(stage_id) is not int or stage_id < 0:
+                raise BoxError("invalid_request", "stage_id must be a non-negative integer")
+            identifier(model_role)
         for name in ("patch_id", "module", "instance_id"):
             identifier(value[name])
         if type(value["generation"]) is not int or value["generation"] < 0:
@@ -132,7 +156,19 @@ class CompoundPatchSpec:
         }
 
 
-def module_key(role: str, module: str) -> str:
+def module_key(
+    role: str,
+    module: str,
+    *,
+    stage_id: int | None = None,
+    model_role: str | None = None,
+) -> str:
+    if stage_id is not None or model_role is not None:
+        if stage_id is None or model_role is None:
+            raise BoxError(
+                "invalid_request", "stage_id and model_role must be specified together"
+            )
+        return f"stage{stage_id}:{model_role}:{role}:{module}"
     return f"core@{module}" if role == "core" else module
 
 
@@ -194,7 +230,7 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
         raise BoxError("invalid_request", "compound patch requires module edits")
     edits = tuple(PatchSpec.parse(item) for item in value["edits"])
     modules = [
-        module_key(role, edit.module)
+        module_key(role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role)
         for edit in edits
         for role in (("worker", "core") if edit.role == "all" else (edit.role,))
     ]
@@ -206,12 +242,19 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
 def edit_summaries(edits: tuple[PatchSpec, ...]) -> list[dict]:
     return [
         {
-            "module": module_key(role, edit.module),
+            "module": module_key(
+                role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
+            ),
             "targets": list(edit.targets),
             "baseline_revision": edit.baseline_revision,
             "candidate_revision": edit.candidate_revision,
             **({"repairs": edit.repairs} if edit.repairs else {}),
             **({"action": "create"} if edit.action == "create" else {}),
+            **(
+                {"stage_id": edit.stage_id, "model_role": edit.model_role}
+                if edit.stage_id is not None
+                else {}
+            ),
         }
         for edit in edits
         for role in (("worker", "core") if edit.role == "all" else (edit.role,))

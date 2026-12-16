@@ -144,3 +144,41 @@ def test_replay_refuses_malformed_documents_even_when_digest_matches(
     assert "verdict" not in refusal
     assert reason in refusal["reason"]
     assert _snapshot(tmp_path) == before
+
+
+def test_replay_refuses_overflowing_min_improvement_pct(tmp_path, documents):
+    documents["gate.json"]["min_improvement_pct"] = 10**400
+    evidence = _write_retained_close(tmp_path, documents, accepted=True)
+    before = _snapshot(tmp_path)
+
+    refusal = replay_joint_close_evidence(evidence)
+    assert refusal["status"] == "refused"
+    assert "verdict" not in refusal
+    assert "min_improvement_pct must be a finite non-negative number" in refusal["reason"]
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("bad_value", [0, -10])
+def test_replay_rejects_non_positive_sample_promotion_and_retains_when_unaccepted(
+    tmp_path, documents, bad_value
+):
+    documents["samples.json"][1]["value"] = bad_value
+    promoted_dir = tmp_path / "accepted"
+    promoted_evidence = _write_retained_close(promoted_dir, documents, accepted=True)
+    refusal = replay_joint_close_evidence(promoted_evidence)
+    assert refusal["status"] == "refused"
+    assert "verdict" not in refusal
+    assert refusal["reason"] == "close receipt accepted but evidence does not promote"
+
+    retained_dir = tmp_path / "retained"
+    retained_evidence = _write_retained_close(retained_dir, documents, accepted=False)
+    verdict = replay_joint_close_evidence(retained_evidence)
+    assert verdict["verdict"] == "retain"
+    assert verdict["reason"] == "below minimum complete pairs"
+    assert verdict["pairs"] == 0
+    assert verdict["dropped"] == [{
+        "replica": "g0",
+        "workload": "cpu",
+        "repetition": 1,
+        "reason": "candidate invalid measurement",
+    }]

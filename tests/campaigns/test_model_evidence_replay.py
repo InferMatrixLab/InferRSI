@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from tools import evidence_archives as archive
-from tools import rebuild_model_evidence as replay
+from tools.evidence import evidence_archives as archive
+from tools.evidence import rebuild_model_evidence as replay
 
 
 def encoded(value):

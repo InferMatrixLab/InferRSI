@@ -417,6 +417,21 @@ def record_registrations(journal, registered, before, namespace, additions):
             journal.record_mapping(registered, key, old)
 
 
+def record_imported_registrations(journal, registered, before, imported_spaces):
+    """Record Triton registry entries registered by newly imported external modules."""
+    if registered is None or not imported_spaces:
+        return
+    namespaces = {id(space) for space in imported_spaces}
+    for key, value in registered.items():
+        old = before.get(key, MISSING)
+        if value is old:
+            continue
+        kernel, _ = unwrap(value)
+        function = getattr(kernel, "fn", getattr(value, "fn", None))
+        if isinstance(function, FunctionType) and id(function.__globals__) in namespaces:
+            journal.record_mapping(registered, key, old)
+
+
 def retire(journal, binding):
     def detach(scope):
         disarm(scope, binding.witness_key)

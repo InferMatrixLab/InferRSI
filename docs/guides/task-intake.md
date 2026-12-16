@@ -167,7 +167,10 @@ every stage for `no`. With standalone commands, the operator follows the choice
 and keeps diagnostic runs separate from timed measurements.
 
 Box hot-reload screening (`protocol.hot_reload_box`) is an optional `user_choice`
-field defaulting to `off`. When omitted (no Box intent), non-Box question cards,
+field defaulting to `off`. Managed-service hosts that can show native cards use
+`session start project --prepare-intake --ask-box` to collect an omitted choice.
+The host presents the returned Box question before the ordinary launch brief.
+Without `--ask-box`, non-Box question cards,
 `summary()["unknown"]`, `task_brief.conditions`, the brief hash (`brief.id`) and
 campaign startup stay completely unchanged. Non-user sources (such as
 `repo_inspection`) cannot silently enable `screen_only`; any non-user proposal
@@ -257,6 +260,20 @@ absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
 `--box-profile` for `ad_hoc_local_search_only`). Screening records remain
 `search_only`; independent cold `session baseline`, `session round` and
 `session final` remain mandatory.
+
+For formal managed rounds, set `protocol.hot_reload_box=on` in intake. For a
+qualified native eager adapter, put `box_adapter` in the managed evaluation
+configuration and use the host's absolute `INFERRSI_BOX_LEASE_DIR`. Launch
+preparation checks the independently recorded `qualified_registration` and
+freezes the adapter and its qualification in the session plan.
+The formal round derives module and target bindings from the submitted Git
+diff and the live workers. A campaign without a matching adapter uses normal
+cold evaluation.
+
+Previously frozen registered-profile campaigns keep their existing reader.
+Hot and cold rounds use the same frozen performance, quality, and selection
+flow. The independent final starts cold. See
+[native managed rounds](service-reuse-campaigns.md#native-managed-rounds).
 
 Start rechecks the selected gate and the approved launch before creating the
 campaign. Missing, stale and mismatched approval exits with status 2. A matching

@@ -1,76 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "sglang_omni.common.audio.serving_and_streaming_quality",
   "title": "SGLang-Omni serving recipes and streaming audio measurements",
   "repo": "sglang_omni",
   "backend": "common",
   "component": "audio",
   "scenario": "audio.*",
-  "status": "imported",
+  "tags": ["audio", "tts", "streaming", "configuration", "serving", "rtf"],
   "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
-  "translations": {
-    "zh-CN": {
-      "title": "SGLang-Omni 服务配方与流式音频测量",
-      "summary": "解析模型专属配置和端点，在受控负载下比较首音频、分块间隔、时长/RTF、错误与质量。"
-    }
-  },
-  "tags": [
-    "audio",
-    "tts",
-    "streaming",
-    "configuration",
-    "serving",
-    "rtf"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
-      "type": "source",
-      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
-    ],
+    "software": ["sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"],
     "conditions": [
       "Choose a supported model recipe, endpoint, reference audio and matching checkpoint/config class.",
       "Retain platform dependencies, resolved config/diff/provenance and per-process memory budgets."
     ]
   },
-  "recommendations": [
-    "Resolve/explain with the proposed launch arguments, establish readiness and one complete audio/text result, then measure concurrency.",
-    "Investigate the saturated admission/request-build/AR queue; distinguish weights, KV, graphs, vocoder and communication allocations for OOMs."
-  ],
-  "validation_plan": [
-    "Check output modality, sample rate, SSE errors, EOS and complete content; HTTP 200 alone is insufficient.",
-    "Repeat warm baseline/candidate trials on the same dataset and sampling with audio quality, latency distributions, duration/RTF and failures."
-  ],
   "limitations": [
     "Config resolution can import optional model dependencies or require cached/network metadata; it is not a dependency-free smoke test.",
     "Chunking and asynchronous decode options are model-specific, with no universal latency gain.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py#L170-L205",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "audio-delta",
+      "locator": "Lines 170–205. First nonempty audio data, chunk count and stream errors."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py#L641-L672",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "outcomes",
+      "locator": "Lines 641–672. Successful first audio, queue rejection and failure counts."
+    },
+    {
+      "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md#L7-L327",
+      "type": "source",
+      "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+      "accessed_at": "2026-10-14",
+      "id": "tts-run",
+      "locator": "Lines 7–45, 260–274, 320–327. SeedTTS EN non-streaming protocol, smoke test and WER coverage."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check-first-audio",
+      "text": "Confirm the resolved launch settings, readiness and a complete response for the selected endpoint. For streaming, time the first audio delta and chunk gaps. Verify decoded output before increasing concurrency.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["audio-delta", "tts-run"],
+      "limitations": ["The stream measures the first audio payload. Playback readiness and a complete response need their own checks. The documented SeedTTS run uses non-streaming requests."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "A successful HTTP response can end with zero audio. The runbook also checks saved speech and transcription outputs.", "revisit_when": ["The stream event format, benchmark timer or audio evaluation pipeline changes."]}
+    },
+    {
+      "id": "investigate-load",
+      "text": "Track queue rejections, other failures, RTF and transcription coverage alongside successful latency. At saturation, trace admission, request preparation and generation separately. For OOMs, account for weights, KV, graphs, vocoder and communication buffers.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["outcomes", "tts-run"],
+      "limitations": ["The counters identify failed requests and missing evaluation samples. Attributing a bottleneck or allocation requires a trace on the target service."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The successful first-audio percentile can exclude queue rejections and other failures. WER has its own coverage counts.", "revisit_when": ["Admission errors, latency denominators or WER coverage rules change."]}
+    }
+  ],
+  "validation_plan": [
+    "Check output modality, sample rate, SSE errors, EOS and complete content; HTTP 200 alone is insufficient.",
+    "Repeat warm baseline/candidate trials on the same dataset and sampling with audio quality, latency distributions, duration/RTF and failures."
+  ],
+  "translations": {"zh-CN": {"title": "SGLang-Omni 服务配方与流式音频测量", "summary": "解析模型专属配置和端点，在受控负载下比较首音频、分块间隔、时长/RTF、错误与质量。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md"}
 }

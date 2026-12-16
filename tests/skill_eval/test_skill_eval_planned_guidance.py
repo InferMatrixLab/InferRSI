@@ -11,7 +11,7 @@ import pytest
 from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import git
 from tests.fixtures.skill_eval_pr_support import setup, visible
-from tools import skill_eval_pr as pr
+from tools.skill_eval.pr import core as pr
 
 
 def render(plan):
@@ -65,7 +65,11 @@ def test_unsupported_and_mapping_only_keep_task_purpose_without_fake_commands(tm
     assert "No supported automatic comparison" in render(plan)
 
 
-def index_fixture(tmp_path):
+CURRENT_BUILDER = "tools/knowledge/build_skill_index.py"
+LEGACY_BUILDER = "tools/build_skill_index.py"
+
+
+def index_fixture(tmp_path, builder=CURRENT_BUILDER):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "--quiet")
@@ -75,6 +79,9 @@ def index_fixture(tmp_path):
     git(repo, "add", ".")
     git(repo, "commit", "--quiet", "-m", "Synthetic canonical source")
     pin = git(repo, "rev-parse", "HEAD")
+    script = repo / builder
+    script.parent.mkdir(parents=True)
+    script.write_text("raise AssertionError('candidate builder executed')\n")
     readme = repo / pr.PROJECTION_PATH / "README.md"
     readme.parent.mkdir(parents=True)
     readme.write_text(f"Source snapshot: [{pin}](https://github.com/example/fixture/tree/"
@@ -87,19 +94,61 @@ def index_fixture(tmp_path):
     return repo, readme, canonical, pin, identity, changes
 
 
-def test_index_pin_check_uses_declared_source_not_head_and_does_not_execute(tmp_path):
-    repo, _, _, pin, identity, changes = index_fixture(tmp_path)
+def index_actions(head, check, changes=()):
+    plan = {"head": head, "estimated_calls": 0, "projection_check": check,
+            "comparisons": [], "coverage": [{**c, "coverage": "uncovered"} for c in changes]}
+    return "\n".join(pr.author_actions(plan))
+
+
+@pytest.mark.parametrize("builder", [CURRENT_BUILDER, LEGACY_BUILDER])
+def test_index_pin_check_uses_declared_source_not_head_and_does_not_execute(tmp_path, builder):
+    repo, _, _, pin, identity, changes = index_fixture(tmp_path, builder)
+    # The checked-out tree disagrees with the frozen head. The pin has neither script.
+    other = repo / (LEGACY_BUILDER if builder == CURRENT_BUILDER else CURRENT_BUILDER)
+    other.parent.mkdir(parents=True, exist_ok=True)
+    (repo / builder).rename(other)
     check = pr.projection_check(repo, identity, changes)
-    assert check == {"status": "ready", "source_revision": pin,
+    assert check == {"status": "ready", "source_revision": pin, "builder": builder,
                      "declared_in": pr.PROJECTION_PATH + "/README.md"}
     assert pin != identity["head"]
-    minimal = {**identity, "version": "d" * 40, "estimated_calls": 0, "projection_check": check,
-               "comparisons": [], "coverage": [{**c, "coverage": "uncovered"} for c in changes]}
-    text = "\n".join(pr.author_actions(minimal))
-    assert f"python tools/build_skill_index.py --source-revision {pin} --check" in text
+    text = index_actions(identity["head"], check, changes)
+    assert f"python {builder} --source-revision {pin} --check" in text
     assert "command has **not run**" in text and "not claim truth or skill efficacy" in text
     assert "exit code and full drift/success output" in text
     assert "Generated projection paths: 1" in text
+
+
+@pytest.mark.parametrize("mutation", ["missing", "both", "symlink", "executable", "directory"])
+def test_uncertain_head_builder_with_valid_pin_withholds_command(tmp_path, mutation):
+    repo, _, _, _, identity, changes = index_fixture(tmp_path)
+    script = repo / CURRENT_BUILDER
+    if mutation in ("symlink", "executable"):
+        mode = "120000" if mutation == "symlink" else "100755"
+        blob = git(repo, "rev-parse", "HEAD:" + CURRENT_BUILDER)
+        git(repo, "update-index", "--cacheinfo", f"{mode},{blob},{CURRENT_BUILDER}")
+        git(repo, "commit", "--quiet", "-m", "Synthetic builder mode")
+        identity["head"] = git(repo, "rev-parse", "HEAD")
+    else:
+        if mutation == "both":
+            (repo / LEGACY_BUILDER).write_bytes(script.read_bytes())
+        else:
+            script.unlink()
+            if mutation == "directory":
+                script.mkdir()
+                (script / "nested.py").write_text("pass\n")
+        commit_projection_fixture(repo, identity)
+    check = pr.projection_check(repo, identity, changes)
+    assert check["status"] == "unavailable" and "builder" in check["reason"]
+    assert "builder" not in check and "source_revision" not in check
+    text = index_actions(identity["head"], check)
+    assert "command unavailable" in text and "--source-revision" not in text
+
+
+@pytest.mark.parametrize("fields", [{}, {"builder": "candidate.py && echo unsafe"}])
+def test_unknown_or_missing_planned_builder_cannot_be_interpolated(fields):
+    check = {"status": "ready", "source_revision": "a" * 40, **fields}
+    text = index_actions("b" * 40, check)
+    assert "--source-revision" not in text and "echo unsafe" not in text
 
 
 @pytest.mark.parametrize("mutation", ["missing", "malformed", "duplicate", "mismatch", "mode",
@@ -209,10 +258,11 @@ def test_reachable_malformed_skill_yaml_retains_raw_reason_but_projects_only_cat
 
 
 
-def test_plan_and_publisher_full_history_keep_projection_fingerprint_identical(tmp_path):
+@pytest.mark.parametrize("builder", [CURRENT_BUILDER, LEGACY_BUILDER])
+def test_plan_and_publisher_full_history_keep_projection_fingerprint_identical(tmp_path, builder):
     # Actual local Git transport, not a stubbed metadata/availability response.
     # No candidate checkout/import, model invocation, external network or credentials.
-    repo, readme, _, pin, _, _ = index_fixture(tmp_path)
+    repo, readme, _, pin, _, _ = index_fixture(tmp_path, builder)
     base = git(repo, "rev-parse", "HEAD")
     readme.write_text(readme.read_text() + "\nSynthetic PR projection change.\n")
     git(repo, "add", ".")
@@ -243,7 +293,9 @@ def test_plan_and_publisher_full_history_keep_projection_fingerprint_identical(t
     published = pr.prepare(publisher, mapping, identity, tmp_path / "full-publisher-plan")
     assert old["projection_check"]["status"] == "unavailable"
     assert published["projection_check"] == {"status": "ready", "source_revision": pin,
+                                            "builder": builder,
                                             "declared_in": pr.PROJECTION_PATH + "/README.md"}
+    assert f"python {builder} --source-revision {pin} --check" in render(published)
     assert pr.fingerprint(old) != pr.fingerprint(published)  # Reproduces the native finding.
     git(shallow, "fetch", "--unshallow", "--no-tags", "--no-recurse-submodules", remote.as_uri())
     repaired = pr.prepare(shallow, mapping, identity, tmp_path / "full-plan")
@@ -330,7 +382,7 @@ def test_only_library_overview_readme_is_outside_projection_inputs(tmp_path):
     canonical.with_name("README.md").write_text("Updated library navigation\n")
     commit_projection_fixture(repo, identity)
     assert pr.projection_check(repo, identity, changes) == {
-        "status": "ready", "source_revision": pin,
+        "status": "ready", "source_revision": pin, "builder": CURRENT_BUILDER,
         "declared_in": pr.PROJECTION_PATH + "/_provenance.json"}
     resource = canonical.parent / "example-skill" / "README.md"
     resource.parent.mkdir()
@@ -345,7 +397,7 @@ def test_manifest_projection_pin_is_authoritative_and_reads_raw_git(tmp_path):
     commit_projection_fixture(repo, identity)
     manifest.write_text("Uncommitted hostile metadata must not affect planning")
     assert pr.projection_check(repo, identity, changes) == {
-        "status": "ready", "source_revision": pin,
+        "status": "ready", "source_revision": pin, "builder": CURRENT_BUILDER,
         "declared_in": pr.PROJECTION_PATH + "/_provenance.json"}
 
 

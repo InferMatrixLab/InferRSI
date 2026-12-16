@@ -45,7 +45,7 @@
   },
   "content": {
     "navigation.md": {
-      "path": "engines/husky/navigation.md"
+      "path": "engine-directory.husky.navigation.md"
     }
   }
 }

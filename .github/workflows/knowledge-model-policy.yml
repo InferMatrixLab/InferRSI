@@ -53,4 +53,4 @@ jobs:
       - name: Reconcile declarations with trusted main code
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash tools/run_knowledge_model_policy.sh
+        run: bash tools/governance/run_knowledge_model_policy.sh

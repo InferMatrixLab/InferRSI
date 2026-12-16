@@ -100,8 +100,10 @@ class ChannelHit:
     platforms: tuple[str, ...] = ()
     card_sha256: str = ""
     source_card_sha256: str = ""
+    revision: str = ""
+    read_args: tuple[str, ...] = ()
 
-    def view(self, *, read_prefix: str, revision: str | None = None) -> dict:
+    def view(self) -> dict:
         record: dict[str, Any] = {
             "locator": self.locator,
             "title": self.title,
@@ -119,13 +121,11 @@ class ChannelHit:
             record["card_sha256"] = self.card_sha256
         if self.source_card_sha256:
             record["source_card_sha256"] = self.source_card_sha256
-        if read_prefix:
-            argv = [*shlex.split(read_prefix), self.locator]
-            if self.card_sha256:
-                argv.extend(["--sha256", self.card_sha256])
-            if revision:
-                argv.extend(["--revision", revision])
-            record["open"] = shlex.join(argv)
+        if self.revision:
+            record["revision"] = self.revision
+        if self.read_args:
+            record["read_args"] = list(self.read_args)
+            record["open"] = shlex.join(("inferrsi", *self.read_args))
         return record
 
 
@@ -138,7 +138,6 @@ class ChannelResult:
     items: tuple[ChannelHit, ...] = ()
     elapsed_ms: int = 0
     score_scale: str = ""
-    read_prefix: str = ""
     withheld: dict[str, int] | None = None
 
     def view(self) -> dict:
@@ -150,10 +149,7 @@ class ChannelResult:
         if self.withheld is not None:
             record["withheld"] = self.withheld.copy()
         if self.items:
-            record["items"] = [
-                item.view(read_prefix=self.read_prefix, revision=self.status.revision)
-                for item in self.items
-            ]
+            record["items"] = [item.view() for item in self.items]
         return record
 
 

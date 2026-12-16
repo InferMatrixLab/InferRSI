@@ -29,8 +29,8 @@ from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
 from inferrsi.knowledge.knowledge_operations import Bundle, UnavailableRevision, _json
 from tests.fixtures.atomic_composition import composition, metadata, node
 from tests.knowledge.test_atomic_reader import RELEASE, UPSTREAM, allow, excerpt
-from tools.check_release import check_generation, check_installed_generation
-from tools.plugin_bundle import bundle_runtime
+from tools.plugins.plugin_bundle import bundle_runtime
+from tools.release.check_release import check_generation, check_installed_generation
 
 RELEASE_ROOT = Path(__file__).resolve().parents[1] / "fixtures/atomic-reader/release-v0.3.4"
 build_release = partial(build_generation, source_roots={RELEASE: RELEASE_ROOT})
@@ -151,13 +151,43 @@ def test_pinned_source_binding_rejects_bad_inputs(author_root, tmp_path, failure
     assert not target.exists()
 
 
-def test_selected_skill_registry_requires_its_exact_original(author_root, tmp_path):
-    write_json(author_root / "skill-registry.json", {
-        "ref": "package:skill-library.index", "revision": "sha256:" + "0" * 64,
-    })
+@pytest.mark.parametrize(("failure", "message"), [
+    ("missing-root", "Skill registry requires a public verified original"),
+    ("invalid-marker", "Invalid Skill registry marker: skill-library.index.json"),
+    ("duplicate", "Multiple pinned Skill registry originals"),
+    ("unapproved", "Publication denied for package:skill-library.index"),
+])
+def test_selected_skill_registry_requires_its_exact_original(
+    author_root, tmp_path, failure, message,
+):
+    name = "skill-library.index"
+    source = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
+    raw = b'{"schema_version":1,"skills":{}}\n'
+    fields = local_atom(name, "L3", raw).metadata
+    fields["atom"]["source_span"]["path"] = source
+    descriptor = {"metadata": fields, "content": {"body": {"text": raw.decode()}},
+                  "register_skills": 1 if failure == "invalid-marker" else True}
+    atoms = author_root / "atoms"
+    write_json(atoms / f"{name}.json", descriptor)
+
+    roots = {RELEASE: RELEASE_ROOT}
+    if failure != "missing-root":
+        pinned = tmp_path / "pinned"
+        original = pinned / source
+        original.parent.mkdir(parents=True)
+        original.write_bytes(raw)
+        roots[digest(raw)] = pinned
+    if failure == "duplicate":
+        fields["id"] = name + ".second"
+        write_json(atoms / f"{fields['id']}.json", descriptor)
+
+    def permits(pin, operation):
+        return failure != "unapproved" or pin.ref != f"package:{name}"
+
     target = tmp_path / "installed"
-    with pytest.raises(ValueError, match="Missing pinned Skill registry original"):
-        build_release(author_root, target, permits=allow)
+    error = PermissionError if failure == "unapproved" else ValueError
+    with pytest.raises(error, match=message):
+        build_generation(author_root, target, permits=permits, source_roots=roots)
     assert not (target / SEAL).exists()
 
 
@@ -270,7 +300,8 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     assert [task["name"] for task in directory["tasks"]] == sorted(PUBLIC_TASKS)
     for task in directory["tasks"]:
         name = task["name"]
-        assert task["enter_args"] == ["skills", "enter", name]
+        assert task["task_read_args"] == ["read", "--task", name]
+        assert "enter_args" not in task
         assert task["skill_path"] == f"skills/{name}/SKILL.md"
         assert (tmp_path / "_atomic" / task["skill_path"]).is_file()
     [group] = directory["materials"]
@@ -400,7 +431,10 @@ def test_same_source_builds_byte_identical_catalog_skills_and_pinned_reader(auth
                                     revision=entry["revision"])
 
 
-def test_release_artifacts_include_every_file_from_the_sealed_generation(author_root, tmp_path):
+@pytest.mark.parametrize("codex_compact", [False, True], ids=["expanded", "compact"])
+def test_release_artifacts_include_every_file_from_the_sealed_generation(
+    author_root, tmp_path, codex_compact,
+):
     source = tmp_path / "src" / "inferrsi"
     source.mkdir(parents=True)
     staged = source / "_atomic"
@@ -426,12 +460,18 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
             for name, data in payload.items():
                 output.writestr(prefix + name, data)
 
+    def write_plugin_zip(archive, payload, *, compact=True):
+        if compact:
+            inner = io.BytesIO()
+            write_zip(inner, "inferrsi/", payload)
+            write_zip(archive, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+        else:
+            write_zip(archive, "inferrsi/runtime/inferrsi/", payload)
+
     payload = {"_atomic/" + name: data for name, data in files.items()}
     write_zip(wheel, "inferrsi/", payload)
-    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(codex, payload, compact=codex_compact)
+    write_plugin_zip(workswarm, payload)
     artifacts = (sdist, wheel, codex, workswarm)
     assert check_generation(staged, *artifacts) == expected
     with pytest.raises(ValueError, match="Release Intake pin differs"):
@@ -465,15 +505,11 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
     write_zip(wheel, "inferrsi/", payload)
     with pytest.raises(ValueError, match="Codex ZIP differs"):
         check_generation(staged, *artifacts, expected_generation=expected)
-    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload | {RELEASE_INTAKE_PIN: b"incorrect\n"})
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(codex, payload, compact=codex_compact)
+    write_plugin_zip(workswarm, payload | {RELEASE_INTAKE_PIN: b"incorrect\n"})
     with pytest.raises(ValueError, match="WorkSwarm ZIP differs"):
         check_generation(staged, *artifacts, expected_generation=expected)
-    inner = io.BytesIO()
-    write_zip(inner, "inferrsi/", payload)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    write_plugin_zip(workswarm, payload)
     assert check_generation(staged, *artifacts, expected_generation=expected) == expected
     check_installed_generation(staged, expected)
     (source / RELEASE_INTAKE_PIN).unlink()
@@ -508,15 +544,14 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
         check_generation(source / "absent", sdist, wheel, codex, workswarm)
 
     asset = "skills/analysis-example/assets/example.bin"
-    write_zip(codex, "inferrsi/runtime/inferrsi/_atomic/", files | {asset: b"xyz"})
+    payload = {"_atomic/" + name: data for name, data in files.items()}
+    write_plugin_zip(codex, payload | {f"_atomic/{asset}": b"xyz"}, compact=codex_compact)
     with pytest.raises(ValueError, match="Codex ZIP differs"):
         check_generation(staged, sdist, wheel, codex, workswarm)
-    write_zip(codex, "inferrsi/runtime/inferrsi/_atomic/", files)
+    write_plugin_zip(codex, payload, compact=codex_compact)
 
-    inner = io.BytesIO()
-    incomplete = {name: data for name, data in files.items() if name != asset}
-    write_zip(inner, "inferrsi/_atomic/", incomplete)
-    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    payload.pop(f"_atomic/{asset}")
+    write_plugin_zip(workswarm, payload)
     with pytest.raises(ValueError, match="WorkSwarm ZIP differs"):
         check_generation(staged, sdist, wheel, codex, workswarm)
 
@@ -804,17 +839,41 @@ def test_concurrent_identical_builders_share_one_complete_destination(author_roo
     assert first.result() == second.result() == InstalledGeneration(destination).generation
 
 
-@pytest.mark.parametrize("resource", ["skills/task-day-0/SKILL.md", "skills/task-day-0"])
-def test_installed_inventory_does_not_follow_linked_resources(author_root, tmp_path, resource):
+@pytest.mark.parametrize(
+    ("resource", "link_type"),
+    [
+        ("skills/task-day-0/SKILL.md", "symlink"),
+        ("skills/task-day-0", "symlink"),
+        pytest.param(
+            "skills/task-day-0", "junction",
+            marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junction"),
+        ),
+        pytest.param(
+            "knowledge/atoms", "junction",
+            marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junction"),
+        ),
+    ],
+)
+def test_installed_inventory_does_not_follow_linked_resources(
+    author_root, tmp_path, resource, link_type,
+):
     destination = tmp_path / "install"
     generation = build_release(author_root, destination, permits=allow)
     entry = destination / resource
     directory = entry.is_dir()
     original = entry.rename(tmp_path / "original")
-    try:
-        entry.symlink_to(original, target_is_directory=directory)
-    except OSError as exc:
-        pytest.skip(f"Symbolic links are unavailable: {exc.strerror}")
+    if link_type == "junction":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(entry), str(original)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode:
+            pytest.skip(f"Junctions are unavailable: {result.stdout}{result.stderr}")
+    else:
+        try:
+            entry.symlink_to(original, target_is_directory=directory)
+        except OSError as exc:
+            pytest.skip(f"Symbolic links are unavailable: {exc.strerror}")
 
     with pytest.raises(ValueError, match=f"Linked generation resource: {resource}"):
         InstalledGeneration(destination, expected=generation)

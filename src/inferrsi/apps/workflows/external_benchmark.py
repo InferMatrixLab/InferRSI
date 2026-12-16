@@ -324,7 +324,7 @@ def stage_inferrsi_plugin(root: Path, plugin: Path) -> dict:
                      launcher, manifest):
         if not required.is_file():
             raise ValueError(f"Not a built InferRSI Codex plugin (missing {required}); "
-                             "build one with tools/build_codex_plugin.py")
+                             "build from source with tools/plugins/build_codex_plugin.py")
     _copy(plugin, _host(root, _PLUGIN_MOUNT))
     instruction_path = root / "app" / "instruction.md"
     instruction = instruction_path.read_text(encoding="utf-8")

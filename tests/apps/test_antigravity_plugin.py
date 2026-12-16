@@ -16,8 +16,8 @@ from tests.fixtures.plugin_references import (
     assert_packaged_skill_references,
     assert_relative_links_resolve,
 )
-from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
-from tools.plugin_bundle import PROJECT, _io_path
+from tools.plugins.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
+from tools.plugins.plugin_bundle import PROJECT, _io_path
 
 ALLOWED_PLUGIN_JSON_KEYS = {
     "name",
@@ -110,7 +110,7 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
     enter_run = subprocess.run(
         [
             sys.executable, "-I", "-S", "-X", "utf8", str(launcher),
-            "skills", "enter", "task-performance",
+            "read", "--task", "task-performance",
         ],
         cwd=tmp_path,
         capture_output=True,

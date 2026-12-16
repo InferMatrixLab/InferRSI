@@ -8,7 +8,7 @@ from inferrsi.resources.repository_packs import repository_pack
 from tests.knowledge._catalog_find import find_package_records
 
 
-def test_qwen_tts_peer_scope_and_runtime_boundary():
+def test_qwen_tts_peer_scope_and_runtime_boundary(legacy_records):
     records = find_package_records(
         "Qwen3-TTS", tier="peer", repo="qwen3_tts_engine",
         backend="ascend", scenario="audio.tts", limit=10,
@@ -25,7 +25,7 @@ def test_qwen_tts_peer_scope_and_runtime_boundary():
         repository_pack("qwen3_tts_engine")
 
 
-def test_qwen_tts_cli_retains_source_and_unverified_status(capsys):
+def test_qwen_tts_cli_retains_source_and_unverified_status(capsys, legacy_records):
     assert main([
         "find", "Qwen3-TTS", "--tier", "peer",
         "--repo-type", "qwen3_tts_engine", "--backend", "ascend",

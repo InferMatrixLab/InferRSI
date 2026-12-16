@@ -9,9 +9,9 @@ import pytest
 
 from inferrsi.apps import delivery
 from tests.apps.test_result_delivery import make_campaign, state
-from tools import optimization_records as records
-from tools import submit_optimization_record as submit
-from tools.validate_evidence import validate_inventory
+from tools.evidence import optimization_records as records
+from tools.evidence import submit_optimization_record as submit
+from tools.evidence.validate_evidence import validate_inventory
 
 FACTS = {
     "agent_tool": "ExampleAgent",
@@ -400,8 +400,8 @@ def test_record_inventory_and_campaign_checks_coexist(tmp_path, damage):
     campaign = repo / "evidence/synthetic-campaign"
     for name in ("plan", "results", "patch", "validator"):
         (campaign / name).mkdir(parents=True)
-    inventory = repo / "tools/evidence_inventory.json"
-    inventory.parent.mkdir()
+    inventory = repo / "tools/evidence/evidence_inventory.json"
+    inventory.parent.mkdir(parents=True)
     inventory.write_bytes(records.json_bytes({"version": 1, "bundles": {
         "records": {"kind": "optimization-records", "manifests": []},
         "synthetic-campaign": {"kind": "campaign", "manifests": []},

@@ -6,40 +6,60 @@ and on-demand dynamic module registration.
 
 ## Native vLLM serving
 
-Use `inferrsi.box.repos.vllm_common.NativeVllmServeLab(config, lease_id, launch)`
+Use `inferrsi.box.repos.vllm_common.NativeHttpVllmLab(config, lease_id, launch)`
+(the sole native `vllm serve` control plane, `native_serve.control_plane = "native_http"`)
 with a `VllmAscendConfig` and the same owned process launcher used by
 `VllmAscendLab`. Pass the Lab to `inferrsi.box.control.Box`. After Box starts,
 the Lab exposes the native HTTP endpoint as `lab.base_url`. Use `box.close()`
 to stop the owned process group and verify cleanup.
 
-Native vLLM handles completions, chat completions, tokenization, health, and
-metrics. Box management uses an owner-only Unix socket. The default
-`drain="quiesce"` returns HTTP 503 for new inference requests during a change
-and waits for existing responses, including the final SSE event. Health and
-metrics remain available. A check runs its own HTTP requests inside an
-exclusive witness window. Generate checks accept `stream=True` and
-`concurrent=True` with a list of prompts. Tokenization provides a zero-hit
-control for model-worker code.
+`NativeHttpVllmLab` has zero `EngineCoreProc` hooks, zero `sitecustomize`
+bootstrapping, and zero custom ASGI admission middleware. It launches
+`vllm serve` bound exclusively to an owner-only (`0700` dir / `0600` socket)
+Unix domain socket (`--uds`) with `VLLM_SERVER_DEV_MODE=1`, exposes only a
+non-privileged inference allowlist (`/v1/*`, `/tokenize`, `/detokenize`,
+`/health`, `/version`, `/metrics`) on loopback `lab.base_url` (blocking all
+privileged control routes with HTTP 403 and verifying that isolation at
+startup), and drives quiescence and worker 2PC over the private UDS through
+vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false` (escalating
+to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
+`GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
+(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
+`POST /resume`.
 
-Use `drain="step_gap"` with prefix caching disabled to apply patches between
-engine batches. Active requests can continue through the switch and span
-generations. Checks and state reset still drain HTTP responses and the engine
-before proceeding.
+**Deployment identity model (`native_http`):** `NativeHttpVllmLab` relies on a
+single-principal OS-UID trust boundary. The `0700` UDS directory / `0600` socket
+permissions isolate other OS users, and the loopback `_InferenceProxy` allowlist
+blocks all privileged control routes with HTTP 403 for TCP clients using
+`lab.base_url`. Harness stages launch benchmark workloads with `lab.base_url`
+only and verify stage-owned completion counts through the proxy (corroborated by
+`finished_reason`-filtered `/metrics` when exposed). If an untrusted workload
+must be isolated from the controller UDS, run that workload under a distinct OS
+user or container namespace rather than sharing the controller's UID.
+
+Native vLLM handles completions, chat completions, tokenization, health, and
+metrics. Quiesce drain (`POST /pause?mode=wait&clear_cache=false`) returns HTTP
+503 for new inference requests during a change and waits for existing responses,
+including the final SSE event, while health and metrics remain available. A
+check pauses before arming, runs its HTTP requests inside an exclusive witness
+window, and pauses again before collecting witnesses to settle SSE tails.
+Generate checks accept `stream=True` and `concurrent=True` with a list of
+prompts. Tokenization provides a zero-hit control for model-worker code.
 
 Under one EngineCore, native serving supports tensor parallel workers and
-optional expert parallelism in eager mode. Use the declared worker count
-and visible devices together. Data, pipeline, and context parallel sizes must
-be one. Dynamic expert load balancing requires a separate profile.
+optional expert parallelism. Use the declared worker count and visible devices
+together. Data, pipeline, and context parallel sizes must be one (`DP=1, PP=1,
+CP=1`), and edits are worker-only (`role="worker"`). EngineCore edits
+(`role="core"` / `"all"`), `DP > 1`, and dynamic expert load balancing fail
+closed with `restart_required`.
 
 To use speculative decoding, pass the engine's `speculative_config` through
 `VllmAscendConfig.engine_args`. vLLM-Ascend validates the method and its runtime
 requirements. The Box profile's topology and graph checks still apply.
 
-Use `box.source(module, role="core")` and `PatchSpec(..., role="core")` to
-update EngineCore Python code. The default role is `"worker"`. A single
-`CompoundPatchSpec(patch_id, edits=(...))` commits several module edits
-together. Uninstall uses the compound patch ID. The group verifies each
-participant's role, rank, process and transaction before settlement.
+A single `CompoundPatchSpec(patch_id, edits=(...))` commits several worker
+module edits together. Uninstall uses the compound patch ID. The group verifies
+each participant's role, rank, process and transaction before settlement.
 With prefix caching disabled, a partial commit can recover only after
 every participant verifies reversal. A timeout closes admission until
 the prior process group is empty and Box respawns.
@@ -230,3 +250,66 @@ The round and final use their own services. A formal gain-gate failure stays
 a failure, and measured outputs remain available for the functional comparison.
 Managed device qualification for the delivered revision is `INCONCLUSIVE`
 until the independent on-device run records the comparisons and cleanup.
+
+## Ascend Zygote warm respawn (`session round` and `screening`, `vllm_ascend`)
+
+For `vllm_ascend` Box workflows (single-card and multi-rank `TP/PP/DP`
+topologies; vLLM-Omni is excluded from this path), `ZygoteCampaign` and
+`ZygoteProcessDomain` provide a Tier 2 warm launcher for `NativeHttpVllmLab`.
+Harness Box sessions (`NativeVllmBoxSearch`, `_ResidentSupervisor`, and
+`_service_box`) maintain a session-scoped Zygote under `<session>/zygote/` with
+`evaluation_settings["box_zygote"]["enabled"]` defaulting to `true` whenever
+runtime capability detection (`zygote_platform_capabilities()`) confirms
+fork/UDS/flock support and the built-in `npu-smi` HBM probe
+(`probe_ascend_hbm_mb` / `resolve_ascend_physical_devices`, constrained to
+container-mapped `/dev/davinci<N>` character devices when present via
+`discover_ascend_container_devices()` and failing closed with
+`physical_devices_not_mapped_in_container` if resolved devices fall outside the
+container mapping) covers every
+physical device in the topology (`len(physical_devices) >= TP * PP * DP`),
+falling back safely to cold launch on unsupported hosts or incompatible
+external launch prefixes when omitted, failing closed when explicitly enabled
+without full capability/HBM coverage, and supporting
+`"box_zygote": {"enabled": false}` opt-out. `session final` always retires and
+HBM-verifies every reserved NPU against the pre-campaign baseline
+(`hbm_baseline_kind == "pre_campaign"`) first and runs on an independent cold
+service:
+
+- **Forksafe layered pre-import (`forksafe_npu.py`, `zygote.py`):** Probes NPU
+  properties once in a short helper subprocess and installs guards under
+  `PYTORCH_HAL_BASED_NPU_CHECK=1` so pre-importing the frozen foundation
+  (`DEFAULT_FROZEN_BASE_MODULES`) keeps `torch.npu.is_initialized() == False`
+  while excluding candidate hot zones (`DEFAULT_HOT_ZONE_PREFIXES`) and
+  preserving import-time environment mutations (such as `ASCEND_CUSTOM_OPP_PATH`).
+  Each forked child uninstalls the forksafe guards in its CoW address space
+  before executing engine code so real `torch.npu` calls run natively while the
+  resident parent stays guarded.
+- **Fail-closed routing (no `importlib.reload`):** `ZygoteCampaign.launcher()`
+  and `ZygoteProcessDomain` default `changed_files=None`, failing closed to cold
+  spawn unless the caller explicitly passes `()` or disjoint paths; any
+  unresolvable path or overlap with live `preloaded_files` / `preloaded_modules`
+  (including worktree-mapped relative paths) routes to `cold`. Lost spawn ACKs
+  are reconciled by `request_id` (`spawn_status`) so a forked child is drained
+  or the generation is fenced before any fallback launch.
+- **Round/screening-only & all-rank HBM guard (`TP/PP/DP >= 1`):**
+  `ZygoteCampaignConfig` permits `purpose in {"screening", "round"}` across any
+  positive `tensor_parallel_size`, `pipeline_parallel_size`, and
+  `data_parallel_size` while requiring `len(physical_devices) >= TP * PP * DP`
+  with unique device IDs so every rank is HBM-monitored against both
+  pre-campaign (`baseline_hbm_mb`) and post-ready (`resident_baseline_hbm_mb`)
+  baselines, and continuing to reject `purpose="final"`. `session final` always
+  retires the session Zygote (`hbm_baseline_kind == "pre_campaign"`) and runs
+  on an independent cold spawn.
+- **Campaign cleanup receipt & crash reconciliation (`zygote_campaign.py`):**
+  Requires an `hbm_probe` returning finite readings for every reserved physical
+  device, persists `campaign-owner.json` (generation, device, socket namespace,
+  durable Linux process start-ticks, consumer PGIDs, pending/retired generations,
+  and pre-campaign HBM baseline) before spawning any resident process, and
+  refuses to overwrite an existing uncleaned record. `reconcile_campaign()` runs
+  under an exclusive recovery lock, fences active generations, verifies durable
+  process identity before signaling remaining PGIDs, short-circuits replay after
+  verified cleanup, removes campaign sockets/SHM paths, requires positive finite
+  post-cleanup HBM evidence within tolerance, and emits `CampaignCleanupReceipt`.
+  Callers paired with `DeviceLease.guard()` confirm cleanup only when
+  `receipt.cleanup_complete` is `True`; incomplete evidence keeps the device
+  quarantined without disturbing unrelated campaigns.

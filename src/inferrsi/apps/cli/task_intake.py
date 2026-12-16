@@ -339,6 +339,7 @@ def _render_brief(view: dict) -> list[str]:
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *([f"Box screening: {brief['box_screening']['summary']}"]
               if "box_screening" in brief else []),
+            *([brief["box_round"]["summary"]] if "box_round" in brief else []),
             *([f"Frozen gate SHA-256 {brief['frozen_gate_sha256']}"]
               if "frozen_gate_sha256" in brief else []),
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),

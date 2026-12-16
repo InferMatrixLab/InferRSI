@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from .atom_parts import atom_material
 from .composition import LAYERS, AtomPin, AtomUse, applies, select_routes
 from .decision_cards import DecisionSource
 from .generation import InstalledGeneration
@@ -15,10 +14,8 @@ from .knowledge_operations import (
     Bundle,
     IdentityError,
     UnavailableRevision,
-    safe_path,
 )
 
-_DIGEST = re.compile(r"[0-9a-f]{64}")
 _OPERATIONS = frozenset({"read", "retain", "redistribute"})
 
 
@@ -71,50 +68,6 @@ def _restriction(declaration: dict, actions: set[str], context: Mapping[str, str
     if not applies(declaration["when"], context):
         return "not_applicable"
     return None
-
-
-def atom_source_span(view: dict) -> tuple[dict, str, int, int]:
-    """Resolve the declared immutable file and its byte range."""
-    span = view["atom"]["source_span"]
-    index = span["source_index"]
-    if type(index) is not int or not 0 <= index < len(view["sources"]):
-        raise ValueError("Atom source_span must select a declared source")
-    source = view["sources"][index]
-    commit = source.get("commit")
-    snapshot = source.get("sha256")
-    if "commit" in source:
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ValueError("Invalid immutable source commit")
-    elif not isinstance(snapshot, str) or not _DIGEST.fullmatch(snapshot):
-        raise ValueError("An atom needs an immutable source snapshot")
-    start, end = span["byte_range"]
-    if type(start) is not int or type(end) is not int or not 0 <= start <= end:
-        raise ValueError("Source range must cover the exact bytes of the atom")
-    return source, safe_path(span["path"]), start, end
-
-
-def atom_material(bundle: Bundle, view: dict) -> tuple[bytes, dict]:
-    """Recover and verify the authored byte span, including a binary attachment."""
-    atom = view["atom"]
-    resource = safe_path(atom.get("resource", view["entrypoint"]))
-    if resource not in bundle.content:
-        raise ValueError("Atom resource is missing from the pinned Bundle")
-    body = bundle.content[resource]
-    source, path, start, end = atom_source_span(view)
-    if end - start != len(body):
-        raise ValueError("Source range must cover the exact bytes of the atom")
-    span = atom["source_span"]
-    digest = hashlib.sha256(body).hexdigest()
-    if span["sha256"] != digest or view["resources"][resource] != digest:
-        raise ValueError("Atom does not match the declared source digest")
-    if atom["layer"] not in LAYERS:
-        raise ValueError("Invalid atom disclosure layer")
-    return body, {
-        "resource": resource,
-        "layer": atom["layer"], "source": dict(source), "source_path": path,
-        "source_byte_range": [start, end], "source_sha256": span["sha256"],
-        "sha256": digest, "bytes": len(body),
-    }
 
 
 class AtomicReader:
@@ -170,8 +123,13 @@ class AtomicReader:
                     proposed[use.pin].append(via)
             if not proposed:
                 return _refused("not_applicable")
-            if any(not self.permits(pin, op) for pin in proposed for op in actions):
-                return _refused("permission_denied")
+            for pin in proposed:
+                if any(not self.permits(pin, op) for op in actions):
+                    return _refused("permission_denied")
+                if isinstance(self.source, InstalledGeneration):
+                    parent = self.source.part_parent(pin)
+                    if parent and any(not self.permits(parent, op) for op in actions):
+                        return _refused("permission_denied")
             for pin in proposed:
                 if pin in cached:
                     continue

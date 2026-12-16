@@ -77,6 +77,8 @@ class FiniteBettingCS:
         if lo > hi:
             raise ValueError("Empty confidence sequence; retain INCONCLUSIVE evidence")
         if n < self.size and n:
+            if self._crossed(hi, True):
+                raise ValueError("Empty confidence sequence; retain INCONCLUSIVE evidence")
             left, right = lo, hi
             for _ in range(36):
                 mid = (left + right) / 2
@@ -85,6 +87,8 @@ class FiniteBettingCS:
                 else:
                     right = mid
             lo = left
+            if self._crossed(lo, False):
+                raise ValueError("Empty confidence sequence; retain INCONCLUSIVE evidence")
             left, right = lo, hi
             for _ in range(36):
                 mid = (left + right) / 2

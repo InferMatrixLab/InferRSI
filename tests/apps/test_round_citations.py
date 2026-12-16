@@ -2,6 +2,7 @@
 
 import json
 import shlex
+import shutil
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from inferrsi.apps.cli import main
 from inferrsi.apps.views.dashboard import dashboard_snapshot
 from inferrsi.apps.workflows.campaign import create_campaign
+from tests.apps import test_codex_knowledge_search as capture
 from tests.apps.test_codex_knowledge_search import QUERY, REF, _cli, _import, _operation
 from tests.apps.test_optimization_session import session as session
 from tests.apps.test_optimization_session import task as task
@@ -19,6 +21,7 @@ from tests.apps.test_optimization_story import log_document
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start
 from tests.fixtures.knowledge_retrieval import install_legacy_capture
+from tests.fixtures.legacy_catalog import released_records
 
 QUOTE = "NPU OOM."
 REASON = f"Score each row immediately to avoid retaining all masks [use {REF} | {QUOTE}]."
@@ -99,8 +102,29 @@ def test_scoped_find_read_and_adoption_are_independent(
         assert material["use"] == "unknown"
 
 
+@pytest.fixture(scope="module")
+def legacy_cli(tmp_path_factory):
+    """Run child processes on the same whole-Record inputs used for citation replay."""
+    from tools.plugins.plugin_bundle import _io_path
+
+    root = tmp_path_factory.mktemp("legacy-cli")
+    package = root / "src/inferrsi"
+    shutil.copytree(_io_path(capture.ROOT / "src/inferrsi"), _io_path(package),
+                    ignore=shutil.ignore_patterns("__pycache__", "_atomic"))
+    library = package / "knowledge/data/skill_library"
+    with released_records() as records:
+        for record in records.iterdir():
+            if record.name.endswith(".json"):
+                _io_path(library / "records" / record.name).write_bytes(record.read_bytes())
+    return root, library
+
+
 @pytest.mark.parametrize("include_ids", [False, True])
-def test_cited_claims_share_a_json_line_with_source_urls(project, tmp_path, capsys, include_ids):
+def test_cited_claims_share_a_json_line_with_source_urls(
+    project, tmp_path, capsys, include_ids, legacy_cli, monkeypatch,
+):
+    monkeypatch.setattr(capture, "ROOT", legacy_cli[0])
+    monkeypatch.setattr(capture, "LIBRARY", legacy_cli[1])
     repo, _, _, root = project
     start(project, capsys)
     ref = "package:triton.common.kernel.bandwidth_fusion_resource_limits"
@@ -152,7 +176,7 @@ def test_citation_cannot_extract_an_identifier_from_a_redacted_url_or_secret():
                       "credentials": "[redacted]", "token_budget": 1234}
 
 
-def test_a_source_url_leaves_the_adjacent_json_summary_citable():
+def test_a_source_url_leaves_the_adjacent_json_summary_citable(legacy_records):
     from inferrsi.apps.views.capture_delivery import citation_excerpts
     from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 

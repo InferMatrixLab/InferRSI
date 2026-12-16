@@ -61,7 +61,7 @@ def test_retained_service_read_obeys_package_scope(tmp_path):
         checkout_only.read_hit(hit, retained_source=material)
 
 
-def test_service_attachments_belong_to_the_source_record_or_a_declared_edition():
+def test_service_attachments_belong_to_the_source_record_or_a_declared_edition(legacy_records):
     from inferrsi.knowledge.catalog import lookup_record
 
     record = lookup_record("vllm.common.llm.bounded_serving_measurement", file_fingerprints=False)
@@ -83,7 +83,7 @@ def test_service_attachments_belong_to_the_source_record_or_a_declared_edition()
         service_body(skill, "")
 
 
-def test_normalized_sources_and_original_catalog_identity():
+def test_normalized_sources_and_original_catalog_identity(legacy_records):
     reader = KnowledgeReader(skill_root=ROOT)
     repository = reader.read("audit-vllm-kv-lifetimes")
     paper = reader.read("calibrate-serving-simulation")
@@ -163,7 +163,7 @@ def test_collect_limits_omissions_and_shared_resource_revision():
         reader.collect(query="doesnotmatchanyrecord", ids=["calibrate-serving-simulation"])
 
 
-def test_collect_filters_and_revision_conflicts():
+def test_collect_filters_and_revision_conflicts(legacy_records):
     reader = KnowledgeReader()
     result = reader.collect(repo="flashinfer", tier="dependency", material=True)
     assert len(result["items"]) == 1
@@ -212,7 +212,7 @@ def test_cross_adapter_collision_is_ambiguous_not_shadowed(tmp_path):
     assert [item["ref"] for item in everything["items"]] == [f"checkout:{package_id}"]
 
 
-def test_every_package_record_normalizes_with_legacy_types_kept():
+def test_every_package_record_normalizes_with_legacy_types_kept(legacy_records):
     reader = KnowledgeReader()
     references = reader.identities()
     legacy = []

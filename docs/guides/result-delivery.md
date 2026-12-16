@@ -29,6 +29,49 @@ and retained records after termination. A busy writer returns an explicit retry
 error. It never starts a missing final, executes a validator, recovers an attempt,
 fetches a reference, or changes selection/control state.
 
+## Contribute a verified project optimization upstream
+
+Opt in to upstream contribution in the host chat. The InferRSI Skill uses the
+given repository and branch, asks for missing destination details, and prepares
+a local preview when `session final` returns PASS with accepted delivery and an
+improvement. Review the exact patch, evidence, target, account and public PR
+text, then confirm whether to create a draft PR. The host runs both commands.
+
+For direct CLI use, work from a framework checkout with one candidate commit
+directly on the measured baseline. Follow the target project's contribution
+guide and prepare a UTF-8 PR body with public validation and reproduction steps.
+
+```bash
+inferrsi upstream review --session "/path/to/session" \
+  --target vllm-project/vllm-omni --base main \
+  --title "[Core] Optimize the inference path" --body-file pr.md
+inferrsi upstream publish --session "/path/to/session" --approved-review REVIEW_ID
+```
+
+Review defaults to the current checkout's `HEAD` and the active `gh` login.
+Use `--repo`, `--candidate`, or `--account` to supply those explicitly, and `--fork`
+if the personal fork uses a different repository name. The local preview includes
+the complete `patch` from the pinned Git commits, the PR body and the evidence.
+Run `publish` after approving the returned `review_id`. To change what will be
+posted, generate and approve a new preview. Each session keeps the current
+preview in `upstream-review.json`.
+
+Publishing uses a writable personal fork of a public GitHub repository. Before
+pushing, the host verifies the active account, fork, upstream base history and
+an active branch ruleset covering `inferrsi/*` on the fork. Leave branch creation
+available and restrict updates and deletions with an empty bypass list and branch
+syncing disabled. Keep the ruleset active throughout publication. The workflow
+uses an existing ruleset and keeps the review local if it cannot verify these
+protections. GitHub's draft creation API resolves a branch name to a commit when
+the request is made.
+Retry with the same `review_id` to resume after an interrupted push or return
+the existing PR URL. The checkout, preview, and retained evidence stay local
+while the exact reviewed commit and PR text are submitted.
+
+Review supports retained project directory snapshots with a verified
+fingerprint binding. The captured source bytes must match the Git blobs,
+including line endings. Use a POSIX host for changes to executable bits.
+
 ## Design decisions and authority
 
 This is the implementation contract for [RFC #468](https://github.com/InferMatrixLab/InferRSI/issues/468).
@@ -148,7 +191,7 @@ remain null without accounting observations; elapsed wall time is insufficient.
 | Input | Authoritative facts | Deliberate gaps |
 | --- | --- | --- |
 | Native project / Benchmark | Plan, campaign, state, digest-bound observations/execution/evidence and retained code; labelled cached history if observations are lost | Cached history cannot verify delivery; summaries cannot substitute for final |
-| Native service-reuse campaign | Plan version 3, state version 2, frozen protocol and the retained final attempts | Delivery acceptance requires a separate digest-bound run and configuration |
+| Evaluation with a per-attempt service instance | Plan version 5 (legacy 3), state version 2, frozen protocol and the retained final attempts | Delivery acceptance requires a separate digest-bound run and configuration |
 | Historical version 1 `summary.json` | Recorded final assessment and reported completion | No reconstructed rounds, independent final, binding or usage coverage |
 | Legacy run directory | `run.lock.json`, `status.json`, `evaluation.json`; paired single-experiment median | No invented iterative rounds/final or generalized L4 claim |
 | Apps `result.json` | Validated AppsResultV1, explicitly selected primary claim, fixed refs, all original claims | Operation success is not campaign completion; storage is not implicitly mounted/fetched |
@@ -159,8 +202,9 @@ Arbitrary files named `result.json` or `summary.json` are not guessed into these
 contracts. Campaign-specific historical formats need explicit adapters; unsupported
 schemas fail instead of manufacturing facts.
 
-Service-reuse bundles list each final in `final_attempts`, with its attempt ID,
-candidate, revision, verdict and indexed assessment reference. The history marks
+Bundles for evaluations with a per-attempt service instance list each final in
+`final_attempts`, with its attempt ID, candidate, revision, verdict and indexed
+assessment reference. The history marks
 the current final. When an observation is missing or conflicts with state, that
 row identifies its cached assessment and labels it unverified.
 
@@ -180,7 +224,7 @@ documents must verify and record that `candidate_revision`. The run also records
 the identical `configuration_ref`, final `attempt_id` and frozen `protocol_digest`.
 Matching names alone are insufficient. This alternative cannot override contradictory
 file fingerprints. The exporter's verification is limited to the retained run
-and configuration documents in this path. [Service-reuse campaigns](service-reuse-campaigns.md)
+and configuration documents in this path. [Evaluations with a per-attempt service instance](service-reuse-campaigns.md)
 record revisions in their native format, which has no such digest-bound pair.
 
 ## Artifact index and publication
@@ -227,6 +271,6 @@ damaged evidence/code, both binding paths, usage, invalid ratios, archive author
 source changes, writer locks, publication faults, hostile text/paths and historical
 adapters. Project and Benchmark lifecycle tests exercise automatic export through
 real CPU subprocess fixtures and retry without remeasurement. These verify software
-behavior, not accelerator performance. The service-reuse tests also cover
+behavior, not accelerator performance. The service-instance evaluation tests also cover
 [export without a file fingerprint](../../tests/apps/test_project_service_reuse.py).
 RFC adoption and real campaign performance acceptance remain separate.

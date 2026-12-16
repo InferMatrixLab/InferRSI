@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from dataclasses import asdict, dataclass
@@ -113,12 +114,12 @@ class WorkerService:
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
             allowed_target=self._target_allowed,
-            allowed_import=lambda name: config.is_module_allowed(self._policy_key(name)),
             repair_root={
                 "model_runner": self.runner,
                 "vllm_config": getattr(worker, "vllm_config", None),
             },
             observe_check=self._observed,
+            auto_bind_modules=config.auto_bind_modules,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
@@ -132,6 +133,8 @@ class WorkerService:
         return list(dict.fromkeys(name for name in raw if name and name in sys.modules))
 
     def _initial_modules(self) -> dict[str, ManagedModule]:
+        if self.config.auto_bind_modules:
+            return {}
         if self.config.preload_core_modules is not None:
             names = (self.config.preload_modules if self.role == "worker"
                      else self.config.preload_core_modules)
@@ -150,7 +153,7 @@ class WorkerService:
             ):
                 continue
             candidate = self._resolve_module(name, instrument=True, strict=False)
-            if candidate is not None:
+            if candidate is not None and candidate.registered_bindings:
                 modules[name] = candidate
                 if name != runner_module:
                     break
@@ -238,6 +241,16 @@ class WorkerService:
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
         )
+        if self.config.auto_bind_modules:
+            package, *parts = module_name.split(".")
+            relative = Path(*parts) if parts else Path(package)
+            expected = source_root / relative.with_suffix(".py")
+            try:
+                actual = Path(module.__file__).resolve(strict=True)
+            except (AttributeError, TypeError, OSError) as exc:
+                raise BoxError("restart_required", "module has no verified Python source") from exc
+            if actual != expected or expected.resolve() != expected:
+                raise BoxError("restart_required", "loaded module does not match its Git path")
         targets = discover_targets(
             source_root,
             module,
@@ -431,7 +444,7 @@ class WorkerService:
                     managed = self.endpoint.log.inspect_module(mod_name)
                     if mod_name not in self.endpoint.log.modules:
                         pending[mod_name] = managed
-                if target_name not in managed.bindings:
+                if target_name not in managed.registered_bindings:
                     raise BoxError(
                         "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
@@ -464,7 +477,7 @@ class WorkerService:
         targets = {
             f"{mod}:{target}": binding
             for mod, module in self.endpoint.log.modules.items()
-            for target, binding in module.bindings.items()
+            for target, binding in module.registered_bindings.items()
         }
         bindings = {key: binding.describe() for key, binding in targets.items()}
         site_keys = tuple(s for binding in targets.values() for s in binding.jit_witness_keys())
@@ -934,8 +947,27 @@ class WorkerExtension:
         create_root: str | None = None,
     ) -> dict:
         config = self.box_config_cls.from_dict(config_values)
+        if native_http:
+            parallel = getattr(getattr(self, "vllm_config", None), "parallel_config", None)
+            world_size = config.effective_engine_args()["tensor_parallel_size"]
+            if parallel is not None and (
+                getattr(parallel, "world_size", world_size) != world_size
+                or getattr(parallel, "tensor_parallel_size", world_size) != world_size
+                or any(
+                    getattr(parallel, key, 1) != 1
+                    for key in (
+                        "data_parallel_size",
+                        "pipeline_parallel_size",
+                        "prefill_context_parallel_size",
+                        "decode_context_parallel_size",
+                    )
+                )
+            ):
+                raise BoxError("restart_required", "native Box requires one DP/PP/context group")
         graph_factory = getattr(self.box_backend, "graph_recapture", None)
         graphs = graph_factory(self, config) if native_http and graph_factory is not None else None
+        if config.auto_bind_modules and (graphs is not None or not native_http):
+            raise BoxError("restart_required", "runtime Box binding requires native eager serving")
         if graphs is None:
             self.box_backend.validate_worker(self, config)
         observed_versions = config.check_versions()
@@ -997,6 +1029,143 @@ class WorkerExtension:
 
     def box_group_rpc(self, action, data, *args):
         return group_frame(self.box_service, action, data, *args)
+
+    def box_boot_json(self, payload_json: str) -> dict:
+        """JSON-safe entry point for vLLM's public POST /collective_rpc."""
+        try:
+            if not isinstance(payload_json, str):
+                raise BoxError("invalid_request", "box_boot_json requires a JSON string payload")
+            payload = json.loads(payload_json)
+            if not isinstance(payload, dict):
+                raise BoxError("invalid_request", "box_boot_json payload must be a JSON object")
+            allowed = {"identity", "config", "native_http", "create_root"}
+            if not {"identity", "config"} <= set(payload) or not set(payload) <= allowed:
+                raise BoxError("invalid_request", "box_boot_json payload has invalid fields")
+            native_http = payload.get("native_http", True)
+            create_root = payload.get("create_root")
+            if type(native_http) is not bool:
+                raise BoxError("invalid_request", "native_http must be a bool")
+            if create_root is not None and not isinstance(create_root, str):
+                raise BoxError("invalid_request", "create_root must be a string or null")
+            return self.box_boot(payload["identity"], payload["config"], native_http, create_root)
+        except BaseException as exc:
+            return {
+                "error": {
+                    "code": exc.code if isinstance(exc, BoxError) else "in_doubt",
+                    "reason": str(exc) if isinstance(exc, BoxError) else "worker boot failed",
+                }
+            }
+
+    def box_set_instrumentation_json(self, payload_json: str) -> dict:
+        service = self.box_service
+        payload = fields(json.loads(payload_json), {"identity", "enabled"})
+        enabled = payload["enabled"]
+        if (
+            not service.native_http
+            or not service.config.auto_bind_modules
+            or service.graphs is not None
+            or service.endpoint._isolated
+            or service.observation is not None
+            or service.prepared is not None
+            or service.pending_reversal is not None
+            or Identity.parse(payload["identity"]) != service.endpoint.identity
+            or type(enabled) is not bool
+        ):
+            raise BoxError("in_doubt", "instrumentation change lacks a quiescent activation")
+        service.state.drained = True
+        try:
+            reset_items = service.state.reset()
+            service.verify_runtime()
+            service.endpoint.log.verify(quiescent=True)
+            for module in service.endpoint.log.modules.values():
+                if enabled:
+                    module.activate()
+                else:
+                    module.deactivate()
+            service.verify_runtime()
+        finally:
+            service.state.drained = False
+        return {
+            "identity": asdict(service.endpoint.identity),
+            "rank": self.rank, "pid": os.getpid(), "enabled": enabled,
+            "reset_items": list(reset_items),
+        }
+
+    def box_group_rpc_json(self, payload_json: str) -> dict:
+        """JSON-safe group RPC entry point for vLLM's public POST /collective_rpc."""
+        try:
+            if not isinstance(payload_json, str):
+                raise BoxError(
+                    "invalid_request", "box_group_rpc_json requires a JSON string payload"
+                )
+            payload = json.loads(payload_json)
+            if not isinstance(payload, dict):
+                raise BoxError(
+                    "invalid_request", "box_group_rpc_json payload must be a JSON object"
+                )
+            if not {"action", "command"} <= set(payload) or not set(payload) <= {
+                "action",
+                "command",
+                "args",
+            }:
+                raise BoxError("invalid_request", "box_group_rpc_json payload has invalid fields")
+            action = payload["action"]
+            command_text = payload["command"]
+            raw_args = payload.get("args", [])
+            if (
+                not isinstance(action, str)
+                or not isinstance(command_text, str)
+                or not isinstance(raw_args, list)
+            ):
+                raise BoxError("invalid_request", "invalid box_group_rpc_json argument types")
+            args = list(decode_json_rpc_value(raw_args))
+            if action == "arm" and args and isinstance(args[0], list):
+                args[0] = tuple(args[0])
+            frame = self.box_group_rpc(action, command_text.encode("utf-8"), *args)
+            return {**frame, "result": encode_json_rpc_value(frame["result"])}
+        except BaseException as exc:
+            service = getattr(self, "box_service", None)
+            return {
+                "role": service.role if service is not None else "worker",
+                "rank": getattr(self, "rank", None),
+                "pid": os.getpid(),
+                "device": str(getattr(self, "device", "")),
+                "phase": None,
+                "operation_id": None,
+                "transaction_id": None,
+                "requested": None,
+                "identity": asdict(service.endpoint.identity) if service is not None else None,
+                "result": None,
+                "error": rpc_error_code(exc),
+            }
+
+
+_JSON_BYTES_TAG = "__box_json_bytes__"
+
+
+def encode_json_rpc_value(value: Any) -> Any:
+    """Convert Box RPC values (which may contain UTF-8 JSON bytes) into pure JSON types."""
+    if isinstance(value, bytes):
+        return {_JSON_BYTES_TAG: value.decode("utf-8")}
+    if isinstance(value, dict):
+        return {k: encode_json_rpc_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [encode_json_rpc_value(item) for item in value]
+    return value
+
+
+def decode_json_rpc_value(value: Any) -> Any:
+    """Inverse of ``encode_json_rpc_value`` for JSON-transported Box RPC payloads."""
+    if isinstance(value, dict):
+        if len(value) == 1 and _JSON_BYTES_TAG in value:
+            raw = value[_JSON_BYTES_TAG]
+            if not isinstance(raw, str):
+                raise BoxError("malformed", "invalid JSON bytes envelope in Box RPC")
+            return raw.encode("utf-8")
+        return {k: decode_json_rpc_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode_json_rpc_value(item) for item in value]
+    return value
 
 
 _GROUP_METHODS = {

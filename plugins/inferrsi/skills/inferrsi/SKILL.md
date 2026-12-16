@@ -1,6 +1,6 @@
 ---
 name: inferrsi
-description: Use InferRSI for day-zero model support, performance optimization, debugging, accuracy repair, engine and plugin version alignment, derived-engine development and independent runtime bring-up. Use it to research bottlenecks, run benchmark sessions and inspect controlled comparisons and evidence.
+description: Use InferRSI to look up inference mechanisms, facts and sources, or to carry out inference Tasks such as day-zero model support, performance optimization, CANN and vLLM-Ascend native operator development, debugging, accuracy repair, version alignment and runtime development.
 ---
 
 # InferRSI
@@ -8,32 +8,120 @@ description: Use InferRSI for day-zero model support, performance optimization, 
 The agent investigates and edits. InferRSI executes and evaluates in the user's
 target workspace.
 
-For local calls, resolve `scripts/inferrsi.py` relative to this Skill and run
-`python -X utf8 "<launcher>" <args>` with Python 3.10+. Check `--plugin-info`
-and `--help` for setup. The core bundle needs no pip install. If the launcher
-or interpreter is missing, repair the installed bundle or select a compatible
-interpreter before continuing.
+For local calls, resolve `scripts/inferrsi.py` relative to this Skill. Run
+`python -X utf8 "<launcher>" <args>` or `python3 -X utf8 "<launcher>" <args>`,
+whichever runs Python 3.10+ on the host. Check `--plugin-info` and `--help` for
+setup. The core bundle needs no pip install. If the launcher or interpreter
+is missing, repair the installed bundle or select a compatible interpreter
+before continuing.
+
+Wait for the installed launcher command to finish and read its output. If the
+command tool returns an active session, poll that same session until it exits.
+Use the launcher for Task entry and Knowledge retrieval. Reading the runtime
+archive or its extraction cache bypasses those operations.
 
 For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
 
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
+## Resolve the task's knowledge condition first
+
+In an ordinary local task, bundled Knowledge is available by default. Use the
+installed launcher with `--no-external` for local-only lookup. A request to
+stay offline still permits bundled Knowledge unless local retrieval is also
+disabled.
+
+Use the assigned condition in a frozen task and check the campaign's
+`plan.json` before retrieval in a managed session. An assignment of
+`knowledge-off` or `knowledge_allowed: false` in the frozen plan disables
+retrieval for the whole task. Skip the lookup workflows below, including the
+pre-round constraint check and post-stagnation search. Do not invoke `find`
+even for help or a probe, omit `--session` to search separately, or use another
+tool to look up knowledge. Do not ask for external access or suggest searches
+or sources in the handoff. Continue from the target checkout, diagnosis,
+measurements and current run history. When these leave a decision open, report
+the missing local evidence and the smallest check that could resolve it.
+
+## Preflight a new native Ascend operator
+
+A measured performance target on a working baseline starts with
+`task-performance` and the read-only
+[performance intake](#confirm-task-performance-intake), including when the
+request also proposes a new operator. Otherwise, a request for a new CANN/ACLNN
+operator or native vLLM-Ascend integration runs this preflight even if the
+current turn ends after local inspection or reading the implementation guide.
+
+1. Identify the intended checkout from the request, an existing Task binding,
+   or project identity in the local build or package metadata. A matching tag
+   alone is insufficient. If you cannot confirm the intended checkout, report
+   the missing evidence and stay in read-only preparation. For an ordinary
+   local turn with retrieval allowed, enter the Task from that checkout
+   through the installed launcher using
+   `read --task task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit> --target-context "<operator, SoC and toolchain versions>"`.
+   Keep an explicit target revision from the request across preflight and
+   retries. Use the inspected commit only when the request leaves the target
+   revision open. The command checks the checkout against the confirmed root
+   and revision before local Find and both pinned Reads.
+2. Wait for the command to exit. Read the returned `instructions` and
+   `native_preflight.guide`. Check the target versions, caller contract and
+   authorized checks using the Task preflight. Keep source files unchanged
+   until `native_preflight.status` is `guide_ready` for the requested revision
+   and the guide applies to the checkout. Stay in read-only preparation while
+   the command runs. On a checkout or revision failure, report the requested
+   target and the observed checkout. Ask for the matching checkout or an
+   explicit target change before proceeding. For other failures, report the
+   missing preflight input and keep source files unchanged.
+3. For a managed or frozen turn, enter with `read --task task-performance`
+   and follow the assigned Knowledge condition. When allowed, use the
+   [session-scoped Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   and complete its pinned Reads before editing. With retrieval disabled,
+   complete preflight from the target checkout. Record the guide's source
+   and revision when used. Run only the edits and checks authorized for
+   this turn.
+
+## Look up knowledge
+
+For a question only about how something works, a fact check or a request for
+sources, run `find "<question>" --json` through the installed launcher. Use
+technical terms from the stack and mechanism. For local CANN/ACLNN or
+vLLM-Ascend operator questions, run
+`find "<question and target versions>" --backend ascend --no-external --json`
+through the launcher without entering a development Task.
+Choose a relevant hit and run its `read_args` exactly as returned through the
+same launcher. Answer from the material and cite its source. Follow the
+[search and read details](references/knowledge-search.md) for missing matches
+and partial reads.
+
+## Check a task without starting it
+
+To check a task definition supplied as a file or draft, or for a `task.preview`
+request, use the [read-only preview procedure](references/task-preview.md).
+Codex and DSH local sessions run `plugin capabilities --json`, then
+`task preview <authorized-file> --json` through the installed launcher and the
+same interpreter. For an inline draft, use the documented stdin route. Return
+`errors`, `blockers` and `sources` without filling missing requirements or
+starting a session. DSH SSH does not support this operation; never handle a
+remote path by falling back to local CLI.
+
 ## Load the primary inference task
 
-Choose one row by the requested acceptance result. Run it through the same
-launcher and **read its `instructions` before the first evidence search**.
+Use this workflow when the user asks you to carry out an inference Task with
+a deliverable below. Choose a row by the requested acceptance result. Execute
+its Task entry command through the installed launcher and **read the returned
+`instructions` before the first Task evidence search**.
 If it fails, stop and report which Task is unavailable.
 
-| Requested deliverable | First knowledge command |
+| Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Implement a new CANN/ACLNN operator or integrate a new native operator in vLLM-Ascend | `read --task task-performance` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload, acceptance criteria and authorized scope.
 Follow the Task's directions to load supporting material only as needed. Frozen
@@ -41,10 +129,33 @@ evaluations use their assigned Task and knowledge condition, including
 knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
 use their own commands.
 
+When the deliverable includes a measured performance target on a working
+baseline, keep the initial preflight read-only. Complete the intake below and
+get the brief approved before changing or building project code.
+
+### Hand off an existing performance task to native development
+
+Use this handoff when replayable evidence identifies an Ascend device operator
+on the critical path and the approved brief permits native edits.
+
+1. When retrieval is enabled, run
+   `find "kernel-writing-guide <backend, recorded target version, SoC, operator>" --backend ascend --no-external --json`
+   through the installed launcher. Use the target version from the approved
+   task. Complete its returned `read_args` and the backend guide's pinned L3
+   Read as described in the [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides).
+   Do these reads in a preparation-only turn too, including when the target
+   checkout or tag is unavailable locally. In a managed or frozen turn, follow
+   the assigned Knowledge condition and scope.
+2. Record the guide source and revision, any retrieval failure and any checkout
+   mismatch in the handoff. Keep source files unchanged while the task is in
+   preparation. Before authorized native source edits, apply the checkout and
+   readiness checks in [native operator preflight](#preflight-a-new-native-ascend-operator)
+   for the approved target revision.
+
 ## Confirm task-performance intake
 
-After entering `task-performance`, start a fresh record. Before building,
-profiling, measuring or deciding gates, run
+For a measured performance campaign, start a fresh record after entering
+`task-performance`. Before building, profiling, measuring or deciding gates, run
 `task intake evaluate --task task-performance --record <record.json> --json`.
 Use `--source prompt` only for supplied values, `--source repo_inspection`
 for observed facts and `--frozen <user-selected-file>` for a user-selected plan.
@@ -67,9 +178,13 @@ collect missing evidence without silently relaxing a user requirement.
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
 final brief. Resolve reported mismatches. Preparation starts no measurements.
-Omit optional `protocol.hot_reload_box` (default `off`) unless the user
-explicitly asks for Box screening so non-Box cards and briefs stay unchanged;
-explicit `screen_only` requires user confirmation of
+For managed service start on a host with native cards, pass `--ask-box` during
+preparation when the user's Box choice is missing. Present the returned
+`protocol.hot_reload_box` question before the complete brief. Unattended
+starts default to `off`. For `on`, supply the eligible registered
+`--box-profile` at launch and use normal `session round` thereafter. Performance,
+quality and selection use the existing formal workflow, and the final starts
+independently. Explicit `screen_only` requires user confirmation of
 `protocol.box_enrollment_mode` (`registered_profile` or
 `ad_hoc_local_search_only`) and read-back of `task_brief.box_screening`
 (`qualification: search_only`, no silent downgrade, mandatory cold baseline
@@ -93,9 +208,9 @@ For AB/BA, pass the approved dataset version and split to `--quality-benchmark`
 and have the quality script report `dataset`. Report the numeric score's `unit`
 for AB/BA and service reuse, including percentage-point tolerance where approved.
 
-Work in the returned candidate. For a Codex rollout, record the round's
-starting line in a separate tool call before the first `find`. When the frozen
-knowledge condition allows retrieval, follow the
+Work in the returned candidate. When the frozen knowledge condition allows
+retrieval, record the round's starting line in a separate tool call before the
+first `find` in a Codex rollout and follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 Submit each hypothesis and candidate with `session round`, read feedback and
 retain failed rounds. When the approved brief enables Box `screen_only`,
@@ -104,12 +219,44 @@ under an absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional
 matching `--box-lease-dir` for `registered_profile`; frozen local spec without
 `--box-profile` for `ad_hoc_local_search_only`) with no silent downgrade;
 screening records stay `search_only` and require independent cold `session round`
-and `session final`. For a Codex rollout, close the search archive after each round
-using the linked procedure. Collect profiles within the approved scope.
+and `session final`. When a Codex rollout captured searches, close that search
+archive after the round using the linked procedure. Collect profiles within the
+approved scope.
 Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
 `session final`. For early stop, supply `--reason <why>` to retest the retained
 best candidate. `session recover` only collects existing work. Import observed
 usage when available and leave missing values unknown.
+
+### Offer an upstream draft when requested
+
+If the user opts in to upstream contribution, reuse the target GitHub repository
+and base branch they supplied. Ask only when the destination is still missing or
+ambiguous. Use the host's existing question interaction, offering a candidate
+from Git remotes or the GitHub default branch when available. An unresolved
+destination leaves the optimization free to finish.
+
+After `session final`, automatically prepare a review only when `delivery.conclusion`
+reports `acceptance.delivery_accepted: true`, `acceptance.verdict: PASS` and
+`outcome.kind: improved`. Use the returned `session` directory. Prepare one commit
+on the measured baseline and a public PR title and body. Follow the upstream
+contribution guide for required checks, sign-offs and disclosures. From the
+framework checkout, run `upstream review --session <dir> --target
+<owner/repo> --base <branch> --title <title> --body-file <file>` on the publishing
+host. The command verifies the measured code and uses the active `gh` login.
+
+Show the returned destination, fork, account, complete `patch`, evidence summary,
+and full PR text. The saved review contains the same patch if the user needs to
+open it locally. Inspect the patch and text for material that cannot be shared.
+Offer publication only when the user can inspect the complete patch. Use
+`request_user_input_async` or `request_user_input` when available to offer
+“Create Draft PR” and “Defer”. Use a text question when a card is unavailable.
+After an affirmative reply for that specific preview, run `upstream publish
+--session <dir> --approved-review <review_id>` and show the returned PR link.
+If the user requests a change, prepare and show a fresh preview and obtain a new
+reply. On defer, retain the local preview for a later review. Run the GitHub write
+from the host with the approved login and access to the retained files and Git objects.
+If `publish` cannot verify that the personal fork protects the reviewed branch
+from updates and deletion, keep the local preview and report the command's result.
 
 ## Complete an optimization task benchmark
 
@@ -126,29 +273,52 @@ verify any existing session before proceeding. The execution chat owns
 measurement and final reporting and runs without delegating again.
 
 In that chat, use `session start benchmark` with the assigned controls and
-read the frozen `TASK.md`. For a Codex rollout, record the round's starting
-line in a separate tool call before the first `find`. When the frozen knowledge
-condition allows retrieval, follow the
+read the frozen `TASK.md`. When the frozen knowledge condition allows retrieval,
+record the round's starting line in a separate tool call before the first
+`find` in a Codex rollout and follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
-When required, run its frozen Find request and read the named card before submitting the first round.
+In that condition, run any required frozen Find request and read the named
+card before submitting the first round.
 Submit each candidate and hypothesis with `session round`, inspect independent
-feedback and retain failures. For a Codex rollout, close the search archive after each round
-using the linked procedure. Complete the frozen budget and `session final`.
+feedback and retain failures. When a Codex rollout captured searches, close
+that search archive after the round using the linked procedure. Complete the
+frozen budget and `session final`.
 Report `summary.json`, round data and observed usage. Recover an interrupted
 attempt with `session recover`.
 
-## Research and diagnose
+## Gather evidence for a Task
 
-Use `find "<problem or symptom>"` after entering the Task. Add `--kinds case`
-for past observations. Follow the hit's `read` command with its source and
-revision. Browse sealed libraries with `knowledge navigation` and source builds
-with `knowledge list`.
-Check applicability to the actual workload and stack before using a result.
+For additional Task research when retrieval is allowed, run `find` only when
+an open decision question has
+concrete anchors (stage, bottleneck symptom, error code or target stack) and
+target source plus measurements have not already settled it. Do not run broad
+pre-profiling queries, do not use `find` to inspect present-day code in the
+target checkout, and stop after two reformulated `no_match` queries to run a
+minimal discriminating check instead.
+
+Route managed (`--session <dir>`) and standalone queries separately—managed
+`find` uses the session's frozen external grant and rejects standalone flags
+such as `--decision-cards`, `--external-source`, `--platform`,
+`--searchspace-coordinate` and `--external-limit`:
+
+| Need / observed signal | Mode | Command template |
+| --- | --- | --- |
+| Benchmark boundary, profiling or ceiling method | Managed | `find "<method topic>" --session <dir> --kinds skill --no-external` |
+| Diagnosed bottleneck, prior wins or negative cases | Managed | `find "<stage> <symptom> <op>" --session <dir> --kinds case,record --no-external` |
+| Vendor API or hardware error (with frozen external grant) | Managed | `find "<api_or_error>" --session <dir> --backend ascend` |
+| Unresolved Ascend framework lookup via MindIE | Standalone | `find "<symptom>" --backend ascend --external-source mindie-agent` |
+| Standalone lookup with L1 decision-card sizing | Standalone | `find "<api_or_symptom>" --backend ascend --decision-cards` |
+
+Always open selected hits (local or external) with their emitted `read_args`
+and `next_read_args` through the same launcher. Treat external hits as
+`not locally verified` and cross-check them against local target source and
+installed versions before editing. Browse sealed libraries with
+`knowledge navigation` and source builds with `knowledge list`.
 For a Codex search capture, record its starting line in a separate tool call
-before the first search.
+before the first search and run each `find` and `read` as one simple command.
 Open references as needed.
 
-- [Search, pinned reads and attachments](references/knowledge-search.md)
+- [Search, pinned reads and resources](references/knowledge-search.md)
 - [MindIE for unresolved Ascend questions](references/mindie-lookup.md)
 - [Research receipts and Codex search capture](references/evidence-and-attribution.md)
 

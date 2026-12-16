@@ -31,47 +31,59 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
-        "sha256": "e06b632e61cc6d6ba8ee06cc1d647a8dce75913aa38f3720ca63e9533f22aa87"
+        "sha256": "c798b4c5646a2356c0bd1870f93efaadf187bc4bc598cd9021234d518bbfd118"
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py#L170-L205",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "audio-delta",
+        "locator": "Lines 170–205. First nonempty audio data, chunk count and stream errors."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py#L641-L672",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "outcomes",
+        "locator": "Lines 641–672. Successful first audio, queue rejection and failure counts."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md#L7-L327",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "tts-run",
+        "locator": "Lines 7–45, 260–274, 320–327. SeedTTS EN non-streaming protocol, smoke test and WER coverage."
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py#L170-L205",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "audio-delta",
+        "locator": "Lines 170–205. First nonempty audio data, chunk count and stream errors."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py#L641-L672",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "outcomes",
+        "locator": "Lines 641–672. Successful first audio, queue rejection and failure counts."
       },
       {
-        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md#L7-L327",
         "type": "source",
         "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "tts-run",
+        "locator": "Lines 7–45, 260–274, 320–327. SeedTTS EN non-streaming protocol, smoke test and WER coverage."
       }
     ],
     "id": "sglang_omni.common.audio.serving_and_streaming_quality",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original",
-          "revision": "sha256:2789dc1b21d43d9ea276701a79cb473be508830035f0966f54205e1aaf4349e8"
-        },
-        "identity": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.identity",
-          "revision": "sha256:763ed98b16cbe8da1a874817346f08ed85bd64ff9a6a01e693d4aaddbed6f7e5"
-        },
-        "status": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.status",
-          "revision": "sha256:43d393a115fe41e6be8c05c2781baf222c02235718f656bcab1876537045af4c"
-        },
-        "summary": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.summary",
-          "revision": "sha256:7f9cfa68723004d2ea957fa880121b3824d73dcaed062612c98936b21b7b92f7"
-        },
-        "translation": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.translation",
-          "revision": "sha256:31a19c1dc460cabb8f8665f56cb7cc1ccd2ad47fc3e255c16754dca1b11c9593"
-        },
-        "identity-2": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.identity-2",
-          "revision": "sha256:cade3319f4d00d046aa85502409deca773c2e0a7a52b8769f15199fd480b8811"
-        },
-        "sources": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.sources",
-          "revision": "sha256:b7d3d02a1982a83d32a6047e00be57cadf349d092b0db71044eadce25a39874e"
-        },
-        "skill-documents": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.skill-documents",
-          "revision": "sha256:5331d93cd76cd38ed8c8d467760859603e66248f1742e7b88f555bba2dce1d7b"
-        },
-        "scope": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.scope",
-          "revision": "sha256:50cce9b48196f47d8440d1ae086094f043688659bf31b8d56eac4527f57cc0e0"
-        },
-        "actions": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.actions",
-          "revision": "sha256:8429f15b8b80fe56eaf9d8b739d420f5d3bea1c3968ce28f18268af604bea33b",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.validation",
-          "revision": "sha256:1e956f5591f752c0a09856ca500d61ca68cf745656a5d1afdc2565c186cba47f"
-        },
-        "limits": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.limits",
-          "revision": "sha256:de65609e97d2c6a761a072815f681fb27a75a6b1248e448470370664d0457209"
-        },
-        "verification": {
-          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.verification",
-          "revision": "sha256:19f92cab71cdb5b46a63e8f9b3b26998cbfaefb5ce65dda7ca22df4757d4d20c"
+          "revision": "sha256:d7bb6acc5370907fab615c865d815b72f588af38534f654650047f938b7a4891"
         },
         "attachment-1": {
           "ref": "package:engine-directory.sglang-omni.serving-guide.original",
-          "revision": "sha256:8bba3450ff755bd67c44bc3004c90748a91d3200caa97ae42e07b7a17ffc9262"
+          "revision": "sha256:4e6131ae168c790a40eda68d2bc9b75269668e6728e48f69192e4421e761f009"
+        },
+        "identity": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.identity",
+          "revision": "sha256:5953505b1f66bcf0f98e606783f3e8866d4e137f65bd785d2ccf519e735901bc"
+        },
+        "status": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.status",
+          "revision": "sha256:5f6be41317648254a5e926b121e47ff3bd5e75235d625de9b10769d09d6aecc8"
+        },
+        "summary": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.summary",
+          "revision": "sha256:075e3a7121c53a9e94acb2bbb683f8325febe80d678d118360dfa2dfd25f9abe"
+        },
+        "translation": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.translation",
+          "revision": "sha256:cf55db0c1efcab1857492f15dd7a83af29df9023f9bcb91b5f4ef24065c66bac"
+        },
+        "skill-documents": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.skill-documents",
+          "revision": "sha256:3d12b96adf40087eac69ed933039cf17cff2ae8f40c05b3083034506189be7fe"
+        },
+        "actions": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:f80fdf8fc4908829b02426edf5493ede8a32e80f2a77a1e6fef9e3ccc9581a1a"
+        },
+        "validation": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.validation",
+          "revision": "sha256:66f7555019347d1235c2902d30e76687ea1283259bae14230f02368f47ed3973"
+        },
+        "when": {
+          "ref": "package:sglang_omni.common.audio.serving_and_streaming_quality.original.when",
+          "revision": "sha256:2138d459d2d27557b195d74c7345c1ca0ed3e98b2b64ac1b54f34fdbcdd06632"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

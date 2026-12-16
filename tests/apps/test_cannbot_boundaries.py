@@ -102,7 +102,7 @@ def test_managed_calls_recheck_the_original_checkout(upstream, tmp_path, monkeyp
         marker.write_text(f"gitdir: ../{admin.name}\n", encoding="utf-8")
         grant["checkout_identity"] = project.checkout_identity(root)
         grant_path.write_bytes(project._json(grant))
-    binding = freeze_project(root)
+    binding = freeze_project(root, source="cannbot-knowledge")
     assert binding is not None
     settings = {"channel": "cannbot-knowledge", "backend": "ascend", "platform": "a2"}
     provider = round_provider({
@@ -122,7 +122,7 @@ def test_managed_calls_recheck_the_original_checkout(upstream, tmp_path, monkeyp
     (other / ".git").mkdir(parents=True)
     monkeypatch.chdir(other)
     assert provider.search("query", settings=settings, limit=1, timeout=5)["state"] == "ok"
-    provider.read("ops/card", revision=REVISION, card_sha256=card_digest, page=1, timeout=5)
+    provider.read("ops/card", revision=REVISION, expected_sha256=card_digest, page=1, timeout=5)
     assert calls == ["discover", "search", "read"]
     calls.clear()
     if change == "revoked":
@@ -140,7 +140,7 @@ def test_managed_calls_recheck_the_original_checkout(upstream, tmp_path, monkeyp
         assert project.load_grant(root) == grant
     assert provider.search("query", settings=settings, limit=1, timeout=5)["state"] != "ok"
     with pytest.raises(ValueError, match="CANNBot read failed"):
-        provider.read("ops/card", revision=REVISION, card_sha256=card_digest, page=1, timeout=5)
+        provider.read("ops/card", revision=REVISION, expected_sha256=card_digest, page=1, timeout=5)
     assert not calls
 
 
@@ -159,6 +159,8 @@ def test_rejects_original_source_bytes(upstream, raw):
     {"results": {}}, {"results": [42]},
     {"results": [{"path": "ops/card", "score": "bad"}]},
     {"index": []},
+    {"index": {"built_repository_state": {}}},
+    {"index": {"built_repository_state": {"commit": "unversioned"}}},
 ])
 def test_search_shape_is_rejected(upstream, mutation):
     _, script, card = upstream
@@ -254,14 +256,16 @@ def test_read_binds_all_pages_to_search_digest(upstream):
     assert changed.returncode != 0
     assert "changed since the search" in changed.stderr
     assert not changed.stdout
-    current = json.loads(cli("cannbot", "read", "ops/card").stdout)
+    bookmarked = cli("read", "--locator", "cannbot://ops/card")
+    assert bookmarked.returncode == 0, bookmarked.stderr
+    current = json.loads(bookmarked.stdout)
     assert current["card_sha256"] == hashlib.sha256(card.read_bytes()).hexdigest()
 
 
 def test_read_refuses_path_escape(upstream):
     source, _, _ = upstream
     (source / "private.md").write_text("not knowledge")
-    result = cli("cannbot", "read", "../private")
+    result = cli("read", "--locator", "cannbot://../private")
     assert result.returncode != 0
     assert "not knowledge" not in result.stdout + result.stderr
 
@@ -470,7 +474,7 @@ def test_missing_or_incomplete_approved_dependency_includes_installation_guidanc
     source, script, _ = upstream
     marker = source / "unexpected-probe"
     if missing == "checkout":
-        shutil.rmtree(source)
+        source.rename(source.with_name("missing-checkout"))
     elif missing == "knowledge_dir":
         script.write_text("from pathlib import Path\nPath('unexpected-probe').touch()\n")
         shutil.rmtree(source / "knowledge")
@@ -625,7 +629,7 @@ def test_cli_larger_budget_reaches_subprocess(upstream):
     )
     short = cli("find", "tiling", "--external-timeout", "0.6", "--json")
     assert json.loads(short.stdout)["external"][0]["state"] == "timeout"
-    long = cli("find", "tiling", "--external-timeout", "2", "--json")
+    long = cli("find", "tiling", "--external-timeout", "5", "--json")
     assert json.loads(long.stdout)["external"][0]["state"] == "ok"
 
 

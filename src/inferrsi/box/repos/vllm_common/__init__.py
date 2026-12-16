@@ -1,6 +1,6 @@
 """Shared vLLM serving and worker integration for Box."""
 
 from .config import VllmConfig
-from .server_lab import NativeVllmServeLab
+from .http_lab import NativeHttpVllmLab
 
-__all__ = ["NativeVllmServeLab", "VllmConfig"]
+__all__ = ["NativeHttpVllmLab", "VllmConfig"]

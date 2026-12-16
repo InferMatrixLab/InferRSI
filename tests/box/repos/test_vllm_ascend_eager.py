@@ -2078,3 +2078,64 @@ def test_create_root_preserves_existing_module_target_allowlist(tmp_path, monkey
         _ok(box.install(_patch_for(box, helper, "edit", "+ 1", "+ 2", ("offset",))))
         assert sys.modules[helper].offset(1) == 3
         _ok(box.uninstall("create"))
+
+
+def test_ascend_worker_allows_external_runtime_imports_and_blocks_disallowed_edits(
+    tmp_path, monkeypatch
+):
+    pkg = f"fake_ascend_{uuid4().hex[:8]}"
+    ext_pkg = f"fake_cann_ops_{uuid4().hex[:8]}"
+    ext_dir = tmp_path / ext_pkg / "ops" / "attention"
+    ext_dir.mkdir(parents=True)
+    for rel in (tmp_path / ext_pkg, tmp_path / ext_pkg / "ops", ext_dir):
+        (rel / "__init__.py").write_text("", encoding="utf-8")
+    (ext_dir / "lightning_indexer_v2.py").write_text(
+        "def lightning_indexer(x):\n    return x + 100\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    lab, _, runner, _, _ = _build_stack(tmp_path, monkeypatch, pkg=pkg)
+    try:
+        with closing(Box(lab)) as box:
+            assert lab.service.endpoint.log.allowed_import is None
+
+            # Editing an external package outside module_prefixes is still rejected.
+            source = _ok(box.source(runner))
+            denied_edit = PatchSpec(
+                "deny-ext-edit",
+                f"{ext_pkg}.ops.attention.lightning_indexer_v2",
+                box.identity.instance_id,
+                box.identity.generation,
+                source["source_hash"],
+                (),
+                "def lightning_indexer(x):\n    return x\n",
+            )
+            _ok(box.install(denied_edit), "restart_required")
+
+            # Importing the external operator package inside an enrolled Ascend module succeeds.
+            local_source = source["source"].replace(
+                "return [base + i",
+                f"from {ext_pkg}.ops.attention.lightning_indexer_v2 import lightning_indexer\n"
+                "        return [lightning_indexer(base) + i",
+            )
+            _ok(
+                box.install(
+                    PatchSpec(
+                        "ext-local-import",
+                        runner,
+                        box.identity.instance_id,
+                        box.identity.generation,
+                        source["source_hash"],
+                        (),
+                        local_source,
+                    )
+                )
+            )
+            result = _ok(box.check("generate", {"prompt": "abc"}))
+            assert result["output"]["token_ids"] == [126, 127, 128]
+            _ok(box.uninstall())
+            restored = _ok(box.check("generate", {"prompt": "abc"}))
+            assert restored["output"]["token_ids"] == [26, 27, 28]
+    finally:
+        for key in list(sys.modules):
+            if key == ext_pkg or key.startswith(f"{ext_pkg}."):
+                sys.modules.pop(key, None)

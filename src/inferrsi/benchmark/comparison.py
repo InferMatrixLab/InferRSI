@@ -82,8 +82,13 @@ def _kind(signs, complete=True):
     return "regression" if -1 in signs else "no_gain"
 
 
-def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off")):
-    subject = "Candidate ranking policy" if arms == ("candidate", "baseline") else "Knowledge on"
+def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off"), focus=None):
+    if focus == "analyzer":
+        subject, area = "Candidate analysis policy", "analysis"
+    elif arms == ("candidate", "baseline"):
+        subject, area = "Candidate ranking policy", "ranking"
+    else:
+        subject, area = "Knowledge on", "knowledge"
     descriptions = {
         "efficiency_improved": (
             f"{subject} improved the observed selected efficiency metrics without a "
@@ -100,7 +105,7 @@ def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off")):
         "tradeoff": "Observed benefits and costs differ between selected metrics or tasks.",
         "insufficient_evidence": (
             "The declared comparison is incomplete or lacks comparable evidence; "
-            f"{'ranking' if arms == ('candidate', 'baseline') else 'knowledge'} efficiency "
+            f"{area} efficiency "
             "cannot be determined."
         ),
     }
@@ -194,7 +199,7 @@ def _pair(indexed, task, repeat, policy, *, arms=("on", "off")):
 
 
 def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
-              *, arms: tuple[str, str] = ("on", "off")) -> dict:
+              *, arms: tuple[str, str] = ("on", "off"), focus: str | None = None) -> dict:
     """Assess every planned pair, retaining failures and missing matrix cells.
 
     Benefit factors above one favor the treatment arm (``on`` or ``candidate``).
@@ -245,14 +250,14 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
         task_rows.append({"task": task, "planned_pairs": repeats,
                           "eligible_pairs": len(eligible), "metrics": metrics,
                           "conclusion": _conclusion(
-                              kind, [task], repeats, policy["metrics"], arms=arms,
+                              kind, [task], repeats, policy["metrics"], arms=arms, focus=focus,
                           ),
                           "gaps": gaps})
         all_signs.extend(signs)
     complete = all(row["conclusion"]["kind"] != "insufficient_evidence" for row in task_rows)
     kind = _kind(all_signs, complete)
     return {
-        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"], arms=arms),
+        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"], arms=arms, focus=focus),
         "tasks": task_rows,
         "counts": {
             "planned_trials": len(tasks) * repeats * 2, "planned_pairs": len(tasks) * repeats,
@@ -289,7 +294,9 @@ def attempt_accounting(attempts: list[dict]) -> dict:
         raise ValueError("Attempt accounting requires at least one retained attempt")
     numbers, reasons = [], {}
     for index, attempt in enumerate(attempts, 1):
-        if not isinstance(attempt, dict) or attempt.get("attempt") != index:
+        if (not isinstance(attempt, dict)
+                or type(attempt.get("attempt")) is not int
+                or attempt.get("attempt") != index):
             raise ValueError("Attempts must be consecutive objects starting at 1")
         if attempt.get("status") not in STATUSES or type(attempt.get("eligible")) is not bool:
             raise ValueError("Attempt requires a known status and eligibility")
@@ -310,8 +317,10 @@ def attempt_accounting(attempts: list[dict]) -> dict:
                                            else "selected_attempt_current_evidence_not_verified"
                                            if not supported
                                            else "selected_attempt_wall_unavailable"]
-    start = (first.get("attempt_window") or {}).get("started_at")
-    end = (last.get("attempt_window") or {}).get("ended_at")
+    first_window = first.get("attempt_window")
+    last_window = last.get("attempt_window")
+    start = first_window.get("started_at") if isinstance(first_window, dict) else None
+    end = last_window.get("ended_at") if isinstance(last_window, dict) else None
     total, missing = None, []
     for attempt, value in ((first, start), (last, end)):
         if not _number(value):
@@ -322,7 +331,11 @@ def attempt_accounting(attempts: list[dict]) -> dict:
     elif end < start:
         reasons["total_wall_seconds"] = ["last_attempt_end_precedes_first_start"]
     else:
-        total = end - start
+        span = end - start
+        if _number(span):
+            total = span
+        else:
+            reasons["total_wall_seconds"] = ["attempt_window_span_nonfinite"]
     tokens = [attempt.get("tokens") if type(attempt.get("tokens")) is int
               and attempt["tokens"] >= 0 else None for attempt in attempts]
     known = [value for value in tokens if value is not None]

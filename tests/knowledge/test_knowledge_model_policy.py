@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
-from tools.check_knowledge_model_policy import (
+from tools.governance.check_knowledge_model_policy import (
     APPROVAL,
     DECLARATION,
     EXIT_COMPLIANT,
@@ -93,7 +93,8 @@ def test_default_attribution_is_admitted(policy):
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "anthropic.claude-opus-5-5",
-                                   "claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol"])
+                                   "claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
+                                   "gpt-6.3-astra"])
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
 def test_verified_models_and_explicit_aliases_qualify(policy, model, effort):
     result = assess(pr(declared([attribution(model, effort)])), {KNOWLEDGE}, policy)
@@ -123,7 +124,7 @@ def test_removed_models_are_rejected_at_every_effort(policy, model, effort):
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "ultra", "maximum", "unknown",
                                    "XHIGH", "xhigh ", "none", "minimal", "MAX", " max"])
 @pytest.mark.parametrize("model", ["claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
-                                   "gemini-4-neon"])
+                                   "gpt-6.3-astra", "gemini-4-neon"])
 def test_effort_is_exact_set_membership(policy, model, effort):
     assert model_errors([attribution(model=model, effort=effort)], policy)
 
@@ -134,7 +135,9 @@ def test_effort_is_exact_set_membership(policy, model, effort):
                                    "Claude Fable 5.2", "gpt-6.2", "astra", "sol",
                                    "GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.2-SOL", "gpt-6.2-Astra",
                                    " gpt-6.2-astra", "gpt-6.2-sol ", "gpt-6.2-astra-latest",
-                                   "gpt-6.2-terra", "gemini-4", "neon", "Gemini 4 Neon",
+                                   "gpt-6.2-terra", "gpt-6.3", "GPT-6.3 Astra", "gpt-6.3-Astra",
+                                   "gpt-6.3-astra-latest", "gpt-6.3-astra ", "gpt-6.3-sol",
+                                   "gemini-4", "neon", "Gemini 4 Neon",
                                    "GEMINI-4-NEON", " gemini-4-neon", "gemini-4-neon ",
                                    "models/gemini-4-neon", "gemini-4-neon-latest",
                                    "gemini-4-neon-cyber-permissive", "gemini-4-hydrogen"])
@@ -147,6 +150,7 @@ def test_unknown_models_and_inferred_aliases_fail(policy, model):
     ("claude-fable-5-2", ("claude-fable-5-2",)),
     ("gpt-6.2-astra", ("gpt-6.2-astra",)),
     ("gpt-6.2-sol", ("gpt-6.2-sol",)),
+    ("gpt-6.3-astra", ("gpt-6.3-astra",)),
     ("gemini-4-neon", ("gemini-4-neon",)),
 ])
 def test_suspension_overrides_canonical_and_alias(policy, canonical, identities):
@@ -158,6 +162,7 @@ def test_suspension_overrides_canonical_and_alias(policy, canonical, identities)
 @pytest.mark.parametrize("bad", [attribution("unapproved-model"), attribution("gpt-6.1-sol"),
                                  attribution("sol"), attribution("GPT-6.2-Sol"),
                                  attribution("gpt-6.2-astra", "high"),
+                                 attribution("gpt-6.3-astra", "high"),
                                  attribution("gemini-4-neon", "max")])
 def test_one_noncompliant_author_fails_a_mixed_declaration(policy, bad):
     good = attribution("gpt-6.2-astra", "max")
@@ -414,8 +419,8 @@ def test_workflow_never_executes_pr_code_and_refreshes_metadata_and_base():
     steps = value["jobs"]["declarations"]["steps"]
     assert steps[0]["with"] == {"ref": "main", "persist-credentials": False}
     assert all("pip install" not in step.get("run", "") for step in steps)
-    assert steps[-1]["run"] == "bash tools/run_knowledge_model_policy.sh"
-    runner = (ROOT / "tools/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
+    assert steps[-1]["run"] == "bash tools/governance/run_knowledge_model_policy.sh"
+    runner = (ROOT / "tools/governance/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
     # The runner refetches trusted main and reruns only for the stale-base exit code.
     assert "git fetch --quiet origin main" in runner
     assert "--policy-sha" in runner and 'status" -ne 2' in runner
@@ -896,7 +901,7 @@ def test_api_sweep_errors_still_fail_the_run(api_fixture, policy):
 
 
 def test_policy_runner_is_reported_as_a_control_path(policy):
-    runner = "tools/run_knowledge_model_policy.sh"
+    runner = "tools/governance/run_knowledge_model_policy.sh"
     assert runner in json.loads((ROOT / CONTROL).read_text(encoding="utf-8"))["policy_paths"]
     item = pr()
     result = assess(item, {runner}, policy)
@@ -1329,7 +1334,7 @@ def test_api_slow_history_scan_stops_before_the_workflow_deadline(api_fixture, p
     seed_history(state, 400, context="other-ci")
     # A page cap does not bound elapsed time, so slow successful responses must trip the time
     # budget on their own.
-    monkeypatch.setattr("tools.check_knowledge_model_policy.TARGET_SECONDS", 0)
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.TARGET_SECONDS", 0)
     result = check_pr(api, 123, policy, BASE, False)
     assert result["kind"] == "history-unavailable"
     assert latest_status(state)["state"] == "failure"
@@ -1337,7 +1342,7 @@ def test_api_slow_history_scan_stops_before_the_workflow_deadline(api_fixture, p
 
 def test_target_deadline_gives_each_target_an_equal_share(monkeypatch):
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
     deadline = clock["now"] + SWEEP_SECONDS
     # The reserve is withheld once for publication, and the rest is split between the targets
@@ -1362,7 +1367,7 @@ def test_api_a_slow_target_cannot_starve_the_next(api_fixture, policy, monkeypat
     # before each page, not after the whole scan.
     seed_history(state, 400, context="other-ci")
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def slow(route):
@@ -1392,7 +1397,7 @@ def test_api_every_target_is_evaluated_past_the_former_shared_window(api_fixture
         state["prs"][number] = {**pr({**declared(), "head_sha": head}), "number": number,
                                 "head": {"sha": head}}
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def ordinary(route):
@@ -1420,7 +1425,7 @@ def test_api_retries_keep_completed_targets_instead_of_rewriting_them(api_fixtur
         state["prs"][number] = {**pr({**declared(), "head_sha": head}), "number": number,
                                 "head": {"sha": head}}
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def ordinary(route):
@@ -1591,7 +1596,7 @@ def test_plan_is_discarded_when_the_trusted_base_changes(tmp_path):
 
 
 def test_runner_keeps_one_plan_across_attempts():
-    runner = (ROOT / "tools/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
+    runner = (ROOT / "tools/governance/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
     # The runner owns the retry loop and passes one plan file to every attempt.
     assert '--plan "$plan"' in runner
     assert "rm -f \"$plan\"" in runner
@@ -1611,7 +1616,7 @@ def test_api_other_contexts_do_not_consume_the_budget(api_fixture, policy):
 def test_status_422_is_terminal_error_not_compliance(api_fixture, policy, capacity, stage):
     from io import BytesIO
 
-    from tools.check_knowledge_model_policy import GitHubHTTPError
+    from tools.governance.check_knowledge_model_policy import GitHubHTTPError
 
     api, state = api_fixture
     assert check_pr(api, 123, policy, BASE, False)["state"] == "success"
@@ -1651,7 +1656,7 @@ def test_status_422_is_terminal_error_not_compliance(api_fixture, policy, capaci
 def test_status_422_settled_only_in_current_plan(api_fixture, policy):
     from io import BytesIO
 
-    from tools.check_knowledge_model_policy import GitHubHTTPError
+    from tools.governance.check_knowledge_model_policy import GitHubHTTPError
 
     api, state = api_fixture
     seed_history(state, 900)
@@ -1681,7 +1686,7 @@ def test_status_422_settled_only_in_current_plan(api_fixture, policy):
 @pytest.mark.parametrize("event_name", ["pull_request_target", "issue_comment"])
 def test_targeted_event_does_not_read_history_or_publish_to_unrelated_pr(
         api_fixture, policy, event_name):
-    from tools.check_knowledge_model_policy import admission_route
+    from tools.governance.check_knowledge_model_policy import admission_route
 
     api, state = api_fixture
     other = copy.deepcopy(pr())

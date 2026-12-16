@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -572,3 +573,97 @@ def test_package_data_and_core_dependency_cover_the_task_resources():
 def test_schema_and_template_commands_print_the_packaged_text(capsys):
     assert _main(capsys, "task", "schema") == (0, task_input.schema_text())
     assert _main(capsys, "task", "template") == (0, task_input.template_text())
+
+
+@pytest.mark.parametrize("source", [COMPLETE, PARTIAL])
+def test_stdin_matches_file_preview_including_overrides_and_relative_paths(
+    source, tmp_path, monkeypatch, capsys,
+):
+    base = tmp_path / "task directory with spaces"
+    base.mkdir()
+    path = base / "task input.yaml"
+    path.write_bytes(source.read_bytes())
+    for flags in ((), ("--repetitions", "7", "--repo", "override repository")):
+        code, out = _main(capsys, "task", "preview", str(path), "--json", *flags)
+        expected = json.loads(out)
+        expected["task_file"] = None
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(path.read_bytes())))
+        actual_code, actual = _main(
+            capsys, "task", "preview", "--stdin", "--base-dir", str(base), "--json", *flags,
+        )
+        assert actual_code == code == 0
+        assert json.loads(actual) == expected
+        assert expected["execution"] == "not started"
+
+
+@pytest.mark.parametrize("raw", [
+    b"schema_version: 1\nextra: 1\n",
+    b"schema_version: 1\nschema_version: 1\n",
+    b"schema_version: [1\n",
+    b"schema_version: 1\nx: \xff\n",
+    b"",
+    b"#" * (task_input.MAX_BYTES + 1),
+], ids=["unknown-field", "duplicate-key", "syntax", "invalid-utf8", "empty", "too-large"])
+def test_stdin_invalid_documents_keep_file_errors(raw, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "bad.yaml"
+    path.write_bytes(raw)
+    expected = task_input.preview(path)
+    expected["task_file"] = None
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    code, out = _main(
+        capsys, "task", "preview", "--stdin", "--base-dir", str(tmp_path), "--json",
+    )
+    assert code == 1
+    assert json.loads(out) == expected
+
+
+@pytest.mark.parametrize("flags", [
+    (), ("--stdin",), ("--stdin", "--base-dir", "relative"),
+    ("task.yaml", "--stdin", "--base-dir", "{base}"),
+    ("task.yaml", "--base-dir", "{base}"), ("--base-dir", "{base}"),
+])
+def test_preview_input_argument_errors_precede_stdin_read(flags, tmp_path, monkeypatch):
+    class Unreadable:
+        @property
+        def buffer(self):
+            raise AssertionError("invalid arguments must not read stdin")
+
+    monkeypatch.setattr(sys, "stdin", Unreadable())
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["task", "preview", *(arg.format(base=tmp_path) for arg in flags)])
+    assert exc.value.code == 2
+
+
+def test_stdin_reads_at_most_the_task_limit_plus_one(tmp_path, monkeypatch, capsys):
+    class BoundedInput(io.BytesIO):
+        def read(self, size=-1):
+            assert size == task_input.MAX_BYTES + 1
+            return super().read(size)
+
+    stream = BoundedInput(b"#" * (task_input.MAX_BYTES + 2))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(stream))
+    code, out = _main(
+        capsys, "task", "preview", "--stdin", "--base-dir", str(tmp_path), "--json",
+    )
+    assert code == 1 and stream.tell() == task_input.MAX_BYTES + 1
+    assert json.loads(out)["errors"][0]["message"] == "the task file exceeds 64 KiB"
+
+
+def test_inline_python_preview_rejects_a_relative_base():
+    with pytest.raises(ValueError, match="absolute base directory"):
+        task_input.preview_bytes(PARTIAL.read_bytes(), base_dir="relative")
+
+
+def test_stdin_subprocess_preserves_utf8_and_starts_nothing(tmp_path):
+    raw = b'schema_version: 1\noptimization:\n  objective: ' + '只检查 "任务"'.encode()
+    completed = subprocess.run(
+        [sys.executable, "-X", "utf8", "-m", "inferrsi", "task", "preview", "--stdin",
+         "--base-dir", str(tmp_path), "--json"],
+        input=raw, capture_output=True, cwd=tmp_path, check=False,
+        env=dict(os.environ, PYTHONPATH=str(REPO / "src")),
+    )
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["task"]["optimization"]["objective"] == '只检查 "任务"'
+    assert result["task_file"] is None and result["execution"] == "not started"
+    assert list(tmp_path.iterdir()) == []

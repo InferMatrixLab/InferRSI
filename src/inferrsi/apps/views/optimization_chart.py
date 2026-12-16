@@ -8,7 +8,8 @@ from html import escape
 def render_service(summary):
     final = summary.get("stage_final", summary["final_assessment"])
     sequential = summary.get("service_lifetime", {}).get("scope") == "task_protocol"
-    title = "Sequential project optimization" if sequential else "Service-reuse optimization"
+    title = ("Sequential project optimization" if sequential
+             else "Evaluation with a per-attempt service instance")
     chunks = [
         f"<header><h1>{title}</h1>",
         "<p>Independent final: " + escape(final["verdict"] if final else "Not recorded") + "</p>",

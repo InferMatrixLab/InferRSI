@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_tool(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / (name + ".py"))
+    path = ROOT / "tools/skill_eval/compare" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -54,7 +55,7 @@ def test_malformed_usage_is_unknown_in_trace_and_legacy_summary(tmp_path, usage)
     group = summarize([legacy])["conditions"]["N"]
     assert group["input_tokens"] is None and group["output_tokens"] is None
     # This is only the observed lower bound, never a claim of complete zero cost.
-    assert load_tool("skill_eval_pilot").observed_tokens(usage) == 0
+    assert load_tool("pilot").observed_tokens(usage) == 0
     assert legacy["observations"]["usage"] == usage
 
 
@@ -65,7 +66,7 @@ def test_invalid_token_fields_keep_valid_partial_observations(tmp_path, invalid)
         "input_tokens": invalid, "output_tokens": 17, "cached_input_tokens": invalid}}))
     usage = trace_metrics(path)["usage"]
     assert usage == {"input_tokens": None, "output_tokens": 17, "cached_input_tokens": None}
-    assert load_tool("skill_eval_pilot").observed_tokens(usage) == 17
+    assert load_tool("pilot").observed_tokens(usage) == 17
 
 
 @pytest.mark.parametrize("status", ["timeout", "error", "cancelled", "failed"])
@@ -115,8 +116,8 @@ def test_toml_literals_do_not_shell_interpolate():
 
 
 def test_pilot_verifier_rejects_blank_answers():
-    verifier = load_tool("skill_eval_verifier")
-    pilot = load_tool("skill_eval_pilot")
+    verifier = load_tool("verifier")
+    pilot = load_tool("pilot")
     tasks = pilot.fixtures()
     assert len(tasks) == 6
     for task in tasks:
@@ -124,13 +125,13 @@ def test_pilot_verifier_rejects_blank_answers():
 
 
 def test_task_inputs_never_embed_oracle_fields():
-    for task in load_tool("skill_eval_pilot").fixtures():
+    for task in load_tool("pilot").fixtures():
         assert "expected" not in task and "report_verdict" not in task
         assert task["provenance"].startswith("Historical latency slices")
 
 
 def test_recovery_keeps_interrupted_attempt_without_automatic_retry(tmp_path):
-    pilot = load_tool("skill_eval_pilot")
+    pilot = load_tool("pilot")
     entry = {"task_id": "task", "condition": "N", "repeat": 1}
     directory = tmp_path / "results/task-N-1"
     directory.mkdir(parents=True)
@@ -149,7 +150,7 @@ def test_recovery_keeps_interrupted_attempt_without_automatic_retry(tmp_path):
 
 
 def test_recovery_preserves_legacy_record_without_evaluation_error(tmp_path):
-    pilot = load_tool("skill_eval_pilot")
+    pilot = load_tool("pilot")
     entry = {"task_id": "legacy", "condition": "N", "repeat": 1}
     legacy = {
         **entry,
@@ -173,8 +174,8 @@ def test_recovery_preserves_legacy_record_without_evaluation_error(tmp_path):
 
 
 def test_verifier_rejects_malformed_generated_answers():
-    verifier = load_tool("skill_eval_verifier")
-    task = load_tool("skill_eval_pilot").fixtures()[0]
+    verifier = load_tool("verifier")
+    task = load_tool("pilot").fixtures()[0]
     for answer in (
         [],
         {"findings": [[1]], "evidence": ["contract"]},
@@ -184,7 +185,7 @@ def test_verifier_rejects_malformed_generated_answers():
 
 
 def test_final_fixture_protocol_is_explicit_and_uses_distinct_latency_inputs():
-    pilot = load_tool("skill_eval_pilot")
+    pilot = load_tool("pilot")
     original, final = pilot.fixtures(), pilot.fixtures(True)
     assert original[0]["baseline"]["latencies_ms"] != final[0]["baseline"]["latencies_ms"]
     for task in final:
@@ -194,7 +195,7 @@ def test_final_fixture_protocol_is_explicit_and_uses_distinct_latency_inputs():
 
 @pytest.mark.parametrize("final_only,group_count", [(False, 10), (True, 6)])
 def test_schedule_balances_positions_without_model_calls(final_only, group_count):
-    pilot = load_tool("skill_eval_pilot")
+    pilot = load_tool("pilot")
     tasks = pilot.fixtures(final_only)
     schedule = pilot.build_schedule(tasks, final_only)
     assert schedule == pilot.build_schedule(tasks, final_only)

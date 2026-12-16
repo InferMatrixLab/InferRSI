@@ -100,7 +100,7 @@ After the normal development setup, with checkout `src` on `PYTHONPATH`:
 
 ```console
 pytest tests/skill_eval/test_skill_evaluation.py tests/skill_eval/test_skill_eval_verifier.py tests/skill_eval/test_skill_eval_pipeline.py
-python tools/skill_eval_pilot.py prepare --output <PRIVATE_OUTPUT> --model <EXACT_MODEL> --effort <EFFORT> --protected-root <KNOWLEDGE_AND_EVIDENCE_ROOT>
+python tools/skill_eval/compare/pilot.py prepare --output <PRIVATE_OUTPUT> --model <EXACT_MODEL> --effort <EFFORT> --protected-root <KNOWLEDGE_AND_EVIDENCE_ROOT>
 ```
 
 `prepare` writes a plan without model calls. Review and record its digest, budget
@@ -109,7 +109,7 @@ outside the source checkout and audit accesses to the listed knowledge/history
 and answer roots. Then the separately authorized call is:
 
 ```console
-python tools/skill_eval_pilot.py execute --output <PRIVATE_OUTPUT>
+python tools/skill_eval/compare/pilot.py execute --output <PRIVATE_OUTPUT>
 ```
 
 Use `--max-new-trials 1` for the first real development trial. Reinvocation resumes

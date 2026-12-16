@@ -1,75 +1,80 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "strata.common.llm.architecture_search_space",
   "title": "Strata family contracts and constrained inference search",
   "repo": "strata",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "status": "imported",
+  "tags": ["architecture", "expert_cache", "kv_cache", "speculation", "search_space"],
   "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
-  "translations": {
-    "zh-CN": {
-      "title": "Strata 模型族契约与推理搜索空间",
-      "summary": "先区分模型族几何约束、专家驻留、KV 状态和投机验证，再选择参数或实现改动。"
-    }
-  },
-  "tags": [
-    "architecture",
-    "expert_cache",
-    "kv_cache",
-    "speculation",
-    "search_space"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
-      "type": "source",
-      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/strata/sub-skills/design-space/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
-    ],
+    "software": ["Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"],
     "conditions": [
       "Identify the selected model family, numerical contract, hardware topology and workload.",
       "Inspect effective startup settings and family-specific implementation before treating a documented option as supported."
     ]
   },
-  "recommendations": [
-    "Classify a candidate as an existing setting, algorithm replacement or new capability; model dimensions are kernel contracts, not tuning knobs.",
-    "Budget weights, expert residency, KV/state, MTP, prompt workspace and batch slots together; preserve accepted-prefix state and transfer lifetimes."
-  ],
-  "validation_plan": [
-    "Check family dispatch, shape/dtype invariants and memory feasibility before running the changed backend.",
-    "Compare operator/state parity, real-model quality and matched service workloads before ranking candidates."
-  ],
   "limitations": [
     "Do not transfer Flash-Next dimensions or backend assumptions to Qwen3.6.",
     "Approximate expert skipping and numerical changes require a separate quality contract.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "geometry",
+      "locator": "Lines 20–76. Model family dimensions, attention interval and expert counts."
+    },
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "residency",
+      "locator": "Lines 42–102. Routing profile, residency table and backed expert slots."
+    },
+    {
+      "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+      "type": "source",
+      "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+      "accessed_at": "2026-10-14",
+      "id": "verification",
+      "locator": "Lines 1–21. Native speculative window, accepted state and configuration prerequisites."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "classify-change",
+      "text": "Classify the proposal as a supported setting, an algorithm change or a new capability. Check model dimensions against the kernel contract before choosing tunable settings.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["geometry"],
+      "limitations": ["Check the exact model and kernel family. Defaults differ across variants."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "The geometry header ties attention and expert dimensions to the model contract.", "revisit_when": ["A model variant changes its geometry or kernel assumptions."]}
+    },
+    {
+      "id": "budget-window",
+      "text": "Budget weights, expert residency, KV, recurrent state, draft verification, prompt workspace and batch slots together. Exercise partial acceptance, full rejection and transfer completion before reusing state.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["residency", "verification"],
+      "limitations": ["The described speculative path requires the documented native decode configuration and a profile-filled expert tier. Check parity, transfer completion and memory separately."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-13T00:13:44Z", "reason": "Expert slots consume backed memory. Commit advances recurrent and indexer state for the accepted prefix, while later KV cells are overwritten.", "revisit_when": ["Expert slot allocation, speculative commit or prefix restoration changes."]}
+    }
+  ],
+  "validation_plan": [
+    "Check family dispatch, shape/dtype invariants and memory feasibility before running the changed backend.",
+    "Compare operator/state parity, real-model quality and matched service workloads before ranking candidates."
+  ],
+  "translations": {"zh-CN": {"title": "Strata 模型族契约与推理搜索空间", "summary": "先区分模型族几何约束、专家驻留、KV 状态和投机验证，再选择参数或实现改动。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/strata/sub-skills/design-space/SKILL.md"}
 }

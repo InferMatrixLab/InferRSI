@@ -18,8 +18,8 @@ flowchart LR
     E --> F[Existing report plus reviewer decision]
 ```
 
-`tools/skill_eval_compare.py` still owns prepare/execute/report and paired
-snapshots. `tools/skill_eval_local.py` adds manual stage/capture, without launching
+`tools/skill_eval/compare/core.py` still owns prepare/execute/report and paired
+snapshots. `tools/skill_eval/compare/local.py` adds manual stage/capture, without launching
 an agent. `src/inferrsi/benchmark/skill_eval_engineering.py` owns the one task, its
 19 public behavior probes and their judgment. `src/inferrsi/harness/executor/artifact_sandbox.py`
 replays the retained artifact under bubblewrap and separates the single writable
@@ -69,7 +69,7 @@ write_json("cases.json", [{
 ```
 
 ```sh
-python tools/skill_eval_compare.py prepare --repo /path/to/repo \
+python tools/skill_eval/compare/core.py prepare --repo /path/to/repo \
   --config /path/to/config.json --output /path/to/evidence
 ```
 
@@ -92,7 +92,7 @@ reviewer after reading GitHub; it is checked against the plan, not fetched or
 authenticated by this offline command.
 
 ```sh
-python tools/skill_eval_compare.py execute --output /path/to/evidence \
+python tools/skill_eval/compare/core.py execute --output /path/to/evidence \
   --authorize PLAN_SHA --stage-local /path/to/baseline-work \
   --task-id serving-response-v1 --condition baseline --repeat 1 --current-head HEAD_SHA
 ```
@@ -130,11 +130,11 @@ attempts; stage/capture refuse to overwrite an existing attempt. New trials need
 a new prepared evidence directory, with earlier attempts linked by the author.
 
 ```sh
-python tools/skill_eval_compare.py execute --output /path/to/evidence \
+python tools/skill_eval/compare/core.py execute --output /path/to/evidence \
   --authorize PLAN_SHA --capture-local /path/to/baseline-work \
   --submission /path/to/baseline-logs --task-id serving-response-v1 \
   --condition baseline --repeat 1 --current-head HEAD_SHA
-python tools/skill_eval_compare.py report --output /path/to/evidence
+python tools/skill_eval/compare/core.py report --output /path/to/evidence
 ```
 
 Repeat for candidate under the same approved controls. Actual source is captured

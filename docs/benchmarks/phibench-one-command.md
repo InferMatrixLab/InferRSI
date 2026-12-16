@@ -1,6 +1,6 @@
 # One-command Φ-Bench A/B run
 
-`tools/phibench_ab.py` draws a task sample, runs plain Codex (control) and
+`tools/phibench/ab.py` draws a task sample, runs plain Codex (control) and
 Codex + InferRSI (experiment) on every drawn task, and prints one score. It
 builds on the single-task adapter in [public benchmarks](public-benchmarks.md)
 and adds the batch layer: sample, isolation, retries, partial-run reporting and
@@ -32,7 +32,7 @@ directory and is reused on resume; separate runs have separate anchors.
 
 ```bash
 # All 84 runnable tasks: four GPU workers and two CPU workers.
-python3 tools/phibench_ab.py \
+python3 tools/phibench/ab.py \
   --root phibench --out ab-20261128 \
   --plugin /path/to/inferrsi-codex-plugin \
   --venv /path/to/task-venv \
@@ -45,7 +45,7 @@ python3 tools/phibench_ab.py \
 Twenty tasks with the suite's type mix:
 
 ```bash
-python3 tools/phibench_ab.py --n 20 --seed 1 ...same options...
+python3 tools/phibench/ab.py --n 20 --seed 1 ...same options...
 ```
 
 Resume a stopped run (only unfinished tasks or failed arms with attempts left
@@ -54,14 +54,14 @@ are retried). The saved run remembers the plan and the worker options, so
 it would mix two plans:
 
 ```bash
-python3 tools/phibench_ab.py --resume --out ab-20261128
+python3 tools/phibench/ab.py --resume --out ab-20261128
 ```
 
 Score an existing run without running anything; the saved run also remembers
 the suite root:
 
 ```bash
-python3 tools/phibench_ab.py --score-only --out ab-20261128
+python3 tools/phibench/ab.py --score-only --out ab-20261128
 ```
 
 ## Isolation and reuse

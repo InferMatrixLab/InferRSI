@@ -4,9 +4,9 @@ Generated from the registry, SKILL.md frontmatter and the two maintained
 matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
-- Input digest: `sha256:c254bbda6aa2e77fa10b63c1a37e235858dd12392e5fe6e4669613527b5da172`
-- Regenerate: `python tools/build_skill_coverage.py`
-- Verify without writing: `python tools/build_skill_coverage.py --check`
+- Input digest: `sha256:6aecee4c360267a6da2093091560d6f8ffe7533ffae3f9c4d2a74585e2723945`
+- Regenerate: `python tools/knowledge/build_skill_coverage.py`
+- Verify without writing: `python tools/knowledge/build_skill_coverage.py --check`
 
 The digest covers every source file this view reads. It changes when an
 input changes and stays fixed across commits that touch neither the view
@@ -154,7 +154,7 @@ optimization is fully covered or that any procedure has measured benefit.
 | [task-debug](../src/inferrsi/knowledge/data/skill_library/tasks/task-debug/SKILL.md) | common | Use for inference crashes, hangs, out-of-memory failures or execution-path errors. Localize the first failing boundary ... | Run-specific failure reproduction, fault isolation and regression verification. | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 | [task-derived-engine](../src/inferrsi/knowledge/data/skill_library/tasks/task-derived-engine/SKILL.md) | common | Use for a fork or extension that retains an upstream inference execution core, including a vLLM or vLLM-Omni ... | Development and qualification of an engine that retains an upstream execution core. | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 | [task-independent-engine](../src/inferrsi/knowledge/data/skill_library/tasks/task-independent-engine/SKILL.md) | common | Use when the deliverable owns its execution, memory and device integration on a target OS and hardware stack. Prove a ... | Independent runtime bring-up across OS, model format, device and backend boundaries. | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
-| [task-performance](../src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md) | common | Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes ... | Optimization of a specified metric under fixed workload, quality and resource constraints. | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
+| [task-performance](../src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md) | common | Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or ... | Measured optimization under fixed conditions or explicitly requested native Ascend ... | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 | [task-version-alignment](../src/inferrsi/knowledge/data/skill_library/tasks/task-version-alignment/SKILL.md) | common | Use for upgrades spanning inference engines, plugins, drivers or operator libraries. Isolate the incompatible boundary ... | Compatibility of explicit working and target version combinations. | input_contract, produced_artifact, refusal_point | N/A: The procedure selects supporting evidence and tests within the caller's declared search space. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 
 ## Registered: Cross-stage workflows (8)

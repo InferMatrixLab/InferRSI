@@ -1,17 +1,57 @@
-"""Aggregate the native EngineCore and its worker ranks at one safe point."""
+"""Aggregate worker ranks at one safe point."""
 
 from __future__ import annotations
 
-import os
-from contextlib import nullcontext
 from dataclasses import asdict, replace
-from types import SimpleNamespace
 
 from ...patch import module_key, module_role
-from ...protocol import RESULT_CODES, BoxError, Identity, decode, encode, receipt
-from .config import VllmConfig
-from .core_hook import remaining
-from .worker_base import WorkerService, rpc_error_code
+from ...protocol import (
+    DIAGNOSTIC_CODES,
+    BoxError,
+    encode,
+    pack_failure_diagnostics,
+    receipt,
+    valid_bindings,
+    validate_receipt_header,
+)
+from .owned import remaining
+
+_MAX_PARTICIPANT_REASON_CHARS = 256
+_MAX_FINISH_DIAGNOSTIC_CHARS = 2048
+_MAX_COMMIT_ERROR_ENTRIES = 16
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 3]}..."
+
+
+def _collect_commit_errors(committed, replies) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    omitted = 0
+    for label, frame in committed.items():
+        if frame["error"] is not None:
+            detail = _truncate_text(
+                " ".join(str(frame["error"]).split()),
+                _MAX_PARTICIPANT_REASON_CHARS,
+            )
+        elif label in replies:
+            reply = replies[label]
+            if reply["code"] == "ok" and reply["phase"] == "committed":
+                continue
+            raw_reason = " ".join(str((reply.get("details") or {}).get("reason") or "").split())
+            text = f"{reply['code']}: {raw_reason}" if raw_reason else str(reply["code"])
+            detail = _truncate_text(text, _MAX_PARTICIPANT_REASON_CHARS)
+        else:
+            continue
+        if len(errors) < _MAX_COMMIT_ERROR_ENTRIES:
+            errors[label] = detail
+        else:
+            omitted += 1
+    if omitted:
+        errors["__truncated__"] = f"{omitted} additional participant commit error(s) omitted"
+    return errors
 
 
 def _require(proof, reason):
@@ -19,106 +59,26 @@ def _require(proof, reason):
         raise BoxError("in_doubt", reason)
 
 
-class WorkerGroup:
-    def __init__(self, core, raw):
-        self.core = core
-        self.process_group = os.getpgrp()
-        config = VllmConfig.from_dict(raw["config"])
-        expected = Identity.parse(raw["identity"])
-        parallel = getattr(getattr(core, "vllm_config", None), "parallel_config", None)
-        world_size = config.effective_engine_args()["tensor_parallel_size"]
-        if parallel is not None and (
-            parallel.world_size != world_size
-            or parallel.tensor_parallel_size != world_size
-            or any(
-                getattr(parallel, key, 1) != 1
-                for key in (
-                    "data_parallel_size",
-                    "pipeline_parallel_size",
-                    "prefill_context_parallel_size",
-                    "decode_context_parallel_size",
-                )
-            )
-        ):
-            raise BoxError("restart_required", "native Box requires one DP/PP/context group")
-        self.ranks = frozenset(range(world_size))
-        results = core.collective_rpc(
-            "box_boot",
-            args=(raw["identity"], raw["config"], True),
-            timeout=remaining(raw["deadline"]),
-        )
-        for value in results:
-            if "error" in value:
-                error = value["error"]
-                raise BoxError(error["code"], error["reason"])
-        self.boot = self._index(results)
-        pids = {item["pid"] for item in self.boot.values()}
-        _require(len(pids) == world_size and os.getpid() not in pids, "worker PIDs are not unique")
-        for value in self.boot.values():
-            _require(
-                type(value["pid"]) is int
-                and value["pid"] > 0
-                and os.getpgid(value["pid"]) == self.process_group
-                and Identity.parse(value["identity"]) == expected
-                and value["prefix_cache_enabled"] is config.prefix_caching_enabled,
-                "worker did not prove boot ownership or cache policy",
-            )
-
-    def _index(self, values):
-        _require(isinstance(values, list), "worker replies did not provide a rank list")
-        indexed = {}
-        for item in values:
-            rank = item["rank"]
-            _require(
-                type(rank) is int and rank in self.ranks and rank not in indexed,
-                "worker RPC did not cover each distinct rank",
-            )
-            indexed[rank] = item
-        _require(set(indexed) == self.ranks, "worker RPC omitted one or more ranks")
-        return dict(sorted(indexed.items()))
-
-    def call(self, action, command, *args, valid_identities):
-        replies = self.core.collective_rpc(
-            "box_group_rpc",
-            args=(action, command.wire(), *args),
-            timeout=remaining(command.deadline),
-        )
-        remaining(command.deadline)
-        expected = asdict(command.expected)
-        frames = self._index(replies)
-        for rank, frame in frames.items():
-            boot = self.boot[rank]
-            _require(
-                frame["pid"] == boot["pid"]
-                and frame["device"] == boot["device"]
-                and frame["role"] == "worker"
-                and os.getpgid(frame["pid"]) == self.process_group,
-                "worker RPC came from an unbound process",
-            )
-            _require(
-                frame["phase"] == action
-                and frame["operation_id"] == command.operation_id
-                and frame["transaction_id"] == command.transaction_id
-                and frame["requested"] == expected
-                and frame["identity"] in valid_identities,
-                "worker RPC returned stale command or activation evidence",
-            )
-            if frame["error"] is not None and not (
-                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
-            ):
-                raise BoxError("in_doubt", "participant did not settle its RPC")
-        return {f"workers/rank{rank}": frame for rank, frame in frames.items()}
+def failure_entry(command, phase, frame, reason, code, fields=()):
+    return {
+        "phase": phase, "role": frame["role"], "rank": frame["rank"],
+        "operation_id": command.operation_id, "transaction_id": command.transaction_id,
+        "code": code if isinstance(code, str) and code in DIAGNOSTIC_CODES else "in_doubt",
+        "reason": reason, "mismatched_fields": list(fields),
+        **({"identity": frame["identity"]} if "identity" in frame else {}),
+    }
 
 
-class _CoreBackend:
-    def validate_worker(self, worker, config):
-        pass
+def _require_settled(reason, failures):
+    if failures:
+        raise BoxError("in_doubt", reason, failure_diagnostics=pack_failure_diagnostics(failures))
 
-    def device_context(self, worker):
-        return nullcontext()
 
-    def synchronize(self, worker):
-        pass
+def _retain_failures(error, failures):
+    detail = error.failure_diagnostics or {"entries": [], "omitted_count": 0}
+    error.failure_diagnostics = pack_failure_diagnostics(
+        [*detail["entries"], *failures], detail["omitted_count"],
+    )
 
 
 def _identity_next(command):
@@ -130,44 +90,19 @@ def _identity_next(command):
 
 
 class Participants:
-    def __init__(self, core, raw):
-        self.workers = WorkerGroup(core, raw)
-        config = VllmConfig.from_dict(raw["config"])
-        state = SimpleNamespace(model_runner=core, rank=None, device="cpu")
-        self.local = WorkerService(
-            state,
-            _CoreBackend(),
-            config,
-            Identity.parse(raw["identity"]),
-            native_http=True,
-            role="core",
-            prefix_cache_enabled=config.prefix_caching_enabled,
-        )
+    def __init__(self, workers):
+        self.workers = workers
 
-    def _call_local(self, action, command, *args):
-        """Invoke the in-process core participant directly with a typed Command."""
-        error = None
-        try:
-            result = self.local.dispatch(action, command, *args)
-        except Exception as exc:
-            result, error = None, rpc_error_code(exc)
-            if not (action == "commit" and error in {"worker_error", "rebuild_failed"}):
-                raise BoxError("in_doubt", "participant did not settle its RPC") from exc
-        return {
-            "role": "core",
-            "rank": None,
-            "pid": os.getpid(),
-            "device": "cpu",
-            "phase": action,
-            "operation_id": command.operation_id,
-            "transaction_id": command.transaction_id,
-            "identity": asdict(self.local.endpoint.identity),
-            "result": result,
-            "error": error,
-            "local": True,
-        }
+    @classmethod
+    def from_workers(cls, workers):
+        """Build a worker-only participant coordinator."""
+        return cls(workers)
 
     def call(self, action, command, *args, role=None):
+        if role == "core":
+            raise BoxError(
+                "restart_required", "native HTTP control plane only supports worker role"
+            )
         expected = asdict(command.expected)
         next_id = asdict(_identity_next(command))
         valid = (
@@ -177,47 +112,47 @@ class Participants:
             if action in {"rollback", "finalize"}
             else (expected,)
         )
-        frames = (
-            self.workers.call(action, command, *args, valid_identities=valid)
-            if role != "core"
-            else {}
-        )
-        if role != "worker":
-            frames["core"] = self._call_local(action, command, *args)
-        remaining(command.deadline)
-        return frames
+        return self.workers.call(action, command, *args, valid_identities=valid)
 
-    def _replies(self, command, frames, *, field=None):
-        expected = asdict(command.expected)
-        replies = {}
+    def _replies(self, command, phase, frames, *, field=None):
+        replies, failures = {}, []
         for label, frame in frames.items():
-            reply = decode(frame["result"] if field is None else frame["result"][field])
-            if frame.get("local"):
-                _require(
-                    reply["code"] != "in_doubt" and reply["phase"] != "in_doubt",
-                    "core participant entered in_doubt",
-                )
+            raw = frame["result"] if field is None else frame["result"][field]
+            if raw is None:
+                failures.append(failure_entry(
+                    command, phase, frame, "missing_receipt", frame.get("error"),
+                ))
+                continue
+            try:
+                reply, identity = validate_receipt_header(command, raw)
+                if asdict(identity) != frame["identity"]:
+                    raise BoxError("conflict", "inner receipt differs from RPC identity",
+                                   mismatched_fields=("identity",))
+            except BoxError as error:
+                fields = error.mismatched_fields
+                failures.append(failure_entry(
+                    command, phase, frame, "field_mismatch" if fields else "decode_error",
+                    error.code, fields,
+                ))
             else:
-                _require(
-                    reply["operation"] == command.operation
-                    and reply["operation_id"] == command.operation_id
-                    and reply["transaction_id"] == command.transaction_id
-                    and reply["deadline"] == command.deadline
-                    and reply["requested"] == expected
-                    and reply["identity"] == frame["identity"]
-                    and reply["code"] in RESULT_CODES
-                    and reply["phase"] != "in_doubt",
-                    "participant returned an incompatible command receipt",
-                )
-            replies[label] = reply
+                if reply["code"] == "in_doubt":
+                    failures.append(failure_entry(
+                        command, phase, frame, "participant_in_doubt", "in_doubt",
+                    ))
+                else:
+                    reply["details"].pop("failure_diagnostics", None)
+                    replies[label] = reply
+        _require_settled("participant returned an incompatible command receipt", failures)
         return replies
 
-    def _rejection(self, command, frames, *, field=None):
-        replies = self._replies(command, frames, field=field)
+    def _rejection(self, command, phase, frames, *, field=None):
+        replies = self._replies(command, phase, frames, field=field)
         result = next(iter(replies.values()))
-        _require(
-            all(reply["phase"] == "rejected" for reply in replies.values()),
+        _require_settled(
             "participant did not prove a clean refusal",
+            [failure_entry(command, phase, frames[label], "field_mismatch", reply["code"],
+                           ("code", "phase"))
+             for label, reply in replies.items() if reply["phase"] != "rejected"],
         )
         result["details"]["participants"] = self._evidence(frames, replies)
         return encode(result)
@@ -244,13 +179,13 @@ class Participants:
         key = command.payload["module"]
         role, _ = module_role(key)
         frames = self.call("source", command, role=role)
-        replies = self._replies(command, frames)
+        replies = self._replies(command, "source", frames)
         if any(reply["code"] != "ok" for reply in replies.values()):
             _require(
                 all(reply["code"] != "ok" for reply in replies.values()),
                 "rank source availability is inconsistent",
             )
-            return self._rejection(command, frames), command.expected
+            return self._rejection(command, "source", frames), command.expected
         value = next(iter(replies.values()))
         details = value["details"]
         attested = (
@@ -276,107 +211,165 @@ class Participants:
         details["participants"] = self._evidence(frames, replies)
         return encode(value), command.expected
 
-    def mutate(self, command, cache_enabled, reset_cache, isolated):
+    def mutate(self, command, cache_enabled, reset_cache, isolated, *, force_reset_cache=False):
         prepared = self.call("prepare", command)
-        rejected = {k: v for k, v in prepared.items() if set(v["result"]) == {"rejection"}}
+        rejected, failures = {}, []
         for label, frame in prepared.items():
-            if label not in rejected:
-                _require(
-                    frame["result"].get("authorized") == command.transaction_id
-                    and set(frame["result"]) <= {"authorized", "capture_plan", "release_old"}
-                    and type(frame["result"].get("release_old", False)) is bool,
-                    "participant did not authorize this transaction",
-                )
+            result = frame["result"]
+            if isinstance(result, dict) and set(result) == {"rejection"}:
+                rejected[label] = frame
+                continue
+            fields = []
+            if not isinstance(result, dict):
+                fields.append("result")
+            else:
+                if result.get("authorized") != command.transaction_id:
+                    fields.append("authorized")
+                if set(result) - {"authorized", "capture_plan", "release_old"}:
+                    fields.append("result")
+                if type(result.get("release_old", False)) is not bool:
+                    fields.append("release_old")
+            if fields:
+                failures.append(failure_entry(
+                    command, "prepare", frame, "field_mismatch", "conflict", fields,
+                ))
+        _require_settled("participant did not authorize this transaction", failures)
         if rejected:
-            result = self._rejection(command, rejected, field="rejection")
+            result = self._rejection(command, "prepare", rejected, field="rejection")
             cancelled = self.call("cancel_prepare", command)
-            _require(
-                all(frame["result"] is (k not in rejected) for k, frame in cancelled.items()),
+            _require_settled(
                 "preflight cancellation was not verified by all participants",
+                [failure_entry(command, "cancel_prepare", frame, "field_mismatch", "conflict",
+                               ("result",))
+                 for label, frame in cancelled.items()
+                 if frame["result"] is not (label not in rejected)],
             )
             return result, command.expected
 
-        plans = [
-            (f["result"].get("capture_plan"), f["result"].get("release_old", False))
-            for f in prepared.values()
-            if f["role"] == "worker"
-        ]
-        _require(all(p == plans[0] for p in plans), "workers did not agree on the recapture plan")
+        plans = {label: (f["result"].get("capture_plan"), f["result"].get("release_old", False))
+                 for label, f in prepared.items() if f["role"] == "worker"}
+        if plans:
+            first = next(iter(plans.values()))
+            _require_settled(
+                "workers did not agree on the recapture plan",
+                [failure_entry(command, "prepare", prepared[label], "field_mismatch", "conflict",
+                               [key for key, value, expected in zip(
+                                   ("capture_plan", "release_old"), plan, first
+                               ) if value != expected])
+                 for label, plan in plans.items() if plan != first],
+            )
         remaining(command.deadline)
         _require(not isolated(), "mutation control was isolated before commit")
-        if cache_enabled:
+        if cache_enabled or force_reset_cache:
             _require(reset_cache() is True, "engine did not reset the idle prefix cache")
 
         committed = self.call("commit", command, cache_enabled)
-        replies = self._replies(command, {k: f for k, f in committed.items() if f["error"] is None})
+        failures = [failure_entry(command, "commit", frame, "missing_receipt", frame["error"])
+                    for frame in committed.values() if frame["error"] is not None]
+        try:
+            replies = self._replies(
+                command, "commit", {k: f for k, f in committed.items() if f["error"] is None},
+            )
+        except BoxError as error:
+            _retain_failures(error, failures)
+            raise
         settled = _identity_next(command)
         if len(replies) == len(committed) and all(
             r["code"] == "ok" and r["phase"] == "committed" for r in replies.values()
         ):
             result = encode(self._mutation_receipt(command, committed, replies, "ok", settled))
             finalized = self.call("finalize", command)
-            _require(
-                all(frame["result"] is True for frame in finalized.values()),
+            _require_settled(
                 "commit finalization did not reach every participant",
+                [failure_entry(command, "finalize", frame, "field_mismatch", "conflict",
+                               ("result",))
+                 for frame in finalized.values() if frame["result"] is not True],
             )
             return result, settled
-        _require(not cache_enabled, "commit failed after prefix cache reset")
-        reversed_frames = self.call("rollback", command)
-        reversed_replies = self._replies(command, reversed_frames)
-        _require(
-            all(
-                r["code"] == "rolled_back"
-                and r["phase"] == "rolled_back"
-                and r["details"]["restored_request_state"] is True
-                for r in reversed_replies.values()
-            ),
-            "a participant did not verify rollback",
-        )
-        doc = self._mutation_receipt(
-            command, reversed_frames, reversed_replies, "rolled_back", settled
-        )
-        doc["details"]["commit_errors"] = {
-            k: f["error"] for k, f in committed.items() if f["error"] is not None
-        }
+        failures.extend(failure_entry(
+            command, "commit", committed[label], "field_mismatch", reply["code"], ("code", "phase"),
+        ) for label, reply in replies.items() if reply["code"] != "ok")
+        if cache_enabled or force_reset_cache:
+            _require_settled("commit failed after prefix cache reset", failures)
+        try:
+            reversed_frames = self.call("rollback", command)
+            reversed_replies = self._replies(command, "rollback", reversed_frames)
+            _require_settled(
+                "a participant did not verify rollback",
+                [failure_entry(
+                    command, "rollback", reversed_frames[label], "field_mismatch", reply["code"],
+                    ("code", "phase") if reply["code"] != "rolled_back"
+                    else ("restored_request_state",),
+                ) for label, reply in reversed_replies.items()
+                 if reply["code"] != "rolled_back"
+                 or reply["details"].get("restored_request_state") is not True],
+            )
+            doc = self._mutation_receipt(
+                command, reversed_frames, reversed_replies, "rolled_back", settled
+            )
+        except BoxError as error:
+            _retain_failures(error, failures)
+            raise
+        doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
+        doc["details"]["failure_diagnostics"] = pack_failure_diagnostics(failures)
         return encode(doc), settled
 
     def _mutation_receipt(self, command, frames, replies, code, settled):
         canonical, groups, bindings, hashes, structures = None, {}, {}, {}, {}
         participants = self._evidence(frames, replies)
         expected_identity = asdict(settled)
+        phase = "commit" if code == "ok" else "rollback"
         for label, reply in replies.items():
             proof, role = reply["details"], frames[label]["role"]
-            _require(reply["identity"] == expected_identity, "mutation did not advance activation")
+
+            def mismatch(reason, names):
+                _require_settled(reason, [failure_entry(
+                    command, phase, frames[label], "field_mismatch", "conflict", names,
+                )])
+
+            if reply["identity"] != expected_identity:
+                mismatch("mutation did not advance activation", ("identity",))
+            if invalid := [key for key, valid in (
+                ("patch_stack", isinstance(proof.get("patch_stack"), list)),
+                ("source_hashes", isinstance(proof.get("source_hashes"), dict)),
+                ("bindings", isinstance(proof.get("bindings"), dict)
+                 and all(valid_bindings(items) for items in proof["bindings"].values())),
+                ("structure_hashes", isinstance(proof.get("structure_hashes", {}), dict)),
+            ) if not valid]:
+                mismatch("participant did not supply mutation proof", invalid)
             canonical = canonical or proof
-            _require(
-                (proof["patch_stack"], proof.get("reset_items"))
-                == (canonical["patch_stack"], canonical.get("reset_items")),
-                "participant stack or reset items disagree",
-            )
+            if differences := [key for key in ("patch_stack", "reset_items")
+                               if proof.get(key) != canonical.get(key)]:
+                mismatch("participant stack or reset items disagree", differences)
             graph = proof.get("graphs")
             for extra in ("graphs", "triton", "instance_repairs"):
                 if proof.get(extra) is not None:
                     participants[label][extra] = proof[extra]
             managed_sig: tuple[tuple[str, tuple[int, ...], tuple[int, ...]], ...] = ()
             if graph is not None:
+                if not isinstance(graph, dict) or (graph and any(
+                    not isinstance(graph.get(field), list)
+                    for field in ("captured_sizes", "eager_sizes")
+                )):
+                    mismatch("worker graph receipt did not report sizes", ("graphs",))
                 raw_managed = graph.get("managed_graphs")
                 if raw_managed is not None:
-                    _require(
-                        isinstance(raw_managed, dict),
-                        "worker graph receipt reported invalid managed_graphs",
-                    )
+                    if not isinstance(raw_managed, dict):
+                        mismatch("worker graph receipt reported invalid managed_graphs",
+                                 ("graphs",))
                     managed_items = []
                     for name, info in sorted(raw_managed.items()):
-                        _require(
+                        if not (
                             isinstance(name, str)
                             and bool(name)
                             and isinstance(info, dict)
                             and isinstance(info.get("captured_sizes"), list)
                             and isinstance(info.get("eager_sizes"), list)
                             and all(type(size) is int for size in info["captured_sizes"])
-                            and all(type(size) is int for size in info["eager_sizes"]),
-                            "worker graph receipt reported invalid managed_graphs entry",
-                        )
+                            and all(type(size) is int for size in info["eager_sizes"])
+                        ):
+                            mismatch("worker graph reported invalid managed_graphs entry",
+                                     ("graphs",))
                         managed_items.append(
                             (name, tuple(info["captured_sizes"]), tuple(info["eager_sizes"]))
                         )
@@ -393,6 +386,8 @@ class Participants:
                 else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
                 proof.get("structure_hashes", {}),
+                proof.get("runtime_targets"),
+                proof.get("first_bindings"),
             )
             participants[label].update(
                 source_hashes=sig[0],
@@ -401,7 +396,11 @@ class Participants:
                 abstain=proof.get("abstain", False),
             )
             if role in groups:
-                _require(groups[role] == sig, "workers disagree on source or code fingerprint")
+                names = ("source_hashes", "graphs", "bindings", "structure_hashes",
+                         "runtime_targets", "first_bindings")
+                if differences := [key for key, value, expected in zip(names, sig, groups[role])
+                                   if value != expected]:
+                    mismatch("workers disagree on source or code fingerprint", differences)
             else:
                 groups[role] = sig
                 for name, item in proof["bindings"].items():
@@ -426,7 +425,7 @@ class Participants:
         frames = self.call("arm", command, external_ids)
         rejected = {k: f for k, f in frames.items() if set(f["result"]) == {"rejection"}}
         if rejected:
-            result = self._rejection(command, rejected, field="rejection")
+            result = self._rejection(command, "arm", rejected, field="rejection")
         else:
             _require(
                 all(f["result"]["external_ids"] == list(external_ids) for f in frames.values()),
@@ -451,13 +450,22 @@ class Participants:
 
     def finish(self, command, output, policy):
         frames = self.call("finish", command, output)
-        replies = self._replies(command, frames)
+        replies = self._replies(command, "finish", frames)
+        bad = []
+        for label, r in replies.items():
+            if (
+                r["code"] == "ok"
+                and r["phase"] == "observed"
+                and r["details"]["output"] == output
+            ):
+                continue
+            raw_reason = str((r.get("details") or {}).get("reason", ""))
+            short_reason = _truncate_text(raw_reason, _MAX_PARTICIPANT_REASON_CHARS)
+            bad.append(f"{label}:{r['code']}({short_reason})")
+        summary = _truncate_text("; ".join(bad), _MAX_FINISH_DIAGNOSTIC_CHARS)
         _require(
-            all(
-                r["code"] == "ok" and r["phase"] == "observed" and r["details"]["output"] == output
-                for r in replies.values()
-            ),
-            "participant did not observe the completed workload",
+            not bad,
+            f"participant did not observe the completed workload: {summary}",
         )
         canonical = next(iter(replies.values()))["details"]
         participants = self._evidence(frames, replies)
@@ -506,6 +514,7 @@ class Participants:
         witnesses = {
             module_key(role, target): proof
             for role, observations in roles.items()
+            if observations
             for target, proof in _merge_witnesses(observations, policy).items()
         }
         details = {
@@ -525,7 +534,7 @@ class Participants:
 
     def abort(self, command):
         frames = self.call("abort_arm", command, "native HTTP workload failed")
-        return self._rejection(command, frames), command.expected
+        return self._rejection(command, "abort_arm", frames), command.expected
 
 
 def _fingerprints(bindings):

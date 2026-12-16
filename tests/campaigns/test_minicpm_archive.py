@@ -146,7 +146,7 @@ def test_missing_file_detected(verifier, tmp_path):
 
 def test_manifest_is_single_authority(verifier):
     data = verifier.metadata(VALIDATOR.parent / "results/artifacts.json")
-    inventory = json.loads((ROOT / "tools/evidence_inventory.json").read_text())
+    inventory = json.loads((ROOT / "tools/evidence/evidence_inventory.json").read_text())
     entry = inventory["bundles"]["minicpm-vllm-seedtts"]
     archive = next(x for x in entry["manifests"] if x["schema"] == "archive-sha256")
     assert archive["path"] == "results/artifacts.json" and archive["field"] == "archive"

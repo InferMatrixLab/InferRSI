@@ -293,7 +293,12 @@ def run_cold(args, evidence):
         cmd.append("--" + key.replace("_", "-"))
         if val is not True:
             cmd.append(json.dumps(val) if isinstance(val, dict) else str(val))
-    env = {**os.environ, "VLLM_USE_V2_MODEL_RUNNER": "1", "VLLM_WORKER_MULTIPROC_METHOD": "spawn"}
+    env = {
+        **os.environ,
+        "VLLM_USE_V2_MODEL_RUNNER": "1",
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+        "VLLM_SERVER_DEV_MODE": "0",
+    }
     env.pop("INFERRSI_BOX_SOCKET", None)
     directory = args.output / "cold-service"
     with supervised_service(cmd, args.output, env, directory, {"kind": args.arm}) as (proc, proof):

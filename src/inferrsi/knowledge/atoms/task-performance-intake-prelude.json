@@ -3,7 +3,7 @@
     "id": "task-performance-intake-prelude",
     "kind": "knowledge",
     "entrypoint": "body.md",
-    "title": "Collect the task inputs",
+    "title": "Choose the workflow and collect the measured task inputs",
     "state": "candidate",
     "applicability": {
       "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
@@ -16,9 +16,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+        "commit": "85baa5263b92ff871ddec4e87638bd3f77381b08",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
+        "sha256": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
       }
     ],
     "attribution": "InferRSI contributors",
@@ -40,10 +40,10 @@
         "source_index": 0,
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "byte_range": [
-          1402,
-          5261
+          1601,
+          7953
         ],
-        "sha256": "064e7a97f0290d3dbf25c9f17dee2b228ae7cc97500251cc40dd068a1021faf0"
+        "sha256": "efa3fa0f71bfd1ddb09d7e723195cb0804b0c2ad91acb06c7759e3f70789e418"
       }
     }
   },

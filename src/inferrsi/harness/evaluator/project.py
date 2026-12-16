@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import median
 
 from inferrsi.harness.records.artifact_primitives import sha256
+from inferrsi.harness.records.evidence import validate_quality_unit
 
 from .measurement import explain, paired_statistics, profile_evidence, validate_mechanism
 
@@ -67,14 +68,6 @@ def meets_target(target, *, baseline, candidate, direction):
     gain = Fraction(str(candidate)) - reference
     signed_gain = gain if direction == "maximize" else -gain
     return signed_gain >= relative_target_delta(reference, target["target_value"])
-
-
-def validate_quality_unit(value) -> None:
-    """Require a named scoring unit, including for dimensionless results."""
-    if not isinstance(value, str) or value.strip().casefold() in {
-        "", "unknown", "unspecified", "n/a"
-    }:
-        raise ValueError("A concrete quality unit is required")
 
 
 def quality_score_in_unit(score, reported_unit, approved_unit):

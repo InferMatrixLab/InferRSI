@@ -4,7 +4,8 @@ from pathlib import Path
 
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, approval, setup
-from tools import skill_eval_pr as integration
+from tools.skill_eval.pr import core as integration
+from tools.skill_eval.pr import retained
 
 
 def main():
@@ -25,7 +26,7 @@ def main():
         data = integration.result_archive(output / "execution").read_bytes()
         integration.prepare(repo, mapping, identity, output / "publication")
         api = SimulatedGitHub(plan, data)
-        integration.publish_retained(api, output / "publication", 10, 11, 1)
+        retained.publish_retained(api, output / "publication", 10, 11, 1)
         (output / "pr-summary.md").write_text(api.comments[0]["body"], encoding="utf-8")
         print({"mode": args.mode, "fixed_output_calls": len(client.calls),
                "pr_plan_sha256": integration.fingerprint(plan), "simulated_comments": 1})

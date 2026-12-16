@@ -23,8 +23,9 @@ from ...protocol import (
     fields,
     receipt,
 )
-from ..vllm_common.admission import Admission
-from ..vllm_common.host import read_frame, write_ready
+from ..vllm_common.owned import read_frame, write_ready
+from ..vllm_common.participants import _collect_commit_errors
+from .admission import Admission
 from .config import VllmOmniConfig, parse_omni_workload
 from .engine_hook import remaining
 
@@ -32,6 +33,9 @@ from .engine_hook import remaining
 def _require(proof: object, reason: str) -> None:
     if not proof:
         raise BoxError("in_doubt", reason)
+
+
+_UNREPORTED = object()
 
 
 def _fingerprints(bindings: dict) -> dict[str, str]:
@@ -74,7 +78,7 @@ def _merge_witnesses(observations: list[tuple[int, dict]], policy: str) -> dict:
 class DiffusionParticipants:
     """Coordinate Box RPCs across a diffusion stage's worker rank(s)."""
 
-    def __init__(self, engine, raw: dict):
+    def __init__(self, engine, raw: dict, *, rank_rpc=None):
         self.engine = engine
         self.process_group = os.getpgrp()
         self.config = VllmOmniConfig.from_dict(raw["config"])
@@ -98,16 +102,19 @@ class DiffusionParticipants:
             else self.config.stage_id
         )
         self.ranks = frozenset(range(world_size))
+        self._rank_rpc = rank_rpc or self._engine_rank_rpc
         self.boot = self._boot_workers(raw, expected)
 
-    def _rpc_rank(self, rank: int, method: str, args: tuple, deadline: float):
-        timeout = remaining(deadline)
+    def _engine_rank_rpc(self, rank: int, method: str, args: tuple, deadline: float):
         return self.engine.collective_rpc(
             method,
-            timeout=timeout,
+            timeout=remaining(deadline),
             args=args,
             unique_reply_rank=rank,
         )
+
+    def _rpc_rank(self, rank: int, method: str, args: tuple, deadline: float):
+        return self._rank_rpc(rank, method, args, deadline)
 
     def _boot_workers(self, raw: dict, expected: Identity) -> dict[int, dict]:
         deadline = raw["deadline"]
@@ -130,6 +137,20 @@ class DiffusionParticipants:
                 and Identity.parse(value["identity"]) == expected,
                 "diffusion worker did not prove boot ownership or stage identity",
             )
+            groups = value.get("hsdp_groups", _UNREPORTED)
+            _require(
+                groups is not _UNREPORTED,
+                "diffusion worker boot did not report its own HSDP group identity",
+            )
+            _require(
+                groups is None
+                or (
+                    isinstance(groups, (list, tuple))
+                    and len(groups) == 2
+                    and all(type(item) is int for item in groups)
+                ),
+                "diffusion worker reported a malformed HSDP group identity",
+            )
             boot[rank] = value
         devices = [value["device"] for value in boot.values()]
         _require(len(set(devices)) == len(devices), "diffusion workers share one device")
@@ -142,39 +163,81 @@ class DiffusionParticipants:
             )
         return boot
 
-    def call(self, action: str, command: Command, *args, valid_identities: tuple[dict, ...]):
+    def _checked_frame(self, rank, action, command, args, valid_identities):
         expected = asdict(command.expected)
-        frames: dict[str, dict] = {}
-        for rank in sorted(self.ranks):
-            frame = self._rpc_rank(
-                rank, "box_group_rpc", (action, command.wire(), *args), command.deadline
+        frame = self._rpc_rank(
+            rank, "box_group_rpc", (action, command.wire(), *args), command.deadline
+        )
+        remaining(command.deadline)
+        _require(isinstance(frame, dict), "diffusion worker RPC did not return a frame")
+        boot = self.boot[rank]
+        _require(
+            frame.get("pid") == boot["pid"]
+            and frame.get("device") == boot["device"]
+            and frame.get("role") == "worker"
+            and frame.get("stage_id") == self.stage_id
+            and frame.get("rank") == rank
+            and os.getpgid(frame["pid"]) == self.process_group,
+            "diffusion worker RPC came from an unbound process",
+        )
+        _require(
+            frame.get("phase") == action
+            and frame.get("operation_id") == command.operation_id
+            and frame.get("transaction_id") == command.transaction_id
+            and frame.get("requested") == expected
+            and frame.get("identity") in valid_identities,
+            "diffusion worker RPC returned stale command or activation evidence",
+        )
+        if frame.get("error") is not None and not (
+            action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
+        ):
+            raise BoxError("in_doubt", "diffusion participant did not settle its RPC")
+        return frame
+
+    def call(self, action: str, command: Command, *args, valid_identities: tuple[dict, ...]):
+        return {
+            f"stage{self.stage_id}/rank{rank}": self._checked_frame(
+                rank, action, command, args, valid_identities
             )
-            remaining(command.deadline)
-            _require(isinstance(frame, dict), "diffusion worker RPC did not return a frame")
-            boot = self.boot[rank]
-            _require(
-                frame.get("pid") == boot["pid"]
-                and frame.get("device") == boot["device"]
-                and frame.get("role") == "worker"
-                and frame.get("stage_id") == self.stage_id
-                and frame.get("rank") == rank
-                and os.getpgid(frame["pid"]) == self.process_group,
-                "diffusion worker RPC came from an unbound process",
+            for rank in sorted(self.ranks)
+        }
+
+    def rank_frame(self, rank: int, action: str, command: Command, *args, valid_identities):
+        """Run one group RPC on one enrolled rank of this stage."""
+        self._require_rank(rank)
+        return self._checked_frame(rank, action, command, args, valid_identities)
+
+    def _require_rank(self, rank: int) -> None:
+        if rank not in self.ranks:
+            raise BoxError(
+                "invalid_request", f"stage {self.stage_id} did not enrol rank {rank}"
             )
-            _require(
-                frame.get("phase") == action
-                and frame.get("operation_id") == command.operation_id
-                and frame.get("transaction_id") == command.transaction_id
-                and frame.get("requested") == expected
-                and frame.get("identity") in valid_identities,
-                "diffusion worker RPC returned stale command or activation evidence",
-            )
-            if frame.get("error") is not None and not (
-                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
-            ):
-                raise BoxError("in_doubt", "diffusion participant did not settle its RPC")
-            frames[f"stage{self.stage_id}/rank{rank}"] = frame
-        return frames
+
+    def rank_state(self, rank: int, module: str | None, deadline: float) -> dict:
+        """Read one rank's live identity, module proofs and residency values."""
+        self._require_rank(rank)
+        value = self._rpc_rank(rank, "box_stage_state", (module,), deadline)
+        remaining(deadline)
+        _require(isinstance(value, dict), "stage worker state RPC did not return a payload")
+        boot = self.boot[rank]
+        _require(
+            value.get("pid") == boot["pid"]
+            and value.get("rank") == rank
+            and value.get("stage_id") == self.stage_id
+            and value.get("role") == "worker"
+            and os.getpgid(value["pid"]) == self.process_group,
+            "stage worker state came from an unbound process",
+        )
+        return value
+
+    def rank_connector(self, rank: int, connector_id: str, action: str, request: dict, deadline):
+        """Run one real inter-stage connector call on one enrolled rank."""
+        self._require_rank(rank)
+        value = self._rpc_rank(
+            rank, "box_stage_connector", (connector_id, action, request), deadline
+        )
+        remaining(deadline)
+        return value
 
     def _replies(self, command: Command, frames: dict[str, dict], *, field: str | None = None):
         expected = asdict(command.expected)
@@ -204,6 +267,7 @@ class DiffusionParticipants:
                 "pid": frame["pid"],
                 "role": frame["role"],
                 "device": frame["device"],
+                "hsdp_groups": self.boot[frame["rank"]]["hsdp_groups"],
                 "code": replies[label]["code"] if label in replies else frame["error"],
                 "phase": replies[label]["phase"] if label in replies else frame["phase"],
                 "operation_id": frame["operation_id"],
@@ -313,9 +377,7 @@ class DiffusionParticipants:
         doc = self._mutation_receipt(
             command, reversed_frames, reversed_replies, "rolled_back", settled
         )
-        doc["details"]["commit_errors"] = {
-            k: f["error"] for k, f in committed.items() if f["error"] is not None
-        }
+        doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
         return encode(doc), settled
 
     def _mutation_receipt(
