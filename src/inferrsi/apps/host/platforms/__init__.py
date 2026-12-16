@@ -28,20 +28,23 @@ def logical_binding(declared, mask) -> bool:
     """True when the inherited visibility mask pins logical index L to `declared[L]`.
 
     Accelerator runtimes map their visibility variable positionally: entry L is
-    the card the workload reaches as device ``L``. An unset (or empty) mask is
-    the runtime's implicit identity view, so a declared selection of ``[1]`` is
-    *not* bound -- the workload's device 0 is physical card 0 -- while ``[0]``
-    is. Callers use this to decide whether a recorded card identity can be
-    compared across runs, never to guess.
+    the card the workload reaches as device ``L``. A set mask binds only when it
+    lists exactly the declared ids in order; an *empty* mask binds nothing,
+    because the workload sees no device. An *unset* mask is the runtime's
+    implicit identity view -- every card is reachable under its own index -- so
+    any integer selection names the card whose index it carries. Callers use
+    this to decide whether a recorded card identity can be compared across runs,
+    never to guess.
     """
     requested = [str(item).strip() for item in declared]
     if not requested:
         return False
-    if isinstance(mask, str) and mask.strip():
-        entries = [item.strip() for item in mask.split(",") if item.strip()]
-    else:
-        entries = [str(index) for index in range(len(requested))]
-    return entries == requested
+    if mask is None:
+        return all(item.isdigit() for item in requested)
+    if not isinstance(mask, str):
+        return False
+    entries = [item.strip() for item in mask.split(",") if item.strip()]
+    return bool(entries) and entries == requested
 
 
 def tool_facts(probe: dict) -> dict:

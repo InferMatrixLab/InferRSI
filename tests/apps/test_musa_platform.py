@@ -58,7 +58,10 @@ def probe(stdout="", returncode=0, stderr=""):
             "stdout": stdout, "stderr": stderr}
 
 
-def test_musa_probe_selects_requested_devices():
+def test_musa_probe_selects_requested_devices(monkeypatch):
+    # The binding check reads the inherited mask; a caller's exported
+    # MUSA_VISIBLE_DEVICES would otherwise decide this case.
+    monkeypatch.delenv("MUSA_VISIBLE_DEVICES", raising=False)
     device = inspect_device(
         "musa",
         device_ids=("0",),
@@ -141,6 +144,9 @@ def test_cuda_probe_accepts_the_target_python_argument():
 
 def test_inspection_records_musa_visibility_and_packages(monkeypatch):
     monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setenv("VLLM_MUSA_DFLASH_FULL_WRAP", "1")
+    monkeypatch.delenv("MUSA_DEVICE_ORDER", raising=False)
+    monkeypatch.delenv("VLLM_MUSA_DEEPSEEK_V4_FUSED_MOE_GEMV", raising=False)
     seen = []
 
     def command(argv):
@@ -156,6 +162,13 @@ def test_inspection_records_musa_visibility_and_packages(monkeypatch):
         command=command, snapshot=lambda path: {"path": str(path), "head": "0" * 40},
     )
     assert environment["visible_devices"]["MUSA_VISIBLE_DEVICES"] == "0,1"
+    # A numerics switch is part of the snapshot, so two arms differing only
+    # there cannot share a fingerprint.
+    assert environment["musa_switches"] == {
+        "MUSA_DEVICE_ORDER": None,
+        "VLLM_MUSA_DFLASH_FULL_WRAP": "1",
+        "VLLM_MUSA_DEEPSEEK_V4_FUSED_MOE_GEMV": None,
+    }
     assert environment["device"]["status"] == "available"
     package_code = seen[0][-1]
     for name in ("torch_musa", "vllm-musa", "mthreads-ml-py", "torchada", "mate"):
@@ -417,9 +430,9 @@ def test_busy_probe_executes_fail_closed_when_the_binding_cannot_answer(monkeypa
     assert "returned NoneType for device 0" in json.loads(capsys.readouterr().out)["error"]
 
 
-def test_musa_inspection_requires_the_mask_to_bind_a_nonzero_card(monkeypatch):
-    # --device-ids 1 with no mask: the runtime's device 0 is card 0, so the
-    # trial's logical index does not name the card that was verified.
+def test_musa_inspection_binds_an_unset_mask_to_the_identity_view(monkeypatch):
+    # No mask: the runtime exposes every card under its own index, so
+    # --device-ids 1 names card 1 and the selection is verified.
     monkeypatch.delenv("MUSA_VISIBLE_DEVICES", raising=False)
     stdout = json.dumps({"devices": [{"index": "0", "uuid": "GPU-aaaa1111",
                                       "name": "MTT S5000", "driver_version": "6.1.0"},
@@ -428,21 +441,34 @@ def test_musa_inspection_requires_the_mask_to_bind_a_nonzero_card(monkeypatch):
     device = inspect_device(
         "musa", device_ids=("1",), device_model=None, command=lambda argv: probe(stdout)
     )
-    assert device["status"] == "unavailable"
-    assert "does not bind the declared devices" in device["reason"]
-    # Declaring the mask makes the binding explicit.
+    assert device["status"] == "available"
+    assert device["selection_verified"] is True
+    # A set mask must list exactly the declared ids in order.
     monkeypatch.setenv("MUSA_VISIBLE_DEVICES", "1")
     bound = inspect_device(
         "musa", device_ids=("1",), device_model=None, command=lambda argv: probe(stdout)
     )
     assert bound["status"] == "available"
     assert bound["selection_verified"] is True
-    # Card 0 needs no mask: it is the implicit device 0.
+    # Card 0 needs no mask either.
     monkeypatch.delenv("MUSA_VISIBLE_DEVICES", raising=False)
     zero = inspect_device(
         "musa", device_ids=("0",), device_model=None, command=lambda argv: probe(stdout)
     )
     assert zero["status"] == "available"
+
+
+def test_musa_inspection_rejects_an_empty_or_non_numeric_mask(monkeypatch):
+    stdout = json.dumps({"devices": [{"index": "0", "uuid": "GPU-aaaa1111",
+                                      "name": "MTT S5000", "driver_version": "6.1.0"}]})
+    for mask in ("", "all", "0,1"):
+        monkeypatch.setenv("MUSA_VISIBLE_DEVICES", mask)
+        device = inspect_device(
+            "musa", device_ids=("0",), device_model=None, command=lambda argv: probe(stdout)
+        )
+        assert device["status"] == "unavailable", mask
+        assert device["selection_verified"] is False, mask
+        assert "does not bind the declared devices" in device["reason"]
 
 
 def test_musa_inspection_refuses_a_mask_that_remaps_the_selection(monkeypatch):

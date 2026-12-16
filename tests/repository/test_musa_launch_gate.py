@@ -42,8 +42,14 @@ class MusaLanchGateTest(unittest.TestCase):
         self.assertNotIn("qualify_devices", called)
 
     def test_qualification_stays_on_the_campaign_path(self):
-        tree = ast.parse(ROUND.read_text(encoding="utf-8"))
-        self.assertIn("qualify_devices", imported_names(tree))
+        # The round path imported a qualifier before this branch too (CUDA's),
+        # so check the MUSA registration itself, not the module-level import.
+        from inferrsi.apps.host.platforms import get_platform_qualifier
+        from inferrsi.apps.host.platforms.musa import qualify_devices
+
+        self.assertEqual(
+            get_platform_qualifier("musa"), (qualify_devices, "MUSA_VISIBLE_DEVICES")
+        )
 
     def test_the_gate_admits_discovery_only(self):
         # The gate is the pair of conditions, and neither of them consults a

@@ -126,6 +126,17 @@ def inspect_environment(
             ),
             "driver_version": device.get("driver_version"),
         }
+    if backend == "musa":
+        # Upstream reads these at import time; two arms that differ only here
+        # produce different kernels, so the snapshot has to carry them.
+        report["musa_switches"] = {
+            key: os.environ.get(key)
+            for key in (
+                "MUSA_DEVICE_ORDER",
+                "VLLM_MUSA_DFLASH_FULL_WRAP",
+                "VLLM_MUSA_DEEPSEEK_V4_FUSED_MOE_GEMV",
+            )
+        }
     if repo_type is not None:
         report["repository_pack"] = repository_pack(repo_type)
     return report
