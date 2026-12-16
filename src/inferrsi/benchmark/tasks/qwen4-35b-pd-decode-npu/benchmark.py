@@ -982,6 +982,8 @@ def _url_host(host: str) -> str:
 def _validate_healthcheck_record(
     record: object,
     *,
+    expected_scheme: str | None = None,
+    expected_host: str | None = None,
     expected_port: int | None = None,
 ) -> dict:
     if not isinstance(record, dict):
@@ -1000,10 +1002,19 @@ def _validate_healthcheck_record(
         raise ValueError("Proxy /healthcheck record missing healthcheck_url")
     parsed = urllib.parse.urlsplit(hc_url)
     port = _endpoint_port(parsed)
-    if parsed.path != "/healthcheck" or port is None:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.path != "/healthcheck"
+        or port is None
+    ):
         raise ValueError(
-            "Proxy /healthcheck healthcheck_url must target /healthcheck with a valid port"
+            "Proxy /healthcheck healthcheck_url must target /healthcheck with a valid host and port"
         )
+    if expected_scheme is not None and parsed.scheme != expected_scheme:
+        raise ValueError("Proxy /healthcheck scheme does not match /v1/models")
+    if expected_host is not None and parsed.hostname != expected_host:
+        raise ValueError("Proxy /healthcheck host does not match /v1/models")
     if expected_port is not None and port != expected_port:
         raise ValueError("Proxy /healthcheck port does not match service identity proxy port")
     return {
@@ -1021,6 +1032,7 @@ def _validate_readiness_record(
     *,
     expected_model: str,
     expected_port: int | None = None,
+    expected_bind_host: str | None = None,
     require_healthcheck: bool = False,
 ) -> dict:
     if not isinstance(record, dict):
@@ -1035,10 +1047,21 @@ def _validate_readiness_record(
         raise ValueError("Readiness record missing models_url")
     parsed = urllib.parse.urlsplit(models_url)
     port = _endpoint_port(parsed)
-    if parsed.path != "/v1/models" or port is None:
-        raise ValueError("Readiness record models_url must target /v1/models with a valid port")
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.path != "/v1/models"
+        or port is None
+    ):
+        raise ValueError(
+            "Readiness record models_url must target /v1/models with a valid host and port"
+        )
     if expected_port is not None and port != expected_port:
         raise ValueError("Readiness record port does not match service identity port")
+    if expected_bind_host is not None and not _hosts_compatible(
+        parsed.hostname, expected_bind_host
+    ):
+        raise ValueError("Readiness record host mismatches launch identity bind_host")
     max_len = record.get("reported_max_model_len")
     if max_len is not None and (type(max_len) is not int or max_len < 128):
         raise ValueError("Invalid reported_max_model_len in readiness record")
@@ -1052,6 +1075,8 @@ def _validate_readiness_record(
     if require_healthcheck:
         validated["healthcheck"] = _validate_healthcheck_record(
             record.get("healthcheck"),
+            expected_scheme=parsed.scheme,
+            expected_host=parsed.hostname,
             expected_port=expected_port or port,
         )
     return validated
@@ -1514,16 +1539,19 @@ def _verify_identity(
             readiness_block.get("prefill"),
             expected_model=expected_model,
             expected_port=ports["prefill_port"],
+            expected_bind_host=bind_host,
         ),
         "decode": _validate_readiness_record(
             readiness_block.get("decode"),
             expected_model=expected_model,
             expected_port=ports["decode_port"],
+            expected_bind_host=bind_host,
         ),
         "proxy": _validate_readiness_record(
             readiness_block.get("proxy"),
             expected_model=expected_model,
             expected_port=ports["proxy_port"],
+            expected_bind_host=bind_host,
             require_healthcheck=True,
         ),
     }
@@ -2349,6 +2377,8 @@ def assess(
                     doc["endpoint_readiness"][role],
                     expected_model=single_model,
                     expected_port=ident[port_key],
+                    expected_bind_host=ident["bind_host"],
+                    require_healthcheck=(role == "proxy"),
                 )
                 if not _hosts_compatible(
                     urllib.parse.urlsplit(ep_ready["models_url"]).hostname, ident["bind_host"]

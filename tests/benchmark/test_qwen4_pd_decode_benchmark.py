@@ -2099,7 +2099,17 @@ def test_live_1p1d_launch_rejects_unhealthy_proxy_healthcheck(tmp_path, hc_mode)
             assert not launcher._port_is_listening("127.0.0.1", port)
 
 
-@pytest.mark.parametrize("defect", ["missing", "missing_decode", "bad_port"])
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing",
+        "missing_decode",
+        "bad_port",
+        "same_port_different_host",
+        "same_port_different_scheme",
+        "trial_endpoint_different_host",
+    ],
+)
 def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
     comparison, tmp_path, defect
 ):
@@ -2109,6 +2119,8 @@ def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
     shutil.copyfile(ci, ci_copy)
     shutil.copytree(cand, c_copy)
     ci_data = qwen4_pd.read(ci_copy)
+    proxy_port = ci_data["proxy_port"]
+    c_doc = qwen4_pd.read(c_copy / "result.json")
     if defect == "missing":
         ci_data["readiness"]["proxy"].pop("healthcheck", None)
     elif defect == "missing_decode":
@@ -2117,8 +2129,19 @@ def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
         ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
             "http://127.0.0.1:9999/healthcheck"
         )
+    elif defect == "same_port_different_host":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"http://127.0.0.2:{proxy_port}/healthcheck"
+        )
+    elif defect == "same_port_different_scheme":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"https://127.0.0.1:{proxy_port}/healthcheck"
+        )
+    elif defect == "trial_endpoint_different_host":
+        c_doc["endpoint_readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"http://127.0.0.2:{proxy_port}/healthcheck"
+        )
     qwen4_pd.write(ci_copy, ci_data)
-    c_doc = qwen4_pd.read(c_copy / "result.json")
     c_doc["service_identity_sha256"] = qwen4_pd.sha(ci_copy.read_bytes())
     qwen4_pd.write(c_copy / "result.json", c_doc)
     report = qwen4_pd.assess(
