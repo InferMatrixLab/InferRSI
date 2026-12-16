@@ -38,18 +38,26 @@ COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
 RUN set -eu; \
-    set --; \
+    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2'; \
     if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
-        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt transformers; \
+        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt \
+            transformers diffusers accelerate kernels; \
     fi; \
     python3 -m pip install --no-cache-dir "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
-        'diffusers==0.42.1' 'cache-dit==1.5.0' 'accelerate>=1.13.0,<2' \
+        'cache-dit==1.5.0' \
         huggingface_hub requests prometheus-client jiwer zhon \
     && node --version \
     && codex --version \
     && python3 -m pytest --noconftest --version
+
+# The pinned Omni fixture imports this module during collection, before model startup.
+# Check the installed package without loading torch_npu on the CPU build worker.
+RUN if [ "$RSI_TEST_IMAGE" = 1 ]; then \
+        python3 -c 'from importlib.util import find_spec; from pathlib import Path; \
+            (Path(find_spec("vllm").origin).parent / "v1/sample/sampler.py").stat()'; \
+    fi
 
 RUN set -eu; \
     tbe=$(find /usr/local/Ascend -type d -path '*/python/site-packages/tbe' -print -quit); \

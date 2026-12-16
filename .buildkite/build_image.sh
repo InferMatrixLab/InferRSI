@@ -41,7 +41,7 @@ if [[ ${1:-} == --rsi-test ]]; then
     [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2
     image="$image$suffix"
     cache_image="$cache_image$suffix"
-    base_image=quay.io/atlas-ci/vllm-ascend:v0.34.0
+    base_image=quay.io/atlas-ci/vllm-ascend:v0.31.0
     if [[ ! $revision =~ ^[0-9a-f]{40}$ ]]; then
         echo "RSI Test requires INFERRSI_E2E_OMNI_COMMIT to be a full SHA." >&2
         exit 2

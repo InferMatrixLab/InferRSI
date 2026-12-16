@@ -94,7 +94,9 @@ After three empty attempts, it stops searching and retests the best available pa
 
 The rolling group uses the current upstream main by default with the 0.35
 image. The three RSI Test jobs share a pinned checkout and the compatible
-0.34 image. Each job requests one card. The runner reserves distinct cards
+0.31.0 image matching the baseline's NPU CI Dockerfile. The pinned jobs
+share the dependency constraints in `tests/e2e/direct-codex-constraints.txt`.
+Each job requests one card. The runner reserves distinct cards
 and waits when none are available. The four jobs may run concurrently.
 
 The pinned fork is a common starting point for the three RSI Test jobs.
