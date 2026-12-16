@@ -5,7 +5,26 @@ set -euo pipefail
 : "${BUILDKITE_BUILD_ID:?Buildkite build ID is required}"
 image="$INFERRSI_E2E_IMAGE_REPOSITORY:$BUILDKITE_BUILD_ID"
 cache_image="$INFERRSI_E2E_IMAGE_REPOSITORY:build-cache-arm64"
-omni_git_url=${INFERRSI_E2E_OMNI_GIT_URL:-https://github.com/vllm-project/vllm-omni.git}
+omni_git_url=$(python3 - <<'PYTHON'
+import json
+import os
+from urllib.parse import urlsplit
+
+try:
+    policy = json.loads(os.environ["INFERRSI_E2E_CI_POLICY_JSON"])
+    rule = policy["rules"][os.environ["INFERRSI_E2E_CI_RULE"]]
+    url = rule["upstream_repository"]
+    parsed = urlsplit(url)
+    if (policy["schema_version"] != 1 or rule["enabled"] is not True
+            or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or any(c.isspace() for c in url)):
+        raise ValueError
+except (KeyError, TypeError, ValueError, AttributeError):
+    raise SystemExit("Expected an enabled CI rule with a public HTTPS upstream_repository") from None
+print(url)
+PYTHON
+)
+unset INFERRSI_E2E_CI_POLICY_JSON
 
 revision=${INFERRSI_E2E_OMNI_COMMIT:-}
 base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}

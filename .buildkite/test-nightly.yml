@@ -7,6 +7,10 @@ steps:
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
         timeout_in_minutes: 90
+        secrets: &build_policy
+          INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
+        env:
+          INFERRSI_E2E_CI_RULE: &nightly_rule qwen-a2-nightly
         command: bash .buildkite/build_image.sh
       - label: "Qwen-Image 2.1 Turbo · Ascend A2"
         key: qwen-image-agent-a2
@@ -15,7 +19,7 @@ steps:
           YIBU_API_KEY: YIBU_API_KEY
           INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
         env:
-          INFERRSI_E2E_CI_RULE: qwen-a2-nightly
+          INFERRSI_E2E_CI_RULE: *nightly_rule
           INFERRSI_TEST_AGENT_TASK: &qwen_task tests/e2e/task/qwen-image-21-turbo-agent.json
         depends_on: build-qwen-image-agent-a2
         mirror_hardwares: 910B4_1
@@ -61,9 +65,10 @@ steps:
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
         timeout_in_minutes: 90
+        secrets: *build_policy
         env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
-          INFERRSI_E2E_OMNI_GIT_URL: "https://github.com/Bounty-hunter/vllm-omni.git"
+          INFERRSI_E2E_CI_RULE: qwen-a2-baseline
           INFERRSI_E2E_OMNI_BRANCH: "baseline/qwen-image-2.1-turbo-basic-1024"
           INFERRSI_E2E_OMNI_COMMIT: "1c5684af1b6b1cf8a3b33c19e3c2351cd267a5d5"
         command: bash .buildkite/build_image.sh --rsi-test
@@ -90,7 +95,6 @@ steps:
         secrets: *qwen_secrets
         env: &rsi_test_env
           <<: *rsi_test_omni
-          INFERRSI_E2E_CI_RULE: qwen-a2-baseline
           INFERRSI_TEST_AGENT_TASK: *qwen_task
         command: >-
           python3 -m pytest -sv -p no:cacheprovider

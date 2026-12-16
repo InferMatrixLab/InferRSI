@@ -81,12 +81,7 @@ RUN set -eu; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
         else \
             refspec="refs/heads/$VLLM_OMNI_BRANCH:refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
-            if [ "$RSI_TEST_IMAGE" = 1 ]; then \
-                git -C "$checkout" -c http.version=HTTP/1.1 fetch --no-tags \
-                    "https://ghfast.top/$VLLM_OMNI_GIT_URL" "$refspec" || fetch_upstream origin "$refspec"; \
-            else \
-                fetch_upstream origin "$refspec"; \
-            fi; \
+            fetch_upstream origin "$refspec"; \
             git -C "$checkout" merge-base --is-ancestor "$VLLM_OMNI_COMMIT" "refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
         fi; \
         git -C "$checkout" checkout --detach "$VLLM_OMNI_COMMIT"; \

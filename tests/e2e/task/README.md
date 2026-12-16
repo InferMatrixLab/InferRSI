@@ -95,7 +95,10 @@ image. The three RSI Test jobs share a pinned checkout and the compatible
 0.34 image. Each job requests one card. The runner reserves distinct cards
 and waits when none are available. The four jobs may run concurrently.
 
-All four jobs read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+The CPU builds require Python 3 and access to this secret. They read the public HTTPS
+Git URL from the corresponding rule's `upstream_repository` and pass only the URL
+to Docker. Include the mirror prefix in that URL when using a mirror.
 Direct Codex selects `rules.qwen-a2-direct-codex` via `INFERRSI_E2E_CI_RULE`.
 Set `enabled` and `expires_at` on that rule.
 Choose exactly one of `inferrsi_branch` (all commits on that trusted branch)
@@ -262,7 +265,6 @@ same host cache path.
 | `INFERRSI_E2E_IMAGE_REPOSITORY` | Writable registry repository without a tag, such as `registry.example.com/inference/inferrsi-a2-e2e`. |
 | `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
 | `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main`. For a pinned commit the build also fetches upstream main's commit history for authorization. |
-| `INFERRSI_E2E_OMNI_GIT_URL` | Optional trusted vLLM-Omni Git mirror URL reachable from the build worker and Docker build network. It must support fetching the selected commit by SHA. |
 | `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection shared by all four Qwen jobs. Grant access through Buildkite Secret access policies. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
