@@ -2,6 +2,7 @@
   "schema_version": 1,
   "packages": [
     "moe-forward-npu",
+    "omni-http-e2e",
     "qwen21-denoise-npu",
     "qwen3-tts-npu",
     "qwen4-35b-ttft-npu",

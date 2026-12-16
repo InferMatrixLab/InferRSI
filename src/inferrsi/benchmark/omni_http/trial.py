@@ -4,11 +4,13 @@ import argparse
 import hashlib
 import json
 import math
+import re
+import time
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
-from upstream_omni import run_upstream
+from .upstream_omni import run_upstream
 
 
 def read_json(path):
@@ -17,6 +19,21 @@ def read_json(path):
 
 def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def numeric_report_metrics(report):
+    """Retain numeric metrics, including grouped percentiles, without request payloads."""
+    metrics = {}
+    for key, value in report.items():
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]*", key):
+            continue
+        if finite_number(value):
+            metrics[key] = value
+        elif isinstance(value, dict):
+            nested = numeric_report_metrics(value)
+            if nested:
+                metrics[key] = nested
+    return metrics
 
 
 def compare_metrics(current, baseline, directions):
@@ -34,25 +51,41 @@ def compare_metrics(current, baseline, directions):
     return comparison
 
 
-def performance_gate(comparisons, max_regression_pct):
-    gains = []
+def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_improvement_pct=0):
+    if not comparisons:
+        raise ValueError("No scenario measurements for the performance gate")
+    primary_gains = {}
     regressions = []
     for load, metrics in comparisons.items():
+        if primary_metric not in metrics:
+            raise ValueError(f"Missing primary metric {primary_metric} for {load}")
         for metric, row in metrics.items():
             direction = 1 if row["direction"] == "maximize" else -1
             change = row["change_pct"]
             if change is not None:
                 gain = change * direction
-                gains.append(gain)
+                if metric == primary_metric:
+                    primary_gains[load] = gain
                 if gain < -max_regression_pct:
                     regressions.append(f"{load}.{metric}")
             elif (row["candidate"] - row["baseline"]) * direction < 0:
                 regressions.append(f"{load}.{metric}")
-    best = max([0.0, *gains])
+    unmet = [
+        load for load in comparisons
+        if load not in primary_gains
+        or primary_gains[load] <= 0
+        or primary_gains[load] < min_improvement_pct
+    ]
+    passed = not regressions and not unmet
+    # Keep the measured gain visible below the acceptance threshold.
+    rankable = not regressions and len(primary_gains) == len(comparisons)
     return {
-        "score": 1.0 if regressions else 1.0 + best / 100,
-        "passed": not regressions and best > 0,
-        "best_improvement_pct": best,
+        "score": 1.0 + max(0, min(primary_gains.values())) / 100 if rankable else 1.0,
+        "passed": passed,
+        "primary_metric": primary_metric,
+        "primary_improvement_pct": primary_gains,
+        "min_improvement_pct": min_improvement_pct,
+        "unmet_scenarios": unmet,
         "regressions": regressions,
         "max_regression_pct": max_regression_pct,
     }
@@ -89,44 +122,79 @@ def measured_reference(campaign, metrics):
     }
 
 
-def run_trial(snapshot, result, protocol, *, score, reference, campaign):
+def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=None, deadline=None):
     config = read_json(protocol / "omni-bench.json")
     reports = run_upstream(snapshot, result.parent, protocol / "upstream-omni",
-                           collect_only=score)
+                           collect_only=score, deadline=deadline)
     document = {"dataset": config["dataset_id"]}
     metrics = config["metrics"]
     if score:
         document["quality"] = {"passed": True, "basis": "upstream_pytest_collection"}
     else:
+        # Retain scalar upstream measurements without embedding prompts or per-request payloads.
+        document["benchmark_metrics"] = {
+            load: numeric_report_metrics(report) for load, report in reports.items()
+        }
         document["metrics"] = {
             load: {key: report[key] for key in metrics} for load, report in reports.items()
         }
-        if snapshot.resolve() == reference.resolve():
+        if reference is None or snapshot.resolve() == reference.resolve():
             for report in reports.values():
                 compare_metrics(report, report, metrics)
-            document["performance_gate"] = {"score": 1.0}
+            if reference is not None:
+                document["performance_gate"] = {"score": 1.0}
         else:
             baseline = measured_reference(campaign, metrics)
             document["comparison"] = {
                 load: compare_metrics(report, baseline[load], metrics)
                 for load, report in reports.items()
             }
+            gate = config["performance_gate"]
             document["performance_gate"] = performance_gate(
-                document["comparison"], config["performance_gate"]["max_regression_pct"],
+                document["comparison"], gate["max_regression_pct"],
+                primary_metric=gate["primary_metric"],
+                min_improvement_pct=gate.get("min_improvement_pct", 0),
             )
     result.write_text(json.dumps(document), encoding="utf-8")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("measure-snapshot", "validate-snapshot"))
+    parser.add_argument(
+        "phase", choices=("measure-snapshot", "observe-snapshot", "validate-snapshot",
+                          "profile-snapshot"),
+    )
     parser.add_argument("result", type=Path)
     parser.add_argument("--snapshot", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--protocol", type=Path, required=True)
-    parser.add_argument("--campaign", type=Path, required=True)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--campaign", type=Path)
+    parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args()
+    deadline = None
+    if args.timeout_seconds is not None:
+        if not math.isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
+            parser.error("--timeout-seconds must be finite and positive")
+        deadline = time.monotonic() + args.timeout_seconds
+    result = args.result.resolve()
+    if args.phase == "profile-snapshot":
+        from .omni_profile import kernel_summary
+
+        profile = read_json(args.protocol / "diagnostic-profiling.json")
+        run_upstream(
+            args.snapshot, result.parent, args.protocol / "upstream-omni",
+            collect_only=False, profile=profile, deadline=deadline,
+        )
+        summary = kernel_summary(result.parent)
+        result.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return
+    if args.phase == "observe-snapshot":
+        if args.reference is not None or args.campaign is not None:
+            parser.error("observe-snapshot does not accept --reference or --campaign")
+    elif args.reference is None or args.campaign is None:
+        parser.error("--reference and --campaign are required for snapshot evaluation")
     run_trial(
-        args.snapshot, args.result.resolve(), args.protocol,
+        args.snapshot, result, args.protocol,
         score=args.phase == "validate-snapshot", reference=args.reference, campaign=args.campaign,
+        deadline=deadline,
     )
