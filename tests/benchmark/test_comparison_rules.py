@@ -8,6 +8,7 @@ import pytest
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
+    allocation_seconds,
     attempt_accounting,
     summarize,
     validate_policy,
@@ -283,3 +284,42 @@ def test_attempt_accounting_accepts_int_attempt_number_and_finite_window():
     assert result["total_wall_seconds"] == pytest.approx(15.5)
     assert result["success_wall_seconds"] == 10.0
     assert "total_wall_seconds" not in result["missing_reasons"]
+
+
+def _allocations(*spans):
+    return {"complete": True, "unit": "seconds", "intervals": [
+        {"device": device, "started_at": start, "ended_at": end}
+        for device, start, end in spans]}
+
+
+def test_allocation_union_counts_concurrent_devices_and_gaps():
+    export = _allocations(("a", 3, 5), ("b", 1, 5), ("a", 1, 4), ("a", 2, 3),
+                          ("a", 3, 5), ("a", 5, 6), ("a", 8, 8.25))
+    window = {"started_at": 1, "ended_at": 8.25}
+    assert allocation_seconds(export, window) == (9.25, None)
+    assert allocation_seconds(_allocations(), window) == (0, None)
+    assert allocation_seconds({**_allocations(), "complete": 1}, window) == (
+        None, "device_allocations_incomplete")
+
+
+@pytest.mark.parametrize("bad", [
+    None, {}, {**_allocations(), "intervals": [None]}, {"complete": True, "intervals": {}},
+    {**_allocations(), "unit": "ms"}, {**_allocations(), "complete": False},
+    _allocations(("a", 1, 2), ("b", 4, 6)), _allocations(("a", -1, 3)),
+    _allocations(("a", 1, 1)), _allocations(("a", 2, 1)), _allocations((" ", 0, 3)),
+    _allocations(("a", True, 3)), _allocations(("a", 0, float("inf"))),
+    _allocations(("a", float("nan"), 3)), _allocations(("a", 0, 10**400)),
+])
+def test_one_bad_interval_withholds_the_attempt(bad):
+    value, reason = allocation_seconds(bad, {"started_at": 0, "ended_at": 5})
+    assert value is None and reason
+
+
+def test_device_seconds_overflow_never_enters_the_report():
+    export = _allocations(("a", 0, 1e308), ("b", 0, 1e308))
+    assert allocation_seconds(export, {"started_at": 0, "ended_at": 1e308}) == (
+        None, "device_seconds_overflow")
+    result = attempt_accounting([{**_attempt(n), "device_seconds": 1e308} for n in (1, 2)])
+    assert result["device_seconds"] is None and result["observed_device_seconds"] is None
+    assert result["missing_reasons"]["device_seconds"] == ["device_seconds_overflow"]
+    json.dumps(result, allow_nan=False)

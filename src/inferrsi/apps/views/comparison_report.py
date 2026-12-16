@@ -142,6 +142,22 @@ def _attempt_rows(trials):
     return rows
 
 
+def _device_rows(trials):
+    rows = []
+    for trial in trials:
+        accounting = trial.get("attempt_accounting") or {}
+        if "device_coverage" not in accounting:
+            continue
+        attempts = "; ".join(
+            f"{row['attempt']}: {_text(row.get('device_seconds'))}"
+            for row in trial.get("attempts", []))
+        missing = accounting["missing_reasons"].get("device_seconds", [])
+        rows.append((trial["task"], trial["condition"], trial["repeat"], attempts,
+                     accounting["device_seconds"], accounting["observed_device_seconds"],
+                     accounting["device_coverage"], "\n".join(missing) or "None"))
+    return rows
+
+
 def _attempt_wall(row):
     window = row.get("attempt_window")
     if isinstance(window, dict):
@@ -464,6 +480,14 @@ def _documents(report, json_digest):
               "The frozen verdict above still uses the selected attempt's campaign wall and "
               "is unchanged. Tokens across attempts are known only when every attempt has a "
               "complete session export; unknown tokens stay unknown.")
+
+    devices = _device_rows(report["trials"])
+    if devices:
+        heading("Allocated device-seconds", 3)
+        table(("Task", "Arm", "Repeat", "By attempt", "Total", "Observed subtotal",
+               "Coverage", "Unknown reasons"), devices)
+        paragraph("Caller-exported allocations include failed attempts. Overlapping intervals "
+                  "count once per device. Only complete exports for every attempt give a total.")
 
     gaps = [(row["task"], gap) for row in assessment["tasks"] for gap in row["gaps"]]
     if gaps:
