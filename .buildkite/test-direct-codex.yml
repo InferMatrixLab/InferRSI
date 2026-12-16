@@ -1,0 +1,33 @@
+steps:
+  - group: "Direct Codex · Qwen-Image"
+    if: build.source == "ui" && build.env("DIRECT_CODEX") == "1" && build.env("NIGHTLY") != "1"
+    steps:
+      - label: "Build direct Codex image · Ascend A2"
+        key: build-qwen-image-direct-codex-a2
+        depends_on: upload-direct-codex-pipeline
+        mirror_hardwares: cpu
+        timeout_in_minutes: 90
+        command: |
+          if [[ ! $${INFERRSI_E2E_OMNI_COMMIT:-} =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Set INFERRSI_E2E_OMNI_COMMIT to a full upstream SHA." >&2
+            exit 2
+          fi
+          ASCEND_BASE_IMAGE="$${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}" \
+            bash .buildkite/build_image.sh
+      - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
+        key: qwen-image-direct-codex-a2
+        depends_on: build-qwen-image-direct-codex-a2
+        mirror_hardwares: 910B4_1
+        concurrency: 1
+        concurrency_group: inferrsi/qwen-image-direct-codex-a2
+        timeout_in_minutes: 780
+        secrets:
+          HF_TOKEN: HF_TOKEN
+          YIBU_API_KEY: YIBU_API_KEY
+          INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON: INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON
+        command: >-
+          python3 -m pytest -sv -p no:cacheprovider
+          --basetemp=/tmp/inferrsi-direct-codex tests/e2e/test_direct_codex_optimization.py
+        artifact_paths:
+          - "buildkite-artifacts/direct-final.json"
+          - "buildkite-artifacts/round-profile-*.json"

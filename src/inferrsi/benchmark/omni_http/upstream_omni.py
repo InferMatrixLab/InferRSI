@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -87,7 +88,7 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only, profile=None):
+def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
     runner = output / "upstream-runner"
     shutil.copytree(frozen / "tests", runner / "tests")
@@ -144,6 +145,9 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None):
         }
         Path(environment["BENCHMARK_DIR"]).mkdir()
         junit = directory / "pytest.xml"
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            raise TimeoutError("Omni benchmark deadline expired before the next scenario")
         with (directory / "pytest.log").open("wb") as log:
             subprocess.run(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
@@ -152,6 +156,7 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None):
                  "--junitxml", str(junit),
                  *(["--collect-only"] if collect_only else [])],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
+                timeout=timeout,
             )
         if collect_only:
             continue

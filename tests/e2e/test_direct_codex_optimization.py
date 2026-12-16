@@ -1,0 +1,258 @@
+"""Manually compare a direct Codex candidate against the pinned Omni baseline."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+from statistics import median
+
+import pytest
+from test_agent_optimization import (
+    _codex_command,
+    _find_omni_checkout,
+    _model_environment,
+    _private_log_values,
+    _redact_log_line,
+)
+
+from inferrsi.benchmark.omni_http.omni_profile import kernel_summary
+from inferrsi.benchmark.omni_http.trial import compare_metrics
+from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner, run_upstream
+
+TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
+PRIMARY = "mean_e2el_ms"
+MINIMUM_GAIN = 5
+FINAL_REPEATS = 3
+
+
+def _git(project, *args, input=None):
+    return subprocess.check_output(["git", "-C", str(project), *args], input=input)
+
+
+def _checkout(project, revision, destination, patch=b""):
+    subprocess.run(
+        ["git", "clone", "--shared", "--no-checkout", str(project), str(destination)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    _git(destination, "checkout", "--detach", revision)
+    if patch:
+        _git(destination, "apply", "--binary", "-", input=patch)
+    return destination
+
+
+def _candidate_patch(project, baseline):
+    assert _git(project, "rev-parse", "HEAD").decode().strip() == baseline
+    status = _git(project, "-c", "status.renames=false", "status", "--porcelain=v1", "-z",
+                  "--untracked-files=all")
+    for entry in status.split(b"\0"):
+        if not entry:
+            continue
+        assert entry.startswith((b" M vllm_omni/", b"M  vllm_omni/", b"MM vllm_omni/")), (
+            "Codex may only modify tracked vllm_omni files"
+        )
+        assert not (project / os.fsdecode(entry[3:])).is_symlink()
+    _git(project, "diff", "--check", baseline)
+    return _git(project, "diff", "--binary", baseline, "--", "vllm_omni")
+
+
+def _compare(before, after, directions):
+    assert before.keys() == after.keys()
+    comparison = {load: compare_metrics(after[load], before[load], directions) for load in before}
+    gains = [-(metrics[PRIMARY]["change_pct"] or 0) for metrics in comparison.values()]
+    guardrails_pass = all(
+        (row["candidate"] >= row["baseline"] if row["direction"] == "maximize"
+         else row["candidate"] <= row["baseline"])
+        for metrics in comparison.values() for name, row in metrics.items() if name != PRIMARY
+    )
+    return min(gains), guardrails_pass, comparison
+
+
+def _aggregate(sweeps, directions):
+    return {
+        load: {name: median(sweep[load][name] for sweep in sweeps) for name in directions}
+        for load in sweeps[0]
+    }
+
+
+def _authorized_ci_revision(environment, checkout_commit):
+    if environment.get("BUILDKITE_SOURCE") != "ui":
+        raise ValueError("Direct Codex CI runs must be started from the Buildkite UI")
+    revision = environment.get("INFERRSI_E2E_OMNI_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Direct Codex CI requires a fixed upstream commit")
+    try:
+        policy = json.loads(environment["INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON"])
+        build_commit = environment["BUILDKITE_COMMIT"]
+        if "inferrsi_branch" in policy:
+            branch = environment["BUILDKITE_BRANCH"]
+            source_allowed = (
+                bool(branch) and policy["inferrsi_branch"] == branch
+                and "inferrsi_commit" not in policy
+            )
+        else:
+            source_allowed = policy["inferrsi_commit"] == build_commit
+        expiry = policy["expires_at"]
+        active = expiry is None or (
+            datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(timezone.utc)
+        )
+        authorized = (
+            policy["schema_version"] == 1
+            and policy["enabled"] is True
+            and source_allowed
+            and re.fullmatch(r"[0-9a-f]{40}", build_commit)
+            and build_commit == checkout_commit
+            and policy["upstream_commit"] == revision
+            and active
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError("Invalid direct Codex CI authorization") from None
+    if not authorized:
+        raise ValueError("Direct Codex CI authorization does not match this build")
+    return revision
+
+
+def test_direct_codex_optimization(tmp_path, monkeypatch):
+    """Run only when an operator supplies the exact upstream revision."""
+    ci = bool(os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID"))
+    ci_source = {}
+    if ci:
+        if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
+            pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
+        checkout = Path(__file__).resolve().parents[2]
+        checkout_commit = _git(
+            checkout, "-c", f"safe.directory={checkout}", "rev-parse", "HEAD",
+        ).decode().strip()
+        revision = _authorized_ci_revision(os.environ, checkout_commit)
+        ci_source = {
+            "inferrsi_branch": os.environ.get("BUILDKITE_BRANCH"),
+            "inferrsi_commit": checkout_commit,
+        }
+    else:
+        revision = os.getenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT")
+        if not revision:
+            pytest.skip("Set INFERRSI_TEST_DIRECT_CODEX_COMMIT to opt into the direct arm")
+    assert re.fullmatch(r"[0-9a-f]{40}", revision)
+    config = json.loads(TASK.read_text(encoding="utf-8"))
+    bench = config["omni_bench"]
+    directions = bench["metrics"]
+    project = _find_omni_checkout()
+    if ci and _git(project, "rev-parse", "HEAD").decode().strip() != revision:
+        raise ValueError("The image does not contain the authorized vLLM-Omni checkout")
+    baseline = _checkout(project, revision, tmp_path / "baseline")
+    frozen = tmp_path / "frozen"
+    freeze_runner(
+        baseline, frozen, bench["upstream_cases"], config["model"]["repo_id"],
+        serve_args=bench["serve_args"], concurrency=bench["concurrency"],
+    )
+    agent_env = {
+        key: value for key, value in os.environ.items()
+        if not any(word in key.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD",
+                                                    "CREDENTIAL", "POLICY_JSON"))
+        or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
+    }
+    original_environ = dict(os.environ)
+    private_log_values = _private_log_values()
+    model_env = _model_environment(config["model"])
+    for key in original_environ:
+        if key not in agent_env or key in ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", model_env["INFERRSI_E2E_MODEL_SNAPSHOT"])
+    command = _codex_command(
+        ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write", "-"],
+        agent_env, prepare=False,
+    )
+    deadline = time.monotonic() + config["session"]["max_minutes"] * 60
+    search_deadline = deadline - config["session"]["final_reserve_seconds"]
+
+    def measure(snapshot, name, cutoff, *, profile=None):
+        directory = tmp_path / name
+        try:
+            return run_upstream(
+                snapshot, directory, frozen, collect_only=False, deadline=cutoff, profile=profile,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            for log in sorted(directory.glob("*/pytest.log")):
+                with log.open(encoding="utf-8", errors="replace") as stream:
+                    tail = deque(stream, maxlen=50)
+                print(f"Upstream pytest output for {name}/{log.parent.name}", flush=True)
+                for line in tail:
+                    print(_redact_log_line(line, private_log_values), end="", flush=True)
+            raise
+
+    baseline_metrics = measure(baseline, "initial-baseline", search_deadline)
+    feedback = {}
+    best_patch = b""
+    best_gain = 0
+    retained_metrics = baseline_metrics
+    output = Path("buildkite-artifacts") if ci else tmp_path
+    output.mkdir(exist_ok=True)
+    for index in range(config["session"]["rounds"]):
+        if time.monotonic() >= search_deadline:
+            break
+        candidate = _checkout(project, revision, tmp_path / f"candidate-{index}", best_patch)
+        profile_name = f"round-profile-{index + 1}"
+        measure(candidate, profile_name, search_deadline, profile={"requests": 2})
+        evidence = kernel_summary(tmp_path / profile_name)
+        evidence["retained_patch_sha256"] = hashlib.sha256(best_patch).hexdigest()
+        evidence["retained_metrics"] = _aggregate([retained_metrics], directions)
+        (output / f"{profile_name}.json").write_text(json.dumps(evidence), encoding="utf-8")
+        prompt = (
+            "Optimize Qwen-Image 2.1 Turbo on Ascend A2. Aim for 2x speed (100% faster): "
+            "halve mean HTTP E2E latency in each scenario. The acceptance floor is a 5% "
+            "latency reduction in each scenario with no regression in other configured metrics. "
+            "Edit only tracked vllm_omni files and leave the patch uncommitted. Preserve the "
+            "model weights, output resolution, native eight-step schedule and request settings. "
+            "The driver measures changes. Do not run or change the benchmark. "
+            "Before editing, analyze the bottleneck of this retained checkout using the fresh "
+            "profiler trace and measured metrics below. Record your diagnosis and hypothesis "
+            "with the profile name, a kernel duration or call count, and the expected effect. "
+            f"Diagnostic evidence ({profile_name}): {json.dumps(evidence)}. "
+            f"Baseline metrics: {json.dumps(_aggregate([baseline_metrics], directions))}. "
+            f"Last measured feedback: {json.dumps(feedback)}."
+        )
+        with (tmp_path / f"agent-{index}.log").open("wb") as log:
+            subprocess.run(
+                command, input=prompt.encode(), cwd=candidate, env=agent_env,
+                stdout=log, stderr=subprocess.STDOUT, check=True,
+                timeout=max(1, search_deadline - time.monotonic()),
+            )
+        patch = _candidate_patch(candidate, revision)
+        if not patch or patch == best_patch:
+            continue
+        snapshot = _checkout(project, revision, tmp_path / f"measure-source-{index}", patch)
+        metrics = measure(snapshot, f"measurement-{index}", search_deadline)
+        gain, guards, feedback = _compare(baseline_metrics, metrics, directions)
+        if guards and gain > best_gain:
+            best_gain, best_patch = gain, patch
+            retained_metrics = metrics
+    assert best_patch, "No candidate improved both scenarios without metric regression"
+
+    final_baselines = []
+    final_candidates = []
+    for index in range(FINAL_REPEATS):
+        final_base = _checkout(project, revision, tmp_path / f"final-baseline-source-{index}")
+        final_candidate = _checkout(
+            project, revision, tmp_path / f"final-candidate-source-{index}", best_patch,
+        )
+        pair = ((final_base, "baseline", final_baselines),
+                (final_candidate, "candidate", final_candidates))
+        for snapshot, arm, results in (reversed(pair) if index % 2 else pair):
+            results.append(measure(snapshot, f"final-{index}-{arm}", deadline))
+    gain, guards, comparison = _compare(
+        _aggregate(final_baselines, directions),
+        _aggregate(final_candidates, directions),
+        directions,
+    )
+    (output / "direct-final.json").write_text(json.dumps({
+        **ci_source,
+        "baseline_revision": revision,
+        "patch_sha256": hashlib.sha256(best_patch).hexdigest(),
+        "comparison": comparison,
+        "passed": guards and gain >= MINIMUM_GAIN,
+    }, indent=2), encoding="utf-8")
+    assert guards and gain >= MINIMUM_GAIN, comparison

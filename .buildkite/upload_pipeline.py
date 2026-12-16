@@ -1,5 +1,6 @@
-"""Expand hardware presets before sending the Nightly steps to Buildkite."""
+"""Expand hardware presets before sending test steps to Buildkite."""
 
+import argparse
 from pathlib import Path
 
 import yaml
@@ -30,7 +31,12 @@ def expand(steps, presets):
 
 
 if __name__ == "__main__":
-    pipeline = yaml.safe_load((PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", nargs="?", default="nightly", choices=("nightly", "direct-codex"))
+    args = parser.parse_args()
+    pipeline = yaml.safe_load(
+        (PIPELINE_DIR / f"test-{args.suite}.yml").read_text(encoding="utf-8"),
+    )
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
     expand(pipeline["steps"], presets)
