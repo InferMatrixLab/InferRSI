@@ -1,0 +1,2152 @@
+"""Offline CPU tests for qwen4-35b-pd-decode-npu CLI, 1P1D launcher, collector, and assessor.
+
+Synthetic loopback HTTP SSE and Prometheus fixtures here verify task mechanics only;
+they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from tests.benchmark.engineering_task_support import load_task_module
+
+qwen4_pd = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+launcher = load_task_module("qwen4-35b-pd-decode-npu", "baseline")
+main = qwen4_pd.main
+
+_TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+_TEST_BASE_COMMIT = "b" * 40
+_PROXY_RELPATH = "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+
+
+def _prepare_synthetic(tmp_path, name="prepared", **overrides):
+    root = tmp_path / name
+    params = dict(
+        concurrencies=[2],
+        requests_per_concurrency=2,
+        warmup_requests=1,
+        warmup_output_tokens=16,
+        profile="a2",
+        image_digest=_TEST_IMAGE_DIGEST,
+        baseline_vllm_ascend_commit=_TEST_BASE_COMMIT,
+        target_prompt_tokens=256,
+        prompt_token_tolerance=32,
+        target_output_tokens=32,
+        output_token_tolerance=4,
+        max_cached_prefix_tokens=32,
+        min_external_kv_hit_ratio=0.9,
+        tokenizer_mode="whitespace",
+        gates={
+            "min_improvement_pct": 10.0,
+            "max_tpot_regression_pct": 10.0,
+            "max_tpot_p95_ms": None,
+            "max_ttft_regression_pct": 15.0,
+            "min_needle_recall": 1.0,
+            "max_repetition_ratio": 0.35,
+        },
+    )
+    params.update(overrides)
+    qwen4_pd.prepare(root, **params)
+    return root
+
+
+def _make_vllm_ascend_dir(tmp_path, name="vllm-ascend", content="x = 1\n", proxy_body=None):
+    repo = tmp_path / name
+    pkg = repo / "vllm_ascend"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text(content, encoding="utf-8")
+    proxy = repo / _PROXY_RELPATH
+    proxy.parent.mkdir(parents=True, exist_ok=True)
+    proxy.write_text(proxy_body or _MOCK_PROXY_SCRIPT, encoding="utf-8")
+    return repo
+
+
+def _url_port(url: str) -> int:
+    port = urllib.parse.urlsplit(url).port
+    assert port is not None
+    return port
+
+
+class _TestHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
+def _free_loopback_ports(count: int) -> list[int]:
+    sockets = []
+    ports = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+            ports.append(int(sock.getsockname()[1]))
+    finally:
+        for sock in sockets:
+            sock.close()
+    return ports
+
+
+def _diverse_text(index: int, token_count: int) -> str:
+    vocab = [
+        "scheduler", "pipeline", "attention", "dispatch", "expert", "routing",
+        "tensor", "parallel", "memory", "bandwidth", "kernel", "graph",
+        "capture", "token", "window", "shard", "checkpoint", "metric",
+        "latency", "throughput", "buffer", "fabric", "channel", "queue",
+        "batch", "verify", "draft", "sparse", "index", "linear",
+        "recurrent", "state", "matrix", "stream", "worker", "engine",
+    ]
+    words = []
+    for pos in range(token_count):
+        w1 = vocab[(pos * 7 + index * 3) % len(vocab)]
+        w2 = vocab[(pos * 13 + index * 5 + 1) % len(vocab)]
+        words.append(f"{w1}{pos}{w2}")
+    return " ".join(words)
+
+
+def _write_identity(
+    plan,
+    tmp_path,
+    filename,
+    *,
+    profile="a2",
+    proxy_port=18510,
+    prefill_port=18511,
+    decode_port=18513,
+    prefill_kv_port=19610,
+    decode_kv_port=19630,
+    base_env=None,
+    vllm_ascend_dir=None,
+    git_head=_TEST_BASE_COMMIT,
+    git_dirty=False,
+    max_model_len=None,
+    prefill_extra_serve_args=None,
+    decode_extra_serve_args=None,
+    allow_unverified_profile=False,
+    dry_run=False,
+):
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    src_dir = vllm_ascend_dir or _make_vllm_ascend_dir(tmp_path)
+    default_env = {"ASCEND_VISIBLE_DEVICES": "2,3" if profile == "a5" else "4,5,6,7"}
+    _, _, ident = launcher.build_launch_spec(
+        task_root=plan,
+        model_path=str(model),
+        host="127.0.0.1",
+        proxy_port=proxy_port,
+        prefill_port=prefill_port,
+        decode_port=decode_port,
+        prefill_kv_port=prefill_kv_port,
+        decode_kv_port=decode_kv_port,
+        profile_name=profile,
+        vllm_ascend_dir=src_dir,
+        verify_mode="none",
+        allow_remote_model=False,
+        prefill_extra_serve_args=prefill_extra_serve_args or [],
+        decode_extra_serve_args=decode_extra_serve_args or [],
+        base_env=base_env or default_env,
+        image_digest=_TEST_IMAGE_DIGEST,
+        max_model_len=max_model_len,
+        allow_unverified_profile=allow_unverified_profile,
+        dry_run=dry_run,
+    )
+    ident["vllm_ascend_source"]["git_head"] = git_head
+    ident["vllm_ascend_source"]["git_dirty"] = git_dirty
+    manifest = qwen4_pd.read(plan / "model-assets.json")
+    asset_count = len(manifest["files"])
+    ident["model_source"] = "local_directory"
+    ident["model_assets"] = {
+        "mode": "full",
+        "model": manifest["model"],
+        "revision": manifest["revision"],
+        "verified_files": asset_count,
+        "hashed_files": asset_count,
+    }
+    if not dry_run:
+        sid = secrets.token_hex(16)
+        p_len = ident["resolved_max_model_len"]["prefill"]
+        d_len = ident["resolved_max_model_len"]["decode"]
+        ident["launch_mode"] = "live"
+        ident["launch_session_id"] = sid
+        ident["session_attestation_url"] = f"http://127.0.0.1:{proxy_port}/session"
+        ident["launch_pids"] = {"prefill": 41001, "decode": 41002, "proxy": 41003}
+        ident["launch_started_utc"] = "2026-12-16T08:00:00Z"
+        ident["ready_at_utc"] = "2026-12-16T08:01:00Z"
+        ident["readiness"] = {
+            "prefill": {
+                "models_url": f"http://127.0.0.1:{prefill_port}/v1/models",
+                "http_status": 200,
+                "served_model_id": ident["served_model_name"],
+                "reported_max_model_len": p_len,
+                "models_response_sha256": qwen4_pd.sha(f"p:{prefill_port}:{p_len}".encode()),
+            },
+            "decode": {
+                "models_url": f"http://127.0.0.1:{decode_port}/v1/models",
+                "http_status": 200,
+                "served_model_id": ident["served_model_name"],
+                "reported_max_model_len": d_len,
+                "models_response_sha256": qwen4_pd.sha(f"d:{decode_port}:{d_len}".encode()),
+            },
+            "proxy": {
+                "models_url": f"http://127.0.0.1:{proxy_port}/v1/models",
+                "http_status": 200,
+                "served_model_id": ident["served_model_name"],
+                "reported_max_model_len": d_len,
+                "models_response_sha256": qwen4_pd.sha(f"x:{proxy_port}:{d_len}".encode()),
+                "healthcheck": {
+                    "healthcheck_url": f"http://127.0.0.1:{proxy_port}/healthcheck",
+                    "http_status": 200,
+                    "status": "ok",
+                    "prefill_instances": 1,
+                    "decode_instances": 1,
+                    "healthcheck_response_sha256": qwen4_pd.sha(
+                        f"hc:{proxy_port}".encode()
+                    ),
+                },
+            },
+        }
+    out = tmp_path / filename
+    qwen4_pd.write(out, ident)
+    return out
+
+
+@contextlib.contextmanager
+def _live_session_for(ident_path):
+    ident = qwen4_pd.read(ident_path)
+    sid = ident["launch_session_id"]
+    pids = ident["launch_pids"]
+    proxy_port = ident["proxy_port"]
+    prefill_port = ident["prefill_port"]
+    decode_port = ident["decode_port"]
+    bind_host = ident["bind_host"]
+
+    class SessionHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path != "/session":
+                self.send_response(404)
+                self.end_headers()
+                return
+            challenge = urllib.parse.parse_qs(parsed.query).get("challenge", [""])[0]
+            body = json.dumps(
+                {
+                    "launch_session_id": sid,
+                    "launch_pids": pids,
+                    "bind_host": bind_host,
+                    "proxy_port": proxy_port,
+                    "prefill_port": prefill_port,
+                    "decode_port": decode_port,
+                    "all_alive": True,
+                    "challenge": challenge,
+                    "observed_utc": "2026-12-16T08:05:00Z",
+                    "attestation_sha256": qwen4_pd._session_attestation_digest(
+                        sid,
+                        pids["prefill"],
+                        pids["decode"],
+                        pids["proxy"],
+                        proxy_port,
+                        prefill_port,
+                        decode_port,
+                        challenge,
+                    ),
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *a):
+            return
+
+    server = _TestHTTPServer(("127.0.0.1", 0), SessionHandler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    ident["session_attestation_url"] = f"http://127.0.0.1:{server.server_address[1]}/session"
+    qwen4_pd.write(ident_path, ident)
+    try:
+        yield ident_path
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@contextlib.contextmanager
+def pd_stack_service(
+    *,
+    served_model_id="Qwen4-35B-A3B",
+    reported_max_model_len=524288,
+    cached_tokens=0,
+    corrupt_needle=False,
+    repetitive_output=False,
+    bypass_prefill=False,
+    bypass_kv_transfer=False,
+    prefill_runs_decode=False,
+    ttft_delay_s=0.008,
+    itl_delay_s=0.003,
+    omit_done=False,
+    omit_usage=False,
+    omit_decode_ext_hit_metric=False,
+    throughput_finish_reason="length",
+    completion_override=None,
+):
+    """Three loopback HTTP servers simulating Prefill, Decode, and Proxy with /metrics."""
+    lock = threading.Lock()
+    req_counter = [0]
+    p_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+    d_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+
+    def _metrics_body(stats: dict, *, omit_ext_hit: bool = False) -> bytes:
+        lbl = f'engine="0",model_name="{served_model_id}"'
+        lines = [
+            f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
+            f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
+            f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
+            f'vllm:spec_decode_num_drafts_total{{{lbl}}} {stats["drafts"]}',
+            f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {stats["acc"]}',
+            f'vllm:num_preemptions_total{{{lbl}}} 0.0',
+        ]
+        if not omit_ext_hit:
+            lines.insert(3, f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}')
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    def _models_body() -> bytes:
+        return json.dumps(
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": served_model_id,
+                        "object": "model",
+                        "max_model_len": reported_max_model_len,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+
+    def _make_role_handler(stats_dict, *, omit_ext_hit: bool = False):
+        class RoleHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    body = _models_body()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/metrics":
+                    with lock:
+                        body = _metrics_body(stats_dict, omit_ext_hit=omit_ext_hit)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, fmt, *a):
+                return
+
+        return RoleHandler
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/v1/models":
+                body = _models_body()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/healthcheck":
+                body = json.dumps(
+                    {"status": "ok", "prefill_instances": 1, "decode_instances": 1}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/tokenize":
+                text = " ".join(m["content"] for m in body["messages"])
+                resp = json.dumps({"count": len(text.split()) + 16}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            with lock:
+                req_counter[0] += 1
+                idx = req_counter[0]
+            user_content = body["messages"][0]["content"]
+            prompt_tokens = len(user_content.split()) + 16
+            ignore_eos = bool(body.get("ignore_eos", False))
+            max_tokens = int(body.get("max_tokens", 32))
+            match = re.search(r"(?:confirmation code |确认码为 )([A-Z]+-\d+-[A-Z]+)", user_content)
+
+            if ignore_eos:
+                comp_tokens = completion_override if completion_override is not None else max_tokens
+                finish = throughput_finish_reason
+                if repetitive_output:
+                    text = "repeat phrase loop forever " * 40
+                else:
+                    text = _diverse_text(idx, comp_tokens)
+                third = len(text) // 3
+                pieces = [text[:third], text[third : 2 * third], text[2 * third :]]
+            else:
+                needle = match.group(1) if match else "UNKNOWN-0000-NONE"
+                if corrupt_needle:
+                    needle = "WRONG-0000-CODE"
+                if repetitive_output:
+                    pieces = [f"Code {needle}. ", "stuck loop phrase " * 30]
+                else:
+                    pieces = ["The confirmation code is ", needle, "."]
+                comp_tokens = 12
+                finish = "stop"
+
+            with lock:
+                if not bypass_prefill:
+                    p_stats["prompt"] += max(1, prompt_tokens - 1)
+                    p_stats["gen"] += comp_tokens if prefill_runs_decode else 1
+                    p_stats["ext_q"] += max(1, prompt_tokens - 1)
+                d_stats["prompt"] += prompt_tokens
+                d_stats["gen"] += 0 if prefill_runs_decode else comp_tokens
+                d_stats["ext_q"] += prompt_tokens
+                if not bypass_kv_transfer:
+                    d_stats["ext_h"] += max(1, prompt_tokens - 1)
+                d_stats["drafts"] += max(1, comp_tokens // 2)
+                d_stats["acc"] += max(1, comp_tokens // 2)
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            time.sleep(ttft_delay_s)
+            for p_idx, piece in enumerate(pieces):
+                if p_idx > 0 and itl_delay_s > 0:
+                    time.sleep(itl_delay_s)
+                line = (
+                    b"data: "
+                    + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}).encode()
+                    + b"\n\n"
+                )
+                self.wfile.write(line)
+                self.wfile.flush()
+            finish_chunk = json.dumps(
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
+            ).encode()
+            self.wfile.write(b"data: " + finish_chunk + b"\n\n")
+            if not omit_usage:
+                usage = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": comp_tokens,
+                    "total_tokens": prompt_tokens + comp_tokens,
+                }
+                if cached_tokens is not None:
+                    usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+                self.wfile.write(
+                    b"data: " + json.dumps({"choices": [], "usage": usage}).encode() + b"\n\n"
+                )
+            if not omit_done:
+                self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, fmt, *a):
+            return
+
+    p_srv = _TestHTTPServer(("127.0.0.1", 0), _make_role_handler(p_stats))
+    d_srv = _TestHTTPServer(
+        ("127.0.0.1", 0),
+        _make_role_handler(d_stats, omit_ext_hit=omit_decode_ext_hit_metric),
+    )
+    x_srv = _TestHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    threads = [
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        for srv in (p_srv, d_srv, x_srv)
+    ]
+    for t in threads:
+        t.start()
+    try:
+        yield {
+            "proxy_url": f"http://127.0.0.1:{x_srv.server_port}/v1/chat/completions",
+            "proxy_port": x_srv.server_port,
+            "prefill_port": p_srv.server_port,
+            "decode_port": d_srv.server_port,
+        }
+    finally:
+        for srv in (x_srv, d_srv, p_srv):
+            srv.shutdown()
+            srv.server_close()
+        for t in threads:
+            t.join(timeout=2)
+
+
+def _collect_live(plan, output, *, service_identity, **kwargs):
+    with _live_session_for(service_identity):
+        return qwen4_pd.collect(plan, output, service_identity=service_identity, **kwargs)
+
+
+def _set_trial_timings(
+    trial_dir, *, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=1.0, wall_s=1.2
+):
+    doc = qwen4_pd.read(trial_dir / "result.json")
+    decode_devices = int(doc["decode_devices"])
+    base_ns = 10_000_000_000
+
+    for row in doc["warmups"] + doc["quality_probe"]["requests"]:
+        ct = int(row["usage"]["completion_tokens"])
+        dispatch_ns = base_ns
+        first_ns = dispatch_ns + int(round(ttft_ms * 1e6))
+        last_ns = first_ns + int(round(tpot_ms * max(0, ct - 1) * 1e6))
+        row["dispatch_ns"] = dispatch_ns
+        row["first_token_ns"] = first_ns
+        row["last_token_ns"] = last_ns
+        row["ttft_ms"] = (first_ns - dispatch_ns) / 1e6
+        row["tpot_ms"] = ((last_ns - first_ns) / 1e6) / (ct - 1) if ct > 1 else 0.0
+        row["e2e_ms"] = max(row["ttft_ms"] + (last_ns - first_ns) / 1e6 + 1.0, row["ttft_ms"])
+        qwen4_pd.write(trial_dir / (row["id"] + ".json"), row)
+
+    for cohort in doc["cohorts"]:
+        rows = cohort["requests"]
+        span_ns = int(round(decode_span_s * 1e9))
+        for idx, row in enumerate(rows):
+            ct = int(row["usage"]["completion_tokens"])
+            decode_dur_ns = int(round(tpot_ms * max(0, ct - 1) * 1e6))
+            stagger = 0 if len(rows) == 1 else int(
+                round((span_ns - decode_dur_ns) * (idx / (len(rows) - 1)))
+            )
+            first_ns = base_ns + int(round(ttft_ms * 1e6)) + max(0, stagger)
+            dispatch_ns = first_ns - int(round(ttft_ms * 1e6))
+            last_ns = first_ns + decode_dur_ns
+            if idx == len(rows) - 1:
+                last_ns = base_ns + int(round(ttft_ms * 1e6)) + span_ns
+                first_ns = last_ns - decode_dur_ns
+                dispatch_ns = first_ns - int(round(ttft_ms * 1e6))
+            row["dispatch_ns"] = dispatch_ns
+            row["first_token_ns"] = first_ns
+            row["last_token_ns"] = last_ns
+            row["ttft_ms"] = (first_ns - dispatch_ns) / 1e6
+            row["tpot_ms"] = ((last_ns - first_ns) / 1e6) / (ct - 1) if ct > 1 else 0.0
+            row["e2e_ms"] = (last_ns - dispatch_ns) / 1e6 + 1.0
+            qwen4_pd.write(trial_dir / (row["id"] + ".json"), row)
+        cohort["wall_seconds"] = max(wall_s, decode_span_s + 0.05)
+        cohort["metrics"] = qwen4_pd.summarize_throughput_cohort(
+            rows, cohort["wall_seconds"], decode_devices
+        )
+    qwen4_pd.write(trial_dir / "result.json", doc)
+
+
+def _rewrite_copied_trial(trial_dir, new_nonce: str, ident_path):
+    doc = qwen4_pd.read(trial_dir / "result.json")
+    old_nonce = doc["trial_nonce"]
+    ident = qwen4_pd.read(ident_path)
+    doc["trial_nonce"] = new_nonce
+    doc["service_identity_sha256"] = qwen4_pd.sha(ident_path.read_bytes())
+    for phase in ("before", "after"):
+        att = doc["session_continuity"][phase]
+        att["launch_session_id"] = ident["launch_session_id"]
+        att["launch_pids"] = dict(ident["launch_pids"])
+        att["proxy_port"] = ident["proxy_port"]
+        att["prefill_port"] = ident["prefill_port"]
+        att["decode_port"] = ident["decode_port"]
+        att["challenge"] = secrets.token_hex(12)
+        att["attestation_sha256"] = qwen4_pd._session_attestation_digest(
+            att["launch_session_id"],
+            att["launch_pids"]["prefill"],
+            att["launch_pids"]["decode"],
+            att["launch_pids"]["proxy"],
+            att["proxy_port"],
+            att["prefill_port"],
+            att["decode_port"],
+            att["challenge"],
+        )
+
+    def _update_row(row):
+        row["prefix_nonce"] = row["prefix_nonce"].replace(f":{old_nonce}", f":{new_nonce}")
+        row["prompt_head_preview"] = row["prompt_head_preview"].replace(
+            f":{old_nonce}", f":{new_nonce}"
+        )
+        row["prompt_head_sha256"] = qwen4_pd.sha((row["prefix_nonce"] + ":head").encode("utf-8"))
+        qwen4_pd.write(trial_dir / (row["id"] + ".json"), row)
+
+    for row in doc["warmups"]:
+        _update_row(row)
+    for row in doc["quality_probe"]["requests"]:
+        _update_row(row)
+    for cohort in doc["cohorts"]:
+        for row in cohort["requests"]:
+            _update_row(row)
+    qwen4_pd.write(trial_dir / "result.json", doc)
+
+
+@pytest.fixture
+def comparison(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "baseline", tmp_path / "candidate"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    with pd_stack_service() as stack:
+        bi = _write_identity(
+            plan,
+            tmp_path,
+            "base-ident.json",
+            proxy_port=stack["proxy_port"],
+            prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+            prefill_kv_port=19610,
+            decode_kv_port=19630,
+            vllm_ascend_dir=base_src,
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=False,
+        )
+        ci = _write_identity(
+            plan,
+            tmp_path,
+            "cand-ident.json",
+            proxy_port=stack["proxy_port"],
+            prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+            prefill_kv_port=19620,
+            decode_kv_port=19640,
+            vllm_ascend_dir=cand_src,
+            git_head=_TEST_BASE_COMMIT,
+            git_dirty=True,
+        )
+        _collect_live(
+            plan,
+            base,
+            endpoint=stack["proxy_url"],
+            model="Qwen4-35B-A3B",
+            timeout=5,
+            service_identity=bi,
+            trial_nonce="base-1",
+        )
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    shutil.copytree(base, cand)
+    _rewrite_copied_trial(cand, "cand-1", ci)
+    _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    return plan, base, cand, bi, ci
+
+
+def test_offline_assessment_passes_and_recomputes_2x_decode_throughput_speedup(comparison, capsys):
+    plan, base, cand, bi, ci = comparison
+    code = main(
+        [
+            "assess",
+            "--prepared",
+            str(plan),
+            "--baseline",
+            str(base),
+            "--candidate",
+            str(cand),
+            "--baseline-identity",
+            str(bi),
+            "--candidate-identity",
+            str(ci),
+        ]
+    )
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "PASS"
+    assert report["speedup"] == pytest.approx(2.0, rel=1e-4)
+    assert report["quality"]["baseline"]["needle_recall"] == 1.0
+    assert report["quality"]["candidate"]["needle_recall"] == 1.0
+
+
+def test_paired_abba_multi_trial_assessment_passes(tmp_path):
+    plan = _prepare_synthetic(tmp_path, concurrencies=[2, 4], requests_per_concurrency=4)
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    b1, b2, c1, c2 = (tmp_path / n for n in ("b1", "b2", "c1", "c2"))
+    with pd_stack_service() as stack:
+        bi1 = _write_identity(
+            plan, tmp_path, "bi1.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src, git_dirty=False,
+        )
+        bi2 = _write_identity(
+            plan, tmp_path, "bi2.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src, git_dirty=False,
+        )
+        ci1 = _write_identity(
+            plan, tmp_path, "ci1.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src, git_dirty=True,
+        )
+        ci2 = _write_identity(
+            plan, tmp_path, "ci2.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src, git_dirty=True,
+        )
+        runs = ((b1, bi1, "b1"), (b2, bi2, "b2"), (c1, ci1, "c1"), (c2, ci2, "c2"))
+        for path, ident, nonce in runs:
+            _collect_live(
+                plan, path, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+                timeout=5, service_identity=ident, trial_nonce=nonce,
+            )
+    for path in (b1, b2):
+        _set_trial_timings(path, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    for path in (c1, c2):
+        _set_trial_timings(path, ttft_ms=48.0, tpot_ms=9.5, decode_span_s=1.0, wall_s=1.2)
+    report = qwen4_pd.assess(
+        plan, [b1, b2], [c1, c2], baseline_identity=[bi1, bi2], candidate_identity=[ci1, ci2]
+    )
+    assert report["verdict"] == "PASS"
+    assert report["speedup"] == pytest.approx(2.0, rel=1e-4)
+    assert [c["concurrency"] for c in report["cases"]] == [2, 4]
+    assert report["cases"][0]["baseline"]["trial_count"] == 2
+
+
+def test_repetition_ratio_helper():
+    assert qwen4_pd.compute_repetition_ratio("PDORBIT-4821-ALPHA") == 0.0
+    assert qwen4_pd.compute_repetition_ratio(_diverse_text(1, 64)) < 0.05
+    assert qwen4_pd.compute_repetition_ratio("repeat token loop forever " * 30) > 0.85
+
+
+@pytest.mark.parametrize(
+    ("failure_case", "expected_reason"),
+    [
+        ("low_gain", "Decode throughput gain gate failed"),
+        ("tpot_reg", "Decode TPOT regression gate failed"),
+        ("tpot_p95_slo", "Decode TPOT P95 SLO failed"),
+        ("ttft_reg", "TTFT P95 regression gate failed"),
+        ("needle_loss", "Candidate quality probe Needle recall gate failed"),
+        ("quality_rep", "Candidate quality probe repetition gate failed"),
+        ("throughput_rep", "Candidate output repetition gate failed"),
+    ],
+)
+def test_candidate_gate_failures_return_fail_with_no_speedup(
+    tmp_path, failure_case, expected_reason
+):
+    gates = {
+        "min_improvement_pct": 10.0,
+        "max_tpot_regression_pct": 10.0,
+        "max_tpot_p95_ms": 12.0 if failure_case == "tpot_p95_slo" else None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+        "max_repetition_ratio": 0.35,
+    }
+    plan = _prepare_synthetic(tmp_path, name=f"plan-{failure_case}", gates=gates)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    with pd_stack_service() as stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src, git_dirty=False,
+        )
+        _collect_live(
+            plan, base, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="b",
+        )
+    with pd_stack_service(
+        corrupt_needle=(failure_case == "needle_loss"),
+        repetitive_output=(failure_case in {"quality_rep", "throughput_rep"}),
+    ) as stack:
+        ci = _write_identity(
+            plan, tmp_path, "ci.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src, git_dirty=True,
+        )
+        _collect_live(
+            plan, cand, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ci, trial_nonce="c",
+        )
+    if failure_case == "throughput_rep":
+        cand_doc = qwen4_pd.read(cand / "result.json")
+        for row in cand_doc["quality_probe"]["requests"]:
+            row["output_text"] = f"The confirmation code is {row['needle_value']}."
+            row["output_sha256"] = qwen4_pd.sha(row["output_text"].encode("utf-8"))
+            row["repetition_ratio"] = qwen4_pd.compute_repetition_ratio(row["output_text"])
+            row["needle_matched"] = True
+            qwen4_pd.write(cand / (row["id"] + ".json"), row)
+        cand_doc["quality_probe"]["metrics"] = qwen4_pd.summarize_quality(
+            cand_doc["quality_probe"]["requests"]
+        )
+        qwen4_pd.write(cand / "result.json", cand_doc)
+
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    if failure_case == "low_gain":
+        _set_trial_timings(cand, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=1.95, wall_s=2.1)
+    elif failure_case == "tpot_reg":
+        _set_trial_timings(cand, ttft_ms=50.0, tpot_ms=15.0, decode_span_s=1.0, wall_s=1.2)
+    elif failure_case == "tpot_p95_slo":
+        _set_trial_timings(cand, ttft_ms=50.0, tpot_ms=10.5, decode_span_s=1.0, wall_s=1.2)
+        cand_doc = qwen4_pd.read(cand / "result.json")
+        row = cand_doc["cohorts"][0]["requests"][0]
+        ct = row["usage"]["completion_tokens"]
+        row["last_token_ns"] = row["first_token_ns"] + int(round(14.0 * (ct - 1) * 1e6))
+        row["tpot_ms"] = ((row["last_token_ns"] - row["first_token_ns"]) / 1e6) / (ct - 1)
+        row["e2e_ms"] = (row["last_token_ns"] - row["dispatch_ns"]) / 1e6 + 1.0
+        qwen4_pd.write(cand / (row["id"] + ".json"), row)
+        cand_doc["cohorts"][0]["metrics"] = qwen4_pd.summarize_throughput_cohort(
+            cand_doc["cohorts"][0]["requests"], cand_doc["cohorts"][0]["wall_seconds"], 2
+        )
+        qwen4_pd.write(cand / "result.json", cand_doc)
+    elif failure_case == "ttft_reg":
+        _set_trial_timings(cand, ttft_ms=80.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    else:
+        _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL", report
+    assert report["speedup"] is None
+    assert any(expected_reason in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize(
+    ("bypass_mode", "expected_msg"),
+    [
+        ("bypass_prefill", "Prefill prompt_tokens delta"),
+        ("bypass_kv_transfer", "Decode external KV hit ratio"),
+        ("prefill_runs_decode", "Prefill generation_tokens delta"),
+        ("omit_decode_ext_hit_metric", "Missing required Prometheus counter"),
+    ],
+)
+def test_1p1d_anti_bypass_rejects_non_disaggregated_execution(tmp_path, bypass_mode, expected_msg):
+    plan = _prepare_synthetic(tmp_path, name=f"bypass-{bypass_mode}")
+    with pd_stack_service(**{bypass_mode: True}) as stack:
+        ident = _write_identity(
+            plan, tmp_path, "ident.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        with pytest.raises(ValueError, match=expected_msg):
+            _collect_live(
+                plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+                timeout=5, service_identity=ident, trial_nonce="byp",
+            )
+        retained = qwen4_pd.read(tmp_path / "trial" / "result.json")
+        assert retained["status"] == "anti_bypass_failure"
+        assert expected_msg in retained["error_detail"]
+
+
+def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="stop-finish")
+    with pd_stack_service(throughput_finish_reason="stop") as stack:
+        ident = _write_identity(
+            plan, tmp_path, "ident.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="stop",
+        )
+        assert doc["status"] == "request_failure"
+        assert "finish_reason" in doc["warmups"][0]["error_detail"]
+
+
+def test_assess_rejects_missing_prometheus_counter_as_inconclusive(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    doc["cohorts"][0]["pd_metrics"]["decode"]["after"]["present_metrics"] = [
+        "prompt_tokens_total",
+        "generation_tokens_total",
+    ]
+    qwen4_pd.write(cand / "result.json", doc)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("Missing required Prometheus counter" in r for r in report["reasons"])
+
+
+def test_assess_rejects_tampered_pd_metrics_as_inconclusive(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    doc["cohorts"][0]["pd_metrics"]["decode"]["after"]["counters"][
+        "external_prefix_cache_hits_total"
+    ] = doc["cohorts"][0]["pd_metrics"]["decode"]["before"]["counters"][
+        "external_prefix_cache_hits_total"
+    ]
+    qwen4_pd.write(cand / "result.json", doc)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("external KV hit ratio" in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "needle_lie",
+        "ttft_edit",
+        "tpot_edit",
+        "repetition_edit",
+        "wall_shorter_than_decode_span",
+        "cached_tokens_high",
+        "cached_tokens_missing",
+        "duplicate_prefix",
+        "duplicate_trial_nonce",
+        "prepared_launcher_drift",
+        "wrong_prompt_tokens",
+        "wrong_completion_tokens",
+    ],
+)
+def test_tampered_evidence_is_inconclusive(comparison, tamper):
+    plan, base, cand, bi, ci = comparison
+    if tamper == "prepared_launcher_drift":
+        (plan / "baseline.py").write_text("tampered\n", encoding="utf-8")
+    else:
+        doc = qwen4_pd.read(cand / "result.json")
+        if tamper == "needle_lie":
+            row = doc["quality_probe"]["requests"][0]
+            row["output_text"] = "No code here."
+            row["output_sha256"] = qwen4_pd.sha(row["output_text"].encode("utf-8"))
+            qwen4_pd.write(cand / (row["id"] + ".json"), row)
+        elif tamper == "wall_shorter_than_decode_span":
+            doc["cohorts"][0]["wall_seconds"] = 0.05
+            doc["cohorts"][0]["metrics"] = qwen4_pd.summarize_throughput_cohort(
+                doc["cohorts"][0]["requests"], 0.05, 2
+            )
+        elif tamper == "duplicate_trial_nonce":
+            doc["trial_nonce"] = qwen4_pd.read(base / "result.json")["trial_nonce"]
+        else:
+            row = doc["cohorts"][0]["requests"][0]
+            if tamper == "ttft_edit":
+                row["ttft_ms"] = 0.001
+            elif tamper == "tpot_edit":
+                row["tpot_ms"] = 0.001
+            elif tamper == "repetition_edit":
+                row["repetition_ratio"] = 0.0
+                row["output_text"] = "repeat phrase loop forever " * 30
+                row["output_sha256"] = qwen4_pd.sha(row["output_text"].encode("utf-8"))
+            elif tamper == "cached_tokens_high":
+                row["cached_tokens"] = 999
+            elif tamper == "cached_tokens_missing":
+                row["cached_tokens"] = None
+            elif tamper == "duplicate_prefix":
+                row["prompt_head_sha256"] = doc["warmups"][0]["prompt_head_sha256"]
+            elif tamper == "wrong_prompt_tokens":
+                row["usage"]["prompt_tokens"] = 10
+            elif tamper == "wrong_completion_tokens":
+                row["usage"]["completion_tokens"] = 10
+            qwen4_pd.write(cand / (row["id"] + ".json"), row)
+            if tamper != "cached_tokens_missing":
+                doc["cohorts"][0]["metrics"] = qwen4_pd.summarize_throughput_cohort(
+                    doc["cohorts"][0]["requests"], doc["cohorts"][0]["wall_seconds"], 2
+                )
+        qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+
+
+def test_unhealthy_baseline_needle_recall_is_inconclusive(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    with pd_stack_service(corrupt_needle=True) as stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src, git_dirty=False,
+        )
+        _collect_live(
+            plan, base, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="b",
+        )
+    with pd_stack_service(corrupt_needle=False) as stack:
+        ci = _write_identity(
+            plan, tmp_path, "ci.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src, git_dirty=True,
+        )
+        _collect_live(
+            plan, cand, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ci, trial_nonce="c",
+        )
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+
+
+def test_device_resolution_and_profiles_fail_closed(tmp_path):
+    assert launcher.resolve_pd_visible_devices(2, 2, {"ASCEND_VISIBLE_DEVICES": "4,5,6,7"}) == {
+        "source": "ASCEND_VISIBLE_DEVICES",
+        "count": 4,
+        "prefill_rt_devices": "0,1",
+        "decode_rt_devices": "2,3",
+    }
+    assert launcher.resolve_pd_visible_devices(2, 2, {"ASCEND_RT_VISIBLE_DEVICES": "4-7"}) == {
+        "source": "ASCEND_RT_VISIBLE_DEVICES",
+        "count": 4,
+        "prefill_rt_devices": "4,5",
+        "decode_rt_devices": "6,7",
+    }
+    assert launcher.resolve_pd_visible_devices(
+        2, 2, {}, prefill_devices="4,5", decode_devices="6,7"
+    ) == {
+        "source": "explicit_role_devices",
+        "count": 4,
+        "prefill_rt_devices": "4,5",
+        "decode_rt_devices": "6,7",
+    }
+    with pytest.raises(ValueError, match="disjoint"):
+        launcher.resolve_pd_visible_devices(
+            2, 2, {}, prefill_devices="4,5", decode_devices="5,6"
+        )
+    with pytest.raises(ValueError, match="requires 4"):
+        launcher.resolve_pd_visible_devices(2, 2, {"ASCEND_VISIBLE_DEVICES": "6,7"})
+
+    for profile, vis in (("a3", "0,1,2,3"), ("a5", "2,3")):
+        with pytest.raises(ValueError, match="reserved_unverified"):
+            _prepare_synthetic(tmp_path, name=f"blocked-{profile}", profile=profile)
+        plan = _prepare_synthetic(
+            tmp_path, name=f"optin-{profile}", profile=profile, allow_unverified_profile=True
+        )
+        model = tmp_path / f"model-{profile}"
+        model.mkdir(exist_ok=True)
+        src = _make_vllm_ascend_dir(tmp_path, f"src-{profile}")
+        with pytest.raises(ValueError, match="reserved_unverified"):
+            launcher.build_launch_spec(
+                task_root=plan, model_path=str(model), host="127.0.0.1",
+                proxy_port=18510, prefill_port=18511, decode_port=18513,
+                prefill_kv_port=33610, decode_kv_port=33630,
+                profile_name=profile, vllm_ascend_dir=src, verify_mode="none",
+                allow_remote_model=False, prefill_extra_serve_args=[],
+                decode_extra_serve_args=[], base_env={"ASCEND_VISIBLE_DEVICES": vis},
+                image_digest=_TEST_IMAGE_DIGEST,
+            )
+
+
+@pytest.mark.parametrize(
+    ("max_len", "p_extra", "d_extra"),
+    [
+        (1048576, [], []),
+        (None, ["--max-model-len", "1048576"], []),
+        (None, [], ["--max-model-len=1048576"]),
+    ],
+)
+def test_a2_resolved_max_model_len_exceeding_524288_fails_closed(
+    tmp_path, max_len, p_extra, d_extra
+):
+    model = tmp_path / "model"
+    model.mkdir()
+    src = _make_vllm_ascend_dir(tmp_path)
+    plan = _prepare_synthetic(tmp_path)
+    with pytest.raises(ValueError, match="exceeds configured limit 524288"):
+        launcher.build_launch_spec(
+            task_root=plan, model_path=str(model), host="127.0.0.1",
+            proxy_port=18510, prefill_port=18511, decode_port=18513,
+            prefill_kv_port=33610, decode_kv_port=33630,
+            profile_name="a2", vllm_ascend_dir=src, verify_mode="none",
+            allow_remote_model=False, prefill_extra_serve_args=p_extra,
+            decode_extra_serve_args=d_extra, base_env={"ASCEND_VISIBLE_DEVICES": "4,5,6,7"},
+            image_digest=_TEST_IMAGE_DIGEST, max_model_len=max_len,
+        )
+
+
+def test_unverified_profile_opt_in_returns_inconclusive_in_assess(tmp_path):
+    plan = _prepare_synthetic(
+        tmp_path, name="optin-a2-1m", profile="a2", allow_unverified_profile=True
+    )
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    with pd_stack_service(reported_max_model_len=1048576) as stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi-1m.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src,
+            max_model_len=1048576, allow_unverified_profile=True,
+        )
+        ci = _write_identity(
+            plan, tmp_path, "ci-1m.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src,
+            git_dirty=True, max_model_len=1048576, allow_unverified_profile=True,
+        )
+        _collect_live(
+            plan, base, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="b1",
+        )
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    shutil.copytree(base, cand)
+    _rewrite_copied_trial(cand, "c1", ci)
+    _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("Unverified hardware profile" in r for r in report["reasons"])
+
+
+def test_prepare_pins_and_identity_parity_and_assets(comparison, tmp_path):
+    with pytest.raises(ValueError, match="immutable sha256"):
+        _prepare_synthetic(tmp_path, name="bad-img", image_digest="quay.io/ascend/vllm:latest")
+    with pytest.raises(ValueError, match="40-hex"):
+        _prepare_synthetic(tmp_path, name="bad-sha", baseline_vllm_ascend_commit="1234567")
+
+    plan, base, cand, bi, ci = comparison
+    defects = (
+        "metadata_mode",
+        "remote_source",
+        "decode_env_drift",
+        "decode_arg_drift",
+        "proxy_drift",
+        "dirty_base",
+    )
+    for defect in defects:
+        c_copy = tmp_path / f"cand-{defect}"
+        shutil.copytree(cand, c_copy)
+        ci_copy = tmp_path / f"ci-{defect}.json"
+        bi_copy = tmp_path / f"bi-{defect}.json"
+        shutil.copyfile(ci, ci_copy)
+        shutil.copyfile(bi, bi_copy)
+        b_copy = tmp_path / f"base-{defect}"
+        shutil.copytree(base, b_copy)
+
+        if defect == "dirty_base":
+            bi_data = qwen4_pd.read(bi_copy)
+            bi_data["vllm_ascend_source"]["git_dirty"] = True
+            qwen4_pd.write(bi_copy, bi_data)
+            b_doc = qwen4_pd.read(b_copy / "result.json")
+            b_doc["service_identity_sha256"] = qwen4_pd.sha(bi_copy.read_bytes())
+            qwen4_pd.write(b_copy / "result.json", b_doc)
+        else:
+            ci_data = qwen4_pd.read(ci_copy)
+            if defect == "metadata_mode":
+                ci_data["model_assets"]["mode"] = "metadata"
+            elif defect == "remote_source":
+                ci_data["model_source"] = "remote_id"
+            elif defect == "decode_env_drift":
+                ci_data["decode_env_overrides"]["HCCL_BUFFSIZE"] = "2048"
+            elif defect == "decode_arg_drift":
+                ci_data["decode_serve_args"].append("--disable-log-requests")
+            elif defect == "proxy_drift":
+                ci_data["proxy_script_sha256"] = "f" * 64
+            qwen4_pd.write(ci_copy, ci_data)
+            c_doc = qwen4_pd.read(c_copy / "result.json")
+            c_doc["service_identity_sha256"] = qwen4_pd.sha(ci_copy.read_bytes())
+            qwen4_pd.write(c_copy / "result.json", c_doc)
+
+        rep = qwen4_pd.assess(
+            plan, b_copy, c_copy, baseline_identity=bi_copy, candidate_identity=ci_copy
+        )
+        assert rep["verdict"] == "INCONCLUSIVE", (defect, rep)
+        assert rep["speedup"] is None
+
+
+def test_serve_cli_execs_verified_bundle_and_standalone_help(tmp_path, monkeypatch):
+    plan = _prepare_synthetic(tmp_path)
+    src_dir = _make_vllm_ascend_dir(tmp_path)
+
+    help_result = subprocess.run(
+        [sys.executable, "-I", str(plan / "benchmark.py"), "--help"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=15,
+    )
+    assert help_result.returncode == 0, help_result.stderr
+    assert all(w in help_result.stdout for w in ("prepare", "serve", "collect", "assess"))
+
+    def fake_execv(python, command):
+        assert python == sys.executable
+        assert command[:2] == [python, str((plan / "baseline.py").resolve())]
+        assert "--verify-assets" in command
+        assert command[command.index("--verify-assets") + 1] == "full"
+        assert "--prefill-extra-serve-arg=--language-model-only" in command
+        assert "--decode-extra-serve-arg=--language-model-only" in command
+        raise SystemExit(0)
+
+    monkeypatch.setattr("os.execv", fake_execv)
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "serve",
+                "--prepared", str(plan),
+                "--model-path", str(tmp_path / "model"),
+                "--vllm-ascend-dir", str(src_dir),
+                "--identity-output", str(tmp_path / "ident.json"),
+                "--prefill-extra-serve-arg=--language-model-only",
+                "--decode-extra-serve-arg=--language-model-only",
+            ]
+        )
+    assert exc.value.code == 0
+
+
+def test_resolve_final_max_model_len_matches_between_benchmark_and_baseline():
+    samples = [
+        ["--max-model-len", "524288"],
+        ["--max-model-len", "524288", "--max-model-len=262144"],
+        ["--max-model-len", "524288", "--max_model_len", "1048576"],
+        ["--trust-remote-code"],
+    ]
+    for sample in samples:
+        assert qwen4_pd._resolve_final_max_model_len(sample) == (
+            launcher.resolve_final_max_model_len(sample)
+        )
+
+
+def test_launcher_verify_assets_full_and_hash_mismatch(tmp_path):
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_bytes(b'{"ok":true}')
+    (model / "weights.safetensors").write_bytes(b"12345678")
+    manifest = {
+        "model": "synthetic/qwen4",
+        "revision": "rev1",
+        "files": [
+            {
+                "path": "config.json",
+                "bytes": 11,
+                "sha256": hashlib.sha256(b'{"ok":true}').hexdigest(),
+            },
+            {
+                "path": "weights.safetensors",
+                "bytes": 8,
+                "sha256": hashlib.sha256(b"12345678").hexdigest(),
+            },
+        ],
+    }
+    full_ok = launcher.verify_assets(model, manifest, mode="full")
+    assert full_ok["verified_files"] == 2 and full_ok["hashed_files"] == 2
+    (model / "weights.safetensors").write_bytes(b"87654321")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        launcher.verify_assets(model, manifest, mode="full")
+
+
+_MOCK_VLLM_PD_SCRIPT = """
+import json, os, signal, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+kv_cfg = json.loads(args[args.index("--kv-transfer-config") + 1])
+role = kv_cfg["kv_role"]
+if os.environ.get("MOCK_FAIL_ROLE") == role:
+    sys.exit(3)
+delay = float(os.environ.get("MOCK_VLLM_STARTUP_DELAY", "0"))
+if delay > 0:
+    time.sleep(delay)
+
+lock = threading.Lock()
+stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "max_model_len": max_len}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/metrics":
+            with lock:
+                lbl = f'engine="0",model_name="{model_name}"'
+                lines = [
+                    f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
+                    f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
+                    f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
+                    f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}',
+                    f'vllm:spec_decode_num_drafts_total{{{lbl}}} {stats["drafts"]}',
+                    f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {stats["acc"]}',
+                    f'vllm:num_preemptions_total{{{lbl}}} 0.0',
+                ]
+            body = ("\\n".join(lines) + "\\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path == "/_record":
+            with lock:
+                for k, v in req.items():
+                    stats[k] = stats.get(k, 0.0) + float(v)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, fmt, *a):
+        return
+
+class ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 64
+
+server = ReusableHTTPServer((host, port), Handler)
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(25.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+_MOCK_PROXY_SCRIPT = """
+import json, os, re, signal, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+host = args[args.index("--host") + 1]
+port = int(args[args.index("--port") + 1])
+p_host = args[args.index("--prefiller-hosts") + 1]
+p_port = int(args[args.index("--prefiller-ports") + 1])
+d_host = args[args.index("--decoder-hosts") + 1]
+d_port = int(args[args.index("--decoder-ports") + 1])
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req_idx = [0]
+lock = threading.Lock()
+
+def _post_record(h, p, payload):
+    req = urllib.request.Request(
+        f"http://{h}:{p}/_record",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with opener.open(req, timeout=5) as resp:
+        resp.read()
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            with opener.open(f"http://{d_host}:{d_port}/v1/models", timeout=5) as resp:
+                body = resp.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/healthcheck":
+            mode = os.environ.get("MOCK_PROXY_HEALTHCHECK_MODE", "ok")
+            if mode == "503":
+                body = json.dumps({"status": "error"}).encode()
+                self.send_response(503)
+            elif mode == "missing_decode":
+                payload = {"status": "ok", "prefill_instances": 1, "decode_instances": 0}
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+            else:
+                payload = {"status": "ok", "prefill_instances": 1, "decode_instances": 1}
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        content = req["messages"][0]["content"]
+        pt = len(content.split()) + 16
+        ignore_eos = bool(req.get("ignore_eos", False))
+        max_tokens = int(req.get("max_tokens", 32))
+        with lock:
+            req_idx[0] += 1
+            idx = req_idx[0]
+        if ignore_eos:
+            ct = max_tokens
+            finish = "length"
+            words = [f"tok{idx}w{i}z{(i*7+idx)%97}" for i in range(ct)]
+            text = " ".join(words)
+            pieces = [text[:len(text)//2], text[len(text)//2:]]
+        else:
+            m = re.search(r"(?:confirmation code |确认码为 )([A-Z]+-\\d+-[A-Z]+)", content)
+            needle = m.group(1) if m else "UNKNOWN-0000-NONE"
+            ct = 10
+            finish = "stop"
+            pieces = ["The confirmation code is ", needle, "."]
+        _post_record(p_host, p_port, {"prompt": pt - 1, "gen": 1, "ext_q": pt - 1})
+        d_rec = {
+            "prompt": pt,
+            "gen": ct,
+            "ext_q": pt,
+            "ext_h": pt - 1,
+            "drafts": ct // 2,
+            "acc": ct // 2,
+        }
+        _post_record(d_host, d_port, d_rec)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        time.sleep(0.005)
+        for piece in pieces:
+            chunk = json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}).encode()
+            self.wfile.write(b"data: " + chunk + b"\\n\\n")
+            self.wfile.flush()
+            time.sleep(0.003)
+        fin = json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}).encode()
+        self.wfile.write(b"data: " + fin + b"\\n\\n")
+        usage = {
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": pt + ct,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+        usg = json.dumps({"choices": [], "usage": usage}).encode()
+        self.wfile.write(b"data: " + usg + b"\\n\\n")
+        self.wfile.write(b"data: [DONE]\\n\\n")
+        self.wfile.flush()
+
+    def log_message(self, fmt, *a):
+        return
+
+class ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 64
+
+server = ReusableHTTPServer((host, port), Handler)
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(25.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+
+def _install_mock_vllm(tmp_path, script_body: str):
+    bin_dir = tmp_path / "mock-bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    py_script = bin_dir / "mock_vllm.py"
+    py_script.write_text(script_body, encoding="utf-8")
+    if os.name == "nt":
+        cmd = bin_dir / "vllm.cmd"
+        cmd.write_text(f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8")
+    else:
+        exe = bin_dir / "vllm"
+        exe.write_text(f"#!{sys.executable}\n{script_body}", encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return bin_dir
+
+
+def _spawn_launcher(plan, model, src_dir, ports, ident_path, bin_dir, extra_env=None):
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "4,5,6,7"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.Popen(
+        [
+            sys.executable,
+            str(plan / "baseline.py"),
+            "--model-path", str(model),
+            "--host", "127.0.0.1",
+            "--proxy-port", str(ports[0]),
+            "--prefill-port", str(ports[1]),
+            "--decode-port", str(ports[2]),
+            "--prefill-kv-port", str(ports[3]),
+            "--decode-kv-port", str(ports[4]),
+            "--vllm-ascend-dir", str(src_dir),
+            "--image-digest", _TEST_IMAGE_DIGEST,
+            "--verify-assets", "none",
+            "--ready-timeout-seconds", "12",
+            "--identity-output", str(ident_path),
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _wait_for_identity(proc, ident_path, timeout=12.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not ident_path.exists():
+        assert proc.poll() is None, proc.stderr.read() if proc.stderr else "launcher exited"
+        time.sleep(0.05)
+    assert ident_path.exists(), "Live 1P1D launcher did not write readiness receipt"
+    return qwen4_pd.read(ident_path)
+
+
+def _stop_launcher_proc(proc, ident_path=None):
+    if ident_path is not None and ident_path.exists():
+        pids = qwen4_pd.read(ident_path).get("launch_pids") or {}
+        for pid in pids.values():
+            if isinstance(pid, int) and pid > 0:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def test_dry_run_identity_is_rejected_by_collect_and_assess_as_inconclusive(
+    comparison, tmp_path, monkeypatch
+):
+    plan, base, cand, bi, ci = comparison
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    src_dir = _make_vllm_ascend_dir(tmp_path, "dry-run-src")
+    dry_ident = tmp_path / "dry-run-ident.json"
+    with pd_stack_service() as stack:
+        monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
+        rc = subprocess.run(
+            [
+                sys.executable, str(plan / "baseline.py"),
+                "--model-path", str(model),
+                "--proxy-port", str(stack["proxy_port"]),
+                "--prefill-port", str(stack["prefill_port"]),
+                "--decode-port", str(stack["decode_port"]),
+                "--vllm-ascend-dir", str(src_dir),
+                "--image-digest", _TEST_IMAGE_DIGEST,
+                "--verify-assets", "none",
+                "--identity-output", str(dry_ident),
+                "--dry-run",
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert rc.returncode == 0, rc.stderr
+        raw_dry = qwen4_pd.read(dry_ident)
+        assert raw_dry["launch_mode"] == "dry_run"
+        assert raw_dry["launch_session_id"] is None
+        assert raw_dry["launch_pids"] is None
+        assert raw_dry["readiness"] is None
+
+        manifest = qwen4_pd.read(plan / "model-assets.json")
+        raw_dry["vllm_ascend_source"]["git_head"] = _TEST_BASE_COMMIT
+        raw_dry["vllm_ascend_source"]["git_dirty"] = True
+        raw_dry["model_source"] = "local_directory"
+        raw_dry["model_assets"] = {
+            "mode": "full",
+            "model": manifest["model"],
+            "revision": manifest["revision"],
+            "verified_files": len(manifest["files"]),
+            "hashed_files": len(manifest["files"]),
+        }
+        qwen4_pd.write(dry_ident, raw_dry)
+
+        with pytest.raises(ValueError, match="launch_mode must be 'live'"):
+            qwen4_pd.collect(
+                plan, tmp_path / "dry-collect", endpoint=stack["proxy_url"],
+                model="Qwen4-35B-A3B", timeout=5, service_identity=dry_ident, trial_nonce="dry",
+            )
+
+    cand_doc = qwen4_pd.read(cand / "result.json")
+    cand_doc["service_identity_sha256"] = qwen4_pd.sha(dry_ident.read_bytes())
+    qwen4_pd.write(cand / "result.json", cand_doc)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=dry_ident)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("launch_mode must be 'live'" in r for r in report["reasons"])
+
+
+def test_live_1p1d_launch_writes_receipt_only_after_all_three_ready(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="live-1p1d")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "live-src")
+    ports = _free_loopback_ports(5)
+    ident_path = tmp_path / "live-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    proc = _spawn_launcher(
+        plan, model, src_dir, ports, ident_path, bin_dir,
+        extra_env={"MOCK_VLLM_STARTUP_DELAY": "0.3"},
+    )
+    try:
+        time.sleep(0.1)
+        assert not ident_path.exists()
+        ident = _wait_for_identity(proc, ident_path)
+        assert ident["launch_mode"] == "live"
+        assert len(ident["launch_session_id"]) == 32
+        assert set(ident["launch_pids"]) == {"prefill", "decode", "proxy"}
+        assert all(isinstance(v, int) and v > 0 for v in ident["launch_pids"].values())
+        assert ident["launch_started_utc"] <= ident["ready_at_utc"]
+        assert set(ident["readiness"]) == {"prefill", "decode", "proxy"}
+
+        collected = qwen4_pd.collect(
+            plan, tmp_path / "live-collect",
+            endpoint=f"http://127.0.0.1:{ports[0]}/v1/chat/completions",
+            model="Qwen4-35B-A3B", timeout=10, service_identity=ident_path, trial_nonce="live-1",
+        )
+        assert collected["status"] == "collected"
+        assert collected["quality_probe"]["metrics"]["needle_recall"] == 1.0
+        assert collected["cohorts"][0]["pd_summary"]["external_kv_hit_ratio"] >= 0.9
+        assert (
+            collected["session_continuity"]["before"]["launch_session_id"]
+            == ident["launch_session_id"]
+        )
+        assert (
+            collected["session_continuity"]["after"]["launch_session_id"]
+            == ident["launch_session_id"]
+        )
+    finally:
+        _stop_launcher_proc(proc, ident_path)
+
+
+def test_collect_rejects_old_receipt_after_1p1d_restart_on_same_ports(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="restart-1p1d")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "restart-src")
+    ports = _free_loopback_ports(5)
+    ident1_path = tmp_path / "ident-1.json"
+    ident2_path = tmp_path / "ident-2.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+
+    proc1 = _spawn_launcher(plan, model, src_dir, ports, ident1_path, bin_dir)
+    try:
+        ident1 = _wait_for_identity(proc1, ident1_path)
+    finally:
+        _stop_launcher_proc(proc1, ident1_path)
+
+    proc2 = _spawn_launcher(plan, model, src_dir, ports, ident2_path, bin_dir)
+    try:
+        ident2 = _wait_for_identity(proc2, ident2_path)
+        assert ident2["launch_session_id"] != ident1["launch_session_id"]
+        with pytest.raises(ValueError, match="session attestation unreachable"):
+            qwen4_pd.collect(
+                plan, tmp_path / "stale-collect",
+                endpoint=f"http://127.0.0.1:{ports[0]}/v1/chat/completions",
+                model="Qwen4-35B-A3B", timeout=10, service_identity=ident1_path, trial_nonce="s1",
+            )
+        fresh = qwen4_pd.collect(
+            plan, tmp_path / "fresh-collect",
+            endpoint=f"http://127.0.0.1:{ports[0]}/v1/chat/completions",
+            model="Qwen4-35B-A3B", timeout=10, service_identity=ident2_path, trial_nonce="f2",
+        )
+        assert fresh["status"] == "collected"
+    finally:
+        _stop_launcher_proc(proc2, ident2_path)
+
+
+def test_collect_fails_closed_if_any_1p1d_role_exits_mid_collection(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="mid-exit-1p1d")
+    out_dir = tmp_path / "mid-exit-collect"
+    with pd_stack_service() as stack:
+        ident_path = _write_identity(
+            plan, tmp_path, "mid-exit.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        ident = qwen4_pd.read(ident_path)
+        sid = ident["launch_session_id"]
+        pids = ident["launch_pids"]
+        probes = [0]
+
+        class DyingSessionHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                challenge = urllib.parse.parse_qs(parsed.query).get("challenge", [""])[0]
+                probes[0] += 1
+                if probes[0] > 1:
+                    body = json.dumps({"all_alive": False}).encode("utf-8")
+                    self.send_response(410)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = json.dumps(
+                    {
+                        "launch_session_id": sid,
+                        "launch_pids": pids,
+                        "bind_host": "127.0.0.1",
+                        "proxy_port": stack["proxy_port"],
+                        "prefill_port": stack["prefill_port"],
+                        "decode_port": stack["decode_port"],
+                        "all_alive": True,
+                        "challenge": challenge,
+                        "observed_utc": "2026-12-16T08:05:00Z",
+                        "attestation_sha256": qwen4_pd._session_attestation_digest(
+                            sid, pids["prefill"], pids["decode"], pids["proxy"],
+                            stack["proxy_port"], stack["prefill_port"], stack["decode_port"],
+                            challenge,
+                        ),
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *a):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), DyingSessionHandler)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        ident["session_attestation_url"] = f"http://127.0.0.1:{server.server_address[1]}/session"
+        qwen4_pd.write(ident_path, ident)
+        try:
+            with pytest.raises(ValueError, match="session attestation unreachable"):
+                qwen4_pd.collect(
+                    plan, out_dir, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+                    timeout=5, service_identity=ident_path, trial_nonce="mid",
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+    assert probes[0] == 2
+    assert qwen4_pd.read(out_dir / "result.json")["status"] == "session_continuity_failure"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["reused_session_id", "bad_digest", "not_all_alive", "duplicate_challenge", "predates_ready"],
+)
+def test_assess_rejects_reused_launch_session_and_tampered_session_continuity(comparison, defect):
+    plan, base, cand, bi, ci = comparison
+    cand_doc = qwen4_pd.read(cand / "result.json")
+    cand_ident = qwen4_pd.read(ci)
+    if defect == "reused_session_id":
+        base_sid = qwen4_pd.read(bi)["launch_session_id"]
+        cand_ident["launch_session_id"] = base_sid
+        qwen4_pd.write(ci, cand_ident)
+        cand_doc["service_identity_sha256"] = qwen4_pd.sha(ci.read_bytes())
+        for phase in ("before", "after"):
+            att = cand_doc["session_continuity"][phase]
+            att["launch_session_id"] = base_sid
+            att["attestation_sha256"] = qwen4_pd._session_attestation_digest(
+                base_sid, att["launch_pids"]["prefill"], att["launch_pids"]["decode"],
+                att["launch_pids"]["proxy"], att["proxy_port"], att["prefill_port"],
+                att["decode_port"], att["challenge"],
+            )
+    elif defect == "bad_digest":
+        cand_doc["session_continuity"]["after"]["attestation_sha256"] = "0" * 64
+    elif defect == "not_all_alive":
+        cand_doc["session_continuity"]["after"]["all_alive"] = False
+    elif defect == "duplicate_challenge":
+        cand_doc["session_continuity"]["after"] = dict(cand_doc["session_continuity"]["before"])
+    elif defect == "predates_ready":
+        cand_doc["session_continuity"]["before"]["observed_utc"] = "2026-12-16T07:59:00Z"
+    qwen4_pd.write(cand / "result.json", cand_doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+
+
+def test_failed_1p1d_launch_writes_no_receipt_and_reaps_siblings(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="fail-1p1d")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "fail-src")
+    ports = _free_loopback_ports(5)
+    ident_path = tmp_path / "never-written.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "4,5,6,7"
+    env["MOCK_FAIL_ROLE"] = "kv_consumer"
+
+    rc = subprocess.run(
+        [
+            sys.executable, str(plan / "baseline.py"),
+            "--model-path", str(model),
+            "--proxy-port", str(ports[0]),
+            "--prefill-port", str(ports[1]),
+            "--decode-port", str(ports[2]),
+            "--prefill-kv-port", str(ports[3]),
+            "--decode-kv-port", str(ports[4]),
+            "--vllm-ascend-dir", str(src_dir),
+            "--image-digest", _TEST_IMAGE_DIGEST,
+            "--verify-assets", "none",
+            "--ready-timeout-seconds", "10",
+            "--identity-output", str(ident_path),
+        ],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert rc.returncode == 3
+    assert not ident_path.exists()
+    if os.name != "nt":
+        assert not launcher._port_is_listening("127.0.0.1", ports[1])
+
+
+def test_live_1p1d_launch_refuses_preexisting_listener_on_role_port(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="occupied-1p1d")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, "occupied-src")
+    ident_path = tmp_path / "occupied.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    free_ports = _free_loopback_ports(4)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "4,5,6,7"
+
+    with pd_stack_service() as stack:
+        rc = subprocess.run(
+            [
+                sys.executable, str(plan / "baseline.py"),
+                "--model-path", str(model),
+                "--proxy-port", str(free_ports[0]),
+                "--prefill-port", str(stack["prefill_port"]),
+                "--decode-port", str(free_ports[1]),
+                "--prefill-kv-port", str(free_ports[2]),
+                "--decode-kv-port", str(free_ports[3]),
+                "--vllm-ascend-dir", str(src_dir),
+                "--image-digest", _TEST_IMAGE_DIGEST,
+                "--verify-assets", "none",
+                "--ready-timeout-seconds", "5",
+                "--identity-output", str(ident_path),
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+    assert rc.returncode != 0
+    assert "already accepting connections before launch" in rc.stderr
+    assert not ident_path.exists()
+
+
+@pytest.mark.parametrize("failure_point", ["session_listener", "identity_write"])
+def test_live_1p1d_launch_terminates_all_three_children_on_post_ready_exception(
+    tmp_path, monkeypatch, failure_point
+):
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, f"cleanup-{failure_point}")
+    ports = _free_loopback_ports(5)
+    ident_path = tmp_path / f"cleanup-{failure_point}.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
+
+    spawned = []
+    real_popen = launcher.subprocess.Popen
+
+    def tracking_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", tracking_popen)
+
+    session_urls = []
+    if failure_point == "session_listener":
+        def fail_listener(**_kwargs):
+            raise OSError("simulated session socket failure")
+
+        monkeypatch.setattr(launcher, "_start_session_attestation_server", fail_listener)
+        expected_msg = "simulated session socket failure"
+    else:
+        real_start = launcher._start_session_attestation_server
+
+        def tracking_start(**kwargs):
+            server, thread, url = real_start(**kwargs)
+            session_urls.append(url)
+            return server, thread, url
+
+        def fail_write(_path, _payload):
+            raise OSError("simulated identity write failure")
+
+        monkeypatch.setattr(launcher, "_start_session_attestation_server", tracking_start)
+        monkeypatch.setattr(launcher, "_write_json_atomic_new", fail_write)
+        expected_msg = "simulated identity write failure"
+
+    with pytest.raises(OSError, match=expected_msg):
+        launcher.main(
+            [
+                "--model-path", str(model),
+                "--host", "127.0.0.1",
+                "--proxy-port", str(ports[0]),
+                "--prefill-port", str(ports[1]),
+                "--decode-port", str(ports[2]),
+                "--prefill-kv-port", str(ports[3]),
+                "--decode-kv-port", str(ports[4]),
+                "--vllm-ascend-dir", str(src_dir),
+                "--image-digest", _TEST_IMAGE_DIGEST,
+                "--verify-assets", "none",
+                "--ready-timeout-seconds", "12",
+                "--identity-output", str(ident_path),
+            ]
+        )
+
+    assert not ident_path.exists()
+    assert len(spawned) == 3
+    assert all(p.poll() is not None for p in spawned)
+    if os.name != "nt":
+        for port in ports[:3]:
+            assert not launcher._port_is_listening("127.0.0.1", port)
+    if session_urls:
+        assert not launcher._port_is_listening("127.0.0.1", _url_port(session_urls[0]))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup check")
+def test_terminate_and_reap_reaps_posix_grandchild_worker(tmp_path):
+    pid_file = tmp_path / "grandchild.pid"
+    parent_code = (
+        "import pathlib, subprocess, sys, time; "
+        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8'); "
+        "time.sleep(60)"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        start_new_session=True,
+    )
+    grandchild_pid = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.02)
+        assert pid_file.exists()
+        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        launcher._terminate_and_reap(proc, timeout=5.0)
+        assert proc.poll() is not None
+        wait_deadline = time.monotonic() + 5.0
+        alive = True
+        while time.monotonic() < wait_deadline:
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        assert not alive
+    finally:
+        launcher._terminate_and_reap(proc, timeout=2.0)
+        if grandchild_pid is not None:
+            try:
+                os.kill(grandchild_pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group escalation checks")
+@pytest.mark.parametrize("leader_exited_before_cleanup", [False, True])
+def test_terminate_and_reap_escalates_sigkill_for_lingering_worker_after_leader_exit(
+    tmp_path, leader_exited_before_cleanup
+):
+    pid_file = tmp_path / "stubborn-worker.pid"
+    worker_code = (
+        "import os, pathlib, signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8'); "
+        "time.sleep(60)"
+    )
+    if leader_exited_before_cleanup:
+        leader_code = (
+            "import subprocess, sys; "
+            f"subprocess.Popen([sys.executable, '-c', {worker_code!r}])"
+        )
+    else:
+        leader_code = (
+            "import signal, subprocess, sys, time; "
+            f"subprocess.Popen([sys.executable, '-c', {worker_code!r}]); "
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+            "time.sleep(60)"
+        )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", leader_code],
+        start_new_session=True,
+    )
+    grandchild_pid = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.02)
+        assert pid_file.exists()
+        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if leader_exited_before_cleanup:
+            proc.wait(timeout=5.0)
+            assert proc.poll() is not None
+        assert _pid_alive(grandchild_pid)
+
+        launcher._terminate_and_reap(proc, timeout=0.25, kill_timeout=2.0)
+
+        assert proc.poll() is not None
+        assert not _pid_alive(grandchild_pid)
+        assert not launcher._pgroup_exists(proc.pid)
+    finally:
+        if grandchild_pid is not None:
+            try:
+                os.kill(grandchild_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait(timeout=5.0)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup failure check")
+def test_terminate_and_reap_raises_when_process_group_cannot_be_confirmed_empty(monkeypatch):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    real_pgroup_exists = launcher._pgroup_exists
+    try:
+        monkeypatch.setattr(launcher, "_pgroup_exists", lambda _pgid: True)
+        with pytest.raises(RuntimeError, match="Failed to confirm cleanup"):
+            launcher._terminate_and_reap(proc, timeout=0.05, kill_timeout=0.05)
+    finally:
+        monkeypatch.setattr(launcher, "_pgroup_exists", real_pgroup_exists)
+        launcher._terminate_and_reap(proc, timeout=0.5, kill_timeout=1.0)
+
+
+@pytest.mark.parametrize("hc_mode", ["503", "missing_decode"])
+def test_live_1p1d_launch_rejects_unhealthy_proxy_healthcheck(tmp_path, hc_mode):
+    plan = _prepare_synthetic(tmp_path, name=f"bad-hc-{hc_mode}")
+    model = tmp_path / "model"
+    model.mkdir()
+    src_dir = _make_vllm_ascend_dir(tmp_path, f"hc-src-{hc_mode}")
+    ports = _free_loopback_ports(5)
+    ident_path = tmp_path / "no-hc-ident.json"
+    bin_dir = _install_mock_vllm(tmp_path, _MOCK_VLLM_PD_SCRIPT)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["ASCEND_VISIBLE_DEVICES"] = "4,5,6,7"
+    env["MOCK_PROXY_HEALTHCHECK_MODE"] = hc_mode
+    rc = subprocess.run(
+        [
+            sys.executable,
+            str(plan / "baseline.py"),
+            "--model-path", str(model),
+            "--host", "127.0.0.1",
+            "--proxy-port", str(ports[0]),
+            "--prefill-port", str(ports[1]),
+            "--decode-port", str(ports[2]),
+            "--prefill-kv-port", str(ports[3]),
+            "--decode-kv-port", str(ports[4]),
+            "--vllm-ascend-dir", str(src_dir),
+            "--image-digest", _TEST_IMAGE_DIGEST,
+            "--verify-assets", "none",
+            "--ready-timeout-seconds", "1.5",
+            "--identity-output", str(ident_path),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert rc.returncode != 0
+    assert not ident_path.exists()
+    if os.name != "nt":
+        for port in ports[:3]:
+            assert not launcher._port_is_listening("127.0.0.1", port)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing",
+        "missing_decode",
+        "bad_port",
+        "same_port_different_host",
+        "same_port_different_scheme",
+        "trial_endpoint_different_host",
+    ],
+)
+def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
+    comparison, tmp_path, defect
+):
+    plan, base, cand, bi, ci = comparison
+    ci_copy = tmp_path / f"ci-hc-{defect}.json"
+    c_copy = tmp_path / f"cand-hc-{defect}"
+    shutil.copyfile(ci, ci_copy)
+    shutil.copytree(cand, c_copy)
+    ci_data = qwen4_pd.read(ci_copy)
+    proxy_port = ci_data["proxy_port"]
+    c_doc = qwen4_pd.read(c_copy / "result.json")
+    if defect == "missing":
+        ci_data["readiness"]["proxy"].pop("healthcheck", None)
+    elif defect == "missing_decode":
+        ci_data["readiness"]["proxy"]["healthcheck"]["decode_instances"] = 0
+    elif defect == "bad_port":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            "http://127.0.0.1:9999/healthcheck"
+        )
+    elif defect == "same_port_different_host":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"http://127.0.0.2:{proxy_port}/healthcheck"
+        )
+    elif defect == "same_port_different_scheme":
+        ci_data["readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"https://127.0.0.1:{proxy_port}/healthcheck"
+        )
+    elif defect == "trial_endpoint_different_host":
+        c_doc["endpoint_readiness"]["proxy"]["healthcheck"]["healthcheck_url"] = (
+            f"http://127.0.0.2:{proxy_port}/healthcheck"
+        )
+    qwen4_pd.write(ci_copy, ci_data)
+    c_doc["service_identity_sha256"] = qwen4_pd.sha(ci_copy.read_bytes())
+    qwen4_pd.write(c_copy / "result.json", c_doc)
+    report = qwen4_pd.assess(
+        plan, base, c_copy, baseline_identity=bi, candidate_identity=ci_copy
+    )
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["speedup"] is None
+    assert any("/healthcheck" in r for r in report["reasons"])
