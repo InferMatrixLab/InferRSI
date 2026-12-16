@@ -32,8 +32,10 @@ def logical_binding(declared, mask) -> bool:
     lists exactly the declared ids in order; an *empty* mask binds nothing,
     because the workload sees no device. An *unset* mask is the runtime's
     implicit identity view -- every card is reachable under its own index -- so
-    any integer selection names the card whose index it carries. Callers use
-    this to decide whether a recorded card identity can be compared across runs,
+    any integer selection names the card whose index it carries. That branch
+    proves identity, not order: ``[1, 0]`` is bound as the pair of cards 1 and
+    0, and nothing here derives a logical index from position. Callers use this
+    to decide whether a recorded card identity can be compared across runs,
     never to guess.
     """
     requested = [str(item).strip() for item in declared]
