@@ -160,3 +160,27 @@ def test_search_sources_and_supplemental_checks():
                 x["sha256"] == y["sha256"]
                 for x, y in zip(ref["observations"], test["observations"])
             )
+
+
+@pytest.mark.parametrize("field", ["winner", "final_score", "search_s", "missing"])
+def test_reject_incomplete_or_misreported_search(field):
+    summary = read("results/summary.json")
+    raw = (BUNDLE / "results/trials.jsonl").read_text(encoding="utf-8")
+    rows = list(map(json.loads, raw.splitlines()))
+    if field == "missing":
+        rows = [row for row in rows if row["study"] != "search"]
+    else:
+        summary["search"]["resident"][field] = 0
+    with pytest.raises(ValueError):
+        REPLAY["check_search"](rows, summary)
+
+
+def test_replay_checks_retained_bytes(tmp_path):
+    import shutil
+
+    root = tmp_path / "study"
+    shutil.copytree(BUNDLE, root)
+    with (root / "patch/cold-round-1.py.txt").open("ab") as file:
+        file.write(b" ")
+    with pytest.raises(ValueError, match="changed file"):
+        REPLAY["check"](root)

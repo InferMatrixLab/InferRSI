@@ -227,6 +227,22 @@ def next_job(queue, seen, idle):
     return None
 
 
+def wait_for_job(queue, seen, idle, rank):
+    """Keep all ranks responsive while rank zero waits for a long model call."""
+    deadline = time.monotonic() + idle
+    while True:
+        message = [None]
+        if rank == 0:
+            pending = next_job(queue, seen, min(5.0, deadline - time.monotonic()))
+            if pending is None and time.monotonic() < deadline and not (queue / "stop").exists():
+                # Empty strings are heartbeats. Only None ends the worker.
+                pending = ""
+            message[0] = pending
+        dist.broadcast_object_list(message, src=0)
+        if message[0] != "":
+            return message[0]
+
+
 def run(tools):
     parser = argparse.ArgumentParser()
     for name in ("omni", "model", "queue"):
@@ -256,14 +272,13 @@ def run(tools):
             write(queue / "ready.json", ready)
         seen = set()
         while True:
-            job = [next_job(queue, seen, args.idle) if rank == 0 else None]
-            dist.broadcast_object_list(job, src=0)
-            if job[0] is None:
+            job = wait_for_job(queue, seen, args.idle, rank)
+            if job is None:
                 break
-            seen.add(job[0])
-            folder = queue / job[0]
+            seen.add(job)
+            folder = queue / job
             req = read(folder / "request.json")
-            if req["job"] != job[0] or req["binding"] != args.binding or req["epoch"] != epoch:
+            if req["job"] != job or req["binding"] != args.binding or req["epoch"] != epoch:
                 raise RuntimeError("stale queue request")
             if not all(gather(digest(folder / "candidate.py") == req["sha256"])):
                 raise RuntimeError("candidate differs on a rank")

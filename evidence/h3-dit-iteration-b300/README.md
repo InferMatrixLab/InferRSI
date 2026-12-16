@@ -6,7 +6,7 @@
 
 ## Controls
 
-Both arms ran on a shared Linux host with exclusive two-device allocations for measurements. The base commit had no H3 packaged case. The [control overlay](patch/README.md) adds that same task and registry entry to the base. The control starts a fresh TP2 process per executable request. The treatment serves the same task through a resident worker, queue, Box dispatch, profiler, staged numerical checks and content reuse. The treatment bundles changes, so a difference cannot be assigned to any one of them.
+Both arms ran on a shared Linux host with exclusive two-device allocations for measurements. The base commit had no H3 packaged case. The [control overlay](patch/README.md) adds that same task and registry entry to the base. The control starts a fresh TP2 process per executable request. The treatment serves the same task through a resident worker, queue, Box dispatch, profiler, staged numerical checks and content reuse. The resident screen runs under `torch.no_grad()` to retain weight version counters. The cold screen uses `torch.inference_mode()`. Both finalists use the same cold path. The treatment bundles changes, so a difference cannot be assigned to any one of them.
 
 [Omni-RSI-Bench](https://github.com/InferMatrixLab/omni-rsi-bench/tree/2b684874bf3dc792f49e792217a2b5832aebad08) owns the unmodified input generator, starter, [measurement code](https://github.com/InferMatrixLab/omni-rsi-bench/blob/2b684874bf3dc792f49e792217a2b5832aebad08/tasks/minimax-h3-dit/tests/evaluate.py) and score. The reference is the first [vLLM-Omni H3 implementation](https://github.com/vllm-project/vllm-omni/commit/24741961ebdbdd0e87daf54737ceedb3d74dc1d1), using the 13 native FL2VA transformer shards with verified hashes. No external leaderboard entry changes.
 
@@ -31,7 +31,7 @@ The visits start each arm's clock before launch and stop after the last reply an
 | Pilot patch B | 41.38 / 41.22 | 13.88 / 14.18 | Full check and selected |
 | Patch B again | 39.82 / 39.82 | 0.46 / 0.36 | Cold remeasured, resident reused the exact earlier success |
 
-Request durations include queue waits and client startup. Resident requests overlap, so their sum is not wall time. All 28 request classifications agreed. The two resident visits performed ten actual Box activations, two exact cache hits and two static rejections. Each activation has a rank-0 and rank-1 dispatch witness and two verified rollback flags. The four finals all used fresh cold workers. Their common selected source was `a9c900633322eee58261d7bd7f30d287b12786ddc1fbe1e9a16d5b6a9bef1d15`.
+Request durations include queue waits and client startup. Resident requests overlap, so their sum is not wall time. All 28 request classifications agreed. The two resident visits performed ten actual Box activations, two exact cache hits and two static rejections. Each activation has a rank-0 and rank-1 dispatch witness and two verified rollback flags. The four finals all used fresh cold workers. Within a visit both panel finals ran sequentially on the cold arm’s device pair. Their common selected source was `a9c900633322eee58261d7bd7f30d287b12786ddc1fbe1e9a16d5b6a9bef1d15`.
 
 | Visit | First graded | Seed offset | Cold-selected final | Resident-selected final |
 | --- | --- | ---: | ---: | ---: |
@@ -89,7 +89,7 @@ The primary final used 0,1 for the cold finalist and 2,7 for the resident finali
 | Knowledge | Six scoped Find/Read deliveries and six explicit citations across three rounds per arm. The same three queries were scheduled in advance. Citations do not prove a causal effect. No automatic writing back to Knowledge. |
 | Additional layer audit | [Reports](results/layers/) compare the starter and both frozen search winners on new 2048 and 6144 lengths, offset 622869996. Each ran in its own TP2 process group. All 200 intermediate BF16 digests per candidate matched (50 layers × 2 lengths × 2 ranks). Per-layer event times include instrumentation and do not affect scoring. |
 | Scope and isolation | A private queue, hash checks, AST checks, immutable snapshots, cached pristine outputs, parameter-version checks and fresh finals reduce accidental contamination. The external final pairs the trusted reference and candidate inside a worker. This is not a hardened sandbox. No untrusted execution, full CUDA Graph path, real prompt capture, denoising trajectory, media quality or service test was qualified. |
-| PR integration check | The optional worker launcher moved into Apps to preserve the CPU executor import closure. A [separate B300 smoke](results/launcher-smoke.json) on the updated launcher exercised dispatch, rollback and reuse. It is excluded from both studies. |
+| PR integration check | The optional worker launcher moved into Apps to preserve the CPU executor import closure. A [separate B300 smoke](results/launcher-smoke.json) on the updated launcher exercised dispatch, rollback and reuse. A subsequent [idle check](results/idle-smoke.json) verified submission after a 13-second pause with periodic broadcasts enabled. Both checks are excluded from the studies. |
 
 ## Reproduce and interpret
 

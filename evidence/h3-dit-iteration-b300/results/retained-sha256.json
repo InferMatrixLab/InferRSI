@@ -1,6 +1,6 @@
 {
-  "README.md": "21302e6324d35fdac4756eec26dcb3428b8d736dd47c93f05019d53bbf19cafc",
-  "patch/README.md": "761b81646489450aee32110dba69de41fc3080502cb6fed2262df470b08d8039",
+  "README.md": "a06aa81cff3c7c314a15139910e7420038f25e038bae3a1d2ac9fbc12a349f59",
+  "patch/README.md": "9cbedcb9f92f417a592376d997d48903a920001ca2584eee6d354a105ac9d0bf",
   "patch/cold-round-1.py.txt": "415191e7c7ecff8bcb553105e1a62759da13d1b2a04ee3fc8c7f6a5c723b5f39",
   "patch/cold-round-2.py.txt": "26b50a5e8fabf123e8b07be69a0ab5d1a3135d68ad978003fb3cdd924bbd2bd8",
   "patch/cold-round-3.py.txt": "f6073bd481ab33d43e3fd080b199f3742b47e13751b3f2770f18daeb5d1d291a",
@@ -8,9 +8,10 @@
   "patch/resident-round-2.py.txt": "7f86cae9854bf52c27e54fd650899c1fcdb6cd6251d346993c064b14a22e377e",
   "patch/resident-round-3.py.txt": "fdc0761c8e0dc52866711398531a46166ac5e00f3afe3bb4b6b877b51097a08e",
   "plan/README.md": "97d7e192cef34fa85419b9a1df06b6c42e8723471abb83400c0abb8813af89eb",
-  "results/README.md": "b7f83064d356092f34822e238407f223b5822a51c831518df2434c9878c09374",
+  "results/README.md": "42b0412cf8aacfe20aa95793f86c3f789b12a4dda82304af23e6bcc142bdf59b",
   "results/crossover.json": "de6ba3fdfa6f4b434790f5fe6ba76ebabd2bdaa99b4a8e0faa4ab8d6aa9ef6df",
   "results/failed-checks.json": "a2a8d934aaf62c80dba02a13046fb5af1538909dd2ecedfc0eb6c02a1d1a9628",
+  "results/idle-smoke.json": "233bc606346ae42c10ffec899e6c4582bca04fec0e95907639ef3b8c46713f55",
   "results/launcher-smoke.json": "1e5fd4e3f64d024272a11c5ac39cb2e73fcfbdc72398d46c95f7b2277e98c49e",
   "results/layers/cold/comparison.json": "8b423574b91fce6493701617cb3ab0b8b7760ee192e4ce90f2b9af7df9c0c5c1",
   "results/layers/cold/rank-0.json": "37c94390e94a89065a2b75a1f14b21b3b364e9ad2962c3d8960111e0bc399853",
@@ -25,6 +26,6 @@
   "results/trials.jsonl": "589c4c14920c66281f6d72c2a400c6f0e3be4301f4a4e47a321f92a36d8882d9",
   "validator/README.md": "22814b68b34f4c0410bd493749e9671b4d5e7609e676e5dcf4efe85ae358a922",
   "validator/check.py": "ddc508bcf4b4b9b11f7feccf07c9f1ed4f2ffbaf25a3148c2e0e0bce1533a20c",
-  "validator/replay.py": "046eef282eb79378de3ec5573374526b0511226c9ca055ddb65de7b498521786",
+  "validator/replay.py": "999232f1c4cc13a524c8d1c24712d5a6b35ee636f90ea9e2a15787bc86c91035",
   "validator/sha256.json": "0bb2dabf7a2ca9120618fd859d44068b200237523ac2be7dd5eebace0084b338"
 }

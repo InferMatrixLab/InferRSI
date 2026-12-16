@@ -292,3 +292,38 @@ def test_full_gate_rejects_wrong_output_after_passing_probe(engine, runner, queu
     assert result["events"][-2] == {"event": "numerical_gate", "size": 1024, "trial": 0}
     assert result["events"][-1] == {"event": "rollback", "ranks": [True, True]}
     assert not engine.cache and "report" not in result
+
+
+@pytest.mark.parametrize("outcome", ["job", "timeout", "stop"])
+def test_idle_heartbeats_bound_collective_waits(worker, queued, monkeypatch, outcome):
+    args, _ = queued
+    job = "123-" + "a" * 32
+    sent = []
+    now = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        if now >= 7 and outcome == "job":
+            (args.queue / job).mkdir(mode=0o700, exist_ok=True)
+        if now >= 7 and outcome == "stop":
+            (args.queue / "stop").touch()
+
+    def broadcast(message, src):
+        assert src == 0
+        sent.append((now, message[0]))
+
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(worker.dist, "broadcast_object_list", broadcast, raising=False)
+    result = worker.wait_for_job(args.queue, set(), 12, 0)
+    assert result == (job if outcome == "job" else None)
+    assert [item for _, item in sent] == [""] * (2 if outcome == "timeout" else 1) + [result]
+    assert now == pytest.approx(12 if outcome == "timeout" else 7, abs=0.1)
+    assert all(t - p <= 5.1 for (t, _), (p, _) in zip(sent, [(0, None)] + sent))
+
+    def receive(message, src):
+        message[0] = sent.pop(0)[1]
+
+    monkeypatch.setattr(worker.dist, "broadcast_object_list", receive)
+    assert worker.wait_for_job(None, set(), 12, 1) == result
+    assert not sent
