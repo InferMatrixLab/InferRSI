@@ -196,3 +196,23 @@ stop.
 
 When only one device group fits, the close is that one server. That is the
 same rule with one replica.
+
+## Continuous Lane (#1333) is not this playbook
+
+InferRSI **Continuous Lane** (`open_continuous_lane`, #1197 contract) reuses Lane
+ids and disjoint globs but **drops the outer Round barrier**. Do not map those
+campaigns onto Test / Round / joint-close steps above.
+
+| | Parallel-round Test (this skill) | Continuous Lane (#1333) |
+| --- | --- | --- |
+| Progress unit | One **closed Round** (plan → all Lanes → joint close) | One **charged attempt** per claimed ticket (edit → serve → measure) |
+| Budget | Fixed **Round** count; promote and retain both count | Fixed **attempt** count; set `no_refill` when the budget must not extend after promote |
+| Stack close | Stacked tree + joint gate after each Round | **M0** merge queue promotes one winner at a time; no per-round stack measure |
+| Incumbent | Frozen per Round; joint uses pooled or averaged Lane baselines per harness mode | Lineage tree moves on promote; orphans need explicit adopt |
+| Gate examples | Image median latency, duplex clips | CannBench `official_score` (higher better), kernel eval jobs—**lanes never edit measure** |
+| Babysit | Watch closed-round count | Stage **watchdog** (+ optional multi-operator **chain** supervisor), relay health, cancel stale tickets |
+
+Use this file for fixed-round parallel campaigns (for example image Tests). For
+unattended CL on Ascend/CannBench, follow the #1197 harness contract and an
+operator babysit checklist that imports `inferrsi.harness.continuous_lane` from
+the contract checkout—not the parallel-round tree alone.

@@ -62,6 +62,19 @@ keys in the campaign record. Do not copy product-specific keys into a new campai
 
 A Test that asks for five Rounds closes five Rounds. Promoting and retaining both count. Do not open a sixth Round to replace a Round that kept the incumbent.
 
+## Not Continuous Lane (#1333)
+
+**Continuous Lane** shares Lane ids and non-overlapping globs but is a different
+operator contract: no outer Round, no stack-and-joint close each cycle. The driver
+claims tickets until the **attempt** budget is exhausted; M0 serializes promotes;
+CannBench-style gates run in harness jobs the Lane must not rewrite.
+
+Refuse to run this checklist on a `lanes4_cl` tree unless the user explicitly
+asks for a **parallel-round** Test with round barriers. For CL babysit (relay,
+HOLD, orphan adopt, `BIS_CL_NO_BUDGET_REFILL`, long watchdog windows, multi-stage
+chain handoff), use the Continuous Lane operator material tied to #1197—not the
+Round steps below.
+
 ## Agree this before Round 1
 
 Write it down where the next operator will see it:
