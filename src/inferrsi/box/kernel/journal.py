@@ -24,6 +24,13 @@ def _get(mapping, name):
     return mapping.get(name, MISSING)
 
 
+def _put_member(members, name, present):
+    if present:
+        members.add(name)
+    else:
+        members.discard(name)
+
+
 def _get_class(owner, name):
     return _get(raw_namespace(owner), name)
 
@@ -212,6 +219,14 @@ class Journal:
     def mapping(self, mapping, name, value):
         self.set(Slot(mapping, name, _get, _put), value)
 
+    def attach_buffer(self, buffers, non_persistent, name, tensor):
+        self.mapping(buffers, name, tensor)
+        self.set(Slot(non_persistent, name, set.__contains__, _put_member), True)
+
+    def detach_buffer(self, buffers, non_persistent, name):
+        self.set(Slot(non_persistent, name, set.__contains__, _put_member), False)
+        self.mapping(buffers, name, MISSING)
+
     def field_before(self, mapping, name, value, anchor=MISSING):
         """Preserve a field's position across insertion, deletion and reversal."""
         if value is MISSING:
@@ -289,7 +304,19 @@ class Journal:
 
     def verify_live(self, containers, instances, owner):
         """Check sampled containers, then project owned writes onto sampled attribute dicts."""
+        member_entries = defaultdict(list)
+        for entry in self._entries:
+            if entry.slot is not None and entry.slot.put is _put_member:
+                member_entries[id(entry.slot.owner)].append(entry)
         for value, before in containers:
+            if edits := member_entries.get(id(value)):
+                expected = set(before)
+                for entry in edits:
+                    name = entry.slot.name
+                    if (name in expected) is not entry.before:
+                        raise BoxError("in_doubt", "registration flag changed before write")
+                    _put_member(expected, name, entry.after)
+                before = expected
             identities = tuple if type(value) is list else frozenset
             if identities(map(id, value)) != identities(map(id, before)):
                 raise BoxError("in_doubt", "native effects changed a live container")
