@@ -15,8 +15,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from inferrsi.box.endpoint import Endpoint
-from inferrsi.box.kernel.swap import ManagedModule
 from inferrsi.box.protocol import MAX_MESSAGE_BYTES, BoxError, Command, Identity, decode, encode
 from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.records.atomic_json import atomic_write_json
@@ -49,6 +47,9 @@ def load(path):
 
 def service(workspace, receipt_path, binding, mode):
     import engine
+
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.kernel.swap import ManagedModule
 
     loaded_root = Path(engine.__file__).resolve().parent
     if loaded_root != workspace.resolve():
