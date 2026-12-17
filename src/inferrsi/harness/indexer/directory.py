@@ -30,9 +30,14 @@ def _location(context, resource):
 def _portable(staging, path, identifier):
     # Some Windows hosts still enforce MAX_PATH. Keep the source path in the
     # manifest when presenting a shorter browse name under a deep session.
-    if os.name == "nt" and len(str(staging.parents[1] / identifier / path)) >= 248:
-        key = hashlib.sha256(path.encode()).hexdigest()[:16]
-        return f"long/{key}/{PurePosixPath(path).name[-42:]}"
+    if os.name == "nt":
+        root = staging.parents[1] / identifier
+        if len(str(root / path).encode("utf-16-le")) >= 248 * 2:
+            key = hashlib.sha256(path.encode()).hexdigest()[:16]
+            short = f"long/{key}{PurePosixPath(path).suffix}"
+            if len(str(root / short).encode("utf-16-le")) >= 260 * 2:
+                raise ValueError("Choose a shorter session path for the knowledge directory")
+            return short
     return path
 
 

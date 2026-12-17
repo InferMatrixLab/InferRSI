@@ -1282,7 +1282,9 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
     root = session / catalog["id"]
     assert root == Path(catalog["path"])
     assert catalog["files"] > 1 and catalog["reference"]["kind"] == "knowledge_directory"
-    path = next(root.rglob("qwen-ascend-rejected-directions.md"))
+    inventory = json.loads((session / catalog["reference"]["path"]).read_bytes())
+    path = root / next(row["file"] for row in inventory["items"]
+                       if row["resource"].endswith("qwen-ascend-rejected-directions.md"))
     assert path.read_text(encoding="utf-8") and not (path.stat().st_mode & 0o222)
     assert not list(root.rglob("*.py"))
     citation = path.relative_to(session).as_posix()
@@ -1310,6 +1312,22 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
     with pytest.raises(SystemExit):
         main([*command, "--cite", citation])
     assert "current diagnosis" in capsys.readouterr().err
+
+
+def test_directory_names_fit_deep_windows_sessions(monkeypatch):
+    from inferrsi.harness.indexer import directory
+
+    monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
+    staging = Path("x" * 180) / "tmp12345678" / "library"
+    identifier = "directory-" + "a" * 32
+    names = set()
+    for category in ("systems", "cases"):
+        source = f"{category}/ascend/{'long-name-' * 5}metrics.md"
+        short = directory._portable(staging, source, identifier)
+        assert short.endswith(".md")
+        assert len(str(staging.parents[1] / identifier / short)) < 260
+        names.add(short)
+    assert len(names) == 2
 
 
 def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch):
