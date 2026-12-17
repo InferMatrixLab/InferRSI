@@ -261,6 +261,7 @@ def test_active_stage_cannot_be_replaced_by_another_writer(tmp_path, monkeypatch
             text=True, capture_output=True, timeout=30,
         )
         replace(source, destination)
+        assert target.read_bytes()
         monkeypatch.setattr(os, "replace", replace)
         assert not alias.exists()
         assert write_record(alias, {"writer": "B"}) == hashlib.sha256(expected).hexdigest()

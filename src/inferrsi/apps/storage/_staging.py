@@ -45,10 +45,11 @@ def _windows_file(output: Path, parent: Path) -> tuple[int, Path, bool]:
         if path.name == target:
             continue
         try:
+            # FILE_SHARE_READ | FILE_SHARE_DELETE (5) keeps new output readable.
             # FILE_SHARE_DELETE lets us rename the open source. Windows refuses
             # replacement of this live destination by another publisher.
             # CREATE_NEW (1), FILE_ATTRIBUTE_NORMAL (0x80).
-            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE, 4, 0, 1, 0x80, 0)
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_WRITE, 5, 0, 1, 0x80, 0)
         except FileExistsError:
             continue
         try:
