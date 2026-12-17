@@ -1981,21 +1981,53 @@ def _discover_gitignored_build_files(repo: Path) -> dict[str, Path]:
     return dict(sorted(discovered.items()))
 
 
+def _escape_gitignore_literal(rel: str) -> str:
+    escaped = (
+        rel.replace("\\", "\\\\")
+        .replace("*", "\\*")
+        .replace("?", "\\?")
+        .replace("[", "\\[")
+    )
+    return "/" + escaped
+
+
+def _hash_staged_paths(root: Path, rels: tuple[str, ...]) -> str:
+    manifest: dict[str, str] = {}
+    for rel in sorted(rels):
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Staged prebuilt artifact missing or non-regular: {rel}")
+        manifest[rel] = _sha_file(path)
+    return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
 def _hash_gitignored_build_artifacts(repo: Path) -> str:
     discovered = _discover_gitignored_build_files(repo)
     manifest = {rel: _sha_file(path) for rel, path in discovered.items()}
     return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
-def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> str:
+def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> tuple[str, tuple[str, ...]]:
     discovered = _discover_gitignored_build_files(repo)
-    for rel, src in discovered.items():
+    staged_rels = tuple(sorted(discovered.keys()))
+    manifest: dict[str, str] = {}
+    for rel in staged_rels:
+        src = discovered[rel]
         dst = engine / rel
         if dst.exists() or dst.is_symlink():
-            continue
+            raise ValueError(f"Checkout path collides with staged prebuilt artifact: {rel}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-    return _hash_gitignored_build_artifacts(engine)
+        manifest[rel] = _sha_file(dst)
+    if staged_rels:
+        exclude_path = engine / ".git" / "info" / "exclude"
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
+        prefix = "" if (not existing or existing.endswith("\n")) else "\n"
+        lines = "".join(f"{_escape_gitignore_literal(rel)}\n" for rel in staged_rels)
+        exclude_path.write_text(existing + prefix + lines, encoding="utf-8")
+    digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return digest, staged_rels
 
 
 def _copy_regular_tree(src: Path, dst: Path) -> None:
@@ -2314,7 +2346,7 @@ def evaluate(
         except _PatchSyntaxError as exc:
             return _reject("patch_syntax_error", str(exc))
 
-        staged_artifacts_sha = _stage_gitignored_build_artifacts(repo, engine)
+        staged_artifacts_sha, staged_rels = _stage_gitignored_build_artifacts(repo, engine)
 
         _copy_regular_tree(reference_trial, output / "baseline")
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
@@ -2425,7 +2457,12 @@ def evaluate(
         )
         if diff_check.returncode != 0:
             raise RuntimeError("Candidate vllm-ascend working tree changed during measurement")
-        if _hash_gitignored_build_artifacts(engine) != staged_artifacts_sha:
+        post_status = subprocess.check_output(
+            ["git", "status", "--short"], cwd=engine, timeout=30
+        ).decode("utf-8").strip()
+        if post_status != status:
+            raise RuntimeError("Candidate vllm-ascend git status changed during measurement")
+        if _hash_staged_paths(engine, staged_rels) != staged_artifacts_sha:
             raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
 
         cand_ident = read(cand_identity_path)

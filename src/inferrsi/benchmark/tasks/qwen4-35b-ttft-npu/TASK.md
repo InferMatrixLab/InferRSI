@@ -228,10 +228,12 @@ inferrsi session round --session <session-dir> --candidate <session-dir>/work/ca
 ```
 
 On each `session round` and independent `session final`, `benchmark.py evaluate` clones
-`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout (`git clone --shared`),
+`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout (`git clone --shared`;
+do not run `git gc --prune` on `--repo` during active evaluations),
 applies the `vllm_ascend/`-only patch, stages any gitignored prebuilt artifacts under
 `vllm_ascend/` as regular files (materializing in-scope symlinks, rejecting out-of-scope or
-dangling symlinks, and binding their digest as `staged_artifacts_sha256` in
+dangling symlinks, adding anchored exclude entries for the staged paths in the temporary
+clone, and binding the verified destination manifest digest as `staged_artifacts_sha256` in
 `checkout-receipt.json`), launches `prepared/baseline.py` in a fresh process, collects
 the 128K trial, confirms orderly launcher exit (`0`) plus empty launcher and serving POSIX
 process groups, verifies neither git tree nor staged prebuilt artifacts changed during

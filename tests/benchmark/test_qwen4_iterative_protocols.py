@@ -1604,20 +1604,27 @@ def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path
     (repo / "csrc" / "build").mkdir(parents=True)
     (repo / "csrc" / "build" / "cmake.cache").write_text("cached\n", encoding="utf-8")
 
+    exclude_file = repo / ".git" / "info" / "exclude"
+    exclude_file.parent.mkdir(parents=True, exist_ok=True)
+    exclude_file.write_text("vllm_ascend/_local_only.so\n", encoding="utf-8")
+    (repo / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFlocal-exclude")
+
     for name, bench in (("ttft", ttft_bench), ("pd", pd_bench)):
         with pytest.raises(ValueError, match="Invalid pinned commit SHA"):
             bench._checkout_and_patch(repo, "not-a-sha", b"", tmp_path / f"bad-sha-{name}")
 
         eng = tmp_path / f"staged-{name}"
         tree, status = bench._checkout_and_patch(repo, commit, b"", eng)
-        staged_sha = bench._stage_gitignored_build_artifacts(repo, eng)
+        staged_sha, staged_rels = bench._stage_gitignored_build_artifacts(repo, eng)
         assert staged_sha == bench._hash_gitignored_build_artifacts(repo)
-        assert staged_sha == bench._hash_gitignored_build_artifacts(eng)
+        assert staged_sha == bench._hash_staged_paths(eng, staged_rels)
+        assert "vllm_ascend/_local_only.so" in staged_rels
         assert status == ""
         assert (eng / "vllm_ascend" / "_version.py").read_text(encoding="utf-8") == (
             "__version__ = '0.34.0'\n"
         )
         assert (eng / "vllm_ascend" / "libkernels.so").read_bytes() == b"\x7fELFprebuilt"
+        assert (eng / "vllm_ascend" / "_local_only.so").read_bytes() == b"\x7fELFlocal-exclude"
         assert (eng / "vllm_ascend" / "_custom" / "lib" / "real.so").is_file()
         if os.name == "posix":
             alias = eng / "vllm_ascend" / "_custom" / "lib" / "alias.so"
@@ -1628,6 +1635,9 @@ def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path
         post_tree = subprocess.check_output(["git", "write-tree"], cwd=eng, text=True).strip()
         assert post_tree == tree
         assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+
+        (eng / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFmutated")
+        assert bench._hash_staged_paths(eng, staged_rels) != staged_sha
 
     if os.name == "posix":
         outside = tmp_path / "outside-secret.so"
@@ -2150,3 +2160,121 @@ def test_abrupt_launcher_exit_and_surviving_serving_pgroup_rejected_as_non_promo
     assert not (out_sigkill / "checkout-receipt.json").exists()
     ident = json.loads((out_sigkill / "candidate-identity.json").read_bytes())
     assert ttft_mod._pgroup_exists(ident["launch_pid"]) is False
+
+
+def test_caller_local_exclude_prebuilt_artifact_scores_and_detects_mid_session_drift(
+    tmp_path, monkeypatch
+):
+    for label, builder, patch_updates in (
+        ("ttft", _build_ttft_fixture, {"vllm_ascend/tune.py": (
+            "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+        )}),
+        ("pd", _build_pd_fixture, {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"}),
+    ):
+        fx = builder(tmp_path / label, monkeypatch)
+        exclude_file = fx["repo"] / ".git" / "info" / "exclude"
+        exclude_file.parent.mkdir(parents=True, exist_ok=True)
+        exclude_file.write_text("vllm_ascend/_local_prebuilt.so\n", encoding="utf-8")
+        prebuilt = fx["repo"] / "vllm_ascend" / "_local_prebuilt.so"
+        prebuilt.write_bytes(b"\x7fELFlocal-prebuilt-v1")
+
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+        if label == "pd":
+            eval_args.extend(["--prefill-devices", "0,1", "--decode-devices", "2,3"])
+
+        proto_sha = _sha256(fx["task_dir"] / "optimization.py")
+        settings = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "validate_arguments",
+            arguments=eval_args,
+        )
+        assert settings["staged_artifacts_sha256"] != hashlib.sha256(b"{}").hexdigest()
+
+        empty_dir = tmp_path / f"local-exc-empty-{label}"
+        empty_dir.mkdir()
+        empty_cand = empty_dir / "candidate.py"
+        shutil.copyfile(fx["prepared"] / "baseline.py", empty_cand)
+        empty_out = empty_dir / "measurement"
+        empty_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(empty_cand),
+            output=str(empty_out),
+            settings=settings,
+        )
+        r_empty = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *empty_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_empty.returncode == 0, r_empty.stderr
+        empty_ident = json.loads((empty_out / "candidate-identity.json").read_bytes())
+        assert empty_ident["vllm_ascend_source"]["git_dirty"] is False
+        empty_receipt = json.loads((empty_out / "checkout-receipt.json").read_bytes())
+        assert empty_receipt["staged_artifacts_sha256"] == settings["staged_artifacts_sha256"]
+        v_empty = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(empty_dir),
+            settings=settings,
+            execution={"status": "completed", "returncode": 0},
+        )
+        assert v_empty["status"] == "completed"
+        assert v_empty["reason"] == "no_change"
+
+        fast_dir = tmp_path / f"local-exc-fast-{label}"
+        fast_dir.mkdir()
+        fast_cand = fast_dir / "candidate.py"
+        patch_text = _make_patch_from_repo(fx["repo"], fx["commit"], patch_updates)
+        fast_cand.write_text(repr(patch_text), encoding="utf-8")
+        fast_out = fast_dir / "measurement"
+        fast_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(fast_cand),
+            output=str(fast_out),
+            settings=settings,
+        )
+        r_fast = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *fast_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_fast.returncode == 0, r_fast.stderr
+        fast_receipt = json.loads((fast_out / "checkout-receipt.json").read_bytes())
+        assert fast_receipt["staged_artifacts_sha256"] == settings["staged_artifacts_sha256"]
+        v_fast = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(fast_dir),
+            settings=settings,
+            execution={"status": "completed", "returncode": 0},
+        )
+        assert v_fast["status"] == "completed"
+        assert v_fast["eligible"] is True
+        assert v_fast["verdict"] == "PASS"
+
+        prebuilt.write_bytes(b"\x7fELFlocal-prebuilt-v2-mutated")
+        mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+        with pytest.raises(ValueError, match="Staged prebuilt vllm_ascend artifacts"):
+            mod["assess"](fast_dir, settings, {"status": "completed", "returncode": 0})

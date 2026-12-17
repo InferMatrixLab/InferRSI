@@ -748,7 +748,7 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
 
     evidence_files = _collect_tree_hashes(output, prefix="measurement/")
     quality_ok = data["quality_passed"]
-    changed = (output / "engine.patch").stat().st_size > 0
+    changed = data["patch_sha256"] != sha_bytes(b"")
     reason = (
         "quality_or_guardrail_rejected"
         if not quality_ok
