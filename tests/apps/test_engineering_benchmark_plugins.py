@@ -46,7 +46,13 @@ def test_isolated_qwen4_ttft_entry_prepares_its_bundled_workload(distribution, t
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-ttft-npu", "--help"
     )
     assert help_result.returncode == 0, help_result.stderr
-    assert all(w in help_result.stdout for w in ("prepare", "serve", "collect", "assess"))
+    assert all(
+        w in help_result.stdout
+        for w in ("prepare", "serve", "collect", "assess", "verify-baseline", "evaluate")
+    )
+    iterative = invoke(distribution, tmp_path, "benchmarks", "list", "--iterative")
+    assert iterative.returncode == 0, iterative.stderr
+    assert "qwen4-35b-ttft-npu" in json.loads(iterative.stdout)
     prepared = tmp_path / "prepared-qwen4"
     result = invoke(
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-ttft-npu", "prepare",
@@ -68,7 +74,13 @@ def test_isolated_qwen4_pd_decode_entry_prepares_its_bundled_workload(distributi
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-pd-decode-npu", "--help"
     )
     assert help_result.returncode == 0, help_result.stderr
-    assert all(w in help_result.stdout for w in ("prepare", "serve", "collect", "assess"))
+    assert all(
+        w in help_result.stdout
+        for w in ("prepare", "serve", "collect", "assess", "verify-baseline", "evaluate")
+    )
+    iterative = invoke(distribution, tmp_path, "benchmarks", "list", "--iterative")
+    assert iterative.returncode == 0, iterative.stderr
+    assert "qwen4-35b-pd-decode-npu" in json.loads(iterative.stdout)
     prepared = tmp_path / "prepared-qwen4-pd"
     result = invoke(
         distribution, tmp_path, "benchmarks", "run", "qwen4-35b-pd-decode-npu", "prepare",

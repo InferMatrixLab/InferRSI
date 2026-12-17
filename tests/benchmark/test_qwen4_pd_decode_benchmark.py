@@ -1197,6 +1197,29 @@ def test_device_resolution_and_profiles_fail_closed(tmp_path):
                 image_digest=_TEST_IMAGE_DIGEST,
             )
 
+    # Opt-in a3 bring-up launch spec carries A3 runtime guardrails and kv_lease_duration
+    a3_plan = tmp_path / "optin-a3"
+    a3_model = tmp_path / "model-a3"
+    a3_src = tmp_path / "src-a3"
+    cmds, envs, ident = launcher.build_launch_spec(
+        task_root=a3_plan, model_path=str(a3_model), host="127.0.0.1",
+        proxy_port=18510, prefill_port=18911, decode_port=18913,
+        prefill_kv_port=33610, decode_kv_port=33630,
+        profile_name="a3", vllm_ascend_dir=a3_src, verify_mode="none",
+        allow_remote_model=False, prefill_extra_serve_args=[],
+        decode_extra_serve_args=[], base_env={"ASCEND_VISIBLE_DEVICES": "0,1,2,3"},
+        image_digest=_TEST_IMAGE_DIGEST, allow_unverified_profile=True,
+    )
+    assert ident["profile"] == "a3" and ident["profile_status"] == "reserved_unverified"
+    for role in ("prefill", "decode"):
+        assert envs[role]["GBSA_PAGE_SIZE"] == "128"
+        assert envs[role]["VLLM_ASCEND_QWEN4_ALLOW_EXPERIMENTAL_TP1"] == "1"
+        assert int(envs[role]["HCCL_BUFFSIZE"]) >= 1024
+        assert "--block-size" not in cmds[role]
+        assert "--no-enable-prefix-caching" in cmds[role]
+        assert "--tool-call-parser" not in cmds[role]
+        assert '"kv_lease_duration":120' in " ".join(cmds[role])
+
 
 @pytest.mark.parametrize(
     ("max_len", "p_extra", "d_extra"),
