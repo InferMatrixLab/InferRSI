@@ -94,7 +94,19 @@ if missing:
         raise SystemExit("Build dependencies changed the reference torch runtime")
 PY
 
-RUN set -eu; \
+# Non-interactive builds do not read the reference image's .bashrc.
+# Keep the HAL development library on the build path only, never at runtime.
+SHELL ["/bin/bash", "-c"]
+RUN set -e; \
+    source /usr/local/Ascend/ascend-toolkit/set_env.sh; \
+    source /usr/local/Ascend/nnal/atb/set_env.sh; \
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/lib"; \
+    if ! python3 -c 'import ctypes; ctypes.CDLL("libascend_hal.so")' 2>/dev/null; then \
+        hal=$(find /usr/local/Ascend -path '*/devlib/*' -name libascend_hal.so -print -quit); \
+        test -n "$hal" || { echo 'Missing CANN devlib/libascend_hal.so' >&2; exit 1; }; \
+        export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$(dirname "$hal")"; \
+        python3 -c 'import ctypes; ctypes.CDLL("libascend_hal.so")'; \
+    fi; \
     python3 -m pip install --no-cache-dir --no-deps --no-build-isolation -e .; \
     test -n "$(find vllm_ascend -name '*.so' -print -quit)"; \
     test -z "$(git status --porcelain)"; \
