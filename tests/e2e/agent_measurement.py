@@ -282,11 +282,17 @@ def _profile_key(campaign):
     from inferrsi.harness.manager import read_session_records
 
     _, state, _ = read_session_records(campaign)
-    return (len(state["rounds"]), state["reference_epoch"], state["comparison_parent"]["sha256"])
+    parent = state["comparison_parent"]
+    if parent is None:
+        return None
+    return (len(state["rounds"]), state["reference_epoch"], parent["sha256"])
 
 
 def _profile_for_round(campaign, cache, profile, remaining):
     key = _profile_key(campaign)
+    if key is None:
+        cache.clear()
+        return None
     if cache.get("key") != key:
         cache.clear()
         evidence_id = uuid4().hex
@@ -337,8 +343,12 @@ def _run_agent_turn(
                                     campaign, profile_evidence, profile,
                                     _remaining(deadline, command, timeout),
                                 )
-                                result = {"returncode": 0, "stdout": json.dumps(evidence),
-                                          "stderr": ""}
+                                if evidence is None:
+                                    result = {"returncode": 2, "stdout": "", "stderr":
+                                              "Profile requires a retained source."}
+                                else:
+                                    result = {"returncode": 0, "stdout": json.dumps(evidence),
+                                              "stderr": ""}
                         elif unchanged:
                             result = {
                                 "returncode": 2, "stdout": "",

@@ -12,7 +12,11 @@ import test_direct_codex_optimization as direct
 from agent_measurement import _ready_for_retest
 from optimization_artifacts import metric_prefix
 from test_agent_optimization import _check_image_policy
-from test_direct_codex_optimization import _authorized_ci_revision, _retest_verdict
+from test_direct_codex_optimization import (
+    _authorized_ci_revision,
+    _check_direct_image,
+    _retest_verdict,
+)
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
@@ -97,7 +101,9 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
     assert calls == ["t2i", "edit", "edit"]
 
 
-@pytest.mark.parametrize("failure", ["exit", "receipt", "report", "timing", "programming"])
+@pytest.mark.parametrize("failure", [
+    "exit", "receipt", "report", "timing", "programming", "timeout", "permission",
+])
 def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, failure):
     frozen = tmp_path / "upstream-omni"
     (frozen / "tests").mkdir(parents=True)
@@ -121,6 +127,10 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
         first = len(calls) == 1
         if first and failure == "programming":
             raise ValueError("unexpected runner bug")
+        if first and failure == "permission":
+            raise PermissionError("read-only directory")
+        if first and failure == "timeout":
+            raise TimeoutError("collection timed out")
         if first and failure == "exit":
             raise subprocess.CalledProcessError(1, command)
         (case / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
@@ -139,8 +149,9 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
         (case / "traces/kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
-    if failure == "programming":
-        with pytest.raises(ValueError, match="unexpected runner bug"):
+    if failure in ("programming", "permission"):
+        error = PermissionError if failure == "permission" else ValueError
+        with pytest.raises(error):
             trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
         assert calls == ["edit"]
         return
@@ -243,6 +254,32 @@ def test_image_branch_must_match_the_selected_policy():
         _check_image_policy(policy, "test", "a/b", None)
     with pytest.raises(ValueError, match="missing-rule"):
         _check_image_policy(policy, "missing-rule", "main", None)
+
+
+def test_direct_image_requires_shared_source_and_honors_explicit_restrictions():
+    url = "https://example.org/omni.git"
+    baseline = {"enabled": True, "upstream_repository": url, "upstream_ref": "refs/heads/a/b"}
+    direct = {}
+
+    def check(origin=url, branch="a/b"):
+        policy = {"rules": {"direct": direct, "qwen-a2-baseline": baseline}}
+        _check_direct_image({"INFERRSI_E2E_CI_RULE": "direct",
+                             "INFERRSI_E2E_CI_POLICY_JSON": json.dumps(policy)}, origin, branch)
+
+    check()
+    with pytest.raises(ValueError, match="upstream_repository"):
+        check(origin=url + ".other")
+    with pytest.raises(ValueError, match="upstream_ref"):
+        check(branch="main")
+    for key in ("upstream_repository", "upstream_ref"):
+        direct[key] = "different"
+        with pytest.raises(ValueError, match=key):
+            check()
+        direct[key] = baseline[key]
+    check()
+    baseline["enabled"] = False
+    with pytest.raises(ValueError, match="enabled"):
+        check()
 
 
 def test_direct_policy_only_authorizes_the_selected_rule():

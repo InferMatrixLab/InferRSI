@@ -182,7 +182,7 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
                 scenarios[name] = read_kernels(output / name)
             except (
                 UpstreamReportError, KernelTimingError, csv.Error, ParseError, UnicodeDecodeError,
-                OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                TimeoutError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
             ) as exc:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError("Profiling deadline expired during collection") from exc

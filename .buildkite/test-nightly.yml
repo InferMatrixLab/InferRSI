@@ -6,7 +6,7 @@ steps:
         key: build-qwen-image-agent-a2
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
-        timeout_in_minutes: 90
+        timeout_in_minutes: 180
         secrets: &build_policy
           INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
         env:

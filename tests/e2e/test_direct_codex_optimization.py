@@ -127,6 +127,23 @@ def _authorized_ci_revision(environment, checkout_commit):
     return revision
 
 
+def _check_direct_image(environment, repository, branch):
+    # Direct Codex shares the pinned image. Its own rule may narrow access,
+    # but must never authorize a different source from the build rule.
+    rules = json.loads(environment["INFERRSI_E2E_CI_POLICY_JSON"])["rules"]
+    baseline = rules.get("qwen-a2-baseline")
+    direct = rules[environment["INFERRSI_E2E_CI_RULE"]]
+    if not isinstance(baseline, dict) or baseline.get("enabled") is not True:
+        raise ValueError("Direct Codex requires an enabled qwen-a2-baseline rule")
+    ref = f"refs/heads/{branch}"
+    if (not repository or baseline.get("upstream_repository") != repository
+            or direct.get("upstream_repository", repository) != repository):
+        raise ValueError("Direct Codex image does not match upstream_repository")
+    if (not branch or baseline.get("upstream_ref", "refs/heads/main") != ref
+            or direct.get("upstream_ref", ref) != ref):
+        raise ValueError("Direct Codex image does not match upstream_ref")
+
+
 def test_direct_codex_optimization(tmp_path, monkeypatch):
     """Run only when an operator supplies the exact upstream revision."""
     metrics_prefix = metric_prefix(TASK)
@@ -165,6 +182,8 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         raise ValueError("The image checkout does not match INFERRSI_E2E_OMNI_COMMIT")
     if ci:
         branch = os.environ["VLLM_OMNI_BRANCH"]
+        origin = _git(project, "config", "--get", "remote.origin.url").decode().strip()
+        _check_direct_image(os.environ, origin, branch)
         _git(project, "merge-base", "--is-ancestor", revision, f"refs/remotes/origin/{branch}")
     baseline = _checkout(project, revision, tmp_path / "baseline")
     protocol = tmp_path / "protocol"

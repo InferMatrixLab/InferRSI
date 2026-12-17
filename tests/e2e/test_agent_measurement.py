@@ -113,6 +113,10 @@ def test_profile_cache_requires_same_round_reference_and_source(tmp_path, monkey
     fourth = request()
     assert calls == [first, second, third, fourth]
     assert len(set(calls)) == 4
+    state["comparison_parent"] = None
+    assert agent_measurement._profile_key(tmp_path) is None
+    assert agent_measurement._profile_for_round(tmp_path, cache, collect, 60) is None
+    assert not cache and len(calls) == 4
 
 
 def test_agent_restart_preserves_redacted_diagnoses_without_tool_output(tmp_path, monkeypatch):

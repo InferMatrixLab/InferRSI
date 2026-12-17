@@ -121,9 +121,10 @@ or `inferrsi_commit` (one revision). Restrict build sources and creators
 through Buildkite Secret access policies. The RSI Test jobs share the full
 vLLM-Omni SHA in `INFERRSI_E2E_OMNI_COMMIT`. Direct Codex verifies that the
 image checkout matches this SHA and that it is reachable from the selected
-branch recorded in the image. Both RSI Test agent jobs use a separate
-`qwen-a2-baseline` policy rule. Copy the reviewed launch scope from
-`qwen-a2-nightly` for identical workloads, set `upstream_repository` to the
+branch recorded in the image. All three jobs share the image source declared
+in `qwen-a2-baseline`. Direct Codex checks the checkout's origin and branch
+against that rule. Optional source fields on the direct rule must also match.
+Use the launch scope from the pinned baseline's own preflight, set `upstream_repository` to the
 exact RSI Test Git URL and `upstream_ref` to
 `refs/heads/baseline/qwen-image-2.1-turbo-basic-1024`. Rules without
 `upstream_ref` continue to require upstream main. Branch authorization trusts pipeline
