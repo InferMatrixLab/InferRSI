@@ -1,4 +1,4 @@
-"""The reverse coverage view stays reconciled with the registry it indexes."""
+"""The coverage view accounts for checkout owners and their reviewed assignments."""
 
 import hashlib
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.knowledge.skill_catalog import skill_metadata
+from tests.knowledge.skill_inventory import skill_owners
 from tools.knowledge import build_skill_coverage as coverage
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -21,12 +22,40 @@ def _registry():
 def test_view_lists_every_registered_skill_exactly_once():
     registry = _registry()
     rows, unregistered, documents, dead, _ = coverage.collect(PROJECT)
-    assert [row["id"] for row in rows] == sorted(registry)
-    assert len({row["id"] for row in rows}) == len(rows)
-    # Unregistered documents are listed separately and never enter the count.
-    assert not set(unregistered) & set(registry)
+    owners = skill_owners(LIBRARY)
+    assert [row["id"] for row in rows] == sorted(owners)
+    assert {row["id"]: row["path"] for row in rows} == owners
+    assert {row["id"]: {"path": row["path"], "backend": row["backend"]}
+            for row in rows if row["id"] in registry} == registry
+    assert not set(unregistered) & set(owners.values())
     assert len(rows) + len(unregistered) == documents
     assert dead == []
+
+
+def test_coverage_discovers_a_candidate_without_claiming_a_matrix_mapping(tmp_path):
+    library = tmp_path / coverage.LIBRARY
+    path = "systems/platforms/cuda/prefetch"
+    owner = library / path
+    nested = owner / "sub-skills/prefetch"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_bytes(b"Not a second owner")
+    (owner / "SKILL.md").write_bytes(
+        b"---\nname: prefetch\ndescription: Candidate\nmetadata:\n"
+        b'  inferrsi: |\n    {"profile":"local-skill-v1","kind":"skill","schema_version":1,'
+        b'"status":"candidate","provenance_readsets":[]}\n---\n'
+    )
+    index = tmp_path / coverage.INDEX
+    index.write_bytes(b'{"schema_version":1,"skills":{}}')
+    (tmp_path / "docs").mkdir()
+    for matrix in (coverage.REFERENCE, coverage.SEARCHSPACE):
+        (tmp_path / matrix).write_bytes(b"# No editorial decision\n")
+
+    rows, unregistered, documents, dead, _ = coverage.collect(tmp_path)
+    assert [row["id"] for row in rows] == ["prefetch"]
+    assert rows[0]["path"] == path and rows[0]["backend"] == "cuda"
+    assert rows[0]["status"] == "candidate" and coverage.layer_state(rows[0]) == "unknown"
+    assert unregistered == [f"{path}/sub-skills/prefetch"] and documents == 2
+    assert not dead and json.loads(index.read_bytes())["skills"] == {}
 
 
 def test_view_rows_copy_owner_state_without_promotion():
@@ -34,7 +63,7 @@ def test_view_rows_copy_owner_state_without_promotion():
     for row in rows:
         assert row["task"]
         assert coverage.layer_state(row) != "conflict", row["id"]
-        owner = skill_metadata(LIBRARY, row["id"])
+        owner = skill_metadata((LIBRARY / row["path"]).parent, row["id"])
         # The projection equals its owner, including a state other than not_run.
         assert row["status"] == owner.get("status", "unknown")
         assert row["validation"] == owner.get("empirical_validation", "unknown")
@@ -278,7 +307,7 @@ def test_applicability_is_descriptive_and_never_promotes_validation():
     described = [row for row in rows if row["typed_conditions"]]
     assert described, "expected at least one workflow owner at this revision"
     for row in described:
-        metadata = skill_metadata(LIBRARY, row["id"])
+        metadata = skill_metadata((LIBRARY / row["path"]).parent, row["id"])
         assert metadata.get("verification", {}).get("locally_verified", False) is False
         assert row["validation"] == metadata.get("empirical_validation", "unknown")
 

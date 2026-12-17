@@ -28,6 +28,7 @@ ROUTES = RESEARCH / "references/source-manifest.json"
 class Owners:
     entries: dict[str, dict[str, str]]
     headers: dict[str, dict]
+    metadata: dict[str, dict]
     dependencies: set[Path]
 
 
@@ -98,7 +99,7 @@ def discover(root: Path) -> Owners:
         elif relative not in routers:
             paths.add(relative)
 
-    entries, headers = {}, {}
+    entries, headers, metadata = {}, {}, {}
     for relative in sorted(paths):
         name = relative.name
         if name in entries:
@@ -118,4 +119,5 @@ def discover(root: Path) -> Owners:
         backend = reviewed[name][1] if name in reviewed else _candidate(relative, embedded)
         entries[name] = {"path": relative.as_posix(), "backend": backend}
         headers[name] = header
-    return Owners(dict(sorted(entries.items())), headers, dependencies)
+        metadata[name] = fields
+    return Owners(dict(sorted(entries.items())), headers, metadata, dependencies)
