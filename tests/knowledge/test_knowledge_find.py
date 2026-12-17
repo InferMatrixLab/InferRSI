@@ -928,6 +928,41 @@ def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys, legac
     assert item["locally_verified"] is False
 
 
+@pytest.mark.parametrize("kinds", [[], ["--kinds", "case"], ["--kinds", "skill"]])
+def test_find_explains_incomplete_installed_library(tmp_path, monkeypatch, capsys, kinds):
+    from inferrsi.knowledge import knowledge_find
+
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path)
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": "ordinary", "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "vLLM CUDA graph replay", "--no-external", "--json", *kinds])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert "Unknown skill: ordinary" in streams.err
+    assert "Git source archive" in streams.err
+    assert "full checkout" in streams.err and "release wheel" in streams.err
+
+
+@pytest.mark.parametrize(
+    "path, error",
+    [
+        ("ordinary", "Unknown skill: ordinary"),
+        ("../ordinary", "Skill path must be a relative POSIX path"),
+        (None, "Skill index requires a path and supported backend"),
+    ],
+)
+def test_find_preserves_custom_root_registration_errors(tmp_path, capsys, path, error):
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": path, "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "graph", "--skill-root", str(tmp_path), "--no-external", "--json"])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert error in streams.err
+    assert "Git source archive" not in streams.err
+
+
 def test_record_body_excludes_fields_scored_separately(legacy_records):
     corpus = load_corpus(ROOT, kinds=("record",))
     record = next(document for document in corpus.documents if document.kind == "record")
