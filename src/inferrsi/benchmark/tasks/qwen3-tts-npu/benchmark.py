@@ -322,7 +322,7 @@ def collect(prepared, output, *, endpoint, model, timeout):
 
 
 class _TimingError(ValueError):
-    """Safe diagnostic using only the trial side, validated request ID and field names."""
+    """Safe diagnostic using the trial side, cohort, request ID and field names."""
 
 
 def _verify_timing(row, pcm_bytes, side):
@@ -355,6 +355,29 @@ def _verify_timing(row, pcm_bytes, side):
     ttfa = row.get("ttfa_seconds")
     if ttfa != first_sample or not positive(ttfa):
         raise _TimingError(f"{request}: ttfa_seconds inconsistent with first sample in chunks")
+
+
+def _verify_cohort_timing(cohort, side):
+    # The timed pool starts after warmups and runs at most this many requests at once.
+    concurrency = cohort["concurrency"]
+    label = f"{side} concurrency {concurrency}"
+    wall = cohort.get("wall_seconds")
+    if type(wall) not in (int, float) or not 0 < wall <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid wall_seconds")
+    requests = cohort["requests"]
+    for row in requests:
+        if row["elapsed_seconds"] > wall:
+            raise _TimingError(f"{label}: {row['id']} elapsed_seconds exceeds wall_seconds")
+    capacity = concurrency * wall
+    if not 0 < capacity <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid concurrency * wall_seconds")
+    try:
+        total = math.fsum(row["elapsed_seconds"] for row in requests)
+    except OverflowError as error:
+        raise _TimingError(f"{label}: sum(elapsed_seconds) overflow") from error
+    # Allow one ULP at the capacity for independent rounding, e.g. fsum([0.1]*3) vs 0.3.
+    if not math.isfinite(total) or total > math.nextafter(capacity, math.inf):
+        raise _TimingError(f"{label}: sum(elapsed_seconds) exceeds concurrency * wall_seconds")
 
 
 def _verify_trial(directory, policy, workload, policy_hash, *, side):
@@ -412,10 +435,8 @@ def _verify_trial(directory, policy, workload, policy_hash, *, side):
                     raise ValueError("Constant audio")
                 _verify_timing(row, len(pcm), side)
                 retained[row["id"]] = row
-        if (
-            not positive(cohort["wall_seconds"])
-            or summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]
-        ):
+        _verify_cohort_timing(cohort, side)
+        if summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]:
             raise ValueError("Metrics do not match retained requests")
     return document, retained
 
