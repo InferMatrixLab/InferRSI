@@ -9,6 +9,7 @@ import importlib
 import inspect
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,8 @@ COPIES = {
                "inferrsi.benchmark.artifacts"),
     "write_json": ("inferrsi.apps.storage.artifacts", "inferrsi.benchmark.artifacts"),
     "atomic_write_json": ATOMIC,
-    "_short_windows_staging": ATOMIC,
+    "_windows_staging": ATOMIC,
+    "_discard_staging": ATOMIC,
     "digest": ("inferrsi.apps.storage.artifacts", "inferrsi.harness.records.artifact_primitives"),
     "file_lock": (
         "inferrsi.apps.storage.artifacts", "inferrsi.harness.records.artifact_primitives",
@@ -102,36 +104,29 @@ def json_writer(request):
     return getattr(importlib.import_module(module), name)
 
 
-def _long_windows(monkeypatch, writer, parent_units=247, *, extended=False):
-    # Only project the absolute directory. Open and publish real files on the host.
-    parent = "C:\\\U0001f4c1" + "x" * (parent_units - 5)
-    if extended:
-        parent = "\\\\?\\" + parent
-    path = SimpleNamespace(abspath=lambda child: parent + "\\" + child.name)
-    windows = SimpleNamespace(name="nt", path=path, getpid=os.getpid, fsync=os.fsync, link=os.link)
-    monkeypatch.setattr(importlib.import_module(writer.__module__), "os", windows)
-    return windows
+def _deep(tmp_path, units=236):
+    if os.name != "nt":
+        pytest.skip("Win32 staging boundary")
+    width = len(str(tmp_path).encode("utf-16-le")) // 2
+    parent = tmp_path / ("📁" + "x" * (units - width - 3))
+    assert len(str(parent).encode("utf-16-le")) == 2 * units
+    Path("\\\\?\\" + str(parent)).mkdir()
+    return parent
 
 
-@pytest.mark.parametrize("old_length, name", [
-    (259, "execution.json"), (260, "execution.json"), (None, ".proof.json"), (None, "x.json"),
-])
-def test_relative_staging_uses_absolute_utf16_boundary(
-    tmp_path, monkeypatch, json_writer, old_length, name,
-):
-    target = Path(name)
+@pytest.mark.parametrize("length", [259, 260, 261])
+def test_relative_staging_uses_absolute_utf16_boundary(tmp_path, monkeypatch, json_writer, length):
+    target = Path("execution.json")
     suffix = ".12345678.tmp"
     if json_writer.__name__ == "atomic_write_json":
         suffix = f".{os.getpid()}" + suffix
-    parent_units = (259 if old_length is None else old_length - len(suffix)) - len(name) - 1
-    _long_windows(monkeypatch, json_writer, parent_units)
-    monkeypatch.chdir(tmp_path)
+    parent = _deep(tmp_path, length - len(suffix) - len(target.name) - 1)
+    monkeypatch.chdir(parent)
     publish = Path.replace
 
     def replace(source, destination):
-        assert source.absolute().parent == tmp_path.resolve()
-        assert parent_units + 1 + len(source.name) <= 259
-        assert source.name.startswith(target.name + ".") == (old_length == 259)
+        assert source.parent.samefile(parent)
+        assert str(source).startswith("\\\\?\\") == (length >= 260)
         assert not source.match("*.json")
         assert destination == target and not target.exists()
         return publish(source, destination)
@@ -140,27 +135,79 @@ def test_relative_staging_uses_absolute_utf16_boundary(
     json_writer(target, VALUE)
     expected = json.dumps(VALUE, ensure_ascii=False, indent=2) + "\n"
     assert target.read_bytes() == expected.replace("\n", os.linesep).encode()
-    assert list(tmp_path.iterdir()) == [tmp_path / target]
+    assert list(parent.iterdir()) == [parent / target]
 
 
-def test_extended_staging_keeps_the_original_name(tmp_path, monkeypatch, json_writer):
-    _long_windows(monkeypatch, json_writer, extended=True)
-    target = tmp_path / "extended.json"
+def test_extended_staging_keeps_the_original_name(tmp_path, json_writer):
+    target = Path("\\\\?\\" + str(_deep(tmp_path))) / "extended.json"
     with patch.object(Path, "replace", autospec=True, side_effect=Path.replace) as replace:
         json_writer(target, VALUE)
     assert replace.call_args.args[0].name.startswith("extended.json.")
 
 
-@pytest.mark.parametrize("short", [False, True])
-def test_write_error_leaves_no_staging_file(tmp_path, monkeypatch, json_writer, short):
-    if short:
-        _long_windows(monkeypatch, json_writer)
-    target = tmp_path / "record.json"
+def test_unverified_staging_parent_is_refused(tmp_path, monkeypatch, json_writer):
+    parent = _deep(tmp_path)
+    monkeypatch.setattr(os.path, "samefile", lambda *_: False)
+    with pytest.raises(OSError, match="Staging directory"):
+        json_writer(parent / "execution.json", VALUE)
+    assert not list(parent.iterdir())
+
+
+def test_live_stage_cannot_be_replaced_by_another_publisher(tmp_path, monkeypatch, json_writer):
+    parent = _deep(tmp_path, 257)
+    first = parent / "x"
+    second = parent / "y"
+    replace = os.replace
+    # Start another real publisher exactly between the first flush and rename.
+    probe = """
+import os, sys
+from pathlib import Path
+from inferrsi.harness.records.atomic_json import atomic_write_json
+stage, other = map(Path, sys.argv[1:])
+atomic_write_json(other, "B")
+try:
+    atomic_write_json(stage, "overwrite")
+except PermissionError as e:
+    assert e.winerror == 5 and e.filename2 == str(stage)
+else:
+    raise AssertionError("replaced the active stage")
+try:
+    os.link(other, stage)
+except FileExistsError as e:
+    assert e.winerror == 183
+else:
+    raise AssertionError("linked over the active stage")
+"""
+
+    def publish(source, destination):
+        assert destination == first and source.parent.samefile(first.parent)
+        subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(source), str(second)],
+            cwd=Path(__file__).resolve().parents[2] / "src", check=True, timeout=15,
+        )
+        replace(source, destination)
+        monkeypatch.setattr(os, "replace", replace)
+        json_writer(source, "reused")
+        seen.append(source)
+
+    seen = []
+    monkeypatch.setattr(os, "replace", publish)
+    json_writer(first, "A")
+    assert json.loads(first.read_bytes()) == "A"
+    assert json.loads(second.read_bytes()) == "B"
+    assert json.loads(seen[0].read_bytes()) == "reused"
+    seen[0].unlink()
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_write_error_leaves_no_staging_file(tmp_path, json_writer, deep):
+    parent = _deep(tmp_path) if deep else tmp_path
+    target = parent / "execution.json"
     target.write_bytes(b"old")
     with pytest.raises(UnicodeEncodeError):
         json_writer(target, "\ud800")
     assert target.read_bytes() == b"old"
-    assert list(tmp_path.iterdir()) == [target]
+    assert list(parent.iterdir()) == [target]
 
 
 def test_regular_staging_never_truncates_another_writer(tmp_path, monkeypatch):
@@ -176,45 +223,61 @@ def test_regular_staging_never_truncates_another_writer(tmp_path, monkeypatch):
     assert target.stat().st_mode == other.stat().st_mode
 
 
-def test_short_staging_collision_is_not_an_exclusive_publish_conflict(tmp_path, monkeypatch):
+def test_live_stage_collision_is_not_an_exclusive_publish_conflict(tmp_path, monkeypatch):
     module = importlib.import_module(HARNESS)
-    writer = module.durable_write_json
-    _long_windows(monkeypatch, writer)
-    target = tmp_path / "launch-0001.json"
-    token = SimpleNamespace(hex="0" * 32, int=0)
-    monkeypatch.setattr(module, "uuid", SimpleNamespace(uuid4=lambda: token))
-    other = tmp_path / "00000000"
-    other.write_bytes(b"{")
-    assert not list(tmp_path.glob("*.json"))
-    with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
-        writer(target, VALUE, exclusive=True)
-    assert [call.args[1] for call in opened.call_args_list] == ["x", "x"]
-    assert opened.call_args_list[0].args[0] == other
+    parent = _deep(tmp_path, 245)
+    target = parent / "AAAAAAAA.tmp"
+    tokens = [SimpleNamespace(hex=t * 8) for t in "abcde"]
+    monkeypatch.setattr(module, "uuid", SimpleNamespace(uuid4=Mock(side_effect=tokens)))
+    other = parent / "bbbbbbbb.tmp"
+    other.write_bytes(b"partial")
+    module.durable_write_json(target, VALUE, exclusive=True)
     with pytest.raises(FileExistsError):
-        writer(target, {}, exclusive=True)
+        module.durable_write_json(target, {}, exclusive=True)
     assert json.loads(target.read_bytes()) == VALUE
-    assert other.read_bytes() == b"{"
-    assert set(tmp_path.iterdir()) == {other, target}
+    assert other.read_bytes() == b"partial"
+    assert set(parent.iterdir()) == {other, target}
 
 
-def test_single_unit_staging_never_claims_the_target(tmp_path, monkeypatch):
+def test_exclusive_cleanup_leaves_reused_name_alone(tmp_path, monkeypatch):
     module = importlib.import_module(HARNESS)
-    _long_windows(monkeypatch, module.durable_write_json, parent_units=257)
-    target = tmp_path / "A"
-    for name in "0123456789bcdefghijklmnopqrstuvwxyz":
-        (tmp_path / name).write_bytes(b"other")
-    with pytest.raises(OSError) as error:
-        module.durable_write_json(target, VALUE, exclusive=True)
-    assert not isinstance(error.value, FileExistsError)
-    assert not target.exists()
-    (tmp_path / "z").unlink()
+    parent = _deep(tmp_path)
+    target = parent / "execution.json"
+    link = os.link
+
+    def publish(stage, destination):
+        link(stage, destination)
+        stage.unlink()
+        stage.write_bytes(b"reused")
+        seen.append(stage)
+
+    seen = []
+    monkeypatch.setattr(os, "link", publish)
     module.durable_write_json(target, VALUE, exclusive=True)
     assert json.loads(target.read_bytes()) == VALUE
-    assert not (tmp_path / "z").exists()
+    assert seen[0].read_bytes() == b"reused"
 
 
-def test_short_staging_preserves_replace_retries(tmp_path, monkeypatch, json_writer):
-    _long_windows(monkeypatch, json_writer)
+@pytest.mark.parametrize("existing", [False, True])
+def test_staging_retry_exhaustion_never_publishes(tmp_path, monkeypatch, json_writer, existing):
+    parent = _deep(tmp_path)
+    target = parent / "execution.json"
+    if existing:
+        target.write_bytes(b"old")
+    occupied = parent / "abcdef01.tmp"
+    occupied.write_bytes(b"busy")
+    module = inspect.getmodule(json_writer)
+    token = SimpleNamespace(hex="abcdef01")
+    monkeypatch.setattr(module, "uuid", SimpleNamespace(uuid4=lambda: token))
+    with pytest.raises(OSError, match="No free JSON staging name"):
+        json_writer(target, VALUE)
+    assert occupied.read_bytes() == b"busy"
+    assert target.read_bytes() == b"old" if existing else not target.exists()
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_staging_preserves_replace_retries(tmp_path, monkeypatch, json_writer, deep):
+    tmp_path = _deep(tmp_path, 240) if deep else tmp_path
     module = importlib.import_module(json_writer.__module__)
     target = tmp_path / "record.json"
     target.write_bytes(b"old")
@@ -234,17 +297,19 @@ def test_short_staging_preserves_replace_retries(tmp_path, monkeypatch, json_wri
 @pytest.mark.parametrize("published", [False, True])
 def test_durable_sync_failure_preserves_the_visible_record(tmp_path, monkeypatch, published):
     module = importlib.import_module(HARNESS)
-    windows = _long_windows(monkeypatch, module.durable_write_json)
+    if os.name == "nt":
+        tmp_path = _deep(tmp_path, 240)
     target = tmp_path / "record.json"
     target.write_bytes(b"old")
     failure = OSError(errno.EIO, "sync failed")
-    windows.fsync = Mock(side_effect=None if published else failure)
+    fsync = Mock(side_effect=None if published else failure)
+    monkeypatch.setattr(os, "fsync", fsync)
     sync = Mock(side_effect=failure)
     monkeypatch.setattr(module, "sync_directory", sync)
     with pytest.raises(OSError) as error:
         module.durable_write_json(target, VALUE)
     assert error.value is failure
-    windows.fsync.assert_called_once()
+    fsync.assert_called_once()
     assert sync.call_count == int(published)
     if published:
         assert json.loads(target.read_bytes()) == VALUE
