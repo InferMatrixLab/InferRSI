@@ -161,6 +161,11 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
 
 
 def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monkeypatch):
+    session = json.loads(direct.TASK.read_text(encoding="utf-8"))["session"]
+    limit = session["evaluation_timeout_seconds"]
+    search = session["max_minutes"] * 60 - session["final_reserve_seconds"]
+    clock = [0]
+    monkeypatch.setattr(direct, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     for key in ("BUILDKITE", "BUILDKITE_BUILD_ID", "INFERRSI_CODEX_BASE_URL",
                 "INFERRSI_CODEX_MODEL", "INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
         monkeypatch.delenv(key, raising=False)
@@ -177,6 +182,7 @@ def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monk
 
     def run(command, **kwargs):
         if command[0] == "codex":
+            clock[0] = search - 30
             prompts.append(kwargs["input"].decode())
             event = {"type": "item.completed", "item": {
                 "type": "agent_message", "text": f"idea-{len(prompts)} private-marker",
@@ -184,8 +190,14 @@ def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monk
             kwargs["stdout"].write(json.dumps(event).encode() + b"\n")
             return
         path = Path(command[command.index("--snapshot") - 1])
+        assert float(command[command.index("--timeout-seconds") + 1]) == kwargs["timeout"]
+        remaining = (session["max_minutes"] * 60 if path.parent.name.startswith("final-")
+                     else search) - clock[0]
         if "profile-snapshot" in command:
             profiles.append(path.parent.name)
+            assert kwargs["timeout"] == remaining
+        else:
+            assert kwargs["timeout"] == min(remaining, limit)
         latency = 100 if "baseline" in path.parent.name else 90
         metrics = {"case": {"mean_e2el_ms": latency, "request_throughput": 1}}
         path.write_text(json.dumps({"metrics": metrics, "benchmark_metrics": metrics}))

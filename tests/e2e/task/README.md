@@ -130,6 +130,10 @@ exact RSI Test Git URL and `upstream_ref` to
 `upstream_ref` continue to require upstream main. Branch authorization trusts pipeline
 changes on that branch, including changes to the selected upstream SHA.
 
+Direct Codex caps each baseline, candidate and retest measurement at the
+smaller of `session.evaluation_timeout_seconds` and the remaining phase budget.
+Profiling and agent edits share the search deadline.
+
 Direct Codex runs three independent baseline/candidate pairs in AB/BA/AB
 order. It compares the median per-sweep metrics. Baseline spread is the range
 divided by the median for each scenario's primary metric. If the largest

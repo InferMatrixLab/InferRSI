@@ -270,6 +270,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
         directory.mkdir()
         result = directory / "result.json"
         remaining = cutoff - time.monotonic()
+        # Match the Harness evaluation budget. Profiling uses the search deadline.
+        if phase == "observe-snapshot":
+            remaining = min(remaining, config["session"]["evaluation_timeout_seconds"])
         if remaining <= 0:
             raise TimeoutError("Direct Codex measurement budget expired")
         print(f"Direct Codex measurement: {name} ({phase})", flush=True)
