@@ -310,11 +310,22 @@ def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
     """Read one view and its charts from the currently recorded evidence."""
     source = Path(source).resolve()
     view = load_dashboard(source)
+    if (source / "agent_trace.jsonl").is_file():
+        from .agent_trace import agent_trace_report
+
+        try:
+            view["agent_trace"] = agent_trace_report(source)
+        except (ValueError, OSError, TypeError, KeyError, OverflowError, RecursionError):
+            # A damaged optional sidecar must not prevent rendering the official results.
+            pass
     if "sequential_optimization" in view or "service_optimization" in view:
         from .dashboard_service import service_dashboard_view
         from .optimization_chart import render_service
 
+        trace = view.get("agent_trace")
         view = service_dashboard_view(view)
+        if trace:
+            view["agent_trace"] = trace
         view["translations"] = _translations(translations)
         temporal, view["temporal_note"] = temporal_chart(view)
         summary = view.get("sequential_optimization") or view["service_optimization"]
@@ -376,6 +387,8 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
+                    "__DASHBOARD_AGENT_TRACE__": files("inferrsi").joinpath(
+                        "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
@@ -384,7 +397,7 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
         r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
-        r"ROUND_DECISIONS)__",
+        r"AGENT_TRACE|ROUND_DECISIONS)__",
         lambda match: replacements[match.group()],
         template,
     )

@@ -67,6 +67,7 @@ def session(tmp_path, task, capsys):
     view = json.loads(capsys.readouterr().out)
     assert view["next_action"] == "record_bottleneck_diagnosis"
     assert "session final" in view["instructions"]
+    assert "agent_guidance" not in view
     diagnose(root, capsys)
     return root
 
@@ -74,6 +75,58 @@ def session(tmp_path, task, capsys):
 def diagnose(root, capsys):
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+    from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+
+    before = (session / "state.json").read_bytes()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(["session", "status", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["receipt"]["state"] == "active"
+    assert "agent_guidance" not in view["receipt"]
+    assert "before_wait" in view["agent_guidance"]
+    assert (session / "state.json").read_bytes() == before
+    decision = ["--session", str(session), "--work-id", "audit"]
+    assert main(["trace", "decision", *decision, "--task", "analysis", "--action", "local",
+                 "--reason", "layout_check"]) == 0
+    capsys.readouterr()
+    receipt = submit(session, 2, capsys)
+    assert receipt["receipt"]["completed_rounds"] == 1
+    assert b"agent_guidance" not in (session / "state.json").read_bytes()
+    report = agent_trace_report(session)
+    assert report["guidance"] and report["decisions"][0]["reason"] == "layout_check"
+    snapshot = dashboard_snapshot(session)
+    assert snapshot["data"]["agent_trace"]["overlap"] == report["overlap"]
+    html = render_dashboard(snapshot)
+    assert 'id="agent-observations"' in html and "__DASHBOARD_AGENT_TRACE__" not in html
+    assert "layout_check" in html
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    assert main(["session", "status", "--session", str(session)]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in legacy and legacy["completed_rounds"] == 1
+
+
+def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(session, capsys):
+    assert main([
+        "trace", "decision", "--session", str(session), "--work-id", "draft",
+        "--task", "candidate", "--action", "local", "--reason", "single_change",
+    ]) == 0
+    capsys.readouterr()
+    submit(session, 2, capsys)
+    before = (session / "state.json").read_bytes()
+    assert main(["trace", "report", "--session", str(session)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["call_counts"] == {"benchmarks session round": 1}
+    assert report["decision_counts"] == {"local": 1}
+    assert report["issues"] == {}
+    window, = report["experiments"]
+    assert window["source"].endswith("execution/launch-task.json")
+    assert report["overlap"]["experiment_seconds"] > 0
+    assert report["overlap"]["work_overlap_seconds"] is None
+    assert (session / "state.json").read_bytes() == before
 
 
 def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):

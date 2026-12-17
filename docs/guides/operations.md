@@ -27,6 +27,20 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
+A compatible host can set `INFERRSI_AGENT_GUIDANCE=1` for one task to
+discover CLI components with `plugin capabilities --json`. Use
+[`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+for opt-in local observations in `<session>/agent_trace.jsonl`. Each event is a
+validated, bounded line. These writes are outside the experiment ledger and do not spend
+rounds, approve access, change state or override evidence. Keep the session
+private. Automatic observations are best effort and cover supported managed
+CLI writes after activation. Missing events may reflect incomplete capture.
+Read `trace report --session DIR` offline to compare declared spans with recorded
+experiment windows. Inspect `overlap_intervals` for simultaneous work IDs and
+attempt IDs. The totals count each instant once even when several actors were
+active. A missing interval is not evidence that the agent was idle.
+The fixed-attempt `trace --record-ref` interface is unchanged.
+
 Use `find "<question>"` to look up inference knowledge. Run the `read_args`
 from a relevant hit to read its body. A normal read brings back the selected
 body. Open any supporting file you need by its resource path and revision.

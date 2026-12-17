@@ -518,6 +518,9 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     )
     (cand_pass, _), (cand_fail, _) = candidates
 
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     # Hold quality so wait --until measured returns while quality is still blocked!
     (barrier / "hold-quality").write_text("1", encoding="utf-8")
     r_pass = _op(EvaluateSessionRound(
@@ -576,6 +579,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     assert p_done["quality"] == "completed"
     assert p_done["authoritative"] is False
     assert p_done["verdict"] is None
+    windows = [w for w in agent_trace_report(root)["experiments"] if w["attempt_id"] == aid_pass]
+    assert windows and all(w["scope"] == "box" for w in windows)
+    assert windows[0]["stage"] == "install_check"
+    assert windows[-1]["stage"] == "settling"
+    assert "quality" in {w["stage"] for w in windows}
 
     # Execution record persists cpu_observation (non-authoritative) and raw measurements.samples
     exec_doc = json.loads(
@@ -832,7 +840,8 @@ def test_cli_async_round_and_wait_exit_codes(tmp_path, monkeypatch, capsys):
     cand_a, _ = candidates[0]
 
     parser = build_parser()
-    capsys.readouterr()  # discard session start stdout
+    started = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in started
     (barrier / "hold-measure").write_text("1", encoding="utf-8")
 
     args_submit = parser.parse_args([

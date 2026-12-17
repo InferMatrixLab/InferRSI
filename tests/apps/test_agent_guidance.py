@@ -1,0 +1,129 @@
+"""CPU regressions for optional, read-only component discovery and guidance."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.apps.cli.guidance import guidance, present
+from inferrsi.harness.records import agent_trace
+
+_PLAN = {"task_source": "project", "knowledge_allowed": True, "diagnosis_required": True,
+         "box_round": True}
+_ACTIVE = {"state": "active", "pending": None, "diagnosis": {"id": "one"},
+           "evaluation_mode": "service_reuse"}
+_A, _B = "a" * 32, "b" * 32
+
+
+@pytest.mark.parametrize("source,grant,isolation,offer", [
+    ("benchmark", "1", "1", False), ("project", "", "1", False),
+    ("project", "1", "", False), ("project", "1", "1", True),
+])
+def test_only_authorized_projects_can_offer_subtasks(
+    tmp_path, monkeypatch, source, grant, isolation, offer,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", grant)
+    monkeypatch.setenv("INFERRSI_AGENT_ISOLATED", isolation)
+    plan = {**_PLAN, "task_source": source, "knowledge_allowed": False}
+    hint = guidance(tmp_path, "status", _ACTIVE, plan)
+    before = hint["before_wait"]
+    assert ("consider_independent_subtask" in before["suggestions"]) is offer
+    assert before["while_evaluating"]["materials"] == "target_and_run_only"
+    assert before["while_evaluating"]["managed_find_read"] == "blocked"
+    assert before["while_evaluating"]["new_indexer_ticket"] == "blocked"
+    assert not any("find" in code for code in hint["suggestions"])
+    assert hint["device_availability"] == "unknown"
+
+
+@pytest.mark.parametrize("progress,expected", [
+    (_A, _B), (None, _B), (_B, _A), (_B, None), (None, None),
+])
+def test_unbound_or_stale_progress_is_unknown(tmp_path, progress, expected):
+    view = {**_ACTIVE, "pending": {"async_round": True, "attempt_id": _B},
+            "progress": {"attempt_id": progress, "authoritative": False, "verdict": None,
+                         "clock": "time.time", "schema_version": 1}}
+    hint = guidance(tmp_path, "status", view, _PLAN, expected)
+    assert hint["progress"] == "unknown" and "wait" not in hint and "before_wait" not in hint
+    assert hint["device_availability"] == "unknown"
+
+
+def test_progress_must_match_round_and_stage(tmp_path):
+    progress = {"attempt_id": _B, "round_number": 2, "stage": "measured",
+                "schema_version": 1, "clock": "time.time", "authoritative": False, "verdict": None}
+    view = {**_ACTIVE, "pending": {"async_round": True, "attempt_id": _B, "round_number": 2},
+            "progress": progress}
+    hint = guidance(tmp_path, "status", view, _PLAN, _B)
+    assert hint["progress"] == "provisional" and hint["stage"] == "measured"
+    assert hint["wait"] == f"session wait --attempt {_B} --until settled"
+    for change in ({"stage": "bad"}, {"round_number": 1}, {"clock": "monotonic"},
+                   {"authoritative": True}, {"verdict": "PASS"}):
+        receipt = {**view, "progress": {**progress, **change}}
+        assert guidance(tmp_path, "status", receipt, _PLAN, _B)["progress"] == "unknown"
+
+
+def test_box_before_and_after_submission(tmp_path):
+    assert "--async" in guidance(tmp_path, "status", _ACTIVE, _PLAN)["round"]
+    for change in ({"candidate_static_check": True}, {"candidate_pre_check": "l1"},
+                   {"box_round": False}):
+        assert "--async" not in guidance(tmp_path, "status", _ACTIVE, {**_PLAN, **change})["round"]
+    receipt = {"status": "submitted", "attempt_id": _B, "snapshot_committed": True,
+               "authoritative": False, "verdict": None}
+    hint = guidance(tmp_path, "round", receipt, _PLAN)
+    assert hint["wait"] == f"session wait --attempt {_B} --until settled"
+    assert "prepare_isolated_draft" in hint["before_wait"]["suggestions"]
+    assert "verdict" not in hint and "authoritative" not in hint
+
+
+def test_never_guess_profile_comparability(tmp_path, monkeypatch):
+    from inferrsi.harness import records
+    from inferrsi.harness.analyzer import profile_diagnostics
+
+    (tmp_path / "profile-evidence").mkdir()
+    view = {**_ACTIVE, "rounds": [{"profiling": {"capture_id": "first"}}]}
+    monkeypatch.setattr(records, "load_profile_receipt", lambda root, key: key)
+    assert "summarize_profile" in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+    manifest = tmp_path / "profile-evidence/comparison.json"
+    manifest.write_text("{}", encoding="utf-8")
+    assert "compare_profiles" not in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+
+    manifest.write_text(json.dumps({"candidate": [{"capture_id": "first"}]}))
+
+    def replay(*args, **kwargs):
+        return {"evidence": {"status": status}}
+
+    monkeypatch.setattr(profile_diagnostics, "compare_manifest", replay)
+    status = "unavailable"
+    assert "compare_profiles" not in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+    status = "available"
+    assert "compare_profiles" in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+    manifest.write_text(json.dumps({"candidate": [{"capture_id": "stale"}]}))
+    assert "compare_profiles" not in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+    view["pending"] = {"kind": "round"}
+    assert "compare_profiles" not in guidance(tmp_path, "status", view, _PLAN)["suggestions"]
+
+
+def test_guidance_and_observer_failure_never_mutate_receipts(tmp_path, monkeypatch):
+    args = SimpleNamespace(session=tmp_path, session_action="status")
+    (tmp_path / "plan.json").write_text(json.dumps(_PLAN))
+    (tmp_path / "state.json").write_text("{}")
+    receipt = dict(_ACTIVE, best={"id": 1}, remaining_search_seconds=90, verdict=None)
+    snapshot = json.dumps(receipt)
+    for value in ["", "2", "yes"]:
+        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", value)
+        assert present(args, receipt) is receipt
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert present(args, {"state": "completed"}) == {"state": "completed"}
+    result = present(args, receipt)
+    assert result["receipt"] is receipt
+    assert result["agent_guidance"]["schema_version"] == 1
+    events, invalid = agent_trace.read_events(tmp_path)
+    assert invalid == 0 and events[0]["type"] == "guidance"
+    assert "consider_targeted_find_if_uncertain" in events[0]["suggestions"]
+    (tmp_path / agent_trace.FILENAME).write_bytes(b'{"partial":')
+    assert present(args, receipt)["receipt"] is receipt
+
+    def broken(*a, **kw):
+        raise OSError("full")
+    monkeypatch.setattr(agent_trace, "record_event", broken)
+    assert present(args, receipt)["receipt"] is receipt
+    assert json.dumps(receipt) == snapshot

@@ -1,0 +1,114 @@
+<style>
+#agent-observations{margin:16px 0;padding:18px;border:1px solid #cbdad9;border-radius:12px;background:#fff;color:#19363d;min-width:0}
+#agent-observations[hidden]{display:none}
+#agent-observations h2{margin:0;font-size:17px}
+#agent-observations p{font-size:13px;margin:7px 0 12px;color:#45636a}
+#agent-observations .agent-row{display:grid;grid-template-columns:minmax(68px,18%) minmax(0,1fr);align-items:center;gap:8px;font-size:12px;margin:7px 0}
+#agent-observations .agent-track{position:relative;height:16px;background:#f0f4f5;border-radius:4px;overflow:hidden}
+#agent-observations .agent-bar{position:absolute;top:1px;height:14px;min-width:1px;border-radius:3px}
+#agent-observations details{font-size:13px;overflow-wrap:anywhere;margin-top:10px}
+#agent-observations summary{cursor:pointer;font-weight:600}
+#agent-observations ol{max-height:260px;overflow:auto;margin-bottom:0;padding:0}
+#agent-observations li{display:grid;grid-template-columns:130px 1fr;gap:6px;padding:6px 0;border-top:1px solid #e7eeee;font-variant-numeric:tabular-nums}
+#agent-observations time{color:#546a77;font-size:12px}
+@media(max-width:600px){#agent-observations li{grid-template-columns:1fr;gap:2px}}
+</style>
+<section id="agent-observations" data-no-translate hidden aria-labelledby="agent-observations-title"></section>
+<script>
+function renderAgentTrace(report, language) {
+  const root = document.getElementById('agent-observations');
+  const expanded = root.querySelector('details')?.open;
+  root.replaceChildren();
+  root.hidden = !report;
+  if (!report) return;
+  const tr = (en,zh) => language === 'zh' ? zh : en;
+  const add = (parent,tag,text,cls) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    parent.append(el);
+    return el;
+  };
+  const seconds = n => n == null ? tr('unknown','未知') : n.toFixed(2)+' s';
+  const name = tr('Agent activity during evaluation','评测期间的 Agent 工作');
+  add(root,'h2',name).id='agent-observations-title';
+  const scopes = {process:tr('Process','进程'),measurement:tr('Measurement','测量'),box:'Box'};
+  const summary = Object.entries(report.overlap_by_scope).map(([k,v])=>
+    scopes[k]+' · '+tr('overlap ','重叠 ')+seconds(v.work_overlap_seconds)+' / '+seconds(v.experiment_seconds));
+  add(root,'p',summary.join('  ·  ') || tr('No complete evaluation interval','没有完整评测区间'));
+  const work = report.spans.filter(w => w.end && !w.excluded_reason);
+  const all = [...report.experiments, ...work];
+  if (all.length && !report.issues.clock_conflict) {
+    const from = Math.min(...all.map(w => Date.parse(w.start)));
+    const to = Math.max(...all.map(w => Date.parse(w.end)));
+    const pct = t => 100*(Date.parse(t)-from)/Math.max(1,to-from);
+    const lane = (title, color, rows) => {
+      if (!rows.length) return;
+      const row = add(root,'div','','agent-row');
+      add(row,'span',title);
+      const track = add(row,'div','','agent-track');
+      for (const w of rows) {
+        const bar = add(track,'span','','agent-bar');
+        bar.style.left=pct(w.start)+'%';
+        bar.style.width=(pct(w.end)-pct(w.start))+'%';
+        bar.style.background=color;
+        bar.title=[w.stage,w.work_id,w.attempt_id,w.start,w.end].filter(Boolean).join(' · ');
+      }
+    };
+    lane(tr('Evaluation','评测'),'#355883',report.experiments);
+    lane(tr('Main agent','主 Agent'),'#137970',work.filter(w=>w.kind==='work' && w.actor==='main'));
+    lane(tr('Subagent','子 Agent'),'#7954b6',work.filter(w=>w.kind==='work' && w.actor==='subagent'));
+    lane(tr('Waiting','等待'),'#a06821',work.filter(w=>w.kind==='wait'));
+    lane(tr('Overlap','重叠'),'#177f49',report.overlap_intervals);
+  }
+  if (Object.keys(report.issues).length)
+    add(root,'p',tr('Partial record · unknown intervals excluded','记录不完整，未知区间已排除'));
+  add(root,'p',tr('Recorded intervals only. Overlap does not measure time saved.',
+                   '仅统计有记录的区间。重叠时长不等于节省时间。'));
+  const details=add(root,'details');
+  details.open=!!expanded;
+  add(details,'summary',tr('Decisions, calls and outputs','决策、工具调用与产物'));
+  const list=add(details,'ol');
+  const items=[...report.decisions,...report.artifacts,...report.calls,...report.guidance,...report.spans];
+  items.sort((a,b)=>Date.parse(a.time||a.start)-Date.parse(b.time||b.start));
+  const label = (v) => {
+    const names = {
+      guidance:['Guidance','工具提示'], decision:['Decision','决策'], artifact:['Output','产物'],
+      local:['Local','自己处理'], delegate:['Delegated','委派'], wait:['Wait','等待'], skip:['Skipped','跳过'],
+      main:['Main','主 Agent'], subagent:['Subagent','子 Agent'], work:['Work','工作'],
+      control:['Control','调度'], analysis:['Analysis','分析'], candidate:['Candidate','候选'],
+      knowledge:['Research','知识研究'], other:['Other','其他'], accepted:['Used','已采用'],
+      discarded:['Discarded','未采用'], ok:['Done','完成'], error:['Error','出错'],
+      incomplete:['Incomplete','未完成'], cancelled:['Cancelled','已取消'],
+      start:['Start','启动'], round:['Round','提交评测'], status:['Status','查询状态'],
+      diagnose:['Diagnosis','诊断'], baseline:['Baseline','原版测量'],
+      check_critical_path_and_offsetting_costs:['Check critical path and offsetting costs','检查关键路径和新增开销'],
+      review_delivered_evidence:['Review existing evidence','复核已有证据'],
+      prepare_isolated_draft:['Prepare a separate draft','准备隔离草稿'],
+      consider_targeted_find_if_uncertain:['Look up open questions if needed','按需检索未解决的问题'],
+      consider_independent_subtask:['Consider an independent subtask','考虑委派独立核查'],
+      record_measured_bottleneck:['Record measured bottleneck','登记实测瓶颈'],
+      inspect_existing_measurements_before_editing:['Check measurements first','改代码前检查已有测量'],
+      wait_for_settlement:['Wait for settlement','等待正式结算'],
+      check_original_attempt:['Check original attempt','核对原始评测编号'],
+      consider_independent_final:['Consider independent retest','考虑独立终测'],
+      investigate_quality_before_speed:['Investigate quality first','优先检查质量差异'],
+      verify_target_independently:['Verify target independently','独立复验目标'],
+      summarize_profile:['Summarize profile','查看性能摘要'], compare_profiles:['Compare profiles','对比性能记录']
+    };
+    return Object.hasOwn(names,v) ? tr(...names[v]) : v;
+  };
+  for (const w of items) {
+    const row = add(list,'li');
+    const stamp = w.time || w.start;
+    const time = add(row,'time',new Date(stamp).toISOString().slice(11,23)+' UTC');
+    time.dateTime=stamp;
+    const words = [w.type,w.task,w.actor,w.kind,w.action,w.status,w.outcome,...(w.suggestions || [])];
+    const summary = [...new Set(words.filter(Boolean).map(label))];
+    const duration = w.end ? seconds((Date.parse(w.end)-Date.parse(w.start))/1000) : '';
+    add(row,'span',[w.work_id,w.command,...summary,w.artifact_id,w.reason,duration,w.excluded_reason]
+        .filter(Boolean).join(' · '));
+    if(w.attempt_id) row.title = w.attempt_id;
+  }
+}
+</script>

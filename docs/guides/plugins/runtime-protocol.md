@@ -45,7 +45,32 @@ has `reason_code=null`, while an unavailable one has a nonempty machine code.
 Without importable PyYAML, discovery still exits 0 and reports preview as
 `available=false, reason_code="missing_pyyaml"`.
 
-The initial operation list contains only `task.preview`, using file or
+For clients that understand the extended output, the host sets
+`INFERRSI_AGENT_GUIDANCE=1` for each invocation in the opted-in task.
+Other values keep protocol 1.0 and legacy results. Version 1.1 adds
+`cli_actions`, including component, purpose and prerequisites.
+Each entry lists an ID such as `candidate.evaluate`, a command prefix such as
+`session round`, its principal effect, typical `inputs` and what it `returns`.
+Use the matching CLI help for all flags and local requirements.
+In a managed task, bind Find and Read to the session
+and execute the returned `read_args` directly. The directory does not convey
+authorization, guarantee a valid action at this instant or introduce new RPCs.
+When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
+{"schema_version": 1, ...}}` after normal validation. Without guidance the
+original result is returned directly. The opt-in host can consume hints on
+start, status, diagnosis, baseline, round and wait. Only eligible resident Box
+sessions advertise async submission. Recheck admission on each call.
+
+In an ordinary project, the host can attest explicit assignment permission with
+`INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
+`INFERRSI_AGENT_ISOLATED=1`. Both are required for a delegation suggestion.
+These are advisory inputs only. They do not grant access, start processes or
+relax managed knowledge checks. Packaged tasks never receive that suggestion.
+Set `INFERRSI_AGENT_GUIDANCE=0` to disable both hints and automatic tracing
+even when a trace already exists. Never parse
+`agent_trace.jsonl` as a result, proof of permission, or publication criterion.
+
+The typed operation list contains only `task.preview`, using file or
 [stdin task input](../task-input.md#preview-inline-input). Runtime availability
 is only one prerequisite: the host must support the operation and input location,
 and the current session must authorize access. In particular, this local runtime
