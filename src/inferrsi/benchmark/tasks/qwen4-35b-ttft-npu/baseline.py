@@ -681,6 +681,7 @@ def main(argv=None):
     parser.add_argument("--max-model-len", type=int, default=None)
     parser.add_argument("--extra-serve-arg", action="append", default=[])
     parser.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--watch-parent-stdin", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -733,22 +734,57 @@ def main(argv=None):
     launch_env = dict(os.environ)
     launch_env.update(env_overrides)
     started_utc = _utc_now()
-    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-    proc = subprocess.Popen(command, env=launch_env, **popen_kwargs)
+    popen_kwargs: dict[str, object] = {"stdin": subprocess.DEVNULL}
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    proc_ref: list[subprocess.Popen | None] = [None]
     stop_requested = [False]
+    parent_gone = [False]
+    watching_done = threading.Event()
 
     def _forward_signal(signum, _frame):
         stop_requested[0] = True
-        _signal_process_tree(proc, signum)
+        child = proc_ref[0]
+        if child is not None:
+            _signal_process_tree(child, signum)
 
     prev_term = signal.getsignal(signal.SIGTERM)
     prev_int = signal.getsignal(signal.SIGINT)
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
+    if args.watch_parent_stdin:
+        def _watch_parent_stdin() -> None:
+            try:
+                while True:
+                    chunk = os.read(0, 64)
+                    if not chunk:
+                        break
+            except OSError:
+                pass
+            if watching_done.is_set():
+                return
+            parent_gone[0] = True
+            stop_requested[0] = True
+            if os.name == "posix":
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    pass
+            else:
+                child = proc_ref[0]
+                if child is not None:
+                    _signal_process_tree(child, signal.SIGTERM)
+
+        threading.Thread(target=_watch_parent_stdin, daemon=True).start()
+
     session_server = None
     session_thread = None
     try:
+        if stop_requested[0]:
+            return 1
+        proc = subprocess.Popen(command, env=launch_env, **popen_kwargs)
+        proc_ref[0] = proc
         models_url = f"http://{_url_host(probe_host)}:{args.port}/v1/models"
         started_mono = time.monotonic()
         deadline = started_mono + args.ready_timeout_seconds
@@ -789,15 +825,17 @@ def main(argv=None):
         while proc.poll() is None and not stop_requested[0]:
             time.sleep(0.2)
         if stop_requested[0]:
-            return 0
+            return 1 if parent_gone[0] else 0
         return proc.returncode or 1
     finally:
         cleanup_error: RuntimeError | None = None
         try:
-            _terminate_and_reap(proc)
+            if proc_ref[0] is not None:
+                _terminate_and_reap(proc_ref[0])
         except RuntimeError as err:
             cleanup_error = err
         finally:
+            watching_done.set()
             if session_server is not None:
                 session_server.shutdown()
                 session_server.server_close()

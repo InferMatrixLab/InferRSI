@@ -992,6 +992,7 @@ def main(argv=None):
     parser.add_argument("--prefill-extra-serve-arg", action="append", default=[])
     parser.add_argument("--decode-extra-serve-arg", action="append", default=[])
     parser.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--watch-parent-stdin", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -1061,6 +1062,8 @@ def main(argv=None):
     base_env = dict(os.environ)
     procs: dict[str, subprocess.Popen] = {}
     stop_requested = [False]
+    parent_gone = [False]
+    watching_done = threading.Event()
 
     def _forward_signal(signum, _frame):
         stop_requested[0] = True
@@ -1072,6 +1075,30 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, _forward_signal)
     signal.signal(signal.SIGINT, _forward_signal)
 
+    if args.watch_parent_stdin:
+        def _watch_parent_stdin() -> None:
+            try:
+                while True:
+                    chunk = os.read(0, 64)
+                    if not chunk:
+                        break
+            except OSError:
+                pass
+            if watching_done.is_set():
+                return
+            parent_gone[0] = True
+            stop_requested[0] = True
+            if os.name == "posix":
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    pass
+            else:
+                for child in list(procs.values()):
+                    _signal_process_tree(child, signal.SIGTERM)
+
+        threading.Thread(target=_watch_parent_stdin, daemon=True).start()
+
     session_server = None
     session_thread = None
     try:
@@ -1079,10 +1106,16 @@ def main(argv=None):
         started_mono = time.monotonic()
         deadline = started_mono + args.ready_timeout_seconds
 
-        popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+        popen_kwargs: dict[str, object] = {"stdin": subprocess.DEVNULL}
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        if stop_requested[0]:
+            return 1
         procs["prefill"] = subprocess.Popen(
             commands["prefill"], env=_child_env(base_env, envs["prefill"]), **popen_kwargs
         )
+        if stop_requested[0]:
+            return 1
         procs["decode"] = subprocess.Popen(
             commands["decode"], env=_child_env(base_env, envs["decode"]), **popen_kwargs
         )
@@ -1095,7 +1128,7 @@ def main(argv=None):
 
         prefill_ready = None
         decode_ready = None
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not stop_requested[0]:
             if procs["prefill"].poll() is not None:
                 return procs["prefill"].returncode or 1
             if procs["decode"].poll() is not None:
@@ -1107,7 +1140,7 @@ def main(argv=None):
                     identity["served_model_name"],
                     timeout=min(5.0, remaining),
                 )
-            if decode_ready is None:
+            if decode_ready is None and not stop_requested[0]:
                 decode_ready = probe_models_endpoint(
                     decode_models_url,
                     identity["served_model_name"],
@@ -1118,6 +1151,7 @@ def main(argv=None):
                 and decode_ready is not None
                 and procs["prefill"].poll() is None
                 and procs["decode"].poll() is None
+                and not stop_requested[0]
             ):
                 break
             elapsed = time.monotonic() - started_mono
@@ -1128,6 +1162,7 @@ def main(argv=None):
             or decode_ready is None
             or procs["prefill"].poll() is not None
             or procs["decode"].poll() is not None
+            or stop_requested[0]
         ):
             return procs["prefill"].returncode or procs["decode"].returncode or 1
 
@@ -1135,7 +1170,7 @@ def main(argv=None):
             commands["proxy"], env=_child_env(base_env, envs["proxy"]), **popen_kwargs
         )
         proxy_ready = None
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not stop_requested[0]:
             if any(p.poll() is not None for p in procs.values()):
                 break
             remaining = max(0.2, deadline - time.monotonic())
@@ -1149,13 +1184,14 @@ def main(argv=None):
                     proxy_healthcheck_url,
                     timeout=min(5.0, max(0.2, deadline - time.monotonic())),
                 )
-                if models_ok is not None
+                if models_ok is not None and not stop_requested[0]
                 else None
             )
             if (
                 models_ok is not None
                 and health_ok is not None
                 and all(p.poll() is None for p in procs.values())
+                and not stop_requested[0]
             ):
                 proxy_ready = dict(models_ok)
                 proxy_ready["healthcheck"] = health_ok
@@ -1164,7 +1200,11 @@ def main(argv=None):
             elapsed = time.monotonic() - started_mono
             time.sleep(0.2 if elapsed < 5.0 else 1.0)
 
-        if proxy_ready is None or any(p.poll() is not None for p in procs.values()):
+        if (
+            proxy_ready is None
+            or any(p.poll() is not None for p in procs.values())
+            or stop_requested[0]
+        ):
             for role in ("proxy", "prefill", "decode"):
                 rc = procs[role].poll()
                 if rc is not None:
@@ -1202,7 +1242,7 @@ def main(argv=None):
             time.sleep(0.1)
 
         if stop_requested[0]:
-            return 0
+            return 1 if parent_gone[0] else 0
         for role in ("proxy", "prefill", "decode"):
             rc = procs[role].poll()
             if rc is not None:
@@ -1219,6 +1259,7 @@ def main(argv=None):
                     except RuntimeError as err:
                         cleanup_errors.append(f"{role}: {err}")
         finally:
+            watching_done.set()
             if session_server is not None:
                 session_server.shutdown()
                 session_server.server_close()

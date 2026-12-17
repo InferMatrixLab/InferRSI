@@ -2379,6 +2379,7 @@ def evaluate(
             "full",
             "--ready-timeout-seconds",
             str(ready_timeout_seconds),
+            "--watch-parent-stdin",
         ]
         if max_model_len is not None:
             launch_cmd.extend(["--max-model-len", str(max_model_len)])
@@ -2398,6 +2399,7 @@ def evaluate(
             proc = subprocess.Popen(
                 launch_cmd,
                 env=launch_env,
+                stdin=subprocess.PIPE,
                 stdout=log_stream,
                 stderr=subprocess.STDOUT,
                 **popen_kwargs,
@@ -2445,11 +2447,18 @@ def evaluate(
                     )
                 collected_ok = True
             finally:
-                launcher_rc = _stop_launcher_process(
-                    proc,
-                    serving_pgids=serving_pgids,
-                    require_zero_exit=collected_ok,
-                )
+                try:
+                    launcher_rc = _stop_launcher_process(
+                        proc,
+                        serving_pgids=serving_pgids,
+                        require_zero_exit=collected_ok,
+                    )
+                finally:
+                    if proc.stdin is not None:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
 
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30

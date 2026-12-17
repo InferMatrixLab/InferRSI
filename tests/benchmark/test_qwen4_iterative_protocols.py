@@ -19,6 +19,7 @@ import pytest
 from inferrsi.apps.cli import main as cli_main
 from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
+from inferrsi.harness.executor._ordinary import execute_ordinary
 from tests.benchmark.engineering_task_support import load_task_module
 from tests.fixtures.diagnosis import diagnosis_args
 
@@ -2375,3 +2376,188 @@ def test_caller_local_exclude_prebuilt_artifact_scores_and_detects_mid_session_d
         mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
         with pytest.raises(ValueError, match="Staged prebuilt vllm_ascend artifacts"):
             mod["assess"](fast_dir, settings, {"status": "completed", "returncode": 0})
+
+
+def _distinct_free_ports(count: int) -> list[int]:
+    sockets = []
+    try:
+        ports = []
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+            ports.append(int(sock.getsockname()[1]))
+        return ports
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def _port_reusable(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", port))
+            listener.listen(1)
+            return True
+        except OSError:
+            return False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX detached-session SIGKILL timeout semantics")
+@pytest.mark.parametrize("label", ["ttft", "pd"])
+def test_harness_timeout_tears_down_detached_serving_groups_and_frees_ports(
+    label, tmp_path, monkeypatch
+):
+    if label == "ttft":
+        fx = _build_ttft_fixture(tmp_path / "ttft", monkeypatch)
+        bench_mod = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+        ports = _distinct_free_ports(1)
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--port",
+            str(ports[0]),
+        ]
+        slow_edits = {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 10.0\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+            )
+        }
+        fast_edits = {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+            )
+        }
+        check_ports = ports
+    else:
+        fx = _build_pd_fixture(tmp_path / "pd", monkeypatch)
+        bench_mod = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+        ports = _distinct_free_ports(5)
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--prefill-devices",
+            "0,1",
+            "--decode-devices",
+            "2,3",
+            "--proxy-port",
+            str(ports[0]),
+            "--prefill-port",
+            str(ports[1]),
+            "--decode-port",
+            str(ports[2]),
+            "--prefill-kv-port",
+            str(ports[3]),
+            "--decode-kv-port",
+            str(ports[4]),
+        ]
+        slow_edits = {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 4.0\n"}
+        fast_edits = {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"}
+        check_ports = ports[:3]
+
+    session_root = tmp_path / f"session-timeout-{label}"
+    frozen = session_root / "frozen"
+    shutil.copytree(fx["task_dir"], frozen)
+    proto_sha = _sha256(frozen / "optimization.py")
+    settings = run_task_protocol(
+        frozen,
+        proto_sha,
+        "validate_arguments",
+        arguments=eval_args,
+    )
+    attempt_dir = session_root / "rounds" / "001"
+    attempt_dir.mkdir(parents=True)
+    patch_text = _make_patch_from_repo(fx["repo"], fx["commit"], slow_edits)
+    (attempt_dir / "candidate.py").write_text(repr(patch_text), encoding="utf-8")
+
+    plan = {
+        "task_source": "benchmark",
+        "python": sys.executable,
+        "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 6.0,
+        "evaluation_settings": settings,
+        "frozen_files": {"optimization.py": proto_sha},
+    }
+    record = execute_ordinary(session_root, attempt_dir, plan, time.time() + 30.0)
+    assert record["status"] == "timeout"
+    assert record["returncode"] == -9
+
+    meas = attempt_dir / "measurement"
+    cand_ident_path = meas / "candidate-identity.json"
+    assert cand_ident_path.is_file()
+    assert not (meas / "result.json").exists()
+    assert not (meas / "checkout-receipt.json").exists()
+
+    ident = json.loads(cand_ident_path.read_bytes())
+    if label == "ttft":
+        serving_pgids = [int(ident["launch_pid"])]
+    else:
+        serving_pgids = [int(v) for v in ident["launch_pids"].values()]
+
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        groups_gone = all(not bench_mod._pgroup_exists(pgid) for pgid in serving_pgids)
+        ports_free = all(_port_reusable(port) for port in check_ports)
+        if groups_gone and ports_free:
+            break
+        time.sleep(0.1)
+
+    for pgid in serving_pgids:
+        assert bench_mod._pgroup_exists(pgid) is False, f"serving pgroup {pgid} survived timeout"
+    for port in check_ports:
+        assert _port_reusable(port) is True, f"port {port} still occupied after timeout"
+
+    verdict = run_task_protocol(
+        frozen,
+        proto_sha,
+        "assess",
+        directory=str(attempt_dir),
+        settings=settings,
+        execution=record,
+    )
+    assert verdict["status"] == "infrastructure_failure"
+    assert verdict["verdict"] == "INCONCLUSIVE"
+    assert verdict["score"] is None
+
+    followup_dir = session_root / "rounds" / "002"
+    followup_dir.mkdir(parents=True)
+    fast_patch = _make_patch_from_repo(fx["repo"], fx["commit"], fast_edits)
+    (followup_dir / "candidate.py").write_text(repr(fast_patch), encoding="utf-8")
+    followup_plan = {**plan, "evaluation_timeout_seconds": 60.0}
+    followup_record = execute_ordinary(
+        session_root, followup_dir, followup_plan, time.time() + 60.0
+    )
+    assert followup_record["status"] == "completed"
+    assert followup_record["returncode"] == 0
+    followup_verdict = run_task_protocol(
+        frozen,
+        proto_sha,
+        "assess",
+        directory=str(followup_dir),
+        settings=settings,
+        execution=followup_record,
+    )
+    assert followup_verdict["status"] == "completed"
+    assert followup_verdict["verdict"] == "PASS"
+    assert followup_verdict["eligible"] is True
