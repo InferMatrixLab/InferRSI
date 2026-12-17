@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "plan_digest": "11b24e225623f3023d56c8c3b72a5c19cd595edadbdb67c82c515238a86f3bb5",
+  "round": 4,
+  "candidate_receipt": {
+    "id": "det-r4-paired_confirmed_regression-0.5",
+    "version": 1,
+    "weights": {
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.5,
+      "paired_uncertain_share": 0.0,
+      "min_share": 0.0
+    },
+    "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+  },
+  "proposal": {
+    "parent_rule_id": "default",
+    "parent_config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad",
+    "candidate_id": "det-r4-paired_confirmed_regression-0.5",
+    "weight_overrides": {
+      "paired_confirmed_regression": 0.5
+    },
+    "hypothesis": "Deterministic coordinate control: increase paired_confirmed_regression from 0 to 0.5 within frozen bounds.",
+    "cited_evidence": [
+      {
+        "evidence_id": "h0-dev-baseline",
+        "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+      }
+    ],
+    "applicability": "Offline CPU paired-Profile coordinate-control candidate scoped to the frozen development suite."
+  },
+  "dev_top_k_hit_rate": 1.0,
+  "dev_report_path": "rounds/round-0004/dev_report.json",
+  "rerun_report_path": "rounds/round-0004/rerun_report.json",
+  "weight_key": "[[\"min_share\",0.0],[\"paired_candidate_share\",1.0],[\"paired_confirmed_regression\",0.5],[\"paired_uncertain_share\",0.0]]",
+  "round_record": {
+    "round": 4,
+    "delivery_context_sha256": "d0f5163f864231acde34521f92292223b162db82f0ab6baeb9fae1413aca0829",
+    "delivered_evidence_count": 1,
+    "omitted_evidence_count": 0,
+    "candidate_id": "det-r4-paired_confirmed_regression-0.5",
+    "candidate_config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03",
+    "weight_overrides": {
+      "paired_confirmed_regression": 0.5
+    },
+    "hypothesis": "Deterministic coordinate control: increase paired_confirmed_regression from 0 to 0.5 within frozen bounds.",
+    "cited_evidence": [
+      {
+        "evidence_id": "h0-dev-baseline",
+        "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+      }
+    ],
+    "dev_evaluated": true,
+    "dev_conclusion": "improved",
+    "dev_top_k_hit_rate": 1.0,
+    "dev_delta_top_k_hit_rate": 0.41666666666666663,
+    "dev_selection": {
+      "decision": "advance_to_rerun",
+      "reason": "development_improved",
+      "scope": "offline_cpu_paired_profile_only"
+    },
+    "rerun_decision": {
+      "decision": "freeze_for_holdout",
+      "reason": "rerun_confirmed",
+      "scope": "offline_cpu_paired_profile_only"
+    },
+    "outcome": "frozen_for_holdout",
+    "reason": "rerun_confirmed"
+  },
+  "deterministic_charge": {
+    "job_id": "deterministic-r0004",
+    "round": 4,
+    "charged_units": 1.0
+  }
+}
