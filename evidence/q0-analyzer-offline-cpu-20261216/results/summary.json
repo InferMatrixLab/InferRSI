@@ -211,7 +211,6 @@
     ],
     "top_k": 1
   },
-  "independent_goal_acceptance_reviewer": "Dong1017",
   "is_formal_l4_pass": false,
   "label_author": "fake0fan",
   "label_source": "synthetic_injected_cause",
