@@ -4,6 +4,9 @@ import hashlib
 import os
 import secrets
 import stat
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -46,12 +49,12 @@ def test_staging_at_windows_path_boundary(tmp_path, monkeypatch, length, relativ
 
     def publish(source, target):
         stage = Path(source)
-        assert stage.parent.resolve() == root.resolve()
+        assert stage.parent.samefile(root)
         if length == 235:
             assert _units(stage) == 259 and stage.suffix == ".tmp"
         else:
-            assert _units(stage) < 260 and not stage.suffix
-            assert stage.name[0].lower() != target.name[0].lower()
+            assert str(stage).startswith("\\\\?\\")
+            assert len(stage.stem) == 8 and stage.suffix == ".tmp"
         staged.append(target)
         replace(source, target)
 
@@ -69,21 +72,24 @@ def test_staging_at_windows_path_boundary(tmp_path, monkeypatch, length, relativ
     (False, False, ".dashboard-abc12345.tmp"),
     pytest.param(False, False, ".DASHBOARD-ABC12345.TMP", marks=_WINDOWS),
     pytest.param(False, False, ".DASHBOARD-ABC12345.TMP. ", marks=_WINDOWS),
-    pytest.param(True, False, "ABC12345", marks=_WINDOWS),
-    pytest.param(True, True, "A", marks=_WINDOWS),
+    pytest.param(True, False, "ABC12345.TMP", marks=_WINDOWS),
+    pytest.param(True, True, "ABC12345.TMP", marks=_WINDOWS),
 ])
 def test_exclude_target_and_retry_occupied_sibling(tmp_path, monkeypatch, short, intake, leaf):
-    root = _directory(tmp_path, 247) if short else tmp_path
+    root = _directory(tmp_path, 246) if short else tmp_path
     target = root / leaf
-    sibling = root / ("def67890" if short else ".dashboard-def67890.tmp")
+    sibling = root / ("def67890.tmp" if short else ".dashboard_def67890.tmp")
     sibling.write_bytes(b"keep")
-    tokens = iter("abc12345def67890febc5678")
-    monkeypatch.setattr(secrets, "choice", lambda _: next(tokens))
+    if short:
+        tokens = iter("abc12345def67890febc5678")
+        monkeypatch.setattr(secrets, "choice", lambda _: next(tokens))
+    else:
+        monkeypatch.setattr(tempfile, "_name_sequence", iter(["def67890", "febc5678"]))
     replace = os.replace
 
     def publish(source, destination):
         assert not os.path.lexists(target)
-        assert Path(source).name == ("febc5678" if short else ".dashboard-febc5678.tmp")
+        assert Path(source).name == ("febc5678.tmp" if short else ".dashboard_febc5678.tmp")
         if os.name != "nt":
             assert stat.S_IMODE(Path(source).stat().st_mode) == 0o600
         replace(source, destination)
@@ -107,7 +113,6 @@ def test_one_unit_staging_budget(tmp_path, monkeypatch, intake):
     occupied = "0123456789abcdefghijklmnopqrstuvwy_"
     for name in occupied:
         (root / name).write_bytes(b"keep")
-    monkeypatch.setattr(secrets, "randbelow", lambda _: 0)
     if intake:
         digest = write_record(target, {"task": "推理"})
         assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
@@ -126,7 +131,7 @@ def test_do_not_generate_a_long_stage_with_the_target_as_its_short_alias(tmp_pat
 
     def publish(source, destination):
         assert not os.path.lexists(target)
-        assert len(Path(source).name) <= 8 and "~" not in Path(source).name
+        assert len(Path(source).stem) == 8 and "~" not in Path(source).name
         replace(source, destination)
 
     monkeypatch.setattr(os, "replace", publish)
@@ -216,3 +221,104 @@ def test_reject_dangling_output_link(tmp_path):
     with pytest.raises(ValueError, match="symbolic link"):
         _write_view_document(link, _HTML, generator=_DASHBOARD)
     assert link.is_symlink() and list(tmp_path.iterdir()) == [link]
+
+
+_RACER = """
+import sys
+from pathlib import Path
+
+from inferrsi.apps.cli.task_intake import write_record
+
+try:
+    print(write_record(Path(sys.argv[1]), {"writer": "B"}))
+except PermissionError as exc:
+    if exc.winerror != 5 or exc.filename2 != sys.argv[1]:
+        raise
+    print("busy")
+"""
+
+
+@_WINDOWS
+@pytest.mark.parametrize("intake", [False, True])
+@pytest.mark.parametrize("depth", [236, 257])
+def test_active_stage_cannot_be_replaced_by_another_writer(tmp_path, monkeypatch, intake, depth):
+    root = _directory(tmp_path, depth)
+    target = root / ("intake.json" if depth == 236 else "x")
+    replace = os.replace
+    results = []
+    expected = b'{\n  "writer": "B"\n}\n'
+
+    def publish(source, destination):
+        assert destination == target
+        alias = root / Path(source).name.upper()
+        if depth == 257:
+            alias = Path("\\\\?\\" + str(alias))
+        else:
+            assert _units(alias) < 260
+        contender = subprocess.run(
+            [sys.executable, "-c", _RACER, str(alias)], check=True,
+            cwd=Path(__file__).resolve().parents[2] / "src",
+            text=True, capture_output=True, timeout=30,
+        )
+        replace(source, destination)
+        monkeypatch.setattr(os, "replace", replace)
+        assert not alias.exists()
+        assert write_record(alias, {"writer": "B"}) == hashlib.sha256(expected).hexdigest()
+        results.append((alias, contender.stdout.strip()))
+
+    monkeypatch.setattr(os, "replace", publish)
+    if intake:
+        digest = write_record(target, {"writer": "A"})
+        assert target.read_bytes() == b'{\n  "writer": "A"\n}\n'
+        assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
+    else:
+        _write_view_document(target, _HTML, generator=_DASHBOARD)
+        assert target.read_text() == _HTML
+    alias, status = results.pop()
+    assert status == "busy"
+    assert alias.read_bytes() == expected
+
+
+@_WINDOWS
+def test_long_intake_name_does_not_overflow_component_limit(tmp_path):
+    target = Path("\\\\?\\" + str(tmp_path)) / ("x" * 255)
+    digest = write_record(target, {"task": "new"})
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+    assert list(target.parent.iterdir()) == [target]
+
+
+@_WINDOWS
+def test_descriptor_conversion_error_discards_stage(tmp_path, monkeypatch):
+    import msvcrt
+
+    root = _directory(tmp_path, 247)
+
+    def fail(*args):
+        raise OSError("cannot convert descriptor")
+
+    monkeypatch.setattr(msvcrt, "open_osfhandle", fail)
+    with pytest.raises(OSError, match="cannot convert descriptor"):
+        write_record(root / "intake.json", {})
+    assert not list(root.iterdir())
+
+
+@_WINDOWS
+@pytest.mark.parametrize("published", [False, True])
+def test_cleanup_leaves_reused_name_alone(tmp_path, monkeypatch, published):
+    root = _directory(tmp_path, 257)
+    target = root / "x"
+    moved = []
+    replace = os.replace
+
+    def fail_after_move(source, destination):
+        replace(source, destination if published else root / "y")
+        source.write_bytes(b"written by B")
+        moved.append(source)
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "replace", fail_after_move)
+    with pytest.raises(OSError, match="injected"):
+        write_record(target, {"task": "A"})
+    assert moved.pop().read_bytes() == b"written by B"
+    assert target.exists() == published
+    assert (root / "y").exists() != published

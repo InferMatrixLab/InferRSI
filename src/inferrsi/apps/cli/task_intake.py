@@ -10,16 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import uuid
-from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
 
 from ...knowledge.atomic.generation import InstalledGeneration
 from ...knowledge.atomic.reader import AtomicReader
-from ..storage._staging import create_staging_file, ensure_output_parent
+from ..storage._staging import ensure_output_parent, staged
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
 
@@ -103,15 +101,8 @@ def write_record(path: Path, record: dict) -> str:
     path = Path(path)
     ensure_output_parent(path)
     raw = _payload(record).encode("utf-8")
-    descriptor, temp = create_staging_file(path, path.name)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(raw)
-        os.replace(temp, path)
-    except BaseException:
-        with suppress(OSError):
-            temp.unlink()
-        raise
+    with staged(path, path.name, "wb") as stream:
+        stream.write(raw)
     return hashlib.sha256(raw).hexdigest()
 
 
