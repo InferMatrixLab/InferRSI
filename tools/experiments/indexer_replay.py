@@ -160,7 +160,38 @@ def judgments(review):
     return common, direct, "disputed" if a or b else absent
 
 
-def replay():
+def load_expanded(root, original, scopes):
+    """Read only frozen ballots. The subsequent spot check never supplies labels."""
+    data = (root / "cases.jsonl").read_bytes()
+    digest = (root / "cases.sha256").read_text().split()[0]
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("Changed frozen input: expanded/cases.jsonl")
+    cases = [json.loads(line) for line in data.splitlines()]
+    for field in ("id", "url", "query", "merge"):
+        values = {case[field] for case in cases}
+        if len(values) != len(cases) or values.intersection(c.get(field) for c in original):
+            raise ValueError(f"Duplicate expanded {field}")
+    for case in cases:
+        group = case["group"]
+        if group not in {"C", "A", "I", "V"} or case["backend"] != (
+            "ascend" if group == "A" else "cuda"
+        ):
+            raise ValueError("Invalid expanded workload")
+        eligible = set(scopes[case["backend"]])
+        for votes in (case["codex"], case["fable"]):
+            if votes is not None and not votes.keys() <= eligible:
+                raise ValueError("Out-of-scope nomination")
+    return cases, digest
+
+
+def expanded_targets(case):
+    left, right = case["codex"], case["fable"]
+    if left is None or right is None:
+        return set(), "incomplete"
+    return left.keys() & right.keys(), "disputed" if left or right else "no_nomination"
+
+
+def replay(*, expanded=False):
     manifest, cases, pilot, reviews = load_inputs()
     plan = {"ranking_policy": DEFAULT_RANKING_POLICY.receipt()}
     policy = resolve_frozen_ranking(plan, managed_ranking_policy)
@@ -170,41 +201,59 @@ def replay():
     scopes, refs = inventory(root, manifest)
     reader = KnowledgeReader(skill_root=root, store=None, include_package=True)
     k = manifest["limit"]
+    if expanded:
+        cases, digest = load_expanded(FIXTURES / "expanded", cases, scopes)
+        manifest["inputs"]["expanded/cases.jsonl"] = digest
     results = {}
     for case in cases:
         key = case["id"]
         eligible = scopes[case["backend"]]
         ranking = observe(reader, case, eligible, refs, manifest, plan, policy)
-        useful, direct, reason = judgments(reviews[key])
-        grades = {
-            "reviewed": grade(ranking, useful, eligible, k, unresolved=reason),
-            "direct": grade(ranking, direct, eligible, k, unresolved="no_direct_match"),
-        }
-        if key in pilot:
-            grades["pilot"] = grade(ranking, pilot[key], eligible, k)
+        if expanded:
+            targets, reason = expanded_targets(case)
+            grades = {"expanded": grade(ranking, targets, eligible, k, unresolved=reason)}
+        else:
+            useful, direct, reason = judgments(reviews[key])
+            grades = {
+                "reviewed": grade(ranking, useful, eligible, k, unresolved=reason),
+                "direct": grade(ranking, direct, eligible, k, unresolved="no_direct_match"),
+            }
+            if key in pilot:
+                grades["pilot"] = grade(ranking, pilot[key], eligible, k)
         expected = set().union(*(x["eligible"] for x in grades.values()))
         results[key] = {
             "query": case["query"], "source": case["url"], "backend": case["backend"],
-            "modality": case["modality"], "grades": grades, "top": ranking[:k],
+            "grades": grades, "top": ranking[:k],
             "unreadable_at_k": sum(not h["readable"] for h in ranking[:k]),
             "diagnostic": [dict(h, rank=i) for i, h in enumerate(ranking, 1)
                            if i > k and h["id"] in expected],
         }
 
+        if expanded:
+            results[key].update(group=case["group"], pr=case["pr"])
+        else:
+            results[key]["modality"] = case["modality"]
+
+    labels = ("expanded",) if expanded else ("pilot", "reviewed", "direct")
+    workloads = {c["id"]: c.get("group", c["id"][0]) for c in cases}
     groups = {}
-    for label in ("pilot", "reviewed", "direct"):
+    for label in labels:
         rows = {i: x["grades"][label] for i, x in results.items() if label in x["grades"]}
         groups[label] = {"all": summary(list(rows.values()))}
         for prefix in ("C", "A", "I", "V"):
-            groups[label][prefix] = summary([v for i, v in rows.items() if i.startswith(prefix)])
+            members = [v for i, v in rows.items() if workloads[i] == prefix]
+            groups[label][prefix] = summary(members)
     return {"manifest": manifest, "scopes": scopes, "summary": groups, "results": results}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit the full per-query report")
+    parser.add_argument(
+        "--expanded", action="store_true", help="run the separate issue-title development set only"
+    )
     args = parser.parse_args()
-    report = replay()
+    report = replay(expanded=args.expanded)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return

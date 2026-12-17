@@ -227,21 +227,28 @@ temporary local stores and processes only. Run `python -m pytest tests/harness/t
 
 Benchmark maintainers own the read-only Indexer replay until the fixed suite is retired.
 Run `python -m tools.experiments.indexer_replay` in an editable checkout. It prints scores or
-a JSON report to stdout and rejects changed inputs, policy or corpus. The separate
-`knowledge/evaluate_indexer.py` compares worktrees and timings. Check the ranking replay
-offline with `python -m pytest tests/benchmark/test_indexer_replay.py`.
+a JSON report to stdout and rejects changed inputs, policy or corpus. Add `--expanded` for
+the [separate development set](../tests/fixtures/indexer/inference/expanded/README.md).
+Use `knowledge/evaluate_indexer.py` to compare worktrees and timings. Check both sets offline
+with `python -m pytest tests/benchmark/test_indexer_replay.py tests/benchmark/test_indexer_expanded.py`.
 
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
-outputs cannot replace device evidence. Only the Realtime probe needs a designated service and
-explicit permission to use it. Run `python -m pytest tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py`.
+outputs cannot replace device evidence. The Realtime probe requires a designated service and
+explicit permission to use it.
+Benchmark maintainers own the [Qwen HTTP container](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
+It provides a disposable Ascend environment for an individual evaluation or a standard
+benchmark session. Results are copied out before cleanup. Run
+`python -m pytest tests/apps/test_direction_alpha_replay.py tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py tests/benchmark/test_qwen_http.py`.
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
+| [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
 

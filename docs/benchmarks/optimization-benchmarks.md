@@ -29,10 +29,11 @@ retained outputs and manages the lifecycle; it does not invent project acceptanc
 
 Before starting a session, use `inferrsi benchmarks list --iterative` to list
 installed tasks with an `optimization.py` file at the task package root.
-The current list contains `moe-forward-npu` and `qwen21-denoise-npu`.
+The current list contains `moe-forward-npu`, `qwen21-denoise-npu` and
+[`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http).
 TTS currently exposes its single-candidate task entry.
 
-For paired knowledge on/off experiments over both tasks, use the Apps
+For paired knowledge on/off experiments over the default MoE and denoising tasks, use the Apps
 [`benchmarks compare` workflow](benchmark-comparison.md). It reuses this session
 lifecycle and collects complete optimization traces and independent finals.
 
@@ -60,6 +61,9 @@ cleanup margin; increase all related budgets together when longer queues are exp
 Final evaluation reserves one evaluation timeout from the total budget by
 default; `--final-reserve-seconds` changes that explicit reservation. Use
 `--knowledge off` for a condition that disables managed knowledge retrieval.
+A packaged session runs `exact` rounds unless `--round-mode up_to` lets `final`
+run before the round budget with an explicit stop reason; a
+[direction policy](../guides/optimization-direction-policy.md) requires `up_to`.
 
 ## Diagnose the bottleneck and propose a change
 
@@ -141,6 +145,20 @@ Repeat this operation until the declared round budget is consumed. Use
 `session status --session ./outputs/qwen-rsi` to inspect progress. Each call
 evaluates a newly retained candidate snapshot and returns independent feedback.
 Refresh the diagnosis when new measurements identify a different bottleneck.
+
+### Hand later rounds to a direction policy
+
+After the search has plateaued under a frozen rule, an optional direction policy
+chooses which declared mechanism each later round tests. Start with
+`--direction-policy <policy.json>` and `--round-mode up_to`. While the policy is
+`armed`, rounds proceed as above. Once `session status` reports it `active`, each
+`session round` must cite the current decision with `--direction-receipt` and
+declare the mechanism it implements with `--mechanism-id`. If the direction is
+infeasible, pass both flags and a supporting `--reason` to
+`session exclude-mechanism`. The policy then reselects without spending an
+attempt. After the declared attempt cap only
+`final` remains. See the
+[direction policy guide](../guides/optimization-direction-policy.md).
 
 ### A failed experiment can leave a usable best candidate
 

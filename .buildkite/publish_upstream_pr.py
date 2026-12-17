@@ -96,6 +96,8 @@ def _ensure_publication_branch(git, ref, baseline):
 
 
 def _validation_section(manifest, benchmark, build_url):
+    from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
     attempt = manifest["final_attempt_id"]
     if not re.fullmatch(r"[0-9a-f]{32}", attempt):
         raise ValueError("Invalid final retest attempt ID")
@@ -111,7 +113,6 @@ def _validation_section(manifest, benchmark, build_url):
         f"{case}.c{concurrency}" for case in benchmark["upstream_cases"]
     }
     directions = benchmark["metrics"]
-    tolerance = benchmark["performance_gate"]["max_regression_pct"]
     labels = {
         "mean_e2el_ms": "Mean E2E latency (ms)",
         "request_throughput": "Request throughput (req/s)",
@@ -132,7 +133,7 @@ def _validation_section(manifest, benchmark, build_url):
         comparisons = measurement["comparison"]
         if not workloads or comparisons.keys() != workloads:
             raise ValueError("Final measurements do not match the configured workloads")
-        gains = []
+        verified = {}
         for workload, rows in sorted(comparisons.items()):
             if not re.fullmatch(r"[\w.-]+", workload) or rows.keys() != directions.keys():
                 raise ValueError("Final measurements do not match the configured metrics")
@@ -146,12 +147,15 @@ def _validation_section(manifest, benchmark, build_url):
                                or value <= 0 for value in (before, after))):
                     raise ValueError("Invalid final measurement comparison")
                 change = (after / before - 1) * 100
-                gains.append(-change if direction == "minimize" else change)
                 lines.append(
                     f"| {sample} | `{workload}` | {labels.get(metric, metric)} | "
                     f"{before:.3f} | {after:.3f} | {change:+.2f}% |"
                 )
-        if not gains or max(gains) <= 0 or min(gains) < -tolerance - 1e-9:
+            verified[workload] = compare_metrics(
+                {key: row["candidate"] for key, row in rows.items()},
+                {key: row["baseline"] for key, row in rows.items()}, directions,
+            )
+        if not performance_gate(verified, **benchmark["performance_gate"])["passed"]:
             raise ValueError("Final measurements do not satisfy the publication performance gate")
     if build_url:
         if not re.fullmatch(r"https://buildkite\.com/[\w-]+/[\w-]+/builds/\d+/?", build_url):

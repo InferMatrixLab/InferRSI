@@ -8,13 +8,10 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-# Use the trial in this verifier checkout, including during its move into the benchmark package.
 HERE = Path(__file__).resolve().parent
-if (HERE / "omni_bench_trial.py").is_file():
-    import omni_bench_trial as trial
-else:
-    sys.path.insert(0, str(HERE.parents[1] / "src"))
-    from inferrsi.benchmark.omni_http import trial
+sys.path.insert(0, str(HERE.parents[1] / "src"))
+
+from inferrsi.benchmark.omni_http import trial  # noqa: E402
 
 NAME = "A2 / Qwen-Image evidence"
 TASK = trial.read_json(HERE / "task" / "qwen-image-21-turbo-agent.json")
@@ -112,8 +109,18 @@ def _samples(files, evidence, side):
         _require(_digest(raw) == evidence[name])
         receipt = _decode(raw)
         _require(receipt["dataset"] == BENCH["dataset_id"])
-        yield {"metrics": receipt["metrics"], "requests": receipt["requests"],
-               "sha256": evidence[name]}, receipt
+        # Reuse the frozen trial's numeric projection; never publish the full upstream report.
+        reports = receipt["benchmark_metrics"]
+        _require(reports.keys() == set(LOADS), "measurement.loads")
+        requests = {}
+        for load, row in reports.items():
+            _require(_encode({k: row[k] for k in METRICS}) == _encode(receipt["metrics"][load]),
+                     "measurement.metrics")
+            requests[load] = {key: row[key] for key in (
+                "num_prompts", "completed", "failed", "configured_warmups",
+            )}
+        sample = {"metrics": receipt["metrics"], "requests": requests, "sha256": evidence[name]}
+        yield sample, receipt
 
 
 def prepare(source, *, launch, retest, campaign, baseline_digests, baseline, candidate):
@@ -233,6 +240,10 @@ def _output(data, result):
             "text": f"```json\n{text}\n```"}
 
 
+def report_bytes(output):
+    return output["text"].removeprefix("```json\n").removesuffix("\n```").encode()
+
+
 def review(pin, check):
     """Check a GitHub API response against the protected resolver's current authorization."""
     source = pin["source"]
@@ -257,8 +268,8 @@ def review(pin, check):
     _require(type(pin["run_id"]) is type(check.get("id")) is int
              and check["id"] == pin["run_id"] > 0, "check.id")
     output = check["output"]
-    text = output["text"].removeprefix("```json\n").removesuffix("\n```")
-    _require(_digest(text.encode()) == pin["report_sha256"], "report.sha256")
+    text = report_bytes(output)
+    _require(_digest(text) == pin["report_sha256"], "report.sha256")
     data = _decode(text)["data"]
     _require(_encode(data["source"]) == _encode(source), "report.source")
     rebuilt = _output(data, _calculate(data))

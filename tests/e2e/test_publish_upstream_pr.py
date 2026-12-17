@@ -16,8 +16,8 @@ def test_publish_describes_verified_final_performance():
     benchmark = json.loads(TASK.read_text(encoding="utf-8"))["omni_bench"]
     comparisons = {
         f"{case}.c{benchmark['concurrency']}": {
-            "mean_e2el_ms": {"baseline": 1000, "candidate": 980, "direction": "minimize"},
-            "request_throughput": {"baseline": 1.0, "candidate": 0.99, "direction": "maximize"},
+            "mean_e2el_ms": {"baseline": 1000, "candidate": 950, "direction": "minimize"},
+            "request_throughput": {"baseline": 1.0, "candidate": 1.0, "direction": "maximize"},
         }
         for case in benchmark["upstream_cases"]
     }
@@ -31,12 +31,17 @@ def test_publish_describes_verified_final_performance():
 
     assert "## Validation" in body
     assert "(Pytest fallback)" in body
-    assert "Mean E2E latency (ms) | 1000.000 | 980.000 | -2.00%" in body
-    assert "Request throughput (req/s) | 1.000 | 0.990 | -1.00%" in body
+    assert "Mean E2E latency (ms) | 1000.000 | 950.000 | -5.00%" in body
+    assert "Request throughput (req/s) | 1.000 | 1.000 | +0.00%" in body
     assert f"[Buildkite evidence]({url})" in body
     assert all(f"`{case}`" in body for case in comparisons)
 
-    next(iter(comparisons.values()))["request_throughput"]["candidate"] = 0.90
+    scenario = next(iter(comparisons.values()))
+    scenario["mean_e2el_ms"]["candidate"] = 951
+    with pytest.raises(ValueError, match="performance gate"):
+        validation(manifest, benchmark, url)
+    scenario["mean_e2el_ms"]["candidate"] = 950
+    scenario["request_throughput"]["candidate"] = 0.99
     with pytest.raises(ValueError, match="performance gate"):
         validation(manifest, benchmark, url)
 

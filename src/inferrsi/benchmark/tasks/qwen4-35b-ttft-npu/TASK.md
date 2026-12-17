@@ -1,0 +1,206 @@
+# Qwen4-35B-A3B 128K Cold-Prefill TTFT on Ascend NPU (vLLM-Ascend)
+
+Optimize single-request (C1) 128K cold-prefill Time-To-First-Token (TTFT) for the real
+**Qwen4-35B-A3B W4A8** checkpoint served by **vLLM-Ascend** on Ascend NPU.
+
+The optimization target is an editable **`vllm-ascend` source directory**
+(`candidate_kind: "directory"`). Model weights, tokenizer, quantization, hardware profile,
+prompt length (~131,072 tokens), and the OpenAI `/v1/chat/completions` SSE contract stay
+fixed.
+
+## Model and hardware profiles
+
+Qwen4-35B-A3B is a hybrid 40-layer Mixture-of-Experts architecture combining 30 Gated
+DeltaNet (GDN) linear-attention layers, 10 Qwen Sparse Attention (QSA / GBSA) layers,
+Position Learning Enhancement (PLE / Engram n-gram table with CPU offload), gated residual
+connections, and a 3-token native Multi-Token Prediction (MTP) head.
+
+`task.json` defines structured `hardware_profiles`:
+
+- **`a2` (default; context ceiling `--max-model-len 524288`):** Ascend A2 series, TP2 x DP1
+  with expert parallelism (`2` allocated NPUs), `Eco-Tech/Qwen4-35B-A3B-w4a8` (Apache-2.0
+  weights quantized from `Qwen/Qwen4-35B-A3B` via Ascend `msModelSlim 26.1.0` commit
+  `7889bce00c5f84750a51a21c90756db6b128d716`; pinned ModelScope revision
+  `2b3c63170839dd188025a5aaf96d73336fde2e49`, asset manifest in `model-assets.json`),
+  upstream reference container tags `quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0`
+  and `quay.io/ascend/vllm-ascend:qwen4-35b-a3b`, and `--max-model-len 524288` (sized for
+  2x 32 GiB `Ascend 910B4` HBM; `--max-model-len 524288` is the server context ceiling
+  while the benchmark measures C1 128K prompts). Native `1048576` context on 64 GiB A2
+  remains unverified and **fails closed** on the final resolved `serve_args` (including
+  `--extra-serve-arg` overrides) unless `--allow-unverified-profile` is passed.
+- **`a3` (reserved, unverified; fails closed):** Ascend A3 series, TP2 x PP1 x DP1 with
+  expert parallelism (`2` dies), `Eco-Tech/Qwen4-35B-A3B-w4a8`,
+  `VLLM_USE_V2_MODEL_RUNNER=1`, `--block-size 1024`. Both `prepare` and `serve` refuse
+  `reserved_unverified` profiles unless `--allow-unverified-profile` is passed, and
+  `assess` returns `INCONCLUSIVE` for any unverified opt-in.
+- **`a5` (reserved, unverified; fails closed):** Ascend 950DT / A5 series, TP1 x DP1
+  (`1` device), `Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`, `--tokenizer-mode qwen4`,
+  `--mamba-ssm-cache-dtype bfloat16`, `--max-model-len 131072`. Refused by default unless
+  `--allow-unverified-profile` is passed, and `assess` returns `INCONCLUSIVE` for any
+  unverified opt-in.
+
+The task package does not hardcode one global `vllm-ascend` commit; instead, every formal
+A/B campaign pins an immutable container `--image-digest` (`sha256:<64-hex>`) and a clean
+40-hex `--baseline-vllm-ascend-commit` in `prepare`, which `serve`, `collect`, and `assess`
+record and verify on every trial. The package `LICENSE` covers task code in this directory
+only; model weights are governed by their upstream Apache-2.0 checkpoint license (see
+`sources.json`). Never commit private hostnames, IP addresses, personal filesystem paths,
+credentials, or default numeric speedup thresholds into the repository.
+
+## Allowed and prohibited changes
+
+Copy the baseline `vllm-ascend` checkout into an independent editable candidate directory.
+Allowed optimizations include QSA / GBSA sparse-attention dispatch, Lightning Indexer and
+top-k selection, GDN linear-attention prefill kernels, PLE/Engram CPU-offload overlap,
+Triton kernels under `vllm_ascend/ops/`, chunked prefill scheduling, shared-expert overlap,
+memory layout, and host-device synchronization reduction.
+
+Prohibited shortcuts:
+
+- Changing model weights, quantization format, tokenizer, or dropping/skipping model layers.
+- Truncating or shortening prompts below the calibrated `131072 +/- tolerance` token bound.
+- Inducing prefix-cache false hits across warmup or measured requests, or memoizing
+  prompts/answers.
+- Altering sampling (`temperature=0.0`), disabling required Needle recall, returning
+  truncated outputs (`finish_reason != "stop"`), omitting `prompt_tokens_details` cache
+  accounting, or severely regressing decode TPOT.
+
+## Execute and measure (`prepare / serve / collect / assess`)
+
+The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discovery or
+`--help` time:
+
+1. **Freeze the task and explicit campaign gates before candidate search:**
+
+   ```bash
+   inferrsi benchmarks run qwen4-35b-ttft-npu prepare \
+     --output-dir <new-prepared-dir> \
+     --profile a2 \
+     --image-digest sha256:<64-hex-image-digest> \
+     --baseline-vllm-ascend-commit <40-hex-baseline-commit> \
+     --concurrency 1 \
+     --warmups 1 \
+     --target-prompt-tokens 131072 \
+     --prompt-token-tolerance 512 \
+     --max-cached-prefix-tokens 64 \
+     --min-improvement-pct <gain-gate> \
+     --max-tpot-regression-pct <decode-tpot-gate> \
+     --min-needle-recall 1.0
+   ```
+
+2. **Launch baseline or candidate `vllm-ascend` in a fresh process on the same allocated NPUs:**
+
+   ```bash
+   ASCEND_RT_VISIBLE_DEVICES=0,1 \
+   inferrsi benchmarks run qwen4-35b-ttft-npu serve \
+     --prepared <prepared-dir> \
+     --model-path <local-qwen4-w4a8-dir> \
+     --vllm-ascend-dir <baseline-or-candidate-vllm-ascend-dir> \
+     --port <port> \
+     --identity-output <new-identity.json>
+   ```
+
+   `serve` binds loopback (`127.0.0.1`) by default, verifies every file in
+   `model-assets.json` by reading actual bytes and comparing SHA-256 digests
+   (`--verify-assets full` by default, which reads ~48.9 GB across 37 files and takes
+   ~1–2 min on NVMe; `--verify-assets metadata` / `none` remain available only for local
+   bring-up and fail closed as `INCONCLUSIVE` in `assess`), hashes the `vllm-ascend`
+   source tree, prepends `--vllm-ascend-dir` to `PYTHONPATH`, spawns `vllm serve`, and
+   polls `/v1/models` until the launched process is live and serving `served_model_name`.
+   Only after the running child passes readiness does `serve` start an ephemeral loopback
+   session-attestation listener bound to that child process and write `<new-identity.json>`
+   with `launch_mode="live"`, a unique `launch_session_id`, `session_attestation_url`,
+   `launch_pid`, `launch_started_utc`, `ready_at_utc`, and the `/v1/models` `readiness`
+   record (if the child exits or times out before ready, no live receipt is written; when
+   the child exits or `serve` stops on `SIGTERM`/`SIGINT`, the attestation listener closes
+   immediately so a restarted server cannot reuse the old receipt; note that `session_continuity`
+   enforces process liveness and accidental-restart detection for honest launches within the
+   same operator trust boundary as the identity file and does not provide cryptographic
+   protection against a malicious operator forging both receipt and endpoint, and wildcard
+   `--host` binds rely on port, model, `reported_max_model_len`, and session binding). `--dry-run` emits a
+   plan artifact marked `launch_mode="dry_run"` (no `launch_session_id`, `launch_pid`, or
+   `readiness`), which both `collect` and `assess` reject. Start each arm in an independent
+   fresh process; compare arms sequentially on the same allocated NPUs with paired AB/BA
+   repeats.
+
+   **32 GiB vs 64 GiB A2 HBM note:** The default `a2` profile uses `--max-model-len 524288`
+   (matching 2x 32 GiB `Ascend 910B4` where W4A8 weights use ~13.45 GiB/card, host-pinned
+   PLE uses ~9.54 GiB/rank, and ~10.36 GiB/card remains for KV cache, ~889,344 max tokens).
+   Passing a final resolved `--max-model-len > 524288` (such as 64 GiB A2 `1048576`, whether
+   via `--max-model-len` or `--extra-serve-arg`) fails closed unless
+   `--allow-unverified-profile` is passed. Arbitrary extra flags use
+   `--extra-serve-arg=<flag>` (e.g. `--extra-serve-arg=--language-model-only`).
+
+3. **Collect C1 cold-prefill 128K SSE timing and Needle recall:**
+
+   ```bash
+   inferrsi benchmarks run qwen4-35b-ttft-npu collect \
+     --prepared <prepared-dir> \
+     --service-identity <launch-identity.json> \
+     --endpoint http://127.0.0.1:<port>/v1/chat/completions \
+     --model qwen4-35B \
+     --tokenizer-path <local-qwen4-w4a8-dir> \
+     --timeout-seconds 600 \
+     --output-dir <new-trial-dir>
+   ```
+
+   `collect` validates `--service-identity` against the frozen policy (requiring
+   `launch_mode="live"`, `launch_session_id`, `session_attestation_url`, positive
+   `launch_pid`, and launch `/v1/models` `readiness`, so `--dry-run` plans are rejected),
+   verifies that `--endpoint` matches the identity's `bind_host` and `bind_port`, runs
+   challenge-response session attestation against the live launcher both before and after
+   collection (refusing old receipts after any service exit or restart), live-probes
+   `/v1/models` on the target endpoint to confirm `served_model_id` and `max_model_len`,
+   and records `service_identity_sha256`, `endpoint_readiness`, and `session_continuity`
+   inside `result.json`. It calibrates each of the six `workload.jsonl` cases (English
+   and Chinese; early, middle, and late Needle depths) to ~131,072 tokens using the real
+   `Qwen4Tokenizer`, prepends a unique high-entropy `PREFIX_NONCE` at token position 0 of
+   every warmup and measured request so prefix caching cannot false-hit across requests,
+   measures TTFT with `time.perf_counter_ns()` from HTTP dispatch to the first non-empty
+   SSE token delta, and requires `usage.prompt_tokens` and
+   `usage.prompt_tokens_details.cached_tokens` (enabled by `--enable-prompt-tokens-details`
+   in every profile's `serve_args`), along with gated decode TPOT (`tpot_median_ms`),
+   informational MTP SSE chunk ITL (`chunk_itl_median_ms`), `finish_reason == "stop"`, and
+   exact Needle recall.
+
+4. **Assess retained baseline and candidate trials offline:**
+
+   ```bash
+   inferrsi benchmarks run qwen4-35b-ttft-npu assess \
+     --prepared <prepared-dir> \
+     --baseline <baseline-dir-1> [<baseline-dir-2> ...] \
+     --candidate <candidate-dir-1> [<candidate-dir-2> ...] \
+     --baseline-identity <baseline-identity-1.json> [<baseline-identity-2.json> ...] \
+     --candidate-identity <candidate-identity-1.json> [<candidate-identity-2.json> ...]
+   ```
+
+   `assess` runs offline on CPU (no subprocess, network, or device calls). One live launch
+   identity file per baseline and candidate trial is **required**: `assess` verifies every
+   frozen hash (including `baseline.py`), requires `launch_mode="live"` with unique
+   per-trial `launch_session_id`, positive `launch_pid`, and `/v1/models` `readiness`
+   (rejecting `--dry-run` plans and reused launch sessions as `INCONCLUSIVE`), confirms
+   each trial's `service_identity_sha256`, `endpoint_readiness`, and `session_continuity`
+   before/after attestations match its submitted launch identity, requires
+   `model_source == "local_directory"` and
+   full SHA-256 byte verification (`model_assets.mode == "full"`, all pinned manifest files
+   hashed and matching across arms), verifies clean pinned
+   `baseline_vllm_ascend_commit`, matching `image_digest`, consistent `source_tree_sha256`
+   within each arm, and matching `serve_args`, `devices`, `allow_unverified_profile`, and
+   `env_overrides` (excluding `PYTHONPATH` and caller device-index formatting
+   `ASCEND_RT_VISIBLE_DEVICES`) across all launches. It recomputes both TTFT and decode
+   TPOT directly from retained nanosecond timestamps and `completion_tokens`, checks prompt
+   token bounds, unique prefix nonces, mandatory non-null
+   `cached_tokens <= max_cached_prefix_tokens`, `finish_reason == "stop"`, Needle recall,
+   TTFT speedup, and decode TPOT regression (`--max-tpot-regression-pct`;
+   `chunk_itl_median_ms` is retained as an informational secondary metric under MTP-3). Any
+   `--allow-unverified-profile` opt-in returns `INCONCLUSIVE`. Exit codes are `0` (`PASS`),
+   `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
+
+## Multi-round RSI integration (`session start project`)
+
+Because the editable candidate is a directory (`vllm-ascend` checkout), multi-round RSI
+campaigns plug directly into `inferrsi session start project --repo <vllm-ascend-checkout>
+--include vllm_ascend --comparison abba` (which natively supports `candidate_kind:
+"directory"`). The project protocol wrapper launches fresh baseline and candidate servers
+with `serve --vllm-ascend-dir <candidate>`, polls `/v1/models`, runs `collect`, and reads
+the offline `assess` verdict and median 128K TTFT metric.

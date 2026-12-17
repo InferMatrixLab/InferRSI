@@ -18,10 +18,12 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from inferrsi.apps.workflows.benchmark_operations import validate_rounds
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
     STATUSES,
+    allocation_seconds,
     attempt_accounting,
     summarize,
     validate_policy,
@@ -144,6 +146,9 @@ def _validate_config(config):
     for task in tasks:
         if not has_iterative_protocol(task):
             raise ValueError(f"Task has no iterative protocol: {task}")
+        resource = task_resources(task).joinpath("task.json")
+        if resource.is_file():
+            validate_rounds(task, json.loads(resource.read_bytes()), config["rounds"])
         if not isinstance(config["task_arguments"].get(task), str):
             raise ValueError(f"Missing task arguments: {task}")
     for key in ("model", "effort", "environment_id"):
@@ -1498,6 +1503,33 @@ def retry(root, trial_id, *, parallel=False):
     return status(root)
 
 
+def _device_cost(host, payload, trial_id, result):
+    """Only the current terminal export can describe this attempt's allocation."""
+    window = result["attempt_window"]
+    if window is None:
+        return None, result["attempt_window_missing"]
+    if "benchmark_device_allocations" not in payload:
+        return None, "device_allocations_not_exported"
+    export = payload["benchmark_device_allocations"]
+    native = host["native_session"]
+    if (not isinstance(export, dict) or export.get("trial_id") != trial_id
+            or export.get("session_id") != native["session_id"]
+            or export.get("scope") != "trial_agent_session"
+            or payload.get("state") != host["state"]
+            or any(payload.get(key) != native.get(key)
+                   for key in ("host", "host_id", "session_id"))):
+        return None, "device_allocations_unbound"
+    campaign = result["campaign_window"]
+    if campaign is None and host["state"] == "completed":
+        return None, "device_campaign_window_invalid"
+    if campaign is not None:
+        start, end = (_finite(campaign.get(key)) for key in ("started_at", "ended_at"))
+        if (start is None or end is None
+                or not window["started_at"] <= start <= end <= window["ended_at"]):
+            return None, "device_campaign_window_invalid"
+    return allocation_seconds(export, window)
+
+
 def _reverify(root, plan, trial, number, *, collected=False, archived=False):
     """Rebuild one attempt from its own job and campaign; never trust a stale collection.
 
@@ -1507,6 +1539,7 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
     """
     job = _job(root, trial, number)
     workspace = _workspace(root, trial, number)
+    payload = None
     try:
         if collected and not job.is_dir():
             # A collected attempt had a terminal job: losing it is unverifiable, not "not run".
@@ -1527,10 +1560,10 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         result.update(eligible=False, metrics_comparable=False, attempt_tokens=None,
                       attempt_window=None, campaign_window=None,
                       metrics=dict.fromkeys(result["metrics"]))
-    return host, result
+    return host, result, _device_cost(host, payload, trial["id"], result)
 
 
-def _attempt_row(number, result, host, recorded=None):
+def _attempt_row(number, result, host, recorded, device_cost):
     """One attempt for accounting; recorded classification and current re-read stay apart.
 
     A collected attempt's ``status``, ``eligible`` and ``gaps`` are exactly those of
@@ -1541,6 +1574,9 @@ def _attempt_row(number, result, host, recorded=None):
     and attempt boundaries come only from evidence that re-reads now, so an
     unreadable attempt has unknown cost rather than a stale one.
     """
+    # A later duplicate-session exclusion also invalidates the allocation export.
+    seconds, missing = device_cost if result["attempt_window"] is not None else (
+        None, result["attempt_window_missing"])
     row = {"attempt": number, "status": result["status"], "eligible": result["eligible"],
            "gaps": list(result["gaps"]), "wall_seconds": result["metrics"]["wall_seconds"],
            "campaign_window": result.get("campaign_window"),
@@ -1548,6 +1584,7 @@ def _attempt_row(number, result, host, recorded=None):
            "attempt_window_missing": result.get("attempt_window_missing"),
            "tokens": result.get("attempt_tokens"),
            "tokens_missing": result.get("attempt_tokens_missing"),
+           "device_seconds": seconds, "device_seconds_missing": missing,
            "native_session": (host or {}).get("native_session"), "reverification": None}
     if recorded is not None:
         if (recorded.get("status") not in STATUSES or type(recorded.get("eligible")) is not bool
@@ -1578,16 +1615,16 @@ def report(root):
         attempts[trial["id"]] = []
         for entry in _attempts(state, trial):
             recorded = _archived_result(root, trial, entry)
-            host, attempt = _reverify(root, plan, trial, entry["attempt"], collected=True,
-                                      archived=True)
-            attempts[trial["id"]].append((entry["attempt"], attempt, host, recorded))
+            host, attempt, cost = _reverify(
+                root, plan, trial, entry["attempt"], collected=True, archived=True)
+            attempts[trial["id"]].append((entry["attempt"], attempt, host, recorded, cost))
         # Reverify current evidence; a stale collection cannot hide later evidence loss.
         number = _attempt_number(state, trial)
-        host, result = _reverify(root, plan, trial, number, collected=collected is not None)
+        host, result, cost = _reverify(root, plan, trial, number, collected=collected is not None)
         host_views[trial["id"]] = host
         trials.append(result)
-        attempts[trial["id"]].append((number, result, host, collected))
-        for _, attempt, attempt_host, _ in attempts[trial["id"]]:
+        attempts[trial["id"]].append((number, result, host, collected, cost))
+        for _, attempt, attempt_host, _, _ in attempts[trial["id"]]:
             if attempt_host and attempt_host["native_session"]:
                 sessions.setdefault(_session_key(attempt_host["native_session"]), []).append(
                     (trial["id"], attempt))

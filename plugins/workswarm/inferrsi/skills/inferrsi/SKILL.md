@@ -7,12 +7,23 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 
 ## Look up knowledge
 
-For questions about how something works, fact checks and source requests, call
-`inferrsi_find` with the engine and feature or symptom. Call `inferrsi_read`
-with the exact `read.target` from a relevant result before answering. Continue
-a partial read with `next_read.target` when needed. Use the opened material
-and cite its source. These tools use the installed bundle and its pinned
-knowledge. They can be called directly from a chat with the plugin enabled.
+Call `inferrsi_find` directly with the engine and feature or symptom. Use
+`query` alone for Skills and Cases. Scoped Records require `purpose`; pass
+`conditions` as an object, not just words in the query.
+
+- For how something works, use `purpose: "mechanism"`. Include the backend
+  of the implementation you are explaining. For a general question you can
+  choose a concrete example, such as `conditions: {"backend":"cuda"}` for a
+  CUDA implementation. Identify it as an example, not the user's environment.
+- For a specific deployment, use only established facts. Ask for a missing
+  fact if it determines applicability. Never switch backends to obtain a hit.
+  Use `purpose: "action"` before recommending a change.
+
+If the results are unrelated or empty, check the scope before rephrasing.
+Do not loop over synonyms. Call `inferrsi_read` with the exact `read.target`
+from a relevant hit. Continue a partial read with `next_read.target` as needed.
+Cite the opened material and its source. If it does not answer the question,
+say what is missing; a navigation entry alone is not evidence of a mechanism.
 
 ## Launch the CLI for a Task or setup
 

@@ -26,6 +26,10 @@ If the library or default policy changes, this strict check fails. A normal
 pytest run reports the replay as XFAIL only after verifying that the runner
 rejected the specific input mismatch. Unexpected failures still fail the test.
 
+Use [the separate issue-title set](expanded/README.md) with `--expanded` to replay
+463 additional queries. Only 130 have shared diagnostic leads. Scores stay
+separate because the sampling and labeling procedures differ.
+
 ## What is measured
 
 Each request uses the English symptom description and the reported backend.

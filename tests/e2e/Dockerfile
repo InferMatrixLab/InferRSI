@@ -1,4 +1,4 @@
-ARG ASCEND_BASE_IMAGE=quay.io/ascend/vllm-omni:v0.34.0-a3
+ARG ASCEND_BASE_IMAGE=quay.io/atlas-ci/vllm-ascend:v0.35.0
 FROM ${ASCEND_BASE_IMAGE}
 
 USER root
@@ -33,9 +33,19 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
 
 WORKDIR /workspace/inferrsi
 ARG PIP_INDEX_URL
+ARG RSI_TEST_IMAGE=0
+COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
-RUN python3 -m pip install --no-cache-dir \
+# The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
+RUN set -eu; \
+    set --; \
+    if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
+        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt transformers; \
+    fi; \
+    python3 -m pip install --no-cache-dir "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
+        'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
+        'diffusers==0.42.1' 'cache-dit==1.5.0' 'accelerate>=1.13.0,<2' \
         huggingface_hub requests prometheus-client jiwer zhon \
     && node --version \
     && codex --version \

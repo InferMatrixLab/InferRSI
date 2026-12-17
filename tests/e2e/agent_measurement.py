@@ -10,8 +10,54 @@ from pathlib import Path
 from uuid import uuid4
 
 
+def codex_usage(log):
+    from inferrsi.harness.records.usage import normalize_usage, usage_totals
+
+    started = completed = 0
+    turns = []
+    if log.is_file() and not log.is_symlink():
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "turn.started":
+                    started += 1
+                elif event.get("type") == "turn.completed":
+                    completed += 1
+                    usage = normalize_usage(event.get("usage"))
+                    if usage and usage.get("input_tokens") is not None and usage.get(
+                        "output_tokens"
+                    ) is not None:
+                        cached = usage.get("cached_input_tokens")
+                        if cached is not None and cached > usage["input_tokens"]:
+                            usage["cached_input_tokens"] = None
+                        turns.append({"observations": {"usage": usage}})
+    totals = usage_totals(turns)
+    complete = bool(turns) and started == completed == len(turns)
+    return {
+        "source": "codex_exec_turn_completed",
+        "coverage": "complete" if complete else "partial" if turns else "unavailable",
+        "observed_tokens": totals["total_tokens"],
+        "turns_started": started,
+        "turns_completed": completed,
+        "turns_with_usage": len(turns),
+        **{field: totals[field] for field in (
+            "input_tokens", "cached_input_tokens", "output_tokens",
+        )},
+        "total_tokens": totals["total_tokens"] if complete else None,
+    }
+
+
 def _measurement_args(request, project):
     action = request["action"]
+    if action == "profile":
+        return []
     if action == "round":
         hypothesis = request.get("hypothesis")
         if isinstance(hypothesis, str) and hypothesis.strip():
@@ -23,7 +69,16 @@ def _measurement_args(request, project):
     raise ValueError("Invalid measurement action or missing declaration")
 
 
-def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign):
+def _ready_for_retest(status, minimum_score):
+    if status["no_candidate_selected"]:
+        return False
+    return (minimum_score is None or status["best"]["score"] >= minimum_score
+            or status["allocated_rounds"] >= status["round_limit"]
+            or status["remaining_search_seconds"] <= 0)
+
+
+def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
+              *, profile=None, minimum_score=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
     deadline = time.monotonic() + timeout
@@ -31,12 +86,14 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     last_round_count = -1
     retried_without_progress = False
     final_initiators = {}
+    profile_evidence = {}
 
     with log.open("wb") as output:
         while True:
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, timeout, cli, campaign, mailbox, final_initiators,
+                profile, profile_evidence, minimum_score,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -49,7 +106,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             if status["remaining_seconds"] <= 0:
                 stop_reason = "session time budget exhausted"
                 break
-            if status["can_finalize"] and not status["no_candidate_selected"]:
+            if status["can_finalize"] and _ready_for_retest(status, minimum_score):
                 completed = subprocess.run(
                     [*cli, "session", "final", "--directory", str(campaign),
                      "--reason=Independently retest the selected candidate after the agent exited"],
@@ -149,7 +206,8 @@ def _unchanged_candidate(campaign, project):
 
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
-    cli, campaign, mailbox, final_initiators,
+    cli, campaign, mailbox, final_initiators, profile=None, profile_evidence=None,
+    minimum_score=None,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
@@ -172,22 +230,43 @@ def _run_agent_turn(
                     except (OSError, ValueError, KeyError, TypeError):
                         result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
                     else:
-                        if unchanged:
+                        if action == "profile":
+                            if profile is None or not _unchanged_candidate(campaign, project):
+                                result = {"returncode": 2, "stdout": "", "stderr":
+                                          "Profile requires the unchanged retained source."}
+                            else:
+                                evidence_id = uuid4().hex
+                                evidence = profile(
+                                    evidence_id, _remaining(deadline, command, timeout),
+                                )
+                                profile_evidence["id"] = evidence_id
+                                result = {"returncode": 0, "stdout": json.dumps(evidence),
+                                          "stderr": ""}
+                        elif unchanged:
                             result = {
                                 "returncode": 2, "stdout": "",
                                 "stderr": "Candidate source is unchanged from the current "
                                           "comparison reference. Edit files within the frozen "
                                           "candidate scope before submitting a round.",
                             }
-                        elif action == "final" and _session_status(
-                            cli, campaign, project, environment, deadline, timeout,
-                        )["no_candidate_selected"]:
+                        elif action == "round" and profile is not None and (
+                            not profile_evidence.get("id")
+                            or profile_evidence["id"] not in data["hypothesis"]
+                        ):
+                            result = {"returncode": 2, "stdout": "", "stderr":
+                                      "Run profile before editing and cite its evidence ID."}
+                        elif action == "final" and not _ready_for_retest(
+                            _session_status(cli, campaign, project, environment, deadline, timeout),
+                            minimum_score,
+                        ):
                             result = {
                                 "returncode": 2, "stdout": "",
-                                "stderr": "No optimized candidate selected. "
+                                "stderr": "No selected candidate has reached the target. "
                                           "Continue searching while budget permits.",
                             }
                         else:
+                            if action == "round" and profile is not None:
+                                profile_evidence.clear()
                             completed = subprocess.run(
                                 [*cli, "session", action, "--directory", str(campaign), *extra],
                                 cwd=project, env=environment, capture_output=True, text=True,
@@ -214,6 +293,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mailbox", type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("profile")
     actions.add_parser("round").add_argument("--hypothesis", required=True)
     actions.add_parser("final").add_argument("--reason", required=True)
     args = parser.parse_args()
