@@ -278,7 +278,8 @@ record("dispatch", command, None)
     assert json.loads(checked[0].read_bytes())["transaction_id"] == "transaction"
 
 
-def test_exclusive_cleanup_leaves_reused_name_alone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reuse", [False, True], ids=["missing", "reused"])
+def test_exclusive_cleanup_tolerates_missing_or_reused_name(tmp_path, monkeypatch, reuse):
     module = importlib.import_module(HARNESS)
     parent = _deep(tmp_path)
     target = parent / "execution.json"
@@ -287,14 +288,18 @@ def test_exclusive_cleanup_leaves_reused_name_alone(tmp_path, monkeypatch):
     def publish(stage, destination):
         link(stage, destination)
         stage.unlink()
-        stage.write_bytes(b"reused")
+        if reuse:
+            stage.write_bytes(b"reused")
         seen.append(stage)
 
     seen = []
     monkeypatch.setattr(os, "link", publish)
     module.durable_write_json(target, VALUE, exclusive=True)
     assert json.loads(target.read_bytes()) == VALUE
-    assert seen[0].read_bytes() == b"reused"
+    if reuse:
+        assert seen[0].read_bytes() == b"reused"
+    else:
+        assert not seen[0].exists()
 
 
 @pytest.mark.parametrize("existing", [False, True])

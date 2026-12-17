@@ -156,7 +156,10 @@ def durable_write_json(path: Path, value: object, *, exclusive: bool = False) ->
         raise
     else:
         if temporary is not None:
-            _discard_staging(temporary, guard)
+            # The exclusive link is visible. The staging name may already be
+            # gone at the identity check, just as at unlink(missing_ok=True).
+            with suppress(FileNotFoundError):
+                _discard_staging(temporary, guard)
     finally:
         if guard is not None:
             os.close(guard)
