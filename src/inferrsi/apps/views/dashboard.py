@@ -6,12 +6,13 @@ import json
 import math
 import os
 import re
-import tempfile
+from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
 
 from inferrsi.harness.records.evidence import inside, sanitized_text
 
+from ..storage._staging import create_staging_file, ensure_output_parent
 from .attempt_html import render_attempt
 from .dashboard_data import _number, load_dashboard
 from .dashboard_timeline import temporal_chart
@@ -408,7 +409,7 @@ def write_attempt_document(view: dict, destination: Path, *, kind: str) -> Path:
 
 
 def _write_view_document(output: Path, document: str, *, generator: str) -> Path:
-    output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_output_parent(output)
     if output.is_symlink():
         raise ValueError("dashboard output cannot be a symbolic link")
     if output.exists():
@@ -419,16 +420,13 @@ def _write_view_document(output: Path, document: str, *, generator: str) -> Path
         with output.open("r", encoding="utf-8", errors="replace") as existing:
             if f'<meta name="generator" content="{generator}">' not in existing.read(1024):
                 raise ValueError("refusing to overwrite an existing non-dashboard file")
-    temporary = None
+    descriptor, temporary = create_staging_file(output, ".dashboard-")
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=output.parent, prefix=".dashboard-",
-            suffix=".tmp", delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(document)
         os.replace(temporary, output)
-    finally:
-        if temporary is not None and temporary.exists():
+    except BaseException:
+        with suppress(OSError):
             temporary.unlink()
+        raise
     return output.resolve()
