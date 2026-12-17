@@ -32,7 +32,9 @@ Prefill computes the prompt and transfers hybrid GDN + QSA cache blocks to Decod
   `--allow-unverified-profile` is passed.
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series 1P1D on `4` dies — Prefill
   TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) + PD Proxy,
-  `Eco-Tech/Qwen4-35B-A3B-w4a8`. Refused by default unless `--allow-unverified-profile` is
+  `Eco-Tech/Qwen4-35B-A3B-w4a8` (configured with A3 runtime guardrails: `GBSA_PAGE_SIZE=128`,
+  `HCCL_BUFFSIZE=1024`, `VLLM_ASCEND_QWEN4_ALLOW_EXPERIMENTAL_TP1=1`, `--no-enable-prefix-caching`,
+  and `kv_lease_duration=120`). Refused by default unless `--allow-unverified-profile` is
   passed, and `assess` returns `INCONCLUSIVE` for any unverified opt-in.
 - **`a5` (reserved, unverified; fails closed):** Ascend 950DT / A5 series 1P1D on `2`
   devices — Prefill TP1 (`1` device) + Decode TP1 (`1` device) + PD Proxy,

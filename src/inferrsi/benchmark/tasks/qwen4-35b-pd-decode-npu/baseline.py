@@ -544,6 +544,8 @@ def _build_kv_transfer_json(
             "pp_size": int(profile["decode"]["parallelism"]["pp"]),
         },
     }
+    if profile.get("kv_lease_duration") is not None:
+        extra["kv_lease_duration"] = int(profile["kv_lease_duration"])
     if comm_res_path:
         extra["ascend_local_comm_res_path"] = comm_res_path
     payload = {
