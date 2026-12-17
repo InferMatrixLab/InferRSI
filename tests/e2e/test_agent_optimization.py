@@ -586,6 +586,12 @@ def test_agent_optimization(tmp_path):
         )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
+        "If a candidate blocks the session with a tensor device mismatch, inspect the "
+        "failure and undo only the failed edits to restore the exact comparison parent. "
+        f"Use {relay} resume --reason '<diagnosis and changes reverted>'. "
+        "If resume succeeds, keep the failed round in the budget, profile the retained "
+        "source again before any new edit, and try a different hypothesis. If no search "
+        "budget remains, request final for the retained candidate. Stop on other blocks. "
         f"Request independent retesting with {relay} final --reason '<why search stopped>'. "
         "These commands run the approved measurements on the NPU outside your shell sandbox.\n"
     )

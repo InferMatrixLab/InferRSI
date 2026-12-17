@@ -62,7 +62,7 @@ def _measurement_args(request, project):
         hypothesis = request.get("hypothesis")
         if isinstance(hypothesis, str) and hypothesis.strip():
             return ["--candidate", str(project), f"--hypothesis={hypothesis}"]
-    elif action == "final":
+    elif action in ("final", "resume"):
         reason = request.get("reason")
         if isinstance(reason, str) and reason.strip():
             return [f"--reason={reason}"]
@@ -88,6 +88,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     final_initiators = {}
     profile_evidence = {}
     history = []
+    recovery_attempt = None
 
     with log.open("wb") as output:
         while True:
@@ -103,6 +104,25 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
 
             remaining = status["round_limit"] - status["allocated_rounds"]
             if status["blocked_action"]:
+                attempt = _recoverable_attempt(status, campaign)
+                if attempt and attempt != recovery_attempt:
+                    recovery_attempt = attempt
+                    profile_evidence.clear()
+                    output.flush()
+                    message = (
+                        f"Round {status['allocated_rounds']} failed with a tensor device "
+                        "mismatch. Investigate the failed change, restore the retained source "
+                        "and use the resume relay with your diagnosis before continuing. "
+                        f"{remaining} round slots remain. Do not rerun the baseline."
+                    )
+                    print(message, flush=True)
+                    prompt.write_text(
+                        original_prompt + "\n" + message + "\n" + json.dumps({
+                            "failed_attempt": attempt, "retained": status["comparison_parent"],
+                            "latest_observation": status["latest_observation"],
+                        }), encoding="utf-8",
+                    )
+                    continue
                 stop_reason = f"session blocked ({status['blocked_action']})"
                 break
             if status["remaining_seconds"] <= 0:
@@ -131,14 +151,14 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 break
 
             completed = status["completed_rounds"]
-            if completed == last_round_count:
+            if status["allocated_rounds"] == last_round_count:
                 if retried_without_progress:
                     stop_reason = "agent retries made no progress"
                     break
                 retried_without_progress = True
             else:
                 retried_without_progress = False
-            last_round_count = completed
+            last_round_count = status["allocated_rounds"]
             if summarize_turn is not None:
                 output.flush()
                 diagnosis = summarize_turn(log, offset, private_values)
@@ -198,9 +218,53 @@ def _session_status(cli, campaign, project, environment, deadline, timeout):
     completed = subprocess.run(
         [*cli, "session", "status", "--directory", str(campaign)],
         cwd=project, env=environment, capture_output=True, encoding="utf-8",
-        timeout=_remaining(deadline, cli, timeout), check=True,
+        timeout=_remaining(deadline, cli, timeout), check=False,
     )
-    return json.loads(completed.stdout)
+    try:
+        status = json.loads(completed.stdout)
+    except ValueError:
+        completed.check_returncode()
+        raise
+    if not (completed.returncode == 2 and isinstance(status, dict)
+            and status.get("state") == "blocked" and status.get("blocked_action")):
+        completed.check_returncode()
+    return status
+
+
+def _recoverable_attempt(status, campaign):
+    # failed_execution also covers infrastructure failures. Require evidence from
+    # the failed candidate's own measurement, never another round or a profile.
+    action = "investigate_then_explicit_retry_or_resume"
+    last = status.get("latest_observation") or {}
+    assessment = last.get("assessment") or {}
+    if (status.get("state") != "blocked" or status.get("blocked_action") != action
+            or status.get("next_action") != action or status.get("read_only")
+            or status.get("pending") or status.get("cleanup_unconfirmed")
+            or status.get("reference_block_reason") or status.get("terminal_inconclusive")
+            or not status.get("comparison_parent") or status["remaining_seconds"] <= 0
+            or last.get("round_number") != status["allocated_rounds"]
+            or last.get("kind") != "round" or assessment.get("verdict") != "INCONCLUSIVE"
+            or assessment.get("reason") != "failed_execution"):
+        return None
+    attempt = last["attempt_id"]
+    directory = (campaign / "rounds" / f"round-{status['allocated_rounds']:02d}"
+                 / f"attempt-{attempt}" / "execution")
+    for log in directory.glob("measurement-*-candidate/*/pytest.log"):
+        if not log.is_file() or log.resolve() != log.absolute():
+            continue
+        with log.open("rb") as stream:
+            if any(b"RuntimeError: Expected all tensors to be on the same device" in line
+                   for line in stream):
+                return attempt
+    return None
+
+
+def _resume_error(status, campaign, project):
+    if not _recoverable_attempt(status, campaign):
+        return "Resume denied: no confirmed candidate tensor device mismatch."
+    if not _unchanged_candidate(campaign, project):
+        return "Restore the exact retained source before requesting resume."
+    return None
 
 
 def _unchanged_candidate(campaign, project):
@@ -259,7 +323,12 @@ def _run_agent_turn(
                     except (OSError, ValueError, KeyError, TypeError):
                         result = {"returncode": 2, "stdout": "", "stderr": "Invalid request"}
                     else:
-                        if action == "profile":
+                        if action == "resume" and (error := _resume_error(
+                            _session_status(cli, campaign, project, environment, deadline, timeout),
+                            campaign, project,
+                        )):
+                            result = {"returncode": 2, "stdout": "", "stderr": error}
+                        elif action == "profile":
                             if profile is None or not _unchanged_candidate(campaign, project):
                                 result = {"returncode": 2, "stdout": "", "stderr":
                                           "Profile requires the unchanged retained source."}
@@ -294,7 +363,7 @@ def _run_agent_turn(
                                           "Continue searching while budget permits.",
                             }
                         else:
-                            if action == "round" and profile is not None:
+                            if action in ("round", "resume") and profile is not None:
                                 profile_evidence.clear()
                             completed = subprocess.run(
                                 [*cli, "session", action, "--directory", str(campaign), *extra],
@@ -325,6 +394,7 @@ def main():
     actions.add_parser("profile")
     actions.add_parser("round").add_argument("--hypothesis", required=True)
     actions.add_parser("final").add_argument("--reason", required=True)
+    actions.add_parser("resume").add_argument("--reason", required=True)
     args = parser.parse_args()
     request_id = uuid4().hex
     request = args.mailbox / f"{request_id}.request.json"
