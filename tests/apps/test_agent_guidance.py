@@ -35,10 +35,11 @@ def test_only_authorized_projects_can_offer_subtasks(
     assert "knowledge" not in hint
     assert hint["device_availability"] == "unknown"
     allowed = {**plan, "knowledge_allowed": True}
-    view = guidance(tmp_path, "status", _ACTIVE, allowed)
+    assert "knowledge" not in guidance(tmp_path, "status", _ACTIVE, allowed)
+    view = guidance(tmp_path, "status", {**_ACTIVE, "evaluation_mode": "abba"}, allowed)
     knowledge = view["knowledge"]
     assert knowledge["scope"] == "session"
-    assert knowledge["actions"] == ["knowledge.find", "knowledge.read"]
+    assert knowledge["actions"] == ["knowledge.directory"]
     assert knowledge["researchers"] == (["agent", "subagent"] if offer else ["agent"])
     assert "query" not in knowledge and "knowledge_available" in view["suggestions"]
     assert view["before_wait"]["while_evaluating"]["managed_find_read"] == "blocked"
@@ -50,7 +51,7 @@ def test_only_authorized_projects_can_offer_subtasks(
     {"state": "completed"}, {"completed_rounds": 8, "round_limit": 8},
 ])
 def test_no_knowledge_offer_outside_active_search(tmp_path, change):
-    hint = guidance(tmp_path, "status", {**_ACTIVE, **change}, _PLAN)
+    hint = guidance(tmp_path, "status", {**_ACTIVE, "evaluation_mode": "abba", **change}, _PLAN)
     assert "knowledge" not in (hint or {})
     assert "knowledge_available" not in (hint or {}).get("suggestions", [])
 
@@ -126,7 +127,8 @@ def test_guidance_and_observer_failure_never_mutate_receipts(tmp_path, monkeypat
     args = SimpleNamespace(session=tmp_path, session_action="status")
     (tmp_path / "plan.json").write_text(json.dumps(_PLAN))
     (tmp_path / "state.json").write_text("{}")
-    receipt = dict(_ACTIVE, best={"id": 1}, remaining_search_seconds=90, verdict=None)
+    receipt = dict(_ACTIVE, best={"id": 1}, remaining_search_seconds=90, verdict=None,
+                   evaluation_mode="abba")
     snapshot = json.dumps(receipt)
     for value in ["", "2", "yes"]:
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", value)

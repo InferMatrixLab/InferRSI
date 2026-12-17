@@ -194,14 +194,14 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
     if receipt.get("next_action") == "record_bottleneck_diagnosis":
         suggestions.append("record_measured_bottleneck")
     elif receipt.get("diagnosis") or not plan.get("diagnosis_required"):
-        if plan.get("knowledge_allowed") is True:
-            # Describe the corpus and tools without planning a query or calling a model.
+        if (plan.get("knowledge_allowed") is True
+                and receipt.get("evaluation_mode") != "service_reuse"
+                and plan.get("evaluation_mode") != "service_reuse"):
             view["knowledge"] = {
-                "scope": "session", "actions": ["knowledge.find", "knowledge.read"],
+                "scope": "session", "actions": ["knowledge.directory"],
                 "researchers": ["agent", "subagent"] if _can_delegate(plan) else ["agent"],
-                "guidance": "Choose whether and how to search within the frozen requirements. "
-                            "Use --no-external in this session for local searches. "
-                            "Return read references.",
+                "guidance": "If useful, open the directory once and search it with your own "
+                            "tools. Cite used files with --cite ID/FILE. Respect frozen rules.",
             }
             suggestions.append("knowledge_available")
         view["before_wait"] = _before_wait(plan)

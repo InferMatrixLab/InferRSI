@@ -325,6 +325,26 @@ def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_p
     assert guide.read_bytes() == source.read_bytes()
 
 
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, monkeypatch):
+    entry = distribution / "skills/inferrsi-autonomous"
+    assert "自主编排模式" in (entry / "SKILL.md").read_text(encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0")
+    args = ["plugin", "capabilities", "--json"]
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-X", "utf8", str(entry / "scripts/inferrsi.py"), *args],
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=45,
+        env=dict(os.environ, LOCALAPPDATA=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path)),
+    )
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout)
+    assert doc["protocol_minor"] == 1
+    assert [a["id"] for a in doc["cli_actions"] if a["component"] == "Knowledge"] == [
+        "knowledge.directory",
+    ]
+    assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
+
+
 def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
     skill_dir = distribution / "skills/inferrsi"
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")

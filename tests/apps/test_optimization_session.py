@@ -1269,6 +1269,63 @@ def test_opted_in_knowledge_only_searches_on_request(session, capsys, monkeypatc
     assert json.loads(state.read_bytes())["rounds"] == []
 
 
+def test_agent_searches_files_and_cites_only_the_selected_material(session, capsys, monkeypatch):
+    from inferrsi.harness.records.knowledge_capture import verify_capture
+
+    command = ["knowledge", "directory", "--session", str(session)]
+    with pytest.raises(SystemExit):
+        main(command)
+    capsys.readouterr()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(command) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    root = session / catalog["id"]
+    assert root == Path(catalog["path"])
+    assert catalog["files"] > 1 and catalog["reference"]["kind"] == "knowledge_directory"
+    path = next(root.rglob("qwen-ascend-rejected-directions.md"))
+    assert path.read_text(encoding="utf-8") and not (path.stat().st_mode & 0o222)
+    assert not list(root.rglob("*.py"))
+    citation = path.relative_to(session).as_posix()
+    for invalid in (catalog["id"] + "/../plan.json", "other/" + path.name):
+        with pytest.raises(SystemExit):
+            main([*command, "--cite", invalid])
+        capsys.readouterr()
+    assert main([*command, "--cite", citation]) == 0
+    result = json.loads(capsys.readouterr().out)
+    ref = result["reference"]["path"]
+    capture, check = verify_capture((session / ref).read_bytes())
+    assert check == "verified"
+    assert capture["request"]["search_ref"] == catalog["reference"]["path"]
+    entry, = capture["contexts"]
+    assert entry["resources"][0]["content"].encode() == path.read_bytes()
+    assert main([*round_arguments(session, 2), "--knowledge-ref", ref]) == 0
+    receipt = json.loads(capsys.readouterr().out)["receipt"]
+    assert receipt["latest_observation"]["knowledge_refs"] == [ref]
+    path.chmod(0o600)
+    path.write_text("changed", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "changed or is unavailable" in capsys.readouterr().err
+    diagnose(session, capsys)
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "current diagnosis" in capsys.readouterr().err
+
+
+def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "off"
+    assert main(["benchmarks", "session", "start", task.name, "--session", str(root),
+                 "--rounds", "2", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+                 "--condition", "closed", "--evaluation-args", "", "--knowledge", "off"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    with pytest.raises(SystemExit):
+        main(["knowledge", "directory", "--session", str(root)])
+    assert "disabled by the frozen condition" in capsys.readouterr().err
+    assert not list(root.glob("directory-*"))
+
+
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     from inferrsi.apps.workflows.campaign import verify_capture
     from inferrsi.knowledge.knowledge_find import installed_skill_root

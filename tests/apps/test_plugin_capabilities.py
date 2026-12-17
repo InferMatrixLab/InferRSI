@@ -28,7 +28,7 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     result = json.loads(capsys.readouterr().out)
     actions = result.pop("cli_actions")
     commands = {action["id"]: action["command"] for action in actions}
-    assert len(commands) == len(actions) == 21
+    assert len(commands) == len(actions) == 20
     reference = result.pop("skill_reference")
     assert (REPO / "plugins/inferrsi/skills/inferrsi" / reference).is_file()
     assert {a["component"] for a in actions} == {
@@ -36,10 +36,10 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     }
     knowledge = [a for a in actions if a["component"] == "Knowledge"]
     assert {a["id"]: a["command"] for a in knowledge} == {
-        "knowledge.find": "find", "knowledge.read": "read",
+        "knowledge.directory": "knowledge directory",
     }
     assert all(a["effect"] == "session_write" for a in knowledge)
-    assert "--no-external" in next(a["inputs"] for a in knowledge if a["id"] == "knowledge.find")
+    assert "--cite" in knowledge[0]["inputs"]
     assert commands["candidate.evaluate"] == "session round"
     assert commands["trace.report"] == "trace report"
     for action in actions:

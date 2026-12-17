@@ -573,6 +573,8 @@ def _observed_command(args, execute) -> int:
     if command == "profile":
         command = f"profile {args.profile_action}"
         session = getattr(args, "directory", None)
+    if command == "knowledge" and args.knowledge_action == "directory":
+        command = "knowledge cite" if args.cite is not None else "knowledge directory"
     if session is None or command not in agent_trace.CLI_COMMANDS:
         return execute()
     try:
@@ -1272,6 +1274,11 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
                 _print({"path": str(skill_reference(root, args.name, args.path))})
             else:
                 _print({"path": str(skill_resource(root, args.name, args.path))})
+            return 0
+        if args.command == "knowledge" and args.knowledge_action == "directory":
+            from ..workflows.session_knowledge import session_directory
+
+            _print(session_directory(args, bundled_seal=bundled_seal))
             return 0
         if args.command in {"knowledge", "context"}:
             from .atomic_knowledge import AtomicKnowledgeCLI, decision_query

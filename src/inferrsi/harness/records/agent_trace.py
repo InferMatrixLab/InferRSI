@@ -47,7 +47,7 @@ MANUAL_FIELDS = {
 # counted as elapsed work or as a managed write.
 _COMMON = ("diagnose", "round", "final", "recover")
 CLI_COMMANDS = {
-    "find", "read", "profile summarize", "profile compare",
+    "find", "read", "knowledge directory", "knowledge cite", "profile summarize", "profile compare",
     *(f"session {name}" for name in (
         *_COMMON, "baseline", "refresh-references", "resume", "profile",
         "screen-candidates", "assist knowledge",

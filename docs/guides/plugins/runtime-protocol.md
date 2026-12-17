@@ -45,6 +45,15 @@ has `reason_code=null`, while an unavailable one has a nonempty machine code.
 Without importable PyYAML, discovery still exits 0 and reports preview as
 `available=false, reason_code="missing_pyyaml"`.
 
+### Choose an optimization mode
+
+Ordinary optimization requests and explicit requests for the original mode
+use the original InferRSI Skill. For an explicit request such as
+“用 InferRSI 自主编排模式优化这个项目”, Codex can select the
+[inferrsi-autonomous Skill](../../../plugins/inferrsi/skills/inferrsi-autonomous/SKILL.md).
+Its launcher enables guidance only for the invoked process. A host that
+cannot route Skills can make the same choice explicitly.
+
 For clients that understand the extended output, the host sets
 `INFERRSI_AGENT_GUIDANCE=1` for each invocation in the opted-in task.
 Unset or other values keep protocol 1.0, the default Skill and legacy results.
@@ -65,14 +74,22 @@ original result is returned directly. The opt-in host can consume hints on
 start, status, diagnosis, baseline, round and wait. Only eligible resident Box
 sessions advertise async submission. Recheck admission on each call.
 
-During eligible search, `agent_guidance.knowledge` lists the session scope,
-Find and Read operations and eligible researchers. The agent decides whether
-to search, what to ask and which sources to inspect within frozen requirements.
-Use `find QUERY --session DIR --no-external` for local material, then follow
-the returned `read_args` in the same session. The existing Indexer ranks hits
-and the session retains delivery references. Discovery and hints start no
-search, assistant model or worker. During a pending round use only previously
-delivered evidence within the allowed scope.
+During eligible search, `agent_guidance.knowledge` offers one operation,
+`knowledge directory --session DIR`. It exports authorized local catalog text
+into a fresh directory under that session. The response includes its ID, path,
+snapshot ID, groups, file count and size. Discovery does no retrieval. The
+agent chooses the search tool, questions and sources. The directory records
+availability only. Individual shell commands require host observation.
+
+Use `knowledge directory --session DIR --cite ID/FILE` to retain an exact file
+under the current diagnosis, then pass its `reference.path` to the round via
+`--knowledge-ref`. Only cited material is recorded as a selected delivery.
+Previously delivered files remain on disk. Isolate sessions at the host,
+mount only the authorized directory for a helper, and never share it with
+a knowledge-disabled task. Directory export and citation are unavailable
+while pending, after the search budget, or in service reuse sessions that
+require fingerprint-free evidence. Frozen mandatory checks, the existing
+service retrieval protocol and the default CLI remain in force.
 
 In an ordinary project, the host can attest explicit assignment permission with
 `INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with

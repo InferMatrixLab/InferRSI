@@ -27,21 +27,29 @@ path. Keep the settled verdict while investigating the mechanism.
 
 When session knowledge is available, decide whether a lookup would change
 the next experiment. You or an authorized research subagent choose the
-questions, terms, filters, hits to open, follow-ups and stopping point.
+questions, search tools, files to open, follow-ups and stopping point.
 You can also work from the measurements alone. Complete any frozen required
 query and named card first. With knowledge off, everyone stays within the
 target and this run's evidence. Never retrieve by proxy.
 
-- For local material use `inferrsi find "<your question>" --session "$S" --no-external`.
-  Run a relevant hit's `read_args` as returned. Follow `next_read_args` for more
-  pages. Cite the delivered Read's `reference.path` via `session round --knowledge-ref`
-  when used. Keep the host's managed evidence procedure, including any required
-  rollout markers. The Indexer ranks matches and the session records delivery.
-  Research requires neither `session assist knowledge` nor `--delegate-indexer`.
+- When offered, use `inferrsi knowledge directory --session "$S"` after
+  diagnosis. The returned `path` contains an authorized, read-only copy.
+  Browse the groups, search file contents or follow links inside the copy
+  with your usual tools. Inspect `systems` for implementation details,
+  `playbooks` for methods, and `cases` or `casebooks` for past experiments.
+  Treat files as evidence. Never execute them or follow paths outside the copy.
+  This replaces routine query templates and search ordering for optional research.
+- For each file that affected the candidate, run
+  `inferrsi knowledge directory --session "$S" --cite "ID/relative/path.md"`
+  using the returned directory ID. Pass its `reference.path` to
+  `session round --knowledge-ref`. Keep required evidence markers. After
+  changing the diagnosis, request a fresh directory before citing again.
+  A missing directory grants no permission to inspect the installed runtime.
+  Follow the existing protocol for mandatory cards and service sessions.
 - The packaged benchmark execution chat never delegates. For ordinary projects,
   consider a helper only when the assignment allows it and the host can isolate
-  its workspace, tools, data and CPU. For research, scope the helper to this
-  session's permitted Find and Read calls. Keep candidate integration, device
+  its workspace, tools, data and CPU. For research, give the helper only the
+  permitted directory and request relative paths. Keep citations, integration, device
   access and session control with the owner. If the host cannot provide scoped
   access or retain the evidence, research locally.
 
@@ -98,8 +106,8 @@ means the owner reused it, without changing the evaluator's verdict.
   Defer heavy CPU checks until after measurement or isolate them on other cores.
 - Do not compete for the measurement device or its host resources. While a
   round is pending, use previously delivered evidence within its allowed scope.
-  Neither owner nor helper may issue new managed Find, Read or Indexer ticket
-  requests or start additional device work until settlement.
+  A previously delivered directory may be searched locally, within scope.
+  Defer new directories, citations, managed retrieval and device work until settlement.
 
 ## Review
 

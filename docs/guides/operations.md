@@ -32,8 +32,9 @@ A compatible host can set `INFERRSI_AGENT_GUIDANCE=1` on each call for one
 task. At startup run `plugin capabilities --json` and load the returned
 `skill_reference` relative to the plugin's `skills/inferrsi/` directory.
 The agent chooses which components to use. For optional knowledge research,
-the agent or a permitted project subagent formulates its own local searches
-with `find QUERY --session DIR --no-external` and selects which hits to read.
+the agent or a permitted project subagent searches the read-only files from
+`knowledge directory --session DIR` with its own tools. Use the same command
+with `--cite ID/FILE` to retain a used source for `session round --knowledge-ref`.
 See the [plugin protocol](plugins/runtime-protocol.md) for the boundaries.
 
 Use
