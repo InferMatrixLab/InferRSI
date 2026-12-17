@@ -422,13 +422,17 @@ def test_summary_navigates_to_run_without_outcome_but_not_missing_runs(tmp_path)
 const fs = require('node:fs'), assert = require('node:assert/strict');
 const data = JSON.parse(fs.readFileSync(0, 'utf8'));
 const html = fs.readFileSync(process.argv[1], 'utf8');
+const checkStart = html.indexOf('  function checkSummary(');
+const checkEnd = html.indexOf('  function translatedNarrative(', checkStart);
 const selectStart = html.indexOf('  function focusRunReview(');
 const selectEnd = html.indexOf('  function renderKnowledge(', selectStart);
 const summaryStart = html.indexOf('  function renderSummary(');
 const summaryEnd = html.indexOf('  function renderStory(', summaryStart);
+assert(checkStart >= 0 && checkEnd > checkStart);
 assert(selectStart >= 0 && selectEnd > selectStart);
 assert(summaryStart >= 0 && summaryEnd > summaryStart);
-const source = html.slice(selectStart, selectEnd) + html.slice(summaryStart, summaryEnd);
+const source = html.slice(checkStart, checkEnd) + html.slice(selectStart, selectEnd) +
+  html.slice(summaryStart, summaryEnd);
 function node(tag, text, cls) {
   return {tag, text, cls, children: [], style: {}, dataset: {}, disabled: false, listeners: {},
     appendChild(child) { this.children.push(child); },
@@ -440,7 +444,7 @@ const target = {setAttribute(name, value) { this[name] = value; },
 const runSelect = {value: 'old'}, stageSelect = {value: 'old'}, candidateSelect = {value: 'old'};
 const api = new Function('data', 'node', 'narrativeNode', 'translatedNarrative',
   'stageNames', 'runSelect', 'stageSelect', 'candidateSelect', 'byId', 'render', 'detailLine',
-  'let selected = -1; const pill = node, chips = () => {};\n' + source +
+  'let selected = -1; const pill = node, chips = () => {}, translated = x => x;\n' + source +
   '\nreturn {renderSummary, renderIterations, selected: () => selected};')(
   data, node, node, value => value, {search: 'Search'}, runSelect, stageSelect,
   candidateSelect, id => { assert.equal(id, 'run-review'); return target; },
@@ -464,6 +468,7 @@ for (const link of [candidate, summary]) {
   assert.equal(data.candidates[api.selected()].candidate_id, 'example');
 }
 assert.equal(button('a').disabled, false);
+assert.match(button('a').text, / · Check passed$/);
 assert.equal(button('b').text, 'b · No recorded outcome');
 assert.equal(button('b').disabled, false);
 button('b').click();

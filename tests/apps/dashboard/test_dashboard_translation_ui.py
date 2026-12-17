@@ -52,7 +52,7 @@ for(const state of ['complete','partial']){
 const result={direction:'maximize',metric_key:'throughput',improvement_pct:5,
   minimum_improvement_pct:10,quality:'passed',decision:'rejected'};
 assert.equal(api.outcomeSentence(result),
-  'Throughput rose 5.0%, short of the 10.0% target, the accuracy check passed, '+
+  'Throughput rose 5.0%, short of the 10.0% target, the check passed, '+
   'the round rejected this candidate.');
 assert(api.outcomeSentence({...result,metric_key:'joules',direction:'minimize'}).
   startsWith('joules fell 5.0%,'));
@@ -78,6 +78,58 @@ assert(review.cls.includes('stage-failed'));assert(!review.children.some(n=>n.cl
 row.state='crashed';row.run_workflow.nodes[1].state='failed';
 const ended=api.stageFacts();assert.equal(ended.validation.open,false);
 assert.equal(ended.validation.failed,true);assert.equal(ended.diagnosis.failed,false);
+"""
+    run_template_script(script)
+
+
+def test_check_results_preserve_failures_and_missing_evidence_in_both_languages():
+    script = r"""
+const source=html.slice(html.indexOf('  const chinese = {'),html.indexOf('  const stageNames = {'))
+  + html.slice(html.indexOf('  function outcomeSentence('),html.indexOf('  function outcomeTone('));
+const outcome=lang=>new Function('localStorage',
+  source+'\nreturn outcomeSentence;')({getItem:()=>lang});
+const en=outcome('en'),zh=outcome('zh');
+for(const [quality,english,chinese] of [
+  ['passed','the check passed.','检查通过。'],
+  ['failed','the check failed.','检查未通过。'],
+  ['not_recorded','no check result was recorded.','未记录检查结果。'],
+  [undefined,'no check result was recorded.','未记录检查结果。'],
+]){
+  assert.equal(en({quality}),english);
+  assert.equal(zh({quality}),chinese);
+}
+assert.equal(zh({direction:'maximize',metric_key:'throughput',improvement_pct:5,
+  minimum_improvement_pct:10,quality:'passed',decision:'rejected'}),
+  '吞吐量上升 5.0%，未达到 10.0% 目标，检查通过，本轮拒绝该方案。');
+"""
+    run_template_script(script)
+
+
+def test_measured_run_summary_does_not_infer_quality_from_a_check():
+    script = r"""
+const labels=html.slice(html.indexOf('  const chinese = {'),html.indexOf('  const stageNames = {'));
+const fields=html.slice(html.indexOf("      const unit=row.metric_unit || '';"),
+                        html.indexOf('      for(const [label,text,note] of values)'));
+const summary=new Function('localStorage','row','reading','value',labels+fields+'\nreturn values;');
+const measured=html.slice(html.indexOf('  function measuredText('),
+                          html.indexOf('  function renderIterations('));
+const candidate=new Function('localStorage','row',
+  labels+measured+'\nreturn translated(measuredText(row));');
+for(const [quality,en,zh] of [
+  ['passed','passed','通过'],['failed','failed','失败'],
+  ['not_recorded','Not recorded','未记录'],[null,'Not recorded','未记录'],
+  [undefined,'Not recorded','未记录'],
+]){
+  const row={baseline_median:9,candidate_median:8,metric_unit:'ms',quality,verdict:'FAIL'};
+  for(const [lang,label,status] of [['en','Check',en],['zh','检查',zh]]){
+    const fields=summary({getItem:()=>lang},row,String,String);
+    assert.deepEqual(fields[3],[label,status,'']);
+    assert.equal(fields[4][1],lang==='zh'?'FAIL（失败）':'FAIL');
+    const result=candidate({getItem:()=>lang},
+      {state:'recorded',outcome:'improved',improvement_pct:5,quality});
+    assert.ok(result.endsWith(label+' '+status),result);
+  }
+}
 """
     run_template_script(script)
 
