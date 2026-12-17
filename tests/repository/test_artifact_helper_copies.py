@@ -186,6 +186,7 @@ else:
             cwd=Path(__file__).resolve().parents[2] / "src", check=True, timeout=15,
         )
         replace(source, destination)
+        assert json.loads(first.read_bytes()) == "A"
         monkeypatch.setattr(os, "replace", replace)
         json_writer(source, "reused")
         seen.append(source)
@@ -237,6 +238,44 @@ def test_live_stage_collision_is_not_an_exclusive_publish_conflict(tmp_path, mon
     assert json.loads(target.read_bytes()) == VALUE
     assert other.read_bytes() == b"partial"
     assert set(parent.iterdir()) == {other, target}
+
+
+def test_concurrent_duplicate_dispatch_can_read_the_winning_link(tmp_path, monkeypatch):
+    from inferrsi.harness.records.box_transactions import AttemptTransactions
+
+    root = _deep(tmp_path, 200)
+    (root / "first").mkdir()
+    transactions = AttemptTransactions(root, "first", "1")
+    command = SimpleNamespace(
+        operation="reset_state", operation_id="op", transaction_id="transaction",
+    )
+    link = os.link
+    checked = []
+    duplicate = """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from inferrsi.harness.records.box_transactions import AttemptTransactions
+
+record = AttemptTransactions(Path(sys.argv[1]), "first", "1")
+command = SimpleNamespace(operation="reset_state", operation_id="op", transaction_id="transaction")
+record("dispatch", command, None)
+"""
+
+    def publish(source, destination):
+        assert str(source).startswith("\\\\?\\")
+        link(source, destination)
+        # Retry in another process, while the winner still holds its write handle.
+        subprocess.run(
+            [sys.executable, "-B", "-c", duplicate, str(root)],
+            cwd=Path(__file__).resolve().parents[2] / "src", check=True, timeout=15,
+        )
+        checked.append(destination)
+
+    monkeypatch.setattr(os, "link", publish)
+    transactions("dispatch", command, None)
+    assert checked == list(transactions.directory.iterdir())
+    assert json.loads(checked[0].read_bytes())["transaction_id"] == "transaction"
 
 
 def test_exclusive_cleanup_leaves_reused_name_alone(tmp_path, monkeypatch):

@@ -60,9 +60,11 @@ def _windows_staging(path: Path, regular: Path):
         if stage.name.upper() == target:
             continue
         try:
+            # FILE_SHARE_READ | FILE_SHARE_DELETE (5) keeps the published name
+            # readable before close, including immediately after a hard link.
             # CREATE_NEW reserves the name. FILE_SHARE_DELETE lets us rename the
             # source while the open handle prevents replacing it as a destination.
-            handle = _winapi.CreateFile(str(stage), _winapi.GENERIC_WRITE, 4, 0, 1, 0x80, 0)
+            handle = _winapi.CreateFile(str(stage), _winapi.GENERIC_WRITE, 5, 0, 1, 0x80, 0)
         except FileExistsError:
             continue
         try:
