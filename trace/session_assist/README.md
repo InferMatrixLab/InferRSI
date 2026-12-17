@@ -1,6 +1,6 @@
 # Ask a knowledge question inside one optimization session
 
-In a project with knowledge enabled, a caller can ask a question after diagnosis. The helper proposes three distinct search queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
+In a project with knowledge enabled, a caller can ask a question after diagnosis. The helper proposes three distinct search queries in one model call. By default, Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
 
 ## Try the knowledge helper
 
@@ -42,6 +42,36 @@ For example, an `advise` reply can cite the first excerpt.
 ```
 
 The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
+
+## Look for an exact identifier with ripgrep
+
+For a traceback, function name or log marker, try the optional shortlist mode.
+Install ripgrep so the `rg` executable is on `PATH`.
+
+```bash
+inferrsi session assist knowledge --session "$SESSION" --search-mode ripgrep \
+  --question "Which PyTorch DCP operation waits for staging_completion.result()?"
+```
+
+The model proposes three single-line literals up front. Each search matches one
+case-insensitive substring. For example, `staging_completion` matches that spelling
+but skips `staging completion`. The default `--search-mode find` can match both
+spellings and ranks across multiple fields. Use Find for broad questions or
+`--advice`.
+
+Knowledge sends only the session corpus's searchable body fields to `rg` on
+standard input. The model cannot supply paths, flags or regular expressions.
+The first `--limit` matching documents in corpus order reach the normal preview
+and pin checks. A common term can exhaust that window. Manager records
+`ripgrep-literal-v1`, matching counts and truncation in the search receipts.
+It checks the frozen policy as usual and records `ranking_applied: false`.
+
+The model sees each readable candidate's title, summary and matching literals.
+The result includes `search_mode: "ripgrep"` and the same pinned `read_args`
+for the caller to open a source. There is no automatic body excerpt or retry
+with Find. A miss returns zero hits. A missing executable, invalid input,
+search error or timeout fails the consultation. Each scan accepts up to 64 MiB
+of framed input and has at most ten seconds within the remaining search budget.
 
 ## Scope of the draft
 

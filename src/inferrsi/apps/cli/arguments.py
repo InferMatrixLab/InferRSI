@@ -1737,8 +1737,11 @@ def _session_arguments(commands) -> None:
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
+    consult.add_argument("--search-mode", choices=("find", "ripgrep"), default="find",
+                         help="Rank with Find (default) or search literal body text with rg "
+                         "(shortlist only)")
     consult.add_argument("--limit", type=int, default=20,
-                         help="Maximum Find hits per query (1 to 20, default 20)")
+                         help="Maximum hits per query (1 to 20, default 20)")
     consult.add_argument("--advice", action="store_true",
                          help="Read one source and return a suggestion with a verified quote")
 

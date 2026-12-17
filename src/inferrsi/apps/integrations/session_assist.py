@@ -25,6 +25,10 @@ _STAGES = {
     "plan": ("Propose three distinct, complementary short queries for the installed knowledge "
              "corpus. Choose all three from the question alone, in priority order.",
              {"type": "array", "items": _TEXT, "minItems": 3, "maxItems": 3}),
+    "literals": ("Propose three distinct short literal strings likely to occur in the body of "
+                 "relevant documents. Prefer identifiers or phrases. Each search matches one "
+                 "exact substring ignoring case. No regex, newlines or alternatives.",
+                 {"type": "array", "items": _TEXT, "minItems": 3, "maxItems": 3}),
     "shortlist": ("Choose exactly count distinct hits that best answer the question. Return their "
                   "integer index values in order of relevance, best first.",
                   {"type": "array", "items": {"type": "integer"}}),

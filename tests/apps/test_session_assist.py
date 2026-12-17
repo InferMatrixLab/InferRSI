@@ -1,4 +1,5 @@
 import json
+import shutil
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -160,6 +161,70 @@ def test_invalid_knowledge_limit_rejected_before_model_call(capsys, limit, messa
               "--limit", limit])
     assert error.value.code == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, monkeypatch, capsys):
+    from inferrsi.knowledge.atomic import knowledge_find
+
+    queries = ["inference", "inferen", "no-such-identifier-9805ed"]
+    stages = []
+
+    def provider(stage, payload, *, deadline):
+        stages.append(stage)
+        if stage == "literals":
+            return queries
+        assert stage == "shortlist"
+        hits = payload["hits"]
+        assert all(set(hit) == {"title", "summary", "index", "matched_literals"} for hit in hits)
+        assert hits[0]["matched_literals"] == queries[:2]
+        return list(range(payload["count"]))
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    monkeypatch.setattr(knowledge_find, "rank", lambda *a: pytest.fail("unexpected Find ranking"))
+    assert main(["session", "assist", "knowledge", "--session", str(session), "--limit", "2",
+                 "--search-mode", "ripgrep", "--question", "Which sources should I read?"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert stages == ["literals", "shortlist"]
+    assert result["search_mode"] == "ripgrep" and len(result["references"]) == 3
+    for ref, query in zip(result["references"], queries, strict=True):
+        receipt = read_retained(session, ref)
+        assert receipt["request"]["query"] == query
+        assert receipt["request"]["external_source"] == "none"
+        assert receipt["selection"]["method"] == "ripgrep-literal-v1"
+        assert receipt["selection"]["ranking_applied"] is False
+        assert len(receipt["items"]) <= 2
+    assert receipt["retrieval"]["display"]["no_match"]
+    hit = result["items"][0]
+    assert "score" not in hit and hit["revision"] in hit["read_args"]
+    assert result["references"][0]["path"] in hit["read_args"]
+    assert main(hit["read_args"]) == 0
+
+
+def test_missing_ripgrep_fails_before_starting_the_model(monkeypatch, capsys):
+    monkeypatch.setattr(shutil, "which", lambda *_: None)
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: pytest.fail("model started"))
+    with pytest.raises(SystemExit):
+        main(["session", "assist", "knowledge", "--session", ".", "--question", "Which?",
+              "--search-mode", "ripgrep"])
+    assert "Install ripgrep" in capsys.readouterr().err
+
+
+def test_ripgrep_validates_plan_before_any_search(monkeypatch, session, capsys):
+    from inferrsi.apps import cli
+
+    monkeypatch.setattr(shutil, "which", lambda *_: "rg")
+    monkeypatch.setattr(cli, "_session_find", lambda *a, **k: pytest.fail("unexpected search"))
+    monkeypatch.setattr(session_assist, "make_provider",
+                        lambda **_: lambda *a, **k: ["one", "two", "three\nfour"])
+    argv = ["session", "assist", "knowledge", "--session", str(session),
+            "--search-mode", "ripgrep", "--question", "Why?"]
+    with pytest.raises(SystemExit):
+        main(argv)
+    assert "single-line" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main([*argv, "--advice"])
+    assert "--advice" in capsys.readouterr().err
 
 
 def test_research_returns_a_quote_from_the_scoped_read(session, assist):
