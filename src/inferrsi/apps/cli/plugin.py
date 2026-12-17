@@ -56,6 +56,70 @@ def validate_capabilities(document: dict) -> None:
             raise ValueError("an unavailable plugin operation must have a nonempty reason_code")
 
 
+# These describe CLI bindings. Availability is checked by the normal command.
+_CLI_ACTIONS = (
+    ("Session", "session.status", "session status", "observe", "Read best, budget and gates",
+     "session",
+     "--session DIR", "Best, budget, pending attempt and gates"),
+    ("Session", "evidence.read", "session status --round-receipt", "observe",
+     "Verify a retained round", "completed_round",
+     "N --session DIR", "Verified round receipt"),
+    ("Session", "session.wait", "session wait", "observe", "Wait for one attempt", "async_box",
+     "--session DIR --attempt ID --until settled", "Settled observation or provisional timeout"),
+    ("Session", "session.recover", "session recover", "device", "Recover interrupted work",
+     "recovery",
+     "--session DIR", "Updated session and cleanup status"),
+    ("Session", "session.refresh", "session refresh-references", "device",
+     "Restore comparable references", "service",
+     "--session DIR --reason TEXT (one refresh target)", "Updated reference epoch"),
+    ("Session", "session.resume", "session resume", "session_write",
+     "Resume an eligible session", "continuation",
+     "--session DIR --reason TEXT", "Resumed session status"),
+    ("Knowledge", "knowledge.directory", "knowledge directory", "session_write",
+     "Browse local files with your own tools or cite a file used in a candidate",
+     "eligible_session", "--session DIR [--cite ID/FILE]",
+     "Read-only directory path and ID, or a session citation for --knowledge-ref"),
+    ("Profiler", "profile.analyze", "profile summarize", "offline_cpu",
+     "Summarize a capture", "capture",
+     "--directory DIR --capture-id ID", "Decoded profile summary"),
+    ("Profiler", "profile.capture", "session profile", "device",
+     "Request diagnostic backfill", "reproducible_settled_service_round",
+     "--session DIR --round N", "Diagnostic capture status"),
+    ("Analyzer", "profile.compare", "profile compare", "offline_cpu",
+     "Compare paired profiles", "verified_manifest",
+     "--directory DIR --manifest FILE", "Evidence availability and paired changes"),
+    ("Analyzer", "session.diagnose", "session diagnose", "session_write",
+     "Record a supported bottleneck", "measurement",
+     "--session DIR --bottleneck TEXT --evidence FILE", "Session with retained diagnosis"),
+    ("Evaluation", "session.baseline", "session baseline", "device",
+     "Measure original implementation", "project",
+     "--session DIR", "Baseline measurement and session status"),
+    ("Evaluation", "candidate.screen", "session screen-candidates", "device",
+     "Screen hypotheses", "screening_protocol",
+     "--session DIR --candidate CHECKOUT", "Screening observations"),
+    ("Evaluation", "candidate.evaluate", "session round", "device",
+     "Evaluate a frozen candidate", "round_admission",
+     "--session DIR --candidate PATH --hypothesis TEXT",
+     "Round result or provisional attempt ID"),
+    ("Evaluation", "session.final", "session final", "device",
+     "Retest selected candidate", "final_admission",
+     "--session DIR", "Independent final assessment"),
+    ("Trace", "trace.decision", "trace decision", "trace_write", "Record a choice", "session",
+     "--session DIR --work-id ID --task TASK --action ACTION --reason CODE",
+     "Event ID and time"),
+    ("Trace", "trace.start", "trace span-start", "trace_write", "Mark actual start", "session",
+     "--session DIR --work-id ID --span-id ID --actor ACTOR", "Event ID and time"),
+    ("Trace", "trace.end", "trace span-end", "trace_write", "Mark actual end", "span_id",
+     "--session DIR --work-id ID --span-id ID --status STATUS", "Event ID and time"),
+    ("Trace", "trace.artifact", "trace artifact", "trace_write",
+     "Record use of an output", "work_id",
+     "--session DIR --work-id ID --artifact-id ID --outcome OUTCOME --reason CODE",
+     "Event ID and time"),
+    ("Trace", "trace.report", "trace report", "observe", "Replay decisions and overlap", "session",
+     "--session DIR", "Timeline, coverage, overlap and gaps"),
+)
+
+
 def capabilities(bundle_identity: dict | None = None) -> dict:
     """Describe this interpreter/runtime, without project access or host probing."""
     digest = None
@@ -85,5 +149,17 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
             "reason_code": None if available else "missing_pyyaml",
         }],
     }
+    from ...harness.records import agent_trace
+    from .guidance import SKILL_REFERENCE
+
+    if agent_trace.enabled():
+        result["protocol_minor"] = 1
+        result["skill_reference"] = SKILL_REFERENCE
+        result["cli_actions"] = [
+            {"component": component, "id": name, "command": command,
+             "effect": effect, "purpose": purpose, "requires": requires,
+             "inputs": inputs, "returns": output}
+            for component, name, command, effect, purpose, requires, inputs, output in _CLI_ACTIONS
+        ]
     validate_capabilities(result)
     return result

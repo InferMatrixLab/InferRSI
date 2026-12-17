@@ -67,6 +67,7 @@ def session(tmp_path, task, capsys):
     view = json.loads(capsys.readouterr().out)
     assert view["next_action"] == "record_bottleneck_diagnosis"
     assert "session final" in view["instructions"]
+    assert "agent_guidance" not in view
     diagnose(root, capsys)
     return root
 
@@ -74,6 +75,69 @@ def session(tmp_path, task, capsys):
 def diagnose(root, capsys):
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+    from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+
+    before = (session / "state.json").read_bytes()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(["session", "status", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["receipt"]["state"] == "active"
+    assert "agent_guidance" not in view["receipt"]
+    assert "before_wait" in view["agent_guidance"]
+    assert view["agent_guidance"]["skill_reference"] == "references/agent-trace.md"
+    assert (session / "state.json").read_bytes() == before
+    decision = ["--session", str(session), "--work-id", "audit"]
+    assert main(["trace", "decision", *decision, "--task", "analysis", "--action", "local",
+                 "--reason", "layout_check"]) == 0
+    capsys.readouterr()
+    receipt = submit(session, 2, capsys)
+    assert receipt["receipt"]["completed_rounds"] == 1
+    assert b"agent_guidance" not in (session / "state.json").read_bytes()
+    report = agent_trace_report(session)
+    assert report["guidance"] and report["decisions"][0]["reason"] == "layout_check"
+    snapshot = dashboard_snapshot(session)
+    assert snapshot["data"]["agent_trace"]["overlap"] == report["overlap"]
+    html = render_dashboard(snapshot)
+    assert 'id="agent-observations"' in html and "__DASHBOARD_AGENT_TRACE__" not in html
+    assert "layout_check" in html
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    assert "layout_check" not in render_dashboard(snapshot)
+    assert main(["session", "status", "--session", str(session)]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in legacy and legacy["completed_rounds"] == 1
+    original = dashboard_snapshot(session)
+    assert "agent_trace" not in original["data"]
+    assert 'id="agent-observations"' not in render_dashboard(original)
+    before_trace = (session / "agent_trace.jsonl").read_bytes()
+    assert submit(session, 3, capsys)["completed_rounds"] == 2
+    assert (session / "agent_trace.jsonl").read_bytes() == before_trace
+
+
+def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(
+    session, capsys, monkeypatch,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main([
+        "trace", "decision", "--session", str(session), "--work-id", "draft",
+        "--task", "candidate", "--action", "local", "--reason", "single_change",
+    ]) == 0
+    capsys.readouterr()
+    submit(session, 2, capsys)
+    before = (session / "state.json").read_bytes()
+    assert main(["trace", "report", "--session", str(session)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["call_counts"] == {"benchmarks session round": 1}
+    assert report["decision_counts"] == {"local": 1}
+    assert report["issues"] == {}
+    window, = report["experiments"]
+    assert window["source"].endswith("execution/launch-task.json")
+    assert report["overlap"]["experiment_seconds"] > 0
+    assert report["overlap"]["work_overlap_seconds"] is None
+    assert (session / "state.json").read_bytes() == before
 
 
 def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
@@ -1178,6 +1242,106 @@ def test_scoped_read_records_bytes_independently_of_the_experiment_limit(
         assert card_hit["delivered"] and card_hit["reads"] == [
             {"path": card["reference"]["path"], "resource": "record.json"},
         ]
+
+
+def test_opted_in_knowledge_only_searches_on_request(session, capsys, monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_ISOLATED", "1")
+    state = session / "state.json"
+    before = state.read_bytes()
+    assert main(["session", "status", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    # A packaged benchmark never delegates, even when the host can isolate workers.
+    assert view["agent_guidance"]["knowledge"]["researchers"] == ["agent"]
+    assert state.read_bytes() == before
+    assert main(["find", "cache per-step masks ran out of device memory", "--no-external",
+                 "--limit", "1", "--session", str(session)]) == 0
+    found = json.loads(capsys.readouterr().out)
+    hit, = found["items"]
+    assert main(hit["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    search = json.loads((session / found["reference"]["path"]).read_bytes())
+    assert search["request"]["external_source"] == "none"
+    contexts = json.loads(state.read_bytes())["contexts"]
+    assert contexts[-1]["search_ref"] == found["reference"]["path"]
+    assert contexts[-1]["path"] == read["reference"]["path"]
+    assert json.loads(state.read_bytes())["rounds"] == []
+
+
+def test_agent_searches_files_and_cites_only_the_selected_material(session, capsys, monkeypatch):
+    from inferrsi.harness.records.knowledge_capture import verify_capture
+
+    command = ["knowledge", "directory", "--session", str(session)]
+    with pytest.raises(SystemExit):
+        main(command)
+    capsys.readouterr()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(command) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    root = session / catalog["id"]
+    assert root == Path(catalog["path"])
+    assert catalog["files"] > 1 and catalog["reference"]["kind"] == "knowledge_directory"
+    inventory = json.loads((session / catalog["reference"]["path"]).read_bytes())
+    path = root / next(row["file"] for row in inventory["items"]
+                       if row["resource"].endswith("qwen-ascend-rejected-directions.md"))
+    assert path.read_text(encoding="utf-8") and not (path.stat().st_mode & 0o222)
+    assert not list(root.rglob("*.py"))
+    citation = path.relative_to(session).as_posix()
+    for invalid in (catalog["id"] + "/../plan.json", "other/" + path.name):
+        with pytest.raises(SystemExit):
+            main([*command, "--cite", invalid])
+        capsys.readouterr()
+    assert main([*command, "--cite", citation]) == 0
+    result = json.loads(capsys.readouterr().out)
+    ref = result["reference"]["path"]
+    capture, check = verify_capture((session / ref).read_bytes())
+    assert check == "verified"
+    assert capture["request"]["search_ref"] == catalog["reference"]["path"]
+    entry, = capture["contexts"]
+    assert entry["resources"][0]["content"].encode() == path.read_bytes()
+    assert main([*round_arguments(session, 2), "--knowledge-ref", ref]) == 0
+    receipt = json.loads(capsys.readouterr().out)["receipt"]
+    assert receipt["latest_observation"]["knowledge_refs"] == [ref]
+    path.chmod(0o600)
+    path.write_text("changed", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "changed or is unavailable" in capsys.readouterr().err
+    diagnose(session, capsys)
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "current diagnosis" in capsys.readouterr().err
+
+
+def test_directory_names_fit_deep_windows_sessions(monkeypatch):
+    from inferrsi.harness.indexer import directory
+
+    monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
+    staging = Path("x" * 180) / "tmp12345678" / "library"
+    identifier = "directory-" + "a" * 32
+    names = set()
+    for category in ("systems", "cases"):
+        source = f"{category}/ascend/{'long-name-' * 5}metrics.md"
+        short = directory._portable(staging, source, identifier)
+        assert short.endswith(".md")
+        assert len(str(staging.parents[1] / identifier / short)) < 260
+        names.add(short)
+    assert len(names) == 2
+
+
+def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "off"
+    assert main(["benchmarks", "session", "start", task.name, "--session", str(root),
+                 "--rounds", "2", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+                 "--condition", "closed", "--evaluation-args", "", "--knowledge", "off"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    with pytest.raises(SystemExit):
+        main(["knowledge", "directory", "--session", str(root)])
+    assert "disabled by the frozen condition" in capsys.readouterr().err
+    assert not list(root.glob("directory-*"))
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):

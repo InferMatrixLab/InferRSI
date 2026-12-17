@@ -45,7 +45,64 @@ has `reason_code=null`, while an unavailable one has a nonempty machine code.
 Without importable PyYAML, discovery still exits 0 and reports preview as
 `available=false, reason_code="missing_pyyaml"`.
 
-The initial operation list contains only `task.preview`, using file or
+### Choose an optimization mode
+
+Ordinary optimization requests and explicit requests for the original mode
+use the original InferRSI Skill. For an explicit request such as
+“用 InferRSI 自主编排模式优化这个项目”, Codex can select the
+[inferrsi-autonomous Skill](../../../plugins/inferrsi/skills/inferrsi-autonomous/SKILL.md).
+Its launcher enables guidance only for the invoked process. A host that
+cannot route Skills can make the same choice explicitly.
+
+For clients that understand the extended output, the host sets
+`INFERRSI_AGENT_GUIDANCE=1` for each invocation in the opted-in task.
+Unset or other values keep protocol 1.0, the default Skill and legacy results.
+Version 1.1 adds `cli_actions` and `skill_reference`. At task start the host
+loads the [companion guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+named by `skill_reference` relative to the installed plugin's `skills/inferrsi/`
+directory. The opt-in `read --task task-performance` also points to the guide
+alongside the unchanged installed instructions. Hosts using a source or wheel
+runtime can supply the matching guide from the same release.
+Each entry lists an ID such as `candidate.evaluate`, a command prefix such as
+`session round`, its principal effect, typical `inputs` and what it `returns`.
+Use the matching CLI help for all flags and local requirements.
+The directory does not convey authorization, guarantee a valid action at this
+instant or introduce new RPCs.
+When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
+{"schema_version": 1, ...}}` after normal validation. Without guidance the
+original result is returned directly. The opt-in host can consume hints on
+start, status, diagnosis, baseline, round and wait. Only eligible resident Box
+sessions advertise async submission. Recheck admission on each call.
+
+During eligible search, `agent_guidance.knowledge` offers one operation,
+`knowledge directory --session DIR`. It exports authorized local catalog text
+into a fresh directory under that session. The response includes its ID, path,
+snapshot ID, groups, file count and size. Discovery does no retrieval. The
+agent chooses the search tool, questions and sources. The directory records
+availability only. Individual shell commands require host observation.
+
+Use `knowledge directory --session DIR --cite ID/FILE` to retain an exact file
+under the current diagnosis, then pass its `reference.path` to the round via
+`--knowledge-ref`. Only cited material is recorded as a selected delivery.
+Previously delivered files remain on disk. Isolate sessions at the host,
+mount only the authorized directory for a helper, and never share it with
+a knowledge-disabled task. Directory export and citation are unavailable
+while pending, after the search budget, or in service reuse sessions that
+require fingerprint-free evidence. Frozen mandatory checks, the existing
+service retrieval protocol and the default CLI remain in force.
+
+In an ordinary project, the host can attest explicit assignment permission with
+`INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
+`INFERRSI_AGENT_ISOLATED=1`. Both are required for a delegation suggestion.
+These are advisory inputs only. They do not grant access, start processes or
+relax managed knowledge checks. Packaged tasks never receive that suggestion.
+Unset `INFERRSI_AGENT_GUIDANCE` or set it to `0` to return to the default
+procedure, responses and Dashboard without automatic tracing. Neither a
+previous trace nor `INFERRSI_TRACE_WORK_ID` enables this mode. Explicit trace
+events and read-only `trace report` remain available in either mode. Never parse
+`agent_trace.jsonl` as a result, proof of permission, or publication criterion.
+
+The typed operation list contains only `task.preview`, using file or
 [stdin task input](../task-input.md#preview-inline-input). Runtime availability
 is only one prerequisite: the host must support the operation and input location,
 and the current session must authorize access. In particular, this local runtime

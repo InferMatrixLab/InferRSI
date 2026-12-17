@@ -1,0 +1,234 @@
+"""Opt-in observations alongside a managed session, independent of its lock and state."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import socket
+import stat
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .evidence import bounded_record_bytes, relative_location
+from .timing_clock import recorded_time
+
+FILENAME = "agent_trace.jsonl"
+_LIMIT = 8 << 20
+_WRITE_LOCK = threading.Lock()
+BOX_STAGES = ("install_check", "precheck", "installing", "warming", "measuring", "measured",
+              "quality", "failed_early", "settling", "settled")
+
+# None denotes a short, caller-reviewed code. Free text and file references
+# are deliberately absent. The CLI and the reader share this closed schema.
+MANUAL_FIELDS = {
+    "decision": {
+        "work_id": None, "task": ("candidate", "analysis", "knowledge", "other"),
+        "action": ("local", "delegate", "wait", "skip"), "reason": None,
+    },
+    "span_start": {
+        "work_id": None, "span_id": None, "actor": ("main", "subagent"),
+        "kind": ("work", "wait", "control"),
+    },
+    "span_end": {
+        "work_id": None, "span_id": None, "status": ("ok", "error", "cancelled"),
+    },
+    "artifact": {
+        "work_id": None, "artifact_id": None, "outcome": ("accepted", "discarded"),
+        "reason": None,
+    },
+}
+
+# A status or wait may emit a guidance summary when opted in, but is not
+# counted as elapsed work or as a managed write.
+_COMMON = ("diagnose", "round", "final", "recover")
+CLI_COMMANDS = {
+    "find", "read", "knowledge directory", "knowledge cite", "profile summarize", "profile compare",
+    *(f"session {name}" for name in (
+        *_COMMON, "baseline", "refresh-references", "resume", "profile",
+        "screen-candidates", "assist knowledge",
+        "indexer-ticket prepare", "indexer-ticket commit", "indexer-ticket cancel",
+    )),
+    *(f"benchmarks session {name}" for name in (*_COMMON, "knowledge-read")),
+}
+_ENVELOPE = {"schema_version", "time", "event_id", "type", "clock_id"}
+_HEX_ID = re.compile(r"[0-9a-f]{32}")
+_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
+
+
+def valid_code(value: object) -> bool:
+    return (isinstance(value, str) and bool(_CODE.fullmatch(value))
+            and relative_location(value) == value
+            and not value.lower().startswith(("ghp_", "github_pat_", "sk-", "akia")))
+
+
+def _valid(event: object) -> bool:
+    if not isinstance(event, dict) or not _ENVELOPE <= event.keys():
+        return False
+    if type(event["schema_version"]) is not int or event["schema_version"] != 1:
+        return False
+    if not all(isinstance(event[k], str) for k in _ENVELOPE - {"schema_version"}):
+        return False
+    if "attempt_id" in event and not isinstance(event["attempt_id"], str):
+        return False
+    if not _HEX_ID.fullmatch(event["event_id"]) or not event["time"].endswith("+00:00"):
+        return False
+    if not _HEX_ID.fullmatch(event["clock_id"]):
+        return False
+    try:
+        recorded_time(event["time"])
+    except ValueError:
+        return False
+    fields = event.keys() - _ENVELOPE
+    kind = event["type"]
+    if "attempt_id" in fields:
+        if not _HEX_ID.fullmatch(event["attempt_id"]):
+            return False
+        fields.remove("attempt_id")
+    if kind == "box_stage":
+        return ("attempt_id" in event and fields == {"stage"} and event["stage"] in BOX_STAGES)
+    if kind == "guidance":
+        limits = event.get("constraints")
+        return (fields == {"action", "suggestions", "sources", "version", "constraints"}
+                and type(event["version"]) is int and event["version"] == 1
+                and isinstance(limits, dict)
+                and limits.keys() <= {"managed_find_read", "new_indexer_ticket", "device_work",
+                                      "submitted_files", "materials"}
+                and all(valid_code(v) for v in limits.values())
+                and valid_code(event["action"])
+                and isinstance(event["suggestions"], list)
+                and all(valid_code(v) for v in event["suggestions"])
+                and isinstance(event["sources"], list)
+                and all(v in ("plan", "receipt", "profile-evidence/comparison.json",
+                              "profile-evidence/receipt", "receipt.retrieval_guidance")
+                        for v in event["sources"]))
+    if not all(isinstance(event[key], str) for key in fields if key != "exit_code"):
+        return False
+    if kind in MANUAL_FIELDS:
+        schema = MANUAL_FIELDS[kind]
+        return fields == schema.keys() and all(
+            valid_code(event[key]) if choices is None else event[key] in choices
+            for key, choices in schema.items()
+        )
+    if kind not in ("cli_start", "cli_end"):
+        return False
+    expected = {"command", "call_id"}
+    if "work_id" in fields:
+        if not valid_code(event["work_id"]):
+            return False
+        expected.add("work_id")
+    if kind == "cli_end":
+        expected.update(("status", "exit_code"))
+        code = event.get("exit_code")
+        if type(code) is not int or event.get("status") != ("ok" if code == 0 else "error"):
+            return False
+    return (fields == expected and event["command"] in CLI_COMMANDS
+            and bool(_HEX_ID.fullmatch(event["call_id"])))
+
+
+def _path(root: Path) -> Path:
+    path = root / FILENAME
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("Unsafe agent trace path")
+    return path
+
+
+def enabled() -> bool:
+    """A prior trace is data, never permission to observe a later invocation."""
+    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+
+
+def _domain() -> str:
+    # Never disclose the hostname. A different clock domain cannot be joined.
+    return hashlib.sha256(socket.gethostname().encode()).hexdigest()[:32]
+
+
+def _append(path: Path, line: bytes) -> None:
+    # A dedicated trace file, no manager lock or writes to the state/receipts.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with _WRITE_LOCK:
+        fd = os.open(path, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or not os.path.samestat(info, path.lstat())):
+                raise ValueError("Unsafe agent trace file")
+            if info.st_size + len(line) > _LIMIT:
+                raise ValueError("Agent trace size limit reached")
+            if os.write(fd, line) != len(line):
+                raise OSError("Incomplete trace write")
+        finally:
+            os.close(fd)
+
+
+def record_event(session_dir: Path, event_type: str, **fields) -> dict:
+    """Append one bounded event. Manual callers get an error on failure."""
+    event = {
+        **fields, "schema_version": 1, "type": event_type, "event_id": uuid.uuid4().hex,
+        "time": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
+        "clock_id": _domain(),
+    }
+    if not _valid(event):
+        raise ValueError("Invalid trace fields. Use short, non-sensitive codes for IDs and reasons")
+    try:
+        root = session_dir.resolve(strict=True)
+        if not stat.S_ISREG((root / "state.json").lstat().st_mode):
+            raise ValueError("Expected a managed session")
+        line = json.dumps(event, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+        if len(line) > 4096:
+            raise ValueError("Trace event too large")
+        _append(_path(root), line)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Cannot record trace in this managed session") from exc
+    return event
+
+
+def observe_stage(root: Path, attempt_id: str, stage: str) -> None:
+    try:
+        if enabled():
+            record_event(root, "box_stage", attempt_id=attempt_id, stage=stage)
+    except Exception:
+        pass  # Worker progress and settlement must not depend on a trace sink.
+
+
+def observe_guidance(root: Path, action: str, hint: dict) -> None:
+    """Keep codes and fixed source names, never raw argv, documents or model text."""
+    try:
+        before = hint.get("before_wait", {})
+        options = hint.get("suggestions", []) + before.get("suggestions", [])
+        limits = before.get("while_evaluating", {})
+        record_event(
+            root, "guidance", action=action, version=hint["schema_version"],
+            suggestions=options, sources=hint["sources"], constraints=limits,
+            **({"attempt_id": hint["attempt_id"]} if "attempt_id" in hint else {}),
+        )
+    except Exception:
+        pass
+
+
+def read_events(session_dir: Path) -> tuple[list[dict], int]:
+    """Snapshot only validated lines. Never return untrusted or partial payloads."""
+    raw, state = bounded_record_bytes(session_dir, FILENAME, _LIMIT)
+    if raw is None:
+        return [], int(state != "file_absent")
+    events = []
+    invalid = 0
+    seen = set()
+    for line in raw.splitlines(keepends=True):
+        try:
+            event = json.loads(line) if len(line) <= 4096 and line.endswith(b"\n") else None
+            if not _valid(event) or event["event_id"] in seen:
+                invalid += 1
+                continue
+        except (ValueError, RecursionError, TypeError, KeyError):
+            invalid += 1
+            continue
+        seen.add(event["event_id"])
+        events.append(event)
+    events.sort(key=lambda event: recorded_time(event["time"]))
+    return events, invalid

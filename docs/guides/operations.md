@@ -27,6 +27,30 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
+Default invocations keep the original task procedure and CLI responses.
+A compatible host can set `INFERRSI_AGENT_GUIDANCE=1` on each call for one
+task. At startup run `plugin capabilities --json` and load the returned
+`skill_reference` relative to the plugin's `skills/inferrsi/` directory.
+The agent chooses which components to use. For optional knowledge research,
+the agent or a permitted project subagent searches the read-only files from
+`knowledge directory --session DIR` with its own tools. Use the same command
+with `--cite ID/FILE` to retain a used source for `session round --knowledge-ref`.
+See the [plugin protocol](plugins/runtime-protocol.md) for the boundaries.
+
+Use
+[`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+for opt-in local observations in `<session>/agent_trace.jsonl`. Each event is a
+validated, bounded line. These writes are outside the experiment ledger and do not spend
+rounds, approve access, change state or override evidence. Keep the session
+private. Only an explicit `1` enables automatic observations and the Dashboard
+trace panel. A prior trace, manual event or work ID never switches modes.
+Automatic observations are best effort. Missing events may reflect incomplete capture.
+Read `trace report --session DIR` offline to compare declared spans with recorded
+experiment windows. Inspect `overlap_intervals` for simultaneous work IDs and
+attempt IDs. The totals count each instant once even when several actors were
+active. A missing interval is not evidence that the agent was idle.
+The fixed-attempt `trace --record-ref` interface is unchanged.
+
 Use `find "<question>"` to look up inference knowledge. Run the `read_args`
 from a relevant hit to read its body. A normal read brings back the selected
 body. Open any supporting file you need by its resource path and revision.

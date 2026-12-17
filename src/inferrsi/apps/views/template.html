@@ -233,7 +233,7 @@ textarea { display:block; width:100%; min-height:85px; resize:vertical; backgrou
     <div id="coverage" class="coverage"></div>
   </div>
 __DASHBOARD_OVERVIEW__
-</section>
+</section>__DASHBOARD_AGENT_TRACE__
 <section class="panel panel-body" id="service-summary" aria-labelledby="service-summary-title" hidden></section>
 __DASHBOARD_FALLBACK__
   <details class="metrics-fold" data-live-key="overview-stats">
@@ -615,7 +615,7 @@ __DASHBOARD_ROUND_DECISIONS__
     return translated(text);
   }
   function localizePage() {
-    document.documentElement.lang=language==='zh'?'zh-CN':'en';
+    document.documentElement.lang=language==='zh'?'zh-CN':'en';/*__DASHBOARD_AGENT_RENDER__*/
     document.title=translated('InferRSI · Optimization dashboard');
     byId('language-en').setAttribute('aria-pressed',String(language==='en'));
     byId('language-zh').setAttribute('aria-pressed',String(language==='zh'));

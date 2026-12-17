@@ -745,6 +745,8 @@ def _prepare_scoped_knowledge(
     kind = "knowledge_search" if action == "find" else (
         "delivered_context" if facts["context_bytes_used"] else "empty_context"
     )
+    if action == "directory":
+        kind = "knowledge_directory"
     if kind == "empty_context":
         observation["receipt_kind"] = kind
         reason = "context_limit" if request.get("mode") == "decision_view" else "empty_resource"
@@ -838,6 +840,39 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
             if not service and plan["runtime_identity"] != session_runtime_identity():
                 raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
             policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        if action == "directory":
+            from ..indexer import directory
+
+            if state is None or service or plan.get("knowledge_allowed") is not True:
+                raise ValueError("A knowledge directory requires an eligible optimization session")
+            if number is None:
+                raise ValueError("No remaining knowledge round")
+            cite = options.get("cite")
+            prepare = partial(
+                _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                assemble_context=assemble_context,
+            )
+            if cite is not None:
+                identifier, _, path = cite.partition("/")
+                ref = _registered_knowledge_search(
+                    state, ticket, f"knowledge/{identifier}.json", "knowledge_directory",
+                )
+                if ref is None:
+                    raise ValueError("Use a directory from this session and current diagnosis")
+                delivery = directory.citation(root, ref, path, prepare)
+                _active(state, reserve=plan["final_reserve_seconds"])
+                return _commit_knowledge(root, ticket, delivery)
+            staging = Path(scratch.enter_context(TemporaryDirectory(dir=root))) / "library"
+            delivery, info = directory.export(
+                staging, options["catalog"](), campaign.get("backend"), plan, prepare,
+                ticket.context_id,
+            )
+            _active(state, reserve=plan["final_reserve_seconds"])
+            target = root / ticket.context_id
+            staging.rename(target)
+            receipt = _commit_knowledge(root, ticket, delivery)
+            return {**info, "id": ticket.context_id, "path": str(target),
+                    "reference": receipt["reference"]}
         if action == "find":
             alternate = (reader.skill_root is not None or reader.store is not None
                          or options.get("revisions"))

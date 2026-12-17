@@ -10,6 +10,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
+from inferrsi.harness.records import agent_trace
 from inferrsi.harness.records.evidence import inside, sanitized_text
 
 from .attempt_html import render_attempt
@@ -310,11 +311,22 @@ def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
     """Read one view and its charts from the currently recorded evidence."""
     source = Path(source).resolve()
     view = load_dashboard(source)
+    if agent_trace.enabled() and (source / agent_trace.FILENAME).is_file():
+        from .agent_trace import agent_trace_report
+
+        try:
+            view["agent_trace"] = agent_trace_report(source)
+        except (ValueError, OSError, TypeError, KeyError, OverflowError, RecursionError):
+            # A damaged optional sidecar must not prevent rendering the official results.
+            pass
     if "sequential_optimization" in view or "service_optimization" in view:
         from .dashboard_service import service_dashboard_view
         from .optimization_chart import render_service
 
+        trace = view.get("agent_trace")
         view = service_dashboard_view(view)
+        if trace:
+            view["agent_trace"] = trace
         view["translations"] = _translations(translations)
         temporal, view["temporal_note"] = temporal_chart(view)
         summary = view.get("sequential_optimization") or view["service_optimization"]
@@ -352,6 +364,9 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     if "fixed_attempt" in snapshot["data"]:
         return render_attempt(snapshot["data"]["fixed_attempt"], title="fixed attempt Dashboard")
     view = {**snapshot["data"], "live": live}
+    show_trace = agent_trace.enabled()
+    if not show_trace:
+        view.pop("agent_trace", None)
     payload = json.dumps(view, ensure_ascii=False, allow_nan=False)
     # The JSON data block cannot terminate its script element or create markup.
     payload = (payload.replace("&", "\\u0026").replace("<", "\\u003c")
@@ -376,6 +391,11 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
+                    "__DASHBOARD_AGENT_TRACE__": (files("inferrsi").joinpath(
+                        "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8")
+                        if show_trace else ""),
+                    "/*__DASHBOARD_AGENT_RENDER__*/": (
+                        "renderAgentTrace(data.agent_trace, language);" if show_trace else ""),
                     "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
@@ -384,7 +404,7 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
         r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
-        r"ROUND_DECISIONS)__",
+        r"AGENT_TRACE|ROUND_DECISIONS)__|/\*__DASHBOARD_AGENT_RENDER__\*/",
         lambda match: replacements[match.group()],
         template,
     )

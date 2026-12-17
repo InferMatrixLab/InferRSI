@@ -171,6 +171,7 @@ class ProgressEmitter:
         self._doc = existing if existing is not None else initial_progress_document(pending)
         self._wall_start = time.monotonic()
         self._cpu_start = time.process_time()
+        self._trace_stage = None
 
     def _sample_cpu(self) -> dict:
         wall = time.monotonic() - self._wall_start
@@ -194,6 +195,11 @@ class ProgressEmitter:
         self._doc["updated_at"] = time.time()
         self._sample_cpu()
         atomic_write_json(self.path, self._doc)
+        if self._trace_stage != self._doc["stage"]:
+            from ..records.agent_trace import observe_stage
+
+            self._trace_stage = self._doc["stage"]
+            observe_stage(self.root, self.pending["attempt_id"], self._trace_stage)
 
     def enter(self, stage: str, *, window_started_at: float | None = None) -> None:
         if stage not in _STAGE_RANK:
@@ -645,6 +651,9 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
                 "elapsed_seconds": 0,
             }
         else:
+            from ..records.agent_trace import observe_stage
+
+            observe_stage(root, attempt_id, "install_check")
             result = _service_execute(
                 root,
                 directory,

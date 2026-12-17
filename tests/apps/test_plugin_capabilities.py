@@ -12,16 +12,41 @@ import pytest
 
 from inferrsi import __version__
 from inferrsi.apps import cli
+from inferrsi.apps.cli.arguments import command_parser, parser
 from inferrsi.apps.cli.plugin import capabilities, validate_capabilities
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def test_capabilities_source_runtime_and_legacy_main_call(capsys):
+def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    legacy = capabilities()
+    assert legacy["protocol_minor"] == 0 and "cli_actions" not in legacy
+    assert "skill_reference" not in legacy
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     assert cli.main(["plugin", "capabilities", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
+    actions = result.pop("cli_actions")
+    commands = {action["id"]: action["command"] for action in actions}
+    assert len(commands) == len(actions) == 20
+    reference = result.pop("skill_reference")
+    assert (REPO / "plugins/inferrsi/skills/inferrsi" / reference).is_file()
+    assert {a["component"] for a in actions} == {
+        "Session", "Knowledge", "Profiler", "Analyzer", "Evaluation", "Trace",
+    }
+    knowledge = [a for a in actions if a["component"] == "Knowledge"]
+    assert {a["id"]: a["command"] for a in knowledge} == {
+        "knowledge.directory": "knowledge directory",
+    }
+    assert all(a["effect"] == "session_write" for a in knowledge)
+    assert "--cite" in knowledge[0]["inputs"]
+    assert commands["candidate.evaluate"] == "session round"
+    assert commands["trace.report"] == "trace report"
+    for action in actions:
+        assert action["effect"] and action["inputs"] and action["returns"]
+    assert "--hypothesis" in next(a["inputs"] for a in actions if a["id"] == "candidate.evaluate")
     assert result == {
-        "protocol_major": 1, "protocol_minor": 0, "runtime_version": __version__,
+        "protocol_major": 1, "protocol_minor": 1, "runtime_version": __version__,
         "content_sha256": None,
         "operations": [{
             "id": "task.preview", "effect": "read_only",
@@ -29,6 +54,28 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys):
             "available": True, "reason_code": None,
         }],
     }
+
+
+def test_cli_discovery_matches_installed_parser_without_executing_actions(monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    root = parser()
+    for action in capabilities()["cli_actions"]:
+        current = root
+        for token in action["command"].split():
+            if token.startswith("--"):
+                assert token in current.format_help()
+            else:
+                current = command_parser(current, token)
+
+
+def test_default_session_help_does_not_prompt_new_work(monkeypatch):
+    for flag in ("0", "1"):
+        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", flag)
+        session = command_parser(parser(), "session")
+        round_help = command_parser(session, "round").format_help()
+        status_help = command_parser(session, "status").format_help()
+        assert ("Before blocking" in round_help) == (flag == "1")
+        assert ("--attempt" in status_help) == (flag == "1")
 
 
 def test_capabilities_keep_bundle_identity(capsys):
