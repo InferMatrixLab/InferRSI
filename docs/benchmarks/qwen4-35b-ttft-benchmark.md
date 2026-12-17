@@ -13,10 +13,11 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 
 ## Buildkite 双卡运行
 
-在受信任的 Buildkite 构建中设置以下变量。单独运行时不设置 `NIGHTLY`。
-同时设置 `NIGHTLY=1` 会追加原有 Qwen-Image 任务。
+在受信任的 Buildkite 夜间构建中设置以下变量。Qwen4 与 Qwen-Image 同属
+`test-nightly.yml` 的 `RSI Test` 组。未启用 Qwen4 时，无需设置它的镜像和基线参数。
 
 ```dotenv
+NIGHTLY=1
 QWEN4_TTFT=1
 QWEN4_TTFT_IMAGE=<registry>/<repository>@sha256:<64-hex>
 QWEN4_TTFT_COMMIT=<40-hex-vllm-ascend-baseline>

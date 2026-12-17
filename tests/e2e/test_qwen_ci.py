@@ -31,12 +31,16 @@ def test_weak_direct_uses_pinned_image_and_reaches_authorization(monkeypatch, tm
         direct.test_direct_codex_optimization(tmp_path, monkeypatch)
 
 
-def test_qwen4_standalone_does_not_require_omni_build():
-    job, = pipeline_for({"QWEN4_TTFT": "1"})["steps"]
+def test_qwen4_joins_rsi_test_without_requiring_an_omni_build():
+    nightly = pipeline_for({"NIGHTLY": "1"})
+    assert "QWEN4_TTFT_IMAGE" not in str(nightly)
+    groups = pipeline_for({"QWEN4_TTFT": "1", "NIGHTLY": "1"})["steps"]
+    assert len(groups) == len(nightly["steps"]) == 2
+    rsi = next(group for group in groups if group["group"] == "RSI Test")
+    job, = [step for step in rsi["steps"] if step["key"] == "qwen4-35b-ttft-a2"]
     assert job["agents"]["queue"] == "910B4_2"
     assert job["depends_on"] == "upload-nightly-pipeline"
     assert "secrets" not in job
-    assert len(pipeline_for({"QWEN4_TTFT": "1", "NIGHTLY": "1"})["steps"]) == 3
 
 
 @pytest.mark.parametrize("paired", [False, True])

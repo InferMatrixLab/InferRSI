@@ -1,7 +1,7 @@
 steps:
   - label: "Upload Nightly pipeline"
     key: upload-nightly-pipeline
-    if: build.env("NIGHTLY") == "1" || build.env("QWEN4_TTFT") == "1"
+    if: build.env("NIGHTLY") == "1"
     agents:
       queue: "910B4_1"
     command: |

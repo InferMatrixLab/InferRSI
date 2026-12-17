@@ -42,12 +42,15 @@ def expand(steps, presets):
 
 
 def pipeline_for(environment):
-    # Do not interpolate required image variables for jobs outside the selected run.
-    steps = []
-    for flag, filename in (("NIGHTLY", "test-nightly.yml"), ("QWEN4_TTFT", "test-qwen4.yml")):
-        if environment.get(flag) == "1":
-            config = yaml.safe_load((PIPELINE_DIR / filename).read_text(encoding="utf-8"))
-            steps.extend(config["steps"])
+    config = yaml.safe_load((PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"))
+    steps = config["steps"]
+    # Buildkite interpolates required image variables before evaluating step conditions.
+    if environment.get("QWEN4_TTFT") != "1":
+        for group in steps:
+            if "steps" in group:
+                group["steps"] = [
+                    job for job in group["steps"] if job.get("key") != "qwen4-35b-ttft-a2"
+                ]
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
     expand(steps, presets)

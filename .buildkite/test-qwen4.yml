@@ -1,9 +1,0 @@
-steps:
-  - label: "Qwen4-35B-A3B · 128K cold prefill TTFT · Ascend A2 × 2"
-    key: qwen4-35b-ttft-a2
-    depends_on: upload-nightly-pipeline
-    mirror_hardwares: 910B4_2
-    timeout_in_minutes: 780
-    command: python3 tests/e2e/run_qwen4_ttft.py
-    artifact_paths:
-      - "buildkite-artifacts/qwen4-35b-ttft-npu_*.json"
