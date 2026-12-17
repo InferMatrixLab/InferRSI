@@ -39,7 +39,9 @@ def service(events, *, chunked=False):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}/v1/audio/speech"
@@ -141,7 +143,9 @@ def test_absolute_deadline_covers_all_response_reads(tmp_path, stream):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         started = time.perf_counter()
