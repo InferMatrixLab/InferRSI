@@ -238,7 +238,7 @@ def run_find(args, *, bundled_seal: str | None = None):
     )
 
 
-def _session_find(args):
+def _session_find(args, *, search_mode="find"):
     from ..workflows.session_knowledge import find_in_session
     from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
@@ -254,6 +254,8 @@ def _session_find(args):
         "explain": args.explain, "no_external": args.no_external,
         "revisions": _revisions(args.revisions or []),
     }
+    if search_mode != "find":
+        options["search_mode"] = search_mode
     if decision := decision_query(args):
         if args.skill_root or args.store or options["revisions"]:
             raise ValueError("Session decisions require the installed generation")
@@ -281,10 +283,14 @@ def _session_read(args):
 
 
 def _session_assist(args, argument_parser):
+    import shutil
+
     from ...harness.manager import consult_session
     from ...knowledge.atomic.knowledge_find import require_find_limit
     from ..integrations.session_assist import make_provider
 
+    if args.search_mode == "ripgrep" and shutil.which("rg") is None:
+        raise ValueError("Install ripgrep (rg on PATH) before requesting a literal search")
     provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
                              api_key_env=args.api_key_env)
 
@@ -292,10 +298,10 @@ def _session_assist(args, argument_parser):
     if args.limit > 20:
         raise ValueError("Knowledge consultation allows at most 20 hits per query")
 
-    def find(session, query):
+    def find(session, query, **options):
         argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
                 "--", query]
-        return _session_find(argument_parser.parse_args(argv))
+        return _session_find(argument_parser.parse_args(argv), **options)
 
     def read(argv):
         # Manager selects from the pinned Read arguments emitted by this session's Find.
@@ -304,7 +310,7 @@ def _session_assist(args, argument_parser):
         return _session_read(argument_parser.parse_args(argv))
 
     return consult_session(args.session, args.question, provider=provider, find=find, read=read,
-                           advice=args.advice)
+                           advice=args.advice, search_mode=args.search_mode)
 
 
 def _session_request(args):

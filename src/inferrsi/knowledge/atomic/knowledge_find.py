@@ -1186,6 +1186,7 @@ class FindSource(NamedTuple):
 
     rank: Callable[[], RankedMatches]
     project: Callable[[list[str], dict[str, tuple[str, ...]], int, list[RankedMatch]], dict]
+    ripgrep: Callable[[Callable[[], float]], dict] | None = None
 
 
 def rank(
@@ -1408,7 +1409,22 @@ def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=
                               pin_material=True, ranking_policy=ranking_policy)
         return _complete_find(result, warnings)
 
-    return _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    def ripgrep(remaining_time):
+        from ._ripgrep import matching_positions
+
+        positions = matching_positions(query, corpus.documents, remaining_time)
+        rows = [(0, 0, position, {}) for position in positions[:limit]]
+        result = project([], {}, len(positions), rows, [])
+        for item in result["items"]:
+            item.pop("score", None)
+        result["truncated"] = len(positions) > limit
+        result["limitations"][0] = (
+            "Case-insensitive literal matches in searchable body fields, in corpus order."
+        )
+        return result
+
+    source = _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    return source._replace(ripgrep=ripgrep)
 
 
 def find(
