@@ -2108,13 +2108,30 @@ def test_live_1p1d_launch_terminates_all_three_children_on_post_ready_exception(
         assert not launcher._port_is_listening("127.0.0.1", _url_port(session_urls[0]))
 
 
+def _wait_for_pid_file(pid_file, *, timeout: float = 5.0) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            raw = pid_file.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            raw = ""
+        if raw:
+            return int(raw)
+        time.sleep(0.02)
+    assert pid_file.exists()
+    return int(pid_file.read_text(encoding="utf-8").strip())
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup check")
 def test_terminate_and_reap_reaps_posix_grandchild_worker(tmp_path):
     pid_file = tmp_path / "grandchild.pid"
+    pid_tmp = tmp_path / "grandchild.pid.tmp"
     parent_code = (
-        "import pathlib, subprocess, sys, time; "
-        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8'); "
+        "import os, pathlib, subprocess, sys, time; "
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"tmp = pathlib.Path({str(pid_tmp)!r}); "
+        "tmp.write_text(str(gc.pid), encoding='utf-8'); "
+        f"os.replace(tmp, {str(pid_file)!r}); "
         "time.sleep(60)"
     )
     proc = subprocess.Popen(
@@ -2123,11 +2140,7 @@ def test_terminate_and_reap_reaps_posix_grandchild_worker(tmp_path):
     )
     grandchild_pid = None
     try:
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not pid_file.exists():
-            time.sleep(0.02)
-        assert pid_file.exists()
-        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        grandchild_pid = _wait_for_pid_file(pid_file)
         launcher._terminate_and_reap(proc, timeout=5.0)
         assert proc.poll() is not None
         wait_deadline = time.monotonic() + 5.0
@@ -2165,10 +2178,13 @@ def test_terminate_and_reap_escalates_sigkill_for_lingering_worker_after_leader_
     tmp_path, leader_exited_before_cleanup
 ):
     pid_file = tmp_path / "stubborn-worker.pid"
+    pid_tmp = tmp_path / "stubborn-worker.pid.tmp"
     worker_code = (
         "import os, pathlib, signal, time; "
         "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8'); "
+        f"tmp = pathlib.Path({str(pid_tmp)!r}); "
+        "tmp.write_text(str(os.getpid()), encoding='utf-8'); "
+        f"os.replace(tmp, {str(pid_file)!r}); "
         "time.sleep(60)"
     )
     if leader_exited_before_cleanup:
@@ -2189,11 +2205,7 @@ def test_terminate_and_reap_escalates_sigkill_for_lingering_worker_after_leader_
     )
     grandchild_pid = None
     try:
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not pid_file.exists():
-            time.sleep(0.02)
-        assert pid_file.exists()
-        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        grandchild_pid = _wait_for_pid_file(pid_file)
         if leader_exited_before_cleanup:
             proc.wait(timeout=5.0)
             assert proc.poll() is not None
