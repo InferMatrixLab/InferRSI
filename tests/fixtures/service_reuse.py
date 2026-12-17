@@ -1,8 +1,10 @@
 """Synthetic campaign and CLI helpers for service-reuse tests."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -173,6 +175,9 @@ def campaign(tmp_path, capsys):
         "--final-reserve-seconds",
         "30",
     ]
+    if os.name == "nt":
+        # The Windows venv launcher has a different PID from the stdlib service it starts.
+        args.extend(["--python", sys._base_executable])
     return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 

@@ -21,9 +21,9 @@ from inferrsi.knowledge.atomic.searchspace_index import CATALOG as INDEX
 from inferrsi.knowledge.atomic.searchspace_index import INDEX as COORDINATE_INDEX
 from inferrsi.knowledge.atomic.searchspace_index import MATRIX as SEARCHSPACE
 from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
-from inferrsi.knowledge.atomic.skill_catalog import skill_directories, skill_metadata
+from inferrsi.knowledge.atomic.skill_catalog import _effective, skill_directories
 
-OUTPUT = Path("docs/skill-coverage.md")
+OUTPUT = Path("docs/skill-coverage.generated.md")
 REFERENCE = Path("docs/reference-matrix.md")
 EVIDENCE = Path("evidence")
 
@@ -109,7 +109,7 @@ def collect(root):
 
     rows = []
     for name in sorted(registry):
-        metadata = skill_metadata(root / LIBRARY, name)
+        metadata = _effective(directories[name])
         relative = registry[name]["path"]
         directory = root / LIBRARY / relative
         inputs.append(directory / "SKILL.md")
@@ -418,12 +418,9 @@ def render(rows, unregistered, documents, dead, digest):
         "",
         "## Drift and maintenance",
         "",
-        "The generator is the only writer of this file. After changing the registry,",
-        "a skill document, either matrix or a frozen plan, regenerate and",
-        "commit both files together. `--check` rebuilds in memory and diffs against",
-        "the committed file, exiting non-zero on any difference, so CI can detect a",
-        "view that drifted from its sources. Only the affected rows need review;",
-        "the diff names them.",
+        "This local export is disposable. Regenerate after changing a registry,",
+        "skill, matrix or frozen plan. Run the same command with `--check` to",
+        "compare the export with a fresh projection without writing any files.",
         "",
     ]
     return "\n".join(out)
@@ -436,7 +433,7 @@ def main():
     )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--check", action="store_true",
-                        help="Compare the committed file with a fresh build without writing.")
+                        help="Compare a local export with a fresh build without writing.")
     parser.add_argument("--searchspace-index", action="store_true",
                         help="Select the strict matrix coordinate index instead of the view.")
     arguments = parser.parse_args()
@@ -455,13 +452,16 @@ def main():
         )
     target = arguments.root / output
     if arguments.check:
-        current = target.read_text(encoding="utf-8") if target.is_file() else ""
+        if not target.is_file():
+            print(f"Missing local export: {output}. Run again without --check.")
+            return 1
+        current = target.read_text(encoding="utf-8")
         if current == rendered:
             print(f"{output} matches its sources")
             return 1 if dead else 0
         sys.stdout.writelines(unified_diff(
             current.splitlines(keepends=True), rendered.splitlines(keepends=True),
-            fromfile=f"committed {output}", tofile="regenerated",
+            fromfile=f"exported {output}", tofile="regenerated",
         ))
         return 1
 

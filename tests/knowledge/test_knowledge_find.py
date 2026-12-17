@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS
 from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_find import (
     FINDING_OUTCOMES,
@@ -28,6 +29,7 @@ from inferrsi.knowledge.knowledge_find import (
     tokens,
 )
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
@@ -63,31 +65,35 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch, legac
         pytest.fail("find materialized a duplicate packaged-skill view")
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
-    corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 142
+    _assert_corpus_owners(load_corpus(ROOT))
+
+
+def _assert_corpus_owners(corpus):
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents})
+    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
+    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
+    owners = skill_owners(ROOT)
+    assert navigation == PUBLIC_TASKS | {"inference-task-router"}
+    assert navigation <= owners.keys()
+    skills = [doc.identity for doc in corpus.documents if doc.kind == "skill"]
+    assert sorted(skills) == sorted(owners.keys() - navigation)
+    assert navigation.isdisjoint(document.identity for document in corpus.documents)
+    kinds = {}
+    for document in corpus.documents:
+        kinds[document.kind] = kinds.get(document.kind, 0) + 1
+    assert kinds == {"skill": len(skills), "case": 9, "record": 48}
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
     corpus = load_corpus(ROOT)
-    kinds = {}
-    for document in corpus.documents:
-        kinds[document.kind] = kinds.get(document.kind, 0) + 1
-    assert kinds["skill"] == 85
-    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
-    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
-    assert len(navigation) == 8
-    assert navigation.isdisjoint(document.identity for document in corpus.documents)
+    _assert_corpus_owners(corpus)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 9
-    assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
         document.kind != "record" or "skills." not in document.identity
         for document in corpus.documents
     )
-    identities = [document.identity for document in corpus.documents]
-    assert len(set(identities)) == len(identities)
 
 
 def test_cases_are_ranked_beside_skills(corpus):
