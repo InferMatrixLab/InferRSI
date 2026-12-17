@@ -15,7 +15,14 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-from agent_measurement import codex_command, codex_usage, run_agent
+from agent_measurement import (
+    codex_command,
+    codex_usage,
+    private_log_values,
+    redact_log_line,
+    run_agent,
+    save_agent_log,
+)
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
 from qwen_accuracy import check_turbo
 
@@ -38,24 +45,6 @@ OPTIMIZATION_GUIDANCE = (
 )
 
 
-def _private_log_values():
-    return sorted({
-        part for key, value in os.environ.items()
-        if any(word in key.upper() for word in (
-            "TOKEN", "KEY", "PASSWORD", "SECRET", "CREDENTIAL", "CI_POLICY",
-        ))
-        for part in value.splitlines() if part
-    }, key=len, reverse=True)
-
-
-def _redact_log_line(text, private_values):
-    from inferrsi.harness.records.evidence import sanitized_text
-
-    for value in private_values:
-        text = text.replace(value, "[redacted]")
-    return sanitized_text(text, default="", limit=None)
-
-
 def _turn_summary(log, offset, private_values):
     """Only carry bounded, redacted agent messages, never tool output."""
     messages = []
@@ -70,23 +59,8 @@ def _turn_summary(log, offset, private_values):
                 continue
             item = event.get("item")
             if isinstance(item, dict) and item.get("type") == "agent_message":
-                messages.append(_redact_log_line(str(item.get("text", "")), private_values))
+                messages.append(redact_log_line(str(item.get("text", "")), private_values))
     return "\n".join(messages)[-2400:]
-
-
-def _save_agent_log(log, artifact_directory, *, private_values=None):
-    if log.is_symlink() or not log.is_file():
-        return
-    artifact_directory.mkdir(parents=True, exist_ok=True)
-    if private_values is None:
-        private_values = _private_log_values()
-        encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
-        private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
-    with log.open(encoding="utf-8", errors="replace") as source, (
-        artifact_directory / "agent.log"
-    ).open("w", encoding="utf-8") as destination:
-        for line in source:
-            destination.write(_redact_log_line(line, private_values))
 
 
 def _save_codex_usage(log, artifact_directory, prefix):
@@ -104,7 +78,7 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
         for pattern in attempt_patterns
         for suffix in ("*/*/pytest.log", "*/stderr.log")
     ]
-    return _stream_measurement_logs(campaign, patterns, _private_log_values())
+    return _stream_measurement_logs(campaign, patterns, private_log_values())
 
 
 @contextmanager
@@ -128,7 +102,7 @@ def _stream_measurement_logs(campaign, patterns, private_values, *, profile_erro
                             if log not in offsets:
                                 print(f"\nMeasurement log 路 {log.relative_to(campaign)}")
                             text = line.decode("utf-8", errors="replace")
-                            clean = _redact_log_line(text, private_values)
+                            clean = redact_log_line(text, private_values)
                             print(clean, end="", flush=True)
                             retry = log.relative_to(campaign).parts[0] == "retry"
                             warning = "profiler.py:" in text and (
@@ -516,7 +490,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         output.mkdir(parents=True)
         profile_result = output / "summary.json"
         with stage("profile"), _stream_measurement_logs(
-            output, ["*/pytest.log", "retry/*/pytest.log"], _private_log_values(),
+            output, ["*/pytest.log", "retry/*/pytest.log"], private_log_values(),
             profile_errors=artifact_directory / f"profile-{evidence_id}.log",
         ):
             subprocess.run(
@@ -618,14 +592,14 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
                 profile=profile_retained if profiling is not None else None,
                 minimum_score=1 + minimum_gain / 100,
                 summarize_turn=_turn_summary if using_codex else None,
-                private_values=_private_log_values(),
+                private_values=private_log_values(),
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure
         if isinstance(failure, subprocess.TimeoutExpired):
             print("Optimization search stopped: agent or measurement timed out.", flush=True)
     finally:
-        _save_agent_log(agent_log, artifact_directory)
+        save_agent_log(agent_log, artifact_directory / f"{metrics_prefix}agent.log")
         if using_codex and agent_log.is_file():
             usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
 

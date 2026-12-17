@@ -11,11 +11,48 @@ import optimization_artifacts
 import pytest
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
+from test_benchmark_optimization import ask
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
+
+
+def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(kwargs)
+        kwargs["stdout"].write(b"test-secret\n")
+        reply = {"bottleneck": "prefill", "query": "  " if len(calls) == 1 else "prefill tiling"}
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, tmp_path, "diagnose", ["bottleneck", "query"], ["codex"], {},
+                 time.monotonic() + 60)
+    assert result["query"] == "prefill tiling"
+    assert len(calls) == 2
+    assert b"non-blank string for query" in calls[1]["input"]
+    assert 0 < calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    output = tmp_path / "redacted.log"
+    agent_measurement.save_agent_log(tmp_path / "agent.jsonl", output,
+                                     private_values=["test-secret"])
+    assert "test-secret" not in output.read_text()
+    assert "query" in output.read_text()
+
+
+def test_invalid_proposals_stop_before_measurement(tmp_path, monkeypatch):
+    replies = iter(["{", "{}", '{"source":"unchanged"}'])
+
+    def run(argv, **kwargs):
+        Path(argv[-2]).write_text(next(replies))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match="unchanged"):
+        ask(tmp_path, tmp_path, "propose", ["source"], ["codex"], {},
+            time.monotonic() + 60, retained="unchanged")
+    assert (tmp_path / "agent.jsonl").read_text().count("rejected") == 3
 
 
 def test_timing_excludes_nested_measurements_and_survives_timeout(tmp_path, monkeypatch):

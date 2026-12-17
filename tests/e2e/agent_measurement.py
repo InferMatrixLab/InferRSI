@@ -38,6 +38,39 @@ def codex_command(command, environment):
     return [*argv, *command[1:]]
 
 
+def private_log_values():
+    return sorted({
+        part for key, value in os.environ.items()
+        if any(word in key.upper() for word in (
+            "TOKEN", "KEY", "PASSWORD", "SECRET", "CREDENTIAL", "CI_POLICY",
+        ))
+        for part in value.splitlines() if part
+    }, key=len, reverse=True)
+
+
+def redact_log_line(text, private_values):
+    from inferrsi.harness.records.evidence import sanitized_text
+
+    for value in private_values:
+        text = text.replace(value, "[redacted]")
+    return sanitized_text(text, default="", limit=None)
+
+
+def save_agent_log(log, path, *, private_values=None):
+    if log.is_symlink() or not log.is_file():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if private_values is None:
+        private_values = private_log_values()
+    encoded = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
+    private_values = sorted(set(private_values) | encoded, key=len, reverse=True)
+    with log.open(encoding="utf-8", errors="replace") as source, path.open(
+        "w", encoding="utf-8"
+    ) as destination:
+        for line in source:
+            destination.write(redact_log_line(line, private_values))
+
+
 def codex_usage(log):
     from inferrsi.harness.records.usage import normalize_usage, usage_totals
 

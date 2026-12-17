@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from agent_measurement import codex_command, codex_usage
+from agent_measurement import codex_command, codex_usage, private_log_values, save_agent_log
 from optimization_artifacts import metric_prefix, record_metrics
 
 from inferrsi.benchmark import registry
@@ -78,25 +78,54 @@ def prepare(task, root, environment, report):
     raise ValueError(f"No preparation adapter for {task}")
 
 
-def ask(root, cwd, prompt, fields, command, environment, deadline):
+def _validated_reply(response, fields, retained):
+    try:
+        reply = json.loads(response.read_bytes())
+    except (FileNotFoundError, ValueError):
+        raise ValueError("Return a valid JSON object matching the schema.") from None
+    if not isinstance(reply, dict):
+        raise ValueError("Return a JSON object.")
+    for field in fields:
+        value = reply.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Provide a non-blank string for {field}.")
+    if retained is not None and reply["source"].strip() == retained.strip():
+        raise ValueError("The candidate is unchanged. Return a modified implementation.")
+    return reply
+
+
+def ask(root, cwd, prompt, fields, command, environment, deadline, *, retained=None):
     schema = root / "schema.json"
     response = root / "reply.json"
-    response.unlink(missing_ok=True)
     schema.write_text(json.dumps({
         "type": "object", "additionalProperties": False, "required": fields,
-        "properties": {field: {"type": "string"} for field in fields},
+        "properties": {field: {"type": "string", "minLength": 1} for field in fields},
     }), encoding="utf-8")
+    # Retries share the original call budget and never submit a session round.
+    deadline = min(deadline, time.monotonic() + 3600)
+    feedback = ""
     with (root / "agent.jsonl").open("ab") as log:
-        subprocess.run(
-            [*command, "--output-schema", str(schema), "--output-last-message", str(response), "-"],
-            input=prompt.encode(), stdout=log, cwd=cwd, check=True,
-            timeout=min(3600, deadline - time.monotonic()), env=environment,
-        )
-    reply = json.loads(response.read_bytes())
-    for field in fields:
-        if not isinstance(reply[field], str) or not reply[field].strip():
-            raise ValueError(f"Empty agent response for {field}")
-    return reply
+        for attempt in range(1, 4):
+            response.unlink(missing_ok=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, 3600)
+            subprocess.run(
+                [*command, "--output-schema", str(schema), "--output-last-message", str(response),
+                 "-"],
+                input=(prompt + feedback).encode(), stdout=log, stderr=subprocess.STDOUT,
+                cwd=cwd, check=True, timeout=remaining, env=environment,
+            )
+            try:
+                return _validated_reply(response, fields, retained)
+            except ValueError as error:
+                message = f"Agent response {attempt}/3 rejected: {error}"
+                print(message, flush=True)
+                log.write(f"\n[pytest] {message}\n".encode())
+                log.flush()
+                if attempt == 3:
+                    raise
+                feedback = f"\nPrevious response rejected. {error} Return all required fields."
 
 
 def search(task, mode, root, report, stage):
@@ -125,8 +154,9 @@ def search(task, mode, root, report, stage):
         )
         return json.loads(output)
 
-    def request(prompt, fields):
-        return ask(root, cwd, prompt, fields, command, agent_env, deadline - 5400)
+    def request(prompt, fields, *, retained=None):
+        return ask(root, cwd, prompt, fields, command, agent_env, deadline - 5400,
+                   retained=retained)
 
     binding = ["--session", str(session)]
     state = cli("session", "start", "benchmark", task, *binding, "--condition", mode,
@@ -148,8 +178,13 @@ def search(task, mode, root, report, stage):
                 f"Measured baseline:\n{evidence}\nPrevious attempts:\n{json.dumps(history)}"
             )
             fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
-            diagnosis = request(context + "\nIdentify the current bottleneck citing measurements. "
-                                "If requested, give a focused implementation search query.", fields)
+            instruction = "\nIdentify the current bottleneck citing measurements."
+            if mode == "rsi":
+                instruction += (
+                    " Provide a non-empty query naming the bottleneck and a specific optimization "
+                    "technique. The controller will search the knowledge base using this query."
+                )
+            diagnosis = request(context + instruction, fields)
             summary = root / "measurement.txt"
             summary.write_text(evidence + "\n" + json.dumps(history), encoding="utf-8")
             cli("session", "diagnose", *binding, "--bottleneck", diagnosis["bottleneck"],
@@ -165,9 +200,7 @@ def search(task, mode, root, report, stage):
             proposed = request(context + "\nReturn the complete new candidate.py as source, "
                                "including all retained changes. "
                                "Follow the task's encoding exactly.",
-                               ["source", "hypothesis", "strategy"])
-            if proposed["source"].strip() == retained.strip():
-                raise ValueError("Agent returned the unchanged reference")
+                               ["source", "hypothesis", "strategy"], retained=retained)
             candidate.write_text(proposed["source"], encoding="utf-8")
         with stage("round"):
             cli("session", "round", *binding, "--candidate", str(candidate),
@@ -205,7 +238,9 @@ def test_benchmark_optimization():
     mode = os.environ["BENCHMARK_MODE"]
     output = Path("buildkite-artifacts")
     output.mkdir(exist_ok=True)
-    path = output / f"{metric_prefix(task)}optimization-metrics.json"
+    prefix = metric_prefix(task)
+    path = output / f"{prefix}optimization-metrics.json"
+    secrets = private_log_values()
     report = {"task": task, "mode": mode, "requested_model": os.environ["INFERRSI_CODEX_MODEL"],
               "status": "inconclusive"}
     if task == QWEN_HTTP:
@@ -215,4 +250,6 @@ def test_benchmark_optimization():
         try:
             search(task, mode, root, report, stage)
         finally:
-            report["codex_usage"] = codex_usage(root / "agent.jsonl")
+            log = root / "agent.jsonl"
+            save_agent_log(log, output / f"{prefix}agent.log", private_values=secrets)
+            report["codex_usage"] = codex_usage(log)

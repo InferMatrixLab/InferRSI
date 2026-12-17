@@ -114,4 +114,5 @@ steps:
         --basetemp=/tmp/inferrsi-e2e tests/e2e/test_benchmark_optimization.py
       artifact_paths:
         - "buildkite-artifacts/*_optimization-metrics.json"
+        - "buildkite-artifacts/*_agent.log"
     steps: []

@@ -136,6 +136,12 @@ Direct Codex gets the task, retained source and measurement feedback with
 managed knowledge off. The RSI arm also retrieves guidance with Find and Read.
 Both use the same task evaluator. Neither publishes an upstream PR.
 
+Each diagnosis or proposal gets up to three response attempts within the
+original call deadline. Invalid JSON, missing or blank fields and unchanged
+proposals trigger corrective feedback before a round is submitted. Only RSI
+requests a knowledge query. Each job uploads a redacted `*_agent.log` alongside
+its metrics, including rejected response diagnostics.
+
 | Task | Queue | Preparation |
 | --- | --- | --- |
 | `vllm-omni-qwen-image-npu` | 910B4_1 | The CPU build prepares the packaged HTTP image. Each job loads the pinned snapshot from the shared HF cache and uses CPU offload. |
@@ -296,8 +302,9 @@ samples. A latency ratio divides baseline time by candidate time. The report
 also includes the Benchmark step-acceptance summary.
 `*_agent-usage.json` records observed Codex input, cached input and output tokens
 across completed turns. It reports partial coverage and leaves the complete
-session total unset when a started turn has no usage. The raw agent log still
-goes through the existing redaction path.
+session total unset when a started turn has no usage. Both Omni and RSI Test
+upload redacted logs as `<task>_<YYYYMMDD>_<step>_agent.log` using the same
+prefix as the corresponding optimization metrics.
 
 A task's optional `profiling` section enables a separate baseline diagnostic run.
 Its `requests` field caps diagnostic requests per load point. The diagnostic
