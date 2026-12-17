@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterable
 from datetime import date
 from importlib.resources import files
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ...resources.repository_packs import REPO_TYPES
@@ -45,6 +46,22 @@ SCENARIO_ALIASES = {
 def packaged_skill_id(name: str, backend: str) -> str:
     """Return the stable catalog ID for a skill registered by name and backend."""
     return f"inferrsi.{backend}.skills.{name.replace('-', '_')}"
+
+
+def _package_files(root):
+    """Use extended Windows paths for physical package I/O, leaving Traversables intact."""
+    if os.name == "nt" and isinstance(root, Path):
+        from .generation import filesystem_root
+
+        return filesystem_root(root)
+    return root
+
+
+def _is_installed_library(root, installed: Path) -> bool:
+    """Compare resolved roots before using a Windows alias for package I/O."""
+    return root == installed or (
+        os.name == "nt" and _package_files(root) == _package_files(installed)
+    )
 
 
 def _walk(root, prefix=()):
@@ -383,7 +400,7 @@ def authored_records(root) -> list[dict]:
 def knowledge_records(
     *, file_fingerprints: bool = True, include_skill_views: bool = True,
 ) -> list[dict[str, Any]]:
-    root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+    root = _package_files(files("inferrsi")).joinpath("knowledge", "data", "skill_library")
     records = authored_records(root)
     if include_skill_views:
         for view in skill_views(root, file_fingerprints=file_fingerprints):
@@ -530,7 +547,9 @@ def lookup_record(
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", record_id):
         return None
     if package_root is None:
-        package_root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+        package_root = _package_files(files("inferrsi")).joinpath(
+            "knowledge", "data", "skill_library"
+        )
     item = package_root.joinpath("records", record_id + ".json")
     record = decode_record(item.name, item.read_bytes()) if item.is_file() else None
     if re.fullmatch(r"inferrsi\.[a-z0-9]+\.skills\.[a-z0-9_]+", record_id):
