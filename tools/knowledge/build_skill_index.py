@@ -43,7 +43,10 @@ def _git(project: Path, *args: str) -> bytes:
     ).stdout
 
 
-def _source_hashes(project: Path, revision: str, paths: set[str]) -> dict[str, str]:
+def _source_hashes(
+    project: Path, revision: str, paths: set[str], *, verify_checkout: bool = False,
+) -> dict[str, str]:
+    """Hash a revision, optionally verifying the inputs used for local discovery."""
     ordered = sorted(paths)
     requests = "".join(f"{revision}:{path}\n" for path in ordered).encode("utf-8")
     completed = subprocess.run(
@@ -53,12 +56,21 @@ def _source_hashes(project: Path, revision: str, paths: set[str]) -> dict[str, s
     stream = io.BytesIO(completed.stdout)
     hashes = {}
     for path in ordered:
-        _, kind, size = stream.readline().split()
+        oid, kind, size = stream.readline().split()
         if kind != b"blob":
             raise ValueError(f"Skill source is not a Git blob: {path}")
         content = stream.read(int(size))
         if stream.read(1) != b"\n":
             raise ValueError(f"Invalid Git batch boundary for skill source: {path}")
+        if verify_checkout:
+            # Index flags such as assume-unchanged can hide edits from git diff.
+            # Permit only checkout newlines which Git converts back to this blob.
+            local = (project / path).read_bytes()
+            if local != content and (
+                local.replace(b"\r\n", b"\n") != content
+                or _git(project, "hash-object", "--", path).strip() != oid
+            ):
+                raise ValueError(f"Skill inputs differ from the source revision: {path}")
         hashes[path] = hashlib.sha256(content).hexdigest()
     return hashes
 
@@ -95,7 +107,7 @@ def _pinned(project: Path, source_revision: str) -> tuple[Owners, str, dict[str,
                      "--", str(PINNED_LIBRARY)).decode().split("\0"))
     if dirty & inputs:
         raise ValueError("Skill inputs differ from the source revision; commit sources first")
-    return owners, revision, _source_hashes(project, revision, inputs)
+    return owners, revision, _source_hashes(project, revision, inputs, verify_checkout=True)
 
 
 def _json(value: dict) -> str:

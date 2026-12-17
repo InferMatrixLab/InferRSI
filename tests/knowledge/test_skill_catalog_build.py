@@ -191,3 +191,75 @@ def test_staging_does_not_overwrite_sources_through_links(project, monkeypatch, 
     with pytest.raises(ValueError, match="links"):
         builder.main(["--source-revision", pin, "--catalog-dir", str(stage)])
     assert seed.read_bytes() == original
+
+
+def test_notice_must_be_present_and_pinned(project):
+    root = project / builder.LIBRARY
+    candidate(root / "playbooks/new", sources=[{"third_party_notices": "../../NOTICE.md"}])
+    with pytest.raises(ValueError, match="Missing skill reference"):
+        builder.build_catalog(project, commit(project))
+    notice = root / "NOTICE.md"
+    notice.write_bytes(b"before")
+    revision = commit(project)
+    builder.build_catalog(project, revision)
+    notice.write_bytes(b"after")
+    with pytest.raises(ValueError, match="inputs differ"):
+        builder.build_catalog(project, revision)
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_untracked_link_cannot_substitute_for_a_declared_path(project, directory):
+    root = project / builder.LIBRARY
+    owner = root / "playbooks/new"
+    if directory:
+        candidate(owner, provenance_readsets=["alias/notes.md"])
+        link, target = owner / "alias", owner / "real"
+        target.mkdir()
+        (target / "notes.md").write_bytes(b"notes")
+    else:
+        candidate(owner, references=["../../shared.md"])
+        link, target = root / "shared.md", root / "other.md"
+        target.write_bytes(b"other")
+    revision = commit(project)
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as error:
+        pytest.skip(f"Cannot create symlink: {error}")
+    with pytest.raises(ValueError, match="link"):
+        builder.build_catalog(project, revision)
+
+
+@pytest.mark.parametrize(("flag", "relative", "old", "new"), [
+    ("--assume-unchanged", "skill-index.json", b"cuda", b"rocm"),
+    ("--skip-worktree", "methods/old/SKILL.md", b"Reviewed", b"Changed"),
+])
+def test_hidden_edit_cannot_inherit_a_revision(project, flag, relative, old, new):
+    path = builder.LIBRARY / relative
+    revision = commit(project)
+    git(project, "update-index", flag, path.as_posix())
+    file = project / path
+    file.write_bytes(file.read_bytes().replace(old, new))
+    assert not git(project, "diff", "--name-only", revision)
+    with pytest.raises(ValueError, match="inputs differ"):
+        builder.build_catalog(project, revision)
+
+
+def test_checkout_newlines_may_differ_from_git_blobs(project):
+    (project / ".gitattributes").write_bytes(b"*.md text eol=crlf\n")
+    path = builder.LIBRARY / "methods/old/SKILL.md"
+    revision = commit(project)
+    expected = builder.build_catalog(project, revision)
+    (project / path).unlink()
+    git(project, "checkout", "--", path.as_posix())
+    assert b"\r\n" in (project / path).read_bytes()
+    assert builder.build_catalog(project, revision) == expected
+
+
+def test_deleted_parent_leaves_an_orphan(project):
+    owner = project / builder.LIBRARY / "playbooks/new"
+    candidate(owner)
+    candidate(owner / "sub-skills/detail")
+    builder.build_catalog(project, commit(project))
+    (owner / "SKILL.md").unlink()
+    with pytest.raises(ValueError, match="Orphan"):
+        builder.build_catalog(project, commit(project))

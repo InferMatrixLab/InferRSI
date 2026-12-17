@@ -56,8 +56,11 @@ The default command reproduces a v1 snapshot only when the existing registry is 
 
 For a new local candidate, the CUDA and Ascend platform directories fix the backend.
 Host and playbooks are shared. Elsewhere declare `backend` inside `metadata.inferrsi`.
-Keep provenance files in their owner and references inside the library. Nested `sub-skills`
-remain resources. Staging alone does not install a skill or grant access to it.
+Keep provenance files in their owner and all references, including third-party notices,
+inside the library. Use regular tracked files. The build rejects links in the library
+and checks local bytes against Git even when the index hides edits. Nested `sub-skills`
+require a parent skill or dispatcher and remain resources. Staging alone does not
+install a skill or grant access to it.
 
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
 [offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).

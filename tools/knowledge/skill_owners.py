@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from inferrsi.knowledge.atomic._skill_selection import declared_skill_references
 from inferrsi.knowledge.atomic.skill_catalog import (
     _directory,
     _entry,
@@ -60,8 +62,28 @@ def _candidate(relative: Path, fields: dict | None) -> str:
     return declared
 
 
+def _documents(root: Path) -> set[Path]:
+    # Check components before the reader resolves them. A local link must never
+    # stand in for a missing blob under the name declared by the owner.
+    documents = set()
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError(f"Unsupported skill source link: {path}")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+        elif path.name == "SKILL.md":
+            documents.add(path.parent.relative_to(root))
+    return documents
+
+
 def discover(root: Path) -> Owners:
     """Keep historical exceptions. Only new candidates need the current profile."""
+    documents = _documents(root)
     root = root.resolve()
     reviewed = _indexed_skills(root)
     if reviewed is None:
@@ -69,10 +91,13 @@ def discover(root: Path) -> Owners:
     routers = _routers(root)
     dependencies = {ROUTES} if routers else set()
     paths = {directory.relative_to(root) for directory, _ in reviewed.values()}
-    for entry in root.rglob("SKILL.md"):
-        dependencies.add(entry.relative_to(root))
-        relative = entry.parent.relative_to(root)
-        if relative not in routers and "sub-skills" not in relative.parts:
+    for relative in documents:
+        dependencies.add(relative / "SKILL.md")
+        if "sub-skills" in relative.parts:
+            parent = Path(*relative.parts[:relative.parts.index("sub-skills")])
+            if parent not in documents:
+                raise ValueError(f"Orphaned sub-skill: {relative}")
+        elif relative not in routers:
             paths.add(relative)
 
     entries, headers = {}, {}
@@ -87,13 +112,11 @@ def discover(root: Path) -> Owners:
             header, embedded = _frontmatter_parts(stream)
         fields = validated_skill_fields(name, header, embedded, _sidecar(directory))
         readsets = fields.get("provenance_readsets", [])
-        if not isinstance(readsets, list) or not all(isinstance(key, str) for key in readsets):
-            raise ValueError(f"Invalid provenance_readsets: {relative}")
-        for key in readsets:
-            if not _reference_path(root, directory, key).is_relative_to(directory):
+        for key in declared_skill_references(fields):
+            path = _reference_path(root, directory, key)
+            if key in readsets and not path.is_relative_to(directory):
                 raise ValueError(f"Readset must stay inside its owner: {relative}/{key}")
-        for key in fields.get("references", []):
-            dependencies.add(_reference_path(root, directory, key).relative_to(root))
+            dependencies.add(path.relative_to(root))
         backend = reviewed[name][1] if name in reviewed else _candidate(relative, embedded)
         entries[name] = {"path": relative.as_posix(), "backend": backend}
         headers[name] = header
