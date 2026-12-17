@@ -4,11 +4,8 @@ import json
 import os
 import runpy
 import sys
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.request import urlopen
 
 phase, candidate, receipt_path, result_path = sys.argv[1:]
 candidate, receipt_path, result_path = map(Path, (candidate, receipt_path, result_path))
@@ -21,7 +18,10 @@ def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+# Each phase starts a fresh interpreter. Only the service hosts an HTTP server.
 if phase == "service":
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -120,6 +120,8 @@ elif phase == "precheck":
         result_path, {"status": "completed", "passed": not functional_failure}
     )
 else:
+    from urllib.request import urlopen
+
     if phase == "screening" and config.get("screen_error"):
         sys.exit("synthetic screening error")
     if phase == "measure" and config.get("measure_timeout"):
