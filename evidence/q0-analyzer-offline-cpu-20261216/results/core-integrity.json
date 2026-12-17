@@ -40,7 +40,7 @@
   "results/summary.json": "baa37a16b21294b71a70fce1dc80ed863131c0c57cfe1c5db3dba55a9168805b",
   "results/trials.jsonl": "ea1d74dd54df59fb727e392d333ae1402f1d5e9a5003123ac38aeb990926db4b",
   "results/validator_verdict.json": "37aa5094e691363fee549adc79a0a90529b0ca0f230735904931f51b2c30435c",
-  "validator/README.md": "44c34d1e8700e2002155872b38c07f4ac71129668d50cb047f96b852c512c295",
-  "validator/verify_q0_receipt_binding.py": "81e530fc3afdebfa87002ee65166692dd1f4dd343853f42ec375f244b412bab4",
+  "validator/README.md": "405eacebbe299e4c73a18fc19c1b78223c48513ee8b39f29c13e15ebef10bbaf",
+  "validator/verify_q0_receipt_binding.py": "213b1253fc5753ee72ff9719620017b606dbb40c631b02fa121fea52e5fa9b8b",
   "validator/verify_q0_report.py": "6e05f6f224fee8b196aff64529eb9eac851eb8cf5f21287e43514ffd9ab740f7"
 }

@@ -255,11 +255,13 @@ def verify_receipt_binding(root: Path) -> dict[str, Any]:
         schema_val = holdout_claim.get("schema_version")
         schema_ok = type(schema_val) is int and schema_val == 1
         claimed_at = holdout_claim.get("claimed_at")
-        claimed_at_ok = (
-            type(claimed_at) in (int, float)
-            and math.isfinite(float(claimed_at))
-            and float(claimed_at) > 0.0
-        )
+        claimed_at_ok = False
+        if type(claimed_at) in (int, float):
+            try:
+                claimed_at_float = float(claimed_at)
+            except OverflowError:
+                claimed_at_float = float("nan")
+            claimed_at_ok = math.isfinite(claimed_at_float) and claimed_at_float > 0.0
         claim_cand = _validate_policy_receipt(
             "holdout_claim.json.candidate_receipt",
             holdout_claim.get("candidate_receipt"),
@@ -268,7 +270,7 @@ def verify_receipt_binding(root: Path) -> dict[str, Any]:
         if not schema_ok:
             errors.append(f"holdout_claim.json schema_version must be 1, got {schema_val!r}")
         if not claimed_at_ok:
-            errors.append(f"holdout_claim.json claimed_at invalid: {claimed_at!r}")
+            errors.append("holdout_claim.json claimed_at must be a finite positive timestamp")
         standalone_claim_valid = schema_ok and claimed_at_ok and claim_cand is not None
         if embedded_claim is not None:
             if embedded_claim != holdout_claim:
@@ -463,9 +465,18 @@ def verify_receipt_binding(root: Path) -> dict[str, Any]:
         if state is not None and state.get("holdout_decision") != gate:
             errors.append("state.json holdout_decision disagrees with holdout_result.json gate")
 
+        if holdout_result is not None:
+            hr_schema = holdout_result.get("schema_version")
+            if type(hr_schema) is not int or hr_schema != 1:
+                errors.append(f"holdout_result.json schema_version must be 1, got {hr_schema!r}")
+
         expected_selected = frozen_candidate_receipt if decision == "accept_h1" else h0_receipt
         if expected_selected is not None:
             for label, observed in [
+                (
+                    "holdout_result.json.selected_rule",
+                    holdout_result.get("selected_rule") if holdout_result is not None else None,
+                ),
                 (
                     "report.json.selected_rule",
                     report.get("selected_rule") if report is not None else None,
@@ -565,9 +576,24 @@ def verify_1433_contract(root: Path) -> dict[str, Any]:
             if not isinstance(case, dict):
                 errors.append(f"{split_name}: case entry must be a JSON object")
                 continue
-            case_dir = base_dir / case["directory"]
-            manifest_path = case_dir / case["manifest"]
-            manifest = _load_json_dict(manifest_path, f"{split_name}/{case['id']}/manifest", errors)
+            case_id = case.get("id")
+            case_dir_rel = case.get("directory")
+            case_manifest_rel = case.get("manifest")
+            bindings_sha = case.get("bindings_sha256")
+            if (
+                not isinstance(case_id, str)
+                or not case_id
+                or not isinstance(case_dir_rel, str)
+                or not case_dir_rel
+                or not isinstance(case_manifest_rel, str)
+                or not case_manifest_rel
+                or (bindings_sha is not None and not isinstance(bindings_sha, str))
+            ):
+                errors.append(f"{split_name}: malformed case entry fields for {case_id!r}")
+                continue
+            case_dir = base_dir / case_dir_rel
+            manifest_path = case_dir / case_manifest_rel
+            manifest = _load_json_dict(manifest_path, f"{split_name}/{case_id}/manifest", errors)
             if manifest is None:
                 continue
             bounds_calls = 0
@@ -590,7 +616,7 @@ def verify_1433_contract(root: Path) -> dict[str, Any]:
                 res = compare_manifest(
                     case_dir,
                     manifest,
-                    bindings_sha256=case["bindings_sha256"],
+                    bindings_sha256=bindings_sha,
                     include_analysis=True,
                     analysis_policy=policy,
                 )
@@ -605,7 +631,7 @@ def verify_1433_contract(root: Path) -> dict[str, Any]:
             if ev_status == "available":
                 if min_calls != 1:
                     errors.append(
-                        f"{split_name}/{case['id']}: expected min_pairs_calls=1, got {min_calls}"
+                        f"{split_name}/{case_id}: expected min_pairs_calls=1, got {min_calls}"
                     )
                 expected_bounds = (
                     1
@@ -616,7 +642,7 @@ def verify_1433_contract(root: Path) -> dict[str, Any]:
                 )
                 if bounds_calls != expected_bounds:
                     errors.append(
-                        f"{split_name}/{case['id']}: expected interval_bounds_calls="
+                        f"{split_name}/{case_id}: expected interval_bounds_calls="
                         f"{expected_bounds}, got {bounds_calls}"
                     )
                 if isinstance(regions, dict):
@@ -626,23 +652,23 @@ def verify_1433_contract(root: Path) -> dict[str, Any]:
                             note = raw.get("note")
                             if not isinstance(note, str) or not note:
                                 errors.append(
-                                    f"{split_name}/{case['id']}: missing raw.note on insufficient_pairs"
+                                    f"{split_name}/{case_id}: missing raw.note on insufficient_pairs"
                                 )
                             else:
                                 distinct_notes.add(note)
                                 if note not in case_notes:
                                     case_notes.append(note)
                 if case_notes:
-                    insufficient_case_ids.append(case["id"])
+                    insufficient_case_ids.append(case_id)
             else:
                 if min_calls > 1 or bounds_calls > 1:
                     errors.append(
-                        f"{split_name}/{case['id']}: duplicate sign-test calls on unavailable case"
+                        f"{split_name}/{case_id}: duplicate sign-test calls on unavailable case"
                     )
 
             case_records.append(
                 {
-                    "id": case["id"],
+                    "id": case_id,
                     "evidence_status": ev_status,
                     "pairs": pairs,
                     "pairs_needed": pairs_needed,
@@ -745,6 +771,31 @@ def run_self_test(root: Path) -> dict[str, Any]:
             lambda d: _mutate_json(
                 d / "results/summary.json",
                 lambda o: o["heldout"]["candidate"].__setitem__("top_k_hits", 9),
+            ),
+        ),
+        (
+            "holdout_result_selected_rule_h0_mismatch",
+            lambda d: _mutate_json(
+                d / "results/evolution/holdout_result.json",
+                lambda o: o.__setitem__(
+                    "selected_rule",
+                    json.loads((d / "results/evolution/plan.json").read_text(encoding="utf-8"))[
+                        "h0_receipt"
+                    ],
+                ),
+            ),
+        ),
+        (
+            "overflow_claimed_at_int",
+            lambda d: (
+                _mutate_json(
+                    d / "results/evolution/holdout_claim.json",
+                    lambda o: o.__setitem__("claimed_at", 10**400),
+                ),
+                _mutate_json(
+                    d / "results/evolution/holdout_result.json",
+                    lambda o: o["claim"].__setitem__("claimed_at", 10**400),
+                ),
             ),
         ),
         (
