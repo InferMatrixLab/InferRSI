@@ -117,8 +117,7 @@ pre{max-height:22rem;overflow:auto;white-space:pre-wrap;padding:9px 12px;backgro
     <div class="campaign-line"><span id="campaign-label"></span><code id="campaign"></code></div>
   </div>
   __DASHBOARD_OVERVIEW__
-</div>
-__DASHBOARD_AGENT_TRACE__
+</div>__DASHBOARD_AGENT_TRACE__
 <nav id="review-links" aria-label="实验记录">
   <a id="goal-link" href="#review-goal"></a>
   <a id="round-decisions-link" href="#round-decision-panel"></a>
@@ -806,8 +805,7 @@ function renderCaptures(opened){
 function render(){
   const opened=new Set([...document.querySelectorAll('details[open]')].map(f=>f.dataset.key));
   const previousFocus=document.activeElement?.closest('#round-decisions')?null:document.activeElement?.closest('details')?.dataset.key;
-  document.documentElement.lang=language==='zh'?'zh-CN':'en';
-  if (typeof renderAgentTrace === 'function') renderAgentTrace(data.agent_trace, language);
+  document.documentElement.lang=language==='zh'?'zh-CN':'en';__DASHBOARD_AGENT_RENDER__
   const reviewTitle=tr('实验复盘','Experiment review');
   document.title='InferRSI · '+reviewTitle;
   byId('review-title').textContent=reviewTitle;

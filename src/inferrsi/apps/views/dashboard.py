@@ -364,7 +364,8 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     if "fixed_attempt" in snapshot["data"]:
         return render_attempt(snapshot["data"]["fixed_attempt"], title="fixed attempt Dashboard")
     view = {**snapshot["data"], "live": live}
-    if not agent_trace.enabled():
+    show_trace = agent_trace.enabled()
+    if not show_trace:
         view.pop("agent_trace", None)
     payload = json.dumps(view, ensure_ascii=False, allow_nan=False)
     # The JSON data block cannot terminate its script element or create markup.
@@ -392,7 +393,9 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_AGENT_TRACE__": (files("inferrsi").joinpath(
                         "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8")
-                        if agent_trace.enabled() else ""),
+                        if show_trace else ""),
+                    "__DASHBOARD_AGENT_RENDER__": (
+                        "renderAgentTrace(data.agent_trace, language);" if show_trace else ""),
                     "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
@@ -401,7 +404,7 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
         r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
-        r"AGENT_TRACE|ROUND_DECISIONS)__",
+        r"AGENT_TRACE|AGENT_RENDER|ROUND_DECISIONS)__",
         lambda match: replacements[match.group()],
         template,
     )
