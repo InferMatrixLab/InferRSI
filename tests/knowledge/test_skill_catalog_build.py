@@ -50,6 +50,37 @@ def project(tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize("injected", ["disk full", "Incomplete staged"])
+def test_catalog_publication_is_atomic(project, monkeypatch, injected):
+    monkeypatch.setattr(builder, "PROJECT", project)
+    commit(project)
+    destination = project / "stage"
+    args = ["--source-revision", "HEAD", "--catalog-dir", str(destination)]
+    write = builder.Path.write_text
+
+    def second_write(path, data, **options):
+        if path.name == "inputs.json":
+            if injected == "disk full":
+                raise OSError("disk full")
+            data = data[:-1]
+        return write(path, data, **options)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(builder.Path, "write_text", second_write)
+        with pytest.raises(OSError, match=injected):
+            builder.main(args)
+    assert not destination.exists()
+    assert builder.main(args) == builder.main(args) == 0
+    first = builder.build_catalog(project, "HEAD")
+    candidate(project / builder.LIBRARY / "playbooks/new")
+    commit(project)
+    with pytest.raises(ValueError, match="fresh"):
+        builder.main(args)
+    assert builder.main([*args, "--check"]) == 1
+    for name, text in first.items():
+        assert (destination / name).read_bytes() == text.encode()
+
+
 def test_candidate_build_keeps_source_and_generated_hashes_distinct(project, monkeypatch):
     root = project / builder.LIBRARY
     seed = (root / "skill-index.json").read_bytes()

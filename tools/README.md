@@ -49,9 +49,11 @@ to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`
 
 To inspect the next catalog, use Git 2.45 or newer and the skills extra. Run
 `python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir <scratch>`
-with a dedicated directory outside the library. Add `--check` to compare without writing.
-This stages the registry and two compiled inputs together. The reviewed registry in Git
-keeps its original digest. The v2 manifest records the generated digest separately.
+with a fresh path outside the library. The command writes and verifies the registry
+and both compiled inputs privately, then renames the directory in one step. Repeating
+an identical build does nothing. Use a new path for a new generation. Add `--check`
+to compare without writing. The v2 manifest distinguishes the reviewed registry's Git
+digest from the generated digest.
 The default command reproduces a v1 snapshot only when the existing registry is complete.
 
 For a new local candidate, the CUDA and Ascend platform directories fix the backend.

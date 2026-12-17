@@ -63,8 +63,6 @@ def _candidate(relative: Path, fields: dict | None) -> str:
 
 
 def _documents(root: Path) -> set[Path]:
-    # Check components before the reader resolves them. A local link must never
-    # stand in for a missing blob under the name declared by the owner.
     documents = set()
     pending = [root]
     while pending:

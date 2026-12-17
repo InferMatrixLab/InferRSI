@@ -15,6 +15,7 @@ import io
 import json
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from inferrsi.knowledge.atomic import _source_snapshot
 from inferrsi.knowledge.atomic.skill_catalog import is_bytecode_cache
@@ -63,8 +64,6 @@ def _source_hashes(
         if stream.read(1) != b"\n":
             raise ValueError(f"Invalid Git batch boundary for skill source: {path}")
         if verify_checkout:
-            # Index flags such as assume-unchanged can hide edits from git diff.
-            # Permit only checkout newlines which Git converts back to this blob.
             local = (project / path).read_bytes()
             if local != content and (
                 local.replace(b"\r\n", b"\n") != content
@@ -85,8 +84,6 @@ def _pinned(project: Path, source_revision: str) -> tuple[Owners, str, dict[str,
     prefixes = tuple(prefix + item["path"] + "/" for item in owners.entries.values())
     inputs = _inputs(root, owners.entries)
 
-    # Include the discovery inputs even for skipped dispatchers. A deleted
-    # candidate cannot disappear just because its owner is no longer on disk.
     def discovery(path: str) -> bool:
         return path.endswith("/SKILL.md") or path == prefix + ROUTES.as_posix()
 
@@ -173,6 +170,26 @@ def _compiled(owners: Owners, hashes: dict[str, str]) -> dict:
     return compiled
 
 
+def _write(root: Path, outputs: dict[str, str]) -> None:
+    for name, text in outputs.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _publish(destination: Path, outputs: dict[str, str]) -> None:
+    if destination.exists():
+        raise ValueError("Use a fresh --catalog-dir for a changed catalog")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as work:
+        stage = Path(work) / "catalog"
+        _write(stage, outputs)
+        for name, text in outputs.items():
+            if (stage / name).read_bytes() != text.encode("utf-8"):
+                raise OSError(f"Incomplete staged catalog: {name}")
+        stage.rename(destination)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-revision", required=True)
@@ -213,10 +230,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if stale:
         raise ValueError("Remove obsolete generated files explicitly: " + ", ".join(sorted(stale)))
-    for relative in changed:
-        path = destination / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(outputs[relative], encoding="utf-8", newline="\n")
+    if args.catalog_dir:
+        if changed:
+            _publish(destination, outputs)
+    else:
+        _write(destination, {name: outputs[name] for name in changed})
     print("Wrote compiled catalog inputs")
     return 0
 
