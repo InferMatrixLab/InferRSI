@@ -27,7 +27,6 @@ def read_ready_receipt(path):
         try:
             return path.read_text()
         except (FileNotFoundError, PermissionError) as exc:
-            # On Windows os.replace can expose the name before releasing the handle.
             retryable = isinstance(exc, FileNotFoundError) or (
                 os.name == "nt" and exc.errno == errno.EACCES
             )
@@ -35,6 +34,8 @@ def read_ready_receipt(path):
             if not retryable or remaining <= 0:
                 raise
             time.sleep(min(0.01, remaining))
+            if time.monotonic() >= until:
+                raise
 
 
 # Each phase starts a fresh interpreter. Only the service hosts an HTTP server.
@@ -148,7 +149,6 @@ else:
         time.sleep(30)
     if phase == "profile" and config.get("profile_mode") == "timeout":
         time.sleep(30)
-    # Backfill recovery tests inject a readiness timeout at this branch.
     if phase == "ready":
         receipt = read_ready_receipt(receipt_path)
     else:
