@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -409,7 +410,9 @@ def test_runtime_paths_reject_broad_roots_dev_tree_and_symlinks(tmp_path):
     symlink_to_custom_davinci3.symlink_to(dev_root / "davinci3")
 
     rel_symlink_to_dev = runtime_dir / "rel_to_sys_davinci3"
-    rel_symlink_to_dev.symlink_to("../../../../../../../../dev/davinci3")
+    rel_symlink_to_dev.symlink_to(os.path.relpath("/dev/davinci3", start=runtime_dir.resolve()))
+    assert not rel_symlink_to_dev.readlink().is_absolute()
+    assert rel_symlink_to_dev.resolve() == symlink_to_sys_davinci3.resolve()
 
     dir_symlink_to_dev = runtime_dir / "dir_to_dev"
     dir_symlink_to_dev.symlink_to("/dev")
