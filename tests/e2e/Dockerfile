@@ -48,14 +48,15 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
 WORKDIR /workspace/inferrsi
 ARG PIP_INDEX_URL
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
-# The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
+# MiniCPM Code2Wav loads the speaker model with ONNX Runtime's CPU provider.
 RUN set -eu; \
     set -- diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1' scipy; \
     python3 -m pip install --no-cache-dir "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
-        'cache-dit==1.5.0' \
+        'cache-dit==1.5.0' 'onnxruntime>=1.23.2' \
         'PyJWT[crypto]>=2.10.1,<3' huggingface_hub requests prometheus-client jiwer zhon \
+    && python3 -c 'import onnxruntime as ort; assert "CPUExecutionProvider" in ort.get_available_providers()' \
     && node --version \
     && codex --version \
     && python3 -m pytest --noconftest --version

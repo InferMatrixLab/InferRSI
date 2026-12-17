@@ -90,7 +90,8 @@
       "platforms.npu.stages.0.max_model_len": 8192,
       "platforms.npu.stages.0.max_num_seqs": 4,
       "platforms.npu.stages.1.kv_cache_memory_bytes": 1073741824,
-      "platforms.npu.stages.1.max_num_seqs": 4
+      "platforms.npu.stages.1.max_num_seqs": 4,
+      "platforms.npu.stages.2.gpu_memory_utilization": 0.12
     }
   }
 }

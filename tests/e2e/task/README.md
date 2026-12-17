@@ -102,7 +102,9 @@ The Qwen4 job on the same queue uses its own TTFT image.
 The upstream two-card Turn case uses 1,088 English Seed-TTS requests at C64.
 Keep speculative decoding and measure TTFT at the first streamed text delta.
 For 32 GiB A2 cards, limit Thinker and Talker to four sequences per replica
-and use 2 GiB and 1 GiB of KV cache respectively. The Thinker context is
+and use 2 GiB and 1 GiB of KV cache respectively. Set Code2Wav's stage 2
+`gpu_memory_utilization` to 0.12 for both replicas. This lowers the startup
+memory requirement without imposing a hard limit on peak memory. The Thinker context is
 8192 tokens. The client can issue 64 concurrent requests, so queueing counts
 toward latency. This does not imply 64 resident sequences.
 Apply the same settings to the local baseline and all candidates. These
