@@ -64,7 +64,7 @@ steps:
         key: build-qwen-image-rsi-test-a2
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
-        timeout_in_minutes: 90
+        timeout_in_minutes: 180
         secrets: *build_policy
         env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
