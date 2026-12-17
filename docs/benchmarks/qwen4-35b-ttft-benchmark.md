@@ -19,17 +19,17 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 ```dotenv
 NIGHTLY=1
 BENCHMARK_TASKS=qwen4-35b-ttft-npu
-QWEN4_TTFT_COMMIT=<40-hex-vllm-ascend-baseline>
-QWEN4_TTFT_MIN_GAIN_PCT=<approved-gain-percent>
 ```
 
 省略 `BENCHMARK_TASKS` 时同时启用两个任务。Qwen4 的 CPU 构建任务使用
-`tests/e2e/qwen4_ttft/Dockerfile` 编译指定提交并推送到 SWR，缓存标签为
+`tests/e2e/qwen4_ttft/Dockerfile` 从参考镜像内的 vLLM-Ascend 安装信息解析源码提交，
+无法唯一确认时停止构建。编译对应提交后推送到 SWR，缓存标签为
 `build-cache-arm64-qwen4-ttft`。四个优化任务在 `910B4_2` 队列按推送摘要拉取，
 无需手填 `QWEN4_TTFT_IMAGE`。镜像内 `/workspace/vllm-ascend` 是包含构建产物的干净 Git 工作树。
 调度侧通过 `ASCEND_VISIBLE_DEVICES` 提供两张卡。模型须提前放在共享模型目录的
 `Qwen4-35B-A3B-w4a8` 子目录，运行时完整校验题包资产清单。
-可用 `QWEN4_TTFT_MODEL` 覆盖本地权重路径。
+可用 `QWEN4_TTFT_MODEL` 覆盖本地权重路径。CI 从
+`tests/e2e/qwen4_ttft/acceptance.json` 读取验收要求，指标文件同时记录源码提交、镜像摘要和门槛。
 
 本地单独测量基线使用 `inferrsi benchmarks run qwen4-35b-ttft-npu prepare-baseline`。
 沿用下文 `prepare` 的参数，另传 `--repo` 指向干净的 vLLM-Ascend 源码目录，

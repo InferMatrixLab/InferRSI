@@ -32,7 +32,7 @@ def prepare_http(root, manifest, repo, model):
     return shlex.join([*args, "--reference", str(reference)]), summary, repo
 
 
-def prepare(task, root, environment):
+def prepare(task, root, environment, report):
     if not registry.has_iterative_protocol(task):
         raise ValueError(f"{task} does not provide iterative evaluation")
     bypass = environment.get("no_proxy") or environment.get("NO_PROXY", "")
@@ -53,17 +53,21 @@ def prepare(task, root, environment):
             raise ValueError("QWEN4_TTFT_IMAGE must identify an immutable image by digest")
         source = environment.get("QWEN4_TTFT_REPO", "/workspace/vllm-ascend")
         repo = Path(source).resolve(strict=True)
+        revision = Path("/opt/inferrsi/vllm-ascend.commit").read_text(encoding="ascii").strip()
+        gates = json.loads((Path(__file__).parent / "qwen4_ttft/acceptance.json").read_bytes())
+        report.update(baseline_revision=revision, image_digest=image.split("@")[1], gates=gates)
         model = environment.get("QWEN4_TTFT_MODEL", "/opt/hf-cache/Qwen4-35B-A3B-w4a8")
         reference = root / "reference"
         args = ["--repo", str(repo), "--model-path", str(Path(model).resolve(strict=True))]
         subprocess.run([
             sys.executable, "-m", "inferrsi", "benchmarks", "run", task, "prepare-baseline",
             *args, "--output-dir", str(reference), "--profile", "a2",
-            "--image-digest", image.split("@")[1],
-            "--baseline-vllm-ascend-commit", environment["QWEN4_TTFT_COMMIT"],
+            "--image-digest", report["image_digest"],
+            "--baseline-vllm-ascend-commit", revision,
             "--concurrency", "1", "--warmups", "1",
-            "--min-improvement-pct", environment["QWEN4_TTFT_MIN_GAIN_PCT"],
-            "--max-tpot-regression-pct", "0", "--min-needle-recall", "1",
+            "--min-improvement-pct", str(gates["min_improvement_pct"]),
+            "--max-tpot-regression-pct", str(gates["max_tpot_regression_pct"]),
+            "--min-needle-recall", str(gates["min_needle_recall"]),
         ], check=True)
         args.extend([
             "--prepared", str(reference / "prepared"),
@@ -110,7 +114,7 @@ def search(task, mode, root, report, stage):
         "--json", "--skip-git-repo-check", "--sandbox", "read-only",
     ], agent_env)
     with stage("baseline"):
-        args, evidence, cwd = prepare(task, root, os.environ)
+        args, evidence, cwd = prepare(task, root, os.environ, report)
     session = root / "session"
     deadline = time.monotonic() + 600 * 60
 

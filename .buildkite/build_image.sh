@@ -27,8 +27,6 @@ build_and_push() {
 }
 
 if [[ ${1:-} == --qwen4-ttft ]]; then
-    : "${QWEN4_TTFT_COMMIT:?Set the vLLM-Ascend baseline SHA}"
-    [[ $QWEN4_TTFT_COMMIT =~ ^[0-9a-f]{40}$ ]] || exit 2
     [[ ${INFERRSI_E2E_IMAGE_SUFFIX:-} == -qwen4-ttft ]] || exit 2
     image+=$INFERRSI_E2E_IMAGE_SUFFIX
     cache_image+=$INFERRSI_E2E_IMAGE_SUFFIX
@@ -38,7 +36,7 @@ if [[ ${1:-} == --qwen4-ttft ]]; then
         --build-arg "ASCEND_BASE_IMAGE=quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0" \
         --file tests/e2e/Dockerfile --tag "$base_image" tests/e2e
     dockerfile=tests/e2e/qwen4_ttft/Dockerfile
-    args=(--build-arg "AGENT_IMAGE=$base_image" --build-arg "VLLM_ASCEND_COMMIT=$QWEN4_TTFT_COMMIT")
+    args=(--build-arg "AGENT_IMAGE=$base_image")
     build_and_push
     exit 0
 fi

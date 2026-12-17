@@ -36,7 +36,6 @@ steps:
       - <<: *omni_agent
         label: "MiniCPM-o 4.5 · Seed-TTS C64 · Ascend A2 × 2"
         key: &minicpm_step minicpmo-4-5-agent-a2
-        if: build.env("MINICPM_TTS") == "1"
         mirror_hardwares: 910B4_2
         env:
           INFERRSI_TEST_AGENT_TASK: &minicpm_task tests/e2e/task/minicpmo-4-5-agent.json
@@ -71,10 +70,6 @@ steps:
       - <<: *omni_publish
         label: "MiniCPM-o 4.5 · Seed-TTS C64 · Publish PR"
         key: minicpmo-4-5-agent-a2-publish
-        if: >-
-          build.env("MINICPM_TTS") == "1" &&
-          build.env("INFERRSI_E2E_PR_FORK") != null &&
-          build.env("INFERRSI_E2E_PR_FORK") != ""
         depends_on: *minicpm_step
         env:
           INFERRSI_TEST_AGENT_TASK: *minicpm_task
@@ -109,9 +104,7 @@ steps:
           command: bash .buildkite/build_image.sh --qwen4-ttft
         image_from: QWEN4_TTFT_IMAGE
         pass_env:
-          - QWEN4_TTFT_COMMIT
           - QWEN4_TTFT_MODEL
-          - QWEN4_TTFT_MIN_GAIN_PCT
     weak_model: "gpt-5.2"
     benchmark_job:
       timeout_in_minutes: 780

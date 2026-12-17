@@ -92,8 +92,8 @@ candidate is rejected.
 
 ### MiniCPM-o 4.5 on two A2 devices
 
-Set `NIGHTLY=1` and `MINICPM_TTS=1` to include `minicpmo-4-5-agent-a2` in the
-real-agent group. It uses the rolling Omni image and the `910B4_2` queue.
+With `NIGHTLY=1`, the real-agent group runs `minicpmo-4-5-agent-a2` by default.
+It uses the rolling Omni image and the `910B4_2` queue.
 The deployment hook owns allocation. The repository hook forwards its
 comma-separated physical IDs. The upstream Turn configuration places the Thinker on device 1
 and a Talker and Code2Wav replica on each device.
@@ -139,7 +139,7 @@ Both use the same task evaluator. Neither publishes an upstream PR.
 | Task | Queue | Preparation |
 | --- | --- | --- |
 | `vllm-omni-qwen-image-npu` | 910B4_1 | The CPU build prepares the packaged HTTP image. Each job loads the pinned snapshot from the shared HF cache and uses CPU offload. |
-| `qwen4-35b-ttft-npu` | 910B4_2 | Set `QWEN4_TTFT_COMMIT` and `QWEN4_TTFT_MIN_GAIN_PCT`. Each job measures its own reference. |
+| `qwen4-35b-ttft-npu` | 910B4_2 | The image build resolves the installed vLLM-Ascend revision. Each job measures its own reference with the gates in `tests/e2e/qwen4_ttft/acceptance.json`. |
 
 Each task has an independent CPU image build and SWR cache. The Qwen4 build
 records the pushed digest in Buildkite metadata. Its four jobs pull by digest
