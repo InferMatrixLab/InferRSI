@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import socketserver
 import tempfile
 from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from socketserver import ThreadingUnixStreamServer
 from threading import Event, Thread
 from time import monotonic
 
@@ -18,6 +18,11 @@ import pytest
 from inferrsi.box.protocol import BoxError, Command, Identity, decode
 from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
 from inferrsi.box.repos.vllm_common.http_lab import NativeHttpVllmLab, _InferenceProxy
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socketserver, "ThreadingUnixStreamServer"),
+    reason="UDS profiler tests require POSIX and socketserver.ThreadingUnixStreamServer",
+)
 
 
 def _start_fake_uds_server(
@@ -75,7 +80,7 @@ def _start_fake_uds_server(
                 return
             self._send_json(200, {})
 
-    server = ThreadingUnixStreamServer(str(uds_path), Handler)
+    server = socketserver.ThreadingUnixStreamServer(str(uds_path), Handler)
     os.chmod(uds_path, 0o600)
     thread = Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
