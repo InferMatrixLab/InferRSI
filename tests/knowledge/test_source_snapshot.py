@@ -111,6 +111,33 @@ def test_historical_schema_two_round_trip_preserves_public_field_order():
         snapshot.resolve(stored, manifest)
 
 
+def test_derived_registry_verification_preserves_the_git_pin():
+    source = hashlib.sha256(b"reviewed").hexdigest()
+    legacy = snapshot.manifest(REVISION, source)
+    assert snapshot._snapshot(legacy, registry_bytes=b"reviewed") == (REVISION, source)
+    with pytest.raises(ValueError, match="registry disagrees"):
+        snapshot._snapshot(legacy, registry_bytes=b"derived")
+
+    current = snapshot.manifest(REVISION, source, derived_registry=b"derived")
+    assert current == {**legacy, "schema_version": 2,
+                       "derived_registry_sha256": hashlib.sha256(b"derived").hexdigest()}
+    assert snapshot._snapshot(current, registry_bytes=b"derived") == (REVISION, source)
+    with pytest.raises(ValueError, match="requires registry bytes"):
+        snapshot._snapshot(current)
+    with pytest.raises(ValueError, match="registry disagrees"):
+        snapshot._snapshot(current, registry_bytes=b"reviewed")
+
+    for bad in (
+        {**legacy, "schema_version": 2},
+        {**current, "schema_version": 1},
+        {**current, "unexpected": True},
+        {**current, "registry": {**current["registry"], "sha256": "invalid"}},
+        {**current, "derived_registry_sha256": None},
+    ):
+        with pytest.raises(ValueError):
+            snapshot._snapshot(bad, registry_bytes=b"derived")
+
+
 @pytest.mark.parametrize("mutation", [
     "extra", "missing_registry", "short_revision", "wrong_repository", "wrong_path",
     "bad_digest", "boolean_version", "list",

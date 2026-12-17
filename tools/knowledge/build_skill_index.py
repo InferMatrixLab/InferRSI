@@ -115,10 +115,9 @@ def build_catalog(project: Path, source_revision: str) -> dict[str, str]:
     """Render a complete staging set. Only actual Git bytes get Git fingerprints."""
     owners, revision, hashes = _pinned(project, source_revision)
     registry = _json({"schema_version": 1, "skills": owners.entries})
-    snapshot = _source_snapshot.manifest(revision, hashes[_source_snapshot.REGISTRY])
-    snapshot.update(schema_version=2, derived_registry_sha256=hashlib.sha256(
-        registry.encode("utf-8")
-    ).hexdigest())
+    snapshot = _source_snapshot.manifest(
+        revision, hashes[_source_snapshot.REGISTRY], derived_registry=registry.encode("utf-8"),
+    )
     return {
         "skill-index.json": registry,
         f"{COMPILED}/{INPUTS}": _json(_compiled(owners, hashes)),

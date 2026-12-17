@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -114,10 +113,8 @@ class KnowledgeStore:
         # A source archive can withhold a registered Skill's body and still reserve its ID.
         root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
         snapshot = json.loads(root.joinpath(COMPILED, _source_snapshot.MANIFEST).read_bytes())
-        _, expected = _source_snapshot._snapshot(snapshot)
         raw = root.joinpath("skill-index.json").read_bytes()
-        if hashlib.sha256(raw).hexdigest() != expected:
-            raise ValueError("Skill registry disagrees with its pinned snapshot")
+        _source_snapshot._snapshot(snapshot, registry_bytes=raw)
         registry = json.loads(raw)
         if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
             raise ValueError("Invalid packaged skill registry")
