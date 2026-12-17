@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
+import pytest
+
+from inferrsi.knowledge.skill_catalog import skill_metadata
 from tools.knowledge import build_skill_coverage as coverage
 
 PROJECT = Path(__file__).resolve().parents[2]
-OUTPUT = PROJECT / coverage.OUTPUT
 LIBRARY = PROJECT / coverage.LIBRARY
 
 
@@ -31,7 +34,7 @@ def test_view_rows_copy_owner_state_without_promotion():
     for row in rows:
         assert row["task"]
         assert coverage.layer_state(row) != "conflict", row["id"]
-        owner = coverage.skill_metadata(LIBRARY, row["id"])
+        owner = skill_metadata(LIBRARY, row["id"])
         # The projection equals its owner, including a state other than not_run.
         assert row["status"] == owner.get("status", "unknown")
         assert row["validation"] == owner.get("empirical_validation", "unknown")
@@ -44,7 +47,7 @@ def test_non_default_owner_state_is_projected_not_downgraded():
     by_id = {row["id"]: row for row in rows}
     non_default = {}
     for name in registry:
-        validation = coverage.skill_metadata(LIBRARY, name).get("empirical_validation")
+        validation = skill_metadata(LIBRARY, name).get("empirical_validation")
         if validation not in (None, "not_run"):
             non_default[name] = validation
     assert non_default, "expected at least one non-not_run owner at this revision"
@@ -117,11 +120,40 @@ def test_regeneration_is_byte_identical():
     assert coverage.render(*first) == coverage.render(*second)
 
 
-def test_committed_view_matches_its_sources():
-    rendered = coverage.render(*coverage.collect(PROJECT))
-    assert OUTPUT.read_text(encoding="utf-8") == rendered, (
-        "docs/skill-coverage.md is stale; rerun tools/knowledge/build_skill_coverage.py"
+@pytest.mark.parametrize("options, output", [
+    ([], coverage.OUTPUT),
+    (["--searchspace-index"], coverage.COORDINATE_INDEX),
+])
+def test_local_exports_check_without_writing(tmp_path, monkeypatch, options, output):
+    root = tmp_path / coverage.LIBRARY
+    skill = root / "playbooks/check/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"---\nname: check\ndescription: Test coverage\n---\n")
+    registry = {"check": {"path": "playbooks/check", "backend": "common"}}
+    (tmp_path / coverage.INDEX).write_text(
+        json.dumps({"schema_version": 1, "skills": registry}), encoding="utf-8",
     )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / coverage.REFERENCE).write_bytes(b"# Matrix\n")
+    matrix = (PROJECT / coverage.SEARCHSPACE).read_bytes() if options else b"# Matrix\n"
+    (tmp_path / coverage.SEARCHSPACE).write_bytes(matrix)
+    guide = tmp_path / "docs/skill-coverage.md"
+    guide.write_bytes(b"# Snapshot\n")
+    target = tmp_path / output
+    args = ["build_skill_coverage.py", "--root", str(tmp_path), *options]
+    monkeypatch.setattr(sys, "argv", [*args, "--check"])
+    assert coverage.main() == 1
+    assert not target.exists()
+    monkeypatch.setattr(sys, "argv", args)
+    assert coverage.main() == 0
+    exported = target.read_bytes()
+    assert b"check" in exported
+    assert guide.read_bytes() == b"# Snapshot\n"
+    monkeypatch.setattr(sys, "argv", [*args, "--check"])
+    assert coverage.main() == 0
+    skill.write_bytes(skill.read_bytes().replace(b"Test coverage", b"Updated task"))
+    assert coverage.main() == 1
+    assert target.read_bytes() == exported
 
 
 def test_absent_and_empty_applicability_are_both_unknown_but_distinct_from_na():
@@ -241,7 +273,6 @@ def test_list_valued_scope_is_rendered_not_treated_as_missing(tmp_path):
 
 def test_applicability_is_descriptive_and_never_promotes_validation():
     """Filling conditions must not raise locally_verified or change declared state."""
-    from inferrsi.knowledge.skill_catalog import skill_metadata
 
     rows, _, _, _, _ = coverage.collect(PROJECT)
     described = [row for row in rows if row["typed_conditions"]]
@@ -263,7 +294,6 @@ def test_recommendations_default_only_when_the_owner_is_silent():
 
 
 def test_resource_layer_decisions_preserve_unknown_na_and_conflicts(tmp_path):
-    from inferrsi.knowledge.skill_catalog import skill_metadata
     from tools.knowledge import build_skill_index as index_builder
 
     library = tmp_path / coverage.LIBRARY

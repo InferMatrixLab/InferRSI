@@ -449,10 +449,14 @@ def _load_entry(row: object, path: str) -> SearchspaceEntry:
     return SearchspaceEntry(path, state, frozenset(tuple(pair) for pair in pairs), reason)
 
 
-def load_searchspace_index(checkout: Path) -> SearchspaceIndex:
-    """Read and verify a generated index against its canonical checkout sources."""
-    root = checkout.resolve()
-    artifact = json.loads((root / INDEX).read_bytes())
+def _read_export(path: Path) -> dict | None:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return None
+    artifact = json.loads(raw)
     if not isinstance(artifact, dict) or type(artifact.get("schema_version")) is not int:
         raise ValueError("Invalid SearchSpace index")
     if artifact["schema_version"] != 1:
@@ -462,16 +466,21 @@ def load_searchspace_index(checkout: Path) -> SearchspaceIndex:
         source.get(key) != path for key, path in _source_paths().items()
     ):
         raise SearchspaceSourceMismatch("SearchSpace index names different canonical sources")
+    return artifact
+
+
+def load_searchspace_index(checkout: Path) -> SearchspaceIndex:
+    """Project checkout coordinates in memory. Verify any existing export, never write it."""
+    root = checkout.resolve()
+    artifact = _read_export(root / INDEX)
     try:
         current, paths = coordinate_inputs(root)
     except (FileNotFoundError, ValueError) as exc:
+        if artifact is None and isinstance(exc, FileNotFoundError):
+            raise
         raise StaleSearchspaceIndex("SearchSpace sources are missing or invalid") from exc
-    if source != current:
+    if artifact is not None and artifact["source"] != current:
         raise StaleSearchspaceIndex("SearchSpace matrix, registry or Skill metadata changed")
-    entries = artifact.get("skills")
-    if not isinstance(entries, dict) or entries.keys() != paths.keys():
-        raise StaleSearchspaceIndex("SearchSpace skills disagree with the Skill registry")
-    loaded = {name: _load_entry(entries[name], path) for name, path in paths.items()}
     versions: dict[Path, tuple[int, int, int, int, int] | None] = {}
     try:
         expected = project_coordinate_entries(root, paths)
@@ -482,6 +491,10 @@ def load_searchspace_index(checkout: Path) -> SearchspaceIndex:
         raise StaleSearchspaceIndex("SearchSpace sources are missing or invalid") from exc
     if (current, paths) != (last_source, last_paths):
         raise StaleSearchspaceIndex("SearchSpace sources changed during verification")
+    entries = expected if artifact is None else artifact.get("skills")
+    if not isinstance(entries, dict) or entries.keys() != paths.keys():
+        raise StaleSearchspaceIndex("SearchSpace skills disagree with the Skill registry")
+    loaded = {name: _load_entry(entries[name], path) for name, path in paths.items()}
     if entries != expected:
         raise StaleSearchspaceIndex("SearchSpace entries disagree with canonical sources")
     return SearchspaceIndex(
