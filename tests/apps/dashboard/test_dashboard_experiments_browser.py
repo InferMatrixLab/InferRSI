@@ -21,6 +21,55 @@ from tests.fixtures.service_reuse import diagnose as service_diagnose
 playwright = pytest.importorskip("playwright.sync_api")
 
 
+@pytest.mark.parametrize("sequential", [True, False])
+def test_check_labels_preserve_recorded_details(browser, tmp_path, sequential):
+    from inferrsi.apps.views.dashboard_service import service_dashboard_view
+
+    from .test_dashboard_data import candidate, run, write_json
+
+    if sequential:
+        attempt = {
+            "kind": "round", "attempt_id": "round-1", "round_number": 1,
+            "assessment": {"quality_passed": True, "reason": "Upstream pytest collection only"},
+            "execution": {"status": "completed", "quality_score": 1, "steps": [
+                {"id": "quality-candidate", "status": "completed"},
+            ]},
+        }
+        view = service_dashboard_view({
+            "campaign_id": "omni", "attempt_knowledge": {},
+            "sequential_optimization": {"accepted_attempt_ids": [], "attempts": [attempt]},
+        })
+        snapshot = {"data": view, "chart": ""}
+    else:
+        write_json(tmp_path / "campaign.json", {"campaign_id": "example"})
+        run(tmp_path, "trial", 5, quality="completed", verified=True)
+        candidate(tmp_path, "example", "trial", details={"accuracy": "Exact-match accuracy 92%"})
+        snapshot = dashboard_snapshot(tmp_path)
+    path = tmp_path / "dashboard.html"
+    path.write_text(render_dashboard(snapshot), encoding="utf-8")
+    page = browser.new_page()
+    page.goto(path.as_uri())
+    review = page.locator("#run-review")
+    for lang, label, outcome, title, score in [
+        ("en", "Validation check", "the check passed", "Benchmark and validation", "Quality score"),
+        ("zh", "检查", "检查通过", "性能测试与验证", "质量得分"),
+    ]:
+        page.locator(f"#language-{lang}").click()
+        assert review.get_by_role("progressbar", name=label, exact=True).is_visible()
+        assert review.locator(".progress-card").get_by_text(label, exact=True).is_visible()
+        sentence = review.locator(".review-verdict p").inner_text()
+        details = page.locator("#candidate-inspection").text_content()
+        if sequential:
+            assert sentence == "Upstream pytest collection only"
+            assert score in details
+        else:
+            assert outcome in sentence
+            method = "验证方法 / 结果" if lang == "zh" else "Validation method / result"
+            assert method in details
+            assert title in details and "Exact-match accuracy 92%" in details
+    page.close()
+
+
 @pytest.mark.parametrize("live", [False, True])
 def test_service_reuse_dashboard_styles_and_scrolls_on_mobile(browser, tmp_path, monkeypatch, live):
     view = {
