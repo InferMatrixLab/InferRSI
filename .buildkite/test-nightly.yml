@@ -54,9 +54,8 @@ steps:
           python3 .buildkite/publish_upstream_pr.py
           --task "$$INFERRSI_TEST_AGENT_TASK"
           --artifacts buildkite-artifacts
-          --output buildkite-artifacts/upstream-pr-url.txt
         artifact_paths:
-          - "buildkite-artifacts/upstream-pr-url.txt"
+          - "buildkite-artifacts/*_upstream-pr-url.txt"
   - group: "RSI Test"
     if: build.env("NIGHTLY") == "1"
     steps:

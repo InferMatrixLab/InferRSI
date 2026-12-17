@@ -163,7 +163,9 @@ baseline and runs the publication script on the CPU runner using Python 3,
 Git and the GitHub API. New draft PRs include the per-workload final retest
 metrics, baseline and candidate values, signed changes, the retest initiator
 and the Buildkite build link. It uploads
-`upstream-pr-url.txt` after opening or finding the draft PR.
+`<task>_<YYYYMMDD>_<experiment-step>_upstream-pr-url.txt` after opening or
+finding the draft PR, using the experiment's original metrics prefix even
+when publication runs the next day.
 Concurrent jobs publishing the same patch can reuse an open draft PR with the
 same fork branch and target branch. A closed or ready-for-review match is
 reported by URL and the publication job fails.

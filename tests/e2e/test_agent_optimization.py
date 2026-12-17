@@ -729,6 +729,7 @@ def test_agent_optimization(tmp_path):
             (artifact_directory / "publication.json").write_text(
                 json.dumps({
                     "schema_version": 2,
+                    "metrics_prefix": metrics_prefix,
                     "baseline_revision": source_revision,
                     "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
                     "final_attempt_id": final_id,
