@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS
+from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, filesystem_root
 from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_find import (
     FINDING_OUTCOMES,
@@ -352,7 +352,7 @@ def test_read_accepts_the_reference_find_reports(capsys, tmp_path):
 def test_reference_survives_a_root_whose_path_has_spaces(tmp_path, capsys):
     """An unquoted argument splits on the space and the command fails."""
     root = tmp_path / "a directory with spaces" / "skill_library"
-    shutil.copytree(ROOT, root)
+    shutil.copytree(ROOT, filesystem_root(root))
     corpus = load_corpus(root)
     result = find("mask caching ran out of device memory", corpus, limit=10)
     item = next(i for i in result["items"] if i["id"] == "case.qwen-ascend-rejected-directions")
