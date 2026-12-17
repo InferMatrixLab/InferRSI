@@ -84,7 +84,7 @@ else
     base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}
     track_main=0
     if [[ -z $revision ]]; then
-      main_ref=$(git -c http.version=HTTP/1.1 ls-remote --exit-code "$omni_git_url" refs/heads/main)
+      main_ref=$(sh tests/e2e/git-retry.sh ls-remote --exit-code "$omni_git_url" refs/heads/main)
       revision=${main_ref%%$'\t'*}
       track_main=1
     fi

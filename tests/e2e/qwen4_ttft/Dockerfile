@@ -50,17 +50,52 @@ Path("/opt/inferrsi").mkdir(exist_ok=True)
 Path("/opt/inferrsi/vllm-ascend.commit").write_text(revision + "\n")
 PY
 
-RUN set -eu; \
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     VLLM_ASCEND_COMMIT=$(cat /opt/inferrsi/vllm-ascend.commit); \
     git init -q .; \
     git remote add origin https://github.com/vllm-project/vllm-ascend.git; \
-    for attempt in 1 2 3; do \
-        git -c http.version=HTTP/1.1 fetch --no-tags --depth=1 origin "$VLLM_ASCEND_COMMIT" && break; \
-        test "$attempt" -lt 3; sleep "$((attempt * 5))"; \
-    done; \
+    sh /tmp/git-retry.sh fetch --no-tags --depth=1 origin "$VLLM_ASCEND_COMMIT"; \
     git checkout --detach "$VLLM_ASCEND_COMMIT"; \
-    test "$(git rev-parse HEAD)" = "$VLLM_ASCEND_COMMIT"; \
-    python3 -m pip install --no-cache-dir --no-deps -e .; \
+    test "$(git rev-parse HEAD)" = "$VLLM_ASCEND_COMMIT"
+
+# Keep the reference image's torch and torch-npu wheels, including nightly builds.
+# Install missing build tools in that same environment before the editable build.
+RUN python3 - <<'PY'
+import subprocess
+import sys
+import tomllib
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
+requires = tomllib.loads(Path("pyproject.toml").read_text())["build-system"]["requires"]
+runtime = {name: version(name) for name in ("torch", "torch-npu")}
+print("Reference runtime:", runtime, flush=True)
+missing = []
+for spec in requires:
+    req = Requirement(spec)
+    if req.marker and not req.marker.evaluate():
+        continue
+    name = canonicalize_name(req.name)
+    try:
+        installed = version(name)
+    except PackageNotFoundError:
+        installed = None
+    if installed and req.specifier.contains(installed, prereleases=True):
+        continue
+    if name in runtime:
+        raise SystemExit(f"Reference image has {name} {installed}, source requires {spec}")
+    missing.append(spec)
+if missing:
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", *missing], check=True)
+    if any(version(name) != expected for name, expected in runtime.items()):
+        raise SystemExit("Build dependencies changed the reference torch runtime")
+PY
+
+RUN set -eu; \
+    python3 -m pip install --no-cache-dir --no-deps --no-build-isolation -e .; \
     test -n "$(find vllm_ascend -name '*.so' -print -quit)"; \
     test -z "$(git status --porcelain)"; \
     python3 -m pip install --no-cache-dir 'pytest>=7.4' 'PyYAML>=6'; \

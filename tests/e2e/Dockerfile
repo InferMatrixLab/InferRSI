@@ -32,9 +32,9 @@ ARG QWEN_REPOSITORY
 ARG QWEN_REVISION
 ENV PYTHONPATH=/workspace/inferrsi/src:/opt/qwen/deps:/opt/qwen \
     HF_HUB_OFFLINE=0
-RUN set -eu; \
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     git init -q /opt/source; \
-    git -C /opt/source -c http.version=HTTP/1.1 fetch --depth=1 --no-tags "$QWEN_REPOSITORY" "$QWEN_REVISION"; \
+    sh /tmp/git-retry.sh -C /opt/source fetch --depth=1 --no-tags "$QWEN_REPOSITORY" "$QWEN_REVISION"; \
     git -C /opt/source checkout --detach "$QWEN_REVISION"; \
     test -f /opt/source/tests/e2e/accuracy/qwen_image_21/run_ci.sh; \
     codex --version
@@ -77,20 +77,12 @@ ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main
 ENV VLLM_OMNI_BRANCH=$VLLM_OMNI_BRANCH
 ARG VLLM_OMNI_GIT_URL=https://github.com/vllm-project/vllm-omni.git
-RUN set -eu; \
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     if [ -n "$VLLM_OMNI_COMMIT" ]; then \
         checkout=/workspace/vllm-omni; \
         git init -q "$checkout"; \
         git -C "$checkout" remote add origin "$VLLM_OMNI_GIT_URL"; \
-        fetch_upstream() { \
-            for attempt in 1 2 3; do \
-                if git -C "$checkout" -c http.version=HTTP/1.1 \
-                    fetch --no-tags "$@"; then return 0; fi; \
-                if [ "$attempt" -eq 3 ]; then return 1; fi; \
-                printf 'vLLM-Omni fetch attempt %s failed; retrying\n' "$attempt" >&2; \
-                sleep "$((attempt * 5))"; \
-            done; \
-        }; \
+        fetch_upstream() { sh /tmp/git-retry.sh -C "$checkout" fetch --no-tags "$@"; }; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
             fetch_upstream origin "$VLLM_OMNI_COMMIT"; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \

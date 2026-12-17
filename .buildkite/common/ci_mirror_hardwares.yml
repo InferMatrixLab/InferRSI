@@ -19,6 +19,7 @@ cpu:
     - docker#v5.15.0:
         image: "${INFERRSI_E2E_IMAGE_REPOSITORY?}:${BUILDKITE_BUILD_ID?}"
         entrypoint: ""
+        shell: ["/bin/bash", "-e", "-c"]
         always-pull: true
         workdir: /workspace/inferrsi
         shm-size: "64gb"
