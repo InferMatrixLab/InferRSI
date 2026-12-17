@@ -438,7 +438,9 @@ def _findings(record: dict, identity: str) -> tuple[Finding, ...]:
     return tuple(result)
 
 
-def _case_documents(root: Path, *, source_location: str, capture_sources: bool) -> list[Document]:
+def _case_documents(
+    root: Path, directories: dict[str, Path], *, source_location: str, capture_sources: bool,
+) -> list[Document]:
     """Cases owned by the registered skills of this root.
 
     Discovery is delegated to the reader that `read` uses, rather than globbing
@@ -452,7 +454,8 @@ def _case_documents(root: Path, *, source_location: str, capture_sources: bool) 
     from .knowledge_operations import KnowledgeReader, case_resource_path
 
     documents = []
-    for identity, path in sorted(KnowledgeReader(skill_root=root).cases().items()):
+    cases = KnowledgeReader(skill_root=root)._cases(directories)
+    for identity, path in sorted(cases.items()):
         declaration = path.read_bytes()
         record = json.loads(declaration.decode("utf-8"))
         try:
@@ -523,8 +526,8 @@ def _skill_header(body: str) -> tuple[str, str | None]:
 
 
 def _skill_documents(
-    root: Path, *, source_location: str, searchspace_index: SearchspaceIndex | None = None,
-    capture_sources: bool,
+    root: Path, registrations: dict[str, tuple[Path, str | None]], *, source_location: str,
+    searchspace_index: SearchspaceIndex | None = None, capture_sources: bool,
 ) -> list[Document]:
     """Skills registered by this root, resolved the way `skills` and `read` do.
 
@@ -533,13 +536,13 @@ def _skill_documents(
     and carries no index, so the default search raised on a library whose cases
     `find` could already rank and `read` could already open.
     """
-    from .skill_catalog import _sidecar_source, _skill_search_source, skill_registrations
+    from .skill_catalog import _sidecar_source, _skill_search_source
 
     documents = []
     if searchspace_index is None:
         inputs = (
             (name, directory, backend, None)
-            for name, (directory, backend) in sorted(skill_registrations(root).items())
+            for name, (directory, backend) in sorted(registrations.items())
         )
     else:
         inputs = (
@@ -783,18 +786,36 @@ def load_documents(
 ) -> list[Document]:
     documents: list[Document] = []
     if "case" in kinds or "skill" in kinds:
+        from .skill_catalog import skill_registrations
+
         installed = installed_skill_root()
         root = installed if skill_root is None else Path(skill_root).resolve()
         if not root.is_dir():
             raise ValueError(f"Skill root is not a directory: {root}")
         source_location = "installed" if root == installed else "checkout"
+        # Cases and skills share the same validated registrations. A skill-only
+        # SearchSpace query already has its sources pinned by the index.
+        registrations = {}
+        if "case" in kinds or _searchspace_index is None:
+            try:
+                registrations = skill_registrations(root)
+            except (OSError, ValueError) as exc:
+                if source_location != "installed":
+                    raise
+                raise ValueError(
+                    f"{exc}. A Git source archive can omit required skill files. "
+                    "Use a full checkout or install an official release wheel "
+                    "with a knowledge snapshot."
+                ) from exc
         if "case" in kinds:
-            documents.extend(_case_documents(root, source_location=source_location,
-                                             capture_sources=capture_sources))
+            directories = {name: directory for name, (directory, _) in registrations.items()}
+            documents.extend(_case_documents(
+                root, directories, source_location=source_location, capture_sources=capture_sources,
+            ))
         if "skill" in kinds:
             documents.extend(_skill_documents(
-                root, source_location=source_location, searchspace_index=_searchspace_index,
-                capture_sources=capture_sources,
+                root, registrations, source_location=source_location,
+                searchspace_index=_searchspace_index, capture_sources=capture_sources,
             ))
     if "record" in kinds:
         from .source_catalog import knowledge_records

@@ -11,6 +11,16 @@ PUBLISHER = REPOSITORY / ".buildkite" / "publish_upstream_pr.py"
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
 
 
+def test_url_uses_experiment_prefix(monkeypatch):
+    filename = runpy.run_path(str(PUBLISHER))["_url_filename"]
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", "qwen-image-agent-a2-publish")
+    prefix = f"{TASK.stem}_20261217_qwen-image-agent-a2_"
+    assert filename(TASK, {"metrics_prefix": prefix}) == prefix + "upstream-pr-url.txt"
+    for invalid in (None, "../" + prefix, prefix + "../", "other_20261217_step_"):
+        with pytest.raises(ValueError, match="metrics_prefix"):
+            filename(TASK, {"metrics_prefix": invalid})
+
+
 def test_publish_describes_verified_final_performance():
     validation = runpy.run_path(str(PUBLISHER))["_validation_section"]
     benchmark = json.loads(TASK.read_text(encoding="utf-8"))["omni_bench"]

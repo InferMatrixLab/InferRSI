@@ -38,18 +38,30 @@ COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
 RUN set -eu; \
-    set --; \
+    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2'; \
     if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
-        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt transformers; \
+        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt \
+            transformers diffusers accelerate kernels; \
     fi; \
     python3 -m pip install --no-cache-dir "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
-        'diffusers==0.42.1' 'cache-dit==1.5.0' 'accelerate>=1.13.0,<2' \
+        'cache-dit==1.5.0' \
         huggingface_hub requests prometheus-client jiwer zhon \
     && node --version \
     && codex --version \
     && python3 -m pytest --noconftest --version
+
+# Check the fixture and the lazy Ascend RoPE import without loading torch_npu
+# on the CPU build worker. Test collection alone never executes the latter.
+RUN if [ "$RSI_TEST_IMAGE" = 1 ]; then \
+        python3 -c 'import ast, sys; from importlib.util import find_spec; from pathlib import Path; \
+            (Path(find_spec("vllm").origin).parent / "v1/sample/sampler.py").stat(); \
+            rope = Path(find_spec("diffusers").origin).parent / "models/transformers/transformer_qwenimage21.py"; \
+            tree = ast.parse(rope.read_bytes(), filename=str(rope)); \
+            any(isinstance(n, ast.FunctionDef) and n.name == "apply_rotary_emb_qwen" for n in tree.body) \
+                or sys.exit("Missing Qwen-Image 2.1 apply_rotary_emb_qwen")'; \
+    fi
 
 RUN set -eu; \
     tbe=$(find /usr/local/Ascend -type d -path '*/python/site-packages/tbe' -print -quit); \
@@ -59,6 +71,8 @@ RUN set -eu; \
 
 ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
+ARG VLLM_OMNI_BRANCH=main
+ENV VLLM_OMNI_BRANCH=$VLLM_OMNI_BRANCH
 ARG VLLM_OMNI_GIT_URL=https://github.com/vllm-project/vllm-omni.git
 RUN set -eu; \
     if [ -n "$VLLM_OMNI_COMMIT" ]; then \
@@ -74,19 +88,17 @@ RUN set -eu; \
                 sleep "$((attempt * 5))"; \
             done; \
         }; \
-        fetch_upstream --depth=1 origin "$VLLM_OMNI_COMMIT"; \
-        git -C "$checkout" checkout --detach FETCH_HEAD; \
-        test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
+            fetch_upstream origin "$VLLM_OMNI_COMMIT"; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
         else \
-            set --; \
-            if [ "$(git -C "$checkout" rev-parse --is-shallow-repository)" = true ]; then \
-                set -- --unshallow; \
-            fi; \
-            fetch_upstream "$@" --filter=tree:0 origin \
-                refs/heads/main:refs/remotes/origin/main; \
+            refspec="refs/heads/$VLLM_OMNI_BRANCH:refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
+            fetch_upstream origin "$refspec"; \
+            git -C "$checkout" merge-base --is-ancestor "$VLLM_OMNI_COMMIT" "refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
         fi; \
+        git -C "$checkout" checkout --detach "$VLLM_OMNI_COMMIT"; \
+        git -C "$checkout" fsck --connectivity-only --no-dangling; \
+        test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
     fi
 
 ENTRYPOINT []
