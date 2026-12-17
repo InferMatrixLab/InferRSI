@@ -11,6 +11,7 @@ from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.knowledge.skill_inventory import skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import (
     DESTINATION,
@@ -51,12 +52,11 @@ def _physical(relative: str) -> Path:
 
 
 def test_complete_index_retains_metadata_states_and_unknown_license():
-    records = search_knowledge(repo="inferrsi", limit=100)
-    names = {record["name"] for record in skill_records(ROOT)}
-    registry = json.loads((ROOT / "skill-index.json").read_text(encoding="utf-8"))["skills"]
-    assert len(records) == len(names) == 93
-    assert {record["skill_metadata"]["name"] for record in records} == names
-    states = []
+    owners = skill_owners(ROOT)
+    records = search_knowledge(repo="inferrsi", limit=len(owners) + 1)
+    registry = json.loads((ROOT / "skill-index.json").read_bytes())["skills"]
+    assert sorted(record["name"] for record in skill_records(ROOT)) == sorted(owners)
+    assert sorted(record["skill_metadata"]["name"] for record in records) == sorted(owners)
     for record in records:
         metadata = record["skill_metadata"]
         name = metadata["name"]
@@ -71,8 +71,7 @@ def test_complete_index_retains_metadata_states_and_unknown_license():
             "original": f"data/skill_library/{registry[name]['path']}/SKILL.md",
         }
         assert set(record["source_files"]) == set(record["sources"][0]["paths"])
-        states.append(metadata.get("status"))
-    assert states.count("candidate") == 93
+        assert metadata["status"] == "candidate"
     profiling = next(r for r in records if r["title"] == "ascend-operator-profiling")
     assert profiling["skill_metadata"]["license"] == "UNKNOWN"
     assert profiling["skill_metadata"]["synced-commit"] == (
@@ -81,7 +80,7 @@ def test_complete_index_retains_metadata_states_and_unknown_license():
 
 
 def test_generated_index_matches_current_sources_without_historical_git_objects():
-    records = search_knowledge(repo="inferrsi", limit=100)
+    records = search_knowledge(repo="inferrsi", limit=len(skill_owners(ROOT)) + 1)
     revisions = {record["sources"][0]["commit"] for record in records}
     assert len(revisions) == 1
     snapshot = json.loads((PROJECT / DESTINATION / "_provenance.json").read_text(encoding="utf-8"))
@@ -287,8 +286,11 @@ def test_package_index_and_checkout_skill_have_distinct_read_boundaries():
     assert reader.resolve(identity) == f"package:{identity}"
     assert reader.resolve("claim-contract") == "checkout:claim-contract"
     assert reader.read("claim-contract").metadata["kind"] == "skill"
-    collected = reader.collect(repo="inferrsi", kind="knowledge", limit=100, material=True)
-    assert len(collected["items"]) == 93
+    owners = skill_owners(ROOT)
+    collected = reader.collect(
+        repo="inferrsi", kind="knowledge", limit=len(owners) + 1, material=True,
+    )
+    assert sorted(item["title"] for item in collected["items"]) == sorted(owners)
     assert not collected["collisions"] and not collected["omissions"]
     assert all(item["authority"] == "package" for item in collected["items"])
     assert all("record.json" in item["resources"] for item in collected["items"])
@@ -318,9 +320,18 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
 
 
 def test_hardware_filters_include_only_matching_and_shared_skills():
-    for backend, count in (("ascend", 85), ("cuda", 77), ("cpu", 69)):
-        records = search_knowledge(repo="inferrsi", backend=backend, limit=100)
-        assert len(records) == count
-        assert all(record["backend"] in (backend, "common") for record in records)
+    owners = skill_owners(ROOT)
+    ascend = {"torch-npu", "vllm-ascend"} | {
+        name for name, path in owners.items()
+        if path.startswith(("systems/platforms/ascend/", "casebooks/ascend/"))
+    }
+    cuda = {"audit-afd-p2p-exchanges", "audit-flare-session-lifecycle"} | {
+        name for name, path in owners.items() if path.startswith("systems/platforms/cuda/")
+    }
+    shared = owners.keys() - ascend - cuda
+    for backend, specific in (("ascend", ascend), ("cuda", cuda), ("cpu", set())):
+        records = search_knowledge(repo="inferrsi", backend=backend, limit=len(owners) + 1)
+        assert sorted(row["title"] for row in records) == sorted(shared | specific)
+        for row in records:
+            assert row["backend"] == ("common" if row["title"] in shared else backend)
     assert not (PROJECT / "skills").exists()
-    assert len(list(ROOT.rglob("SKILL.md"))) == 156
