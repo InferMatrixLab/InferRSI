@@ -2864,6 +2864,10 @@ def test_collection_topology_receipt_enables_offline_power_verification(tmp_path
         "decode": {"2": 2, "3": 3},
     }
     assert receipt["logical_to_phy_source"] == "aclrtGetPhyDevIdByLogicDevId"
+    assert receipt["logical_to_phy_detail"]["prefill"] == [
+        {"visible_index": 0, "env_value": 0, "phy_id": 0},
+        {"visible_index": 1, "env_value": 1, "phy_id": 1},
+    ]
     assert doc["cohorts"][0]["power_metrics"]["available"] is True
     policy, workload, policy_hash = qwen4_pd.load_prepared(plan)
     ident = json.loads(ident_path.read_text(encoding="utf-8"))
@@ -2914,6 +2918,37 @@ def test_collection_topology_receipt_enables_offline_power_verification(tmp_path
     assert withheld["cluster_efficiency_available"] is False
     assert withheld["j_per_tok"] is None
     assert "receipt" in withheld["unavailable_reason"]
+
+
+def test_acl_probe_uses_visible_indices_not_raw_env_ids(monkeypatch):
+    ident = {
+        "prefill_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "2,3"},
+        "decode_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "6,7"},
+    }
+    captured = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = '{"0": 101, "1": 103}'
+        stderr = ""
+
+    def _run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+        return _Proc()
+
+    # A collector-level visibility variable must not shadow the role's override.
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setattr(qwen4_pd.subprocess, "run", _run)
+    mapping, reason = qwen4_pd._probe_role_logical_to_phy_map(ident, "prefill")
+    assert reason is None
+    # 2 and 3 are env values, but the ACL call takes the renumbered visible
+    # indices 0 and 1 (mapped to their respective Phy-IDs by the probe).
+    assert mapping == {2: 101, 3: 103}
+    assert captured["cmd"][3:] == ["2"]
+    assert captured["env"]["ASCEND_RT_VISIBLE_DEVICES"] == "2,3"
+    assert "ASCEND_VISIBLE_DEVICES" not in captured["env"]
 
 
 def test_npu_smi_timeout_is_unavailable_not_fatal(monkeypatch):

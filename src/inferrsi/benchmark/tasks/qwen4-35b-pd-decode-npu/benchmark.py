@@ -1248,24 +1248,32 @@ import ctypes
 import json
 import sys
 
-ids = [int(token) for token in sys.argv[1:]]
+expected = int(sys.argv[1])
 lib = ctypes.CDLL("libascendcl.so")
 lib.aclInit.argtypes = [ctypes.c_void_p]
 lib.aclInit.restype = ctypes.c_int
-lib.aclrtGetPhyDevIdByLogicDevId.argtypes = [
-    ctypes.c_int32, ctypes.POINTER(ctypes.c_int32)
-]
-lib.aclrtGetPhyDevIdByLogicDevId.restype = ctypes.c_int
+lib.aclrtGetDeviceCount.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+lib.aclrtGetDeviceCount.restype = ctypes.c_int
 if lib.aclInit(None) != 0:
     raise SystemExit(2)
 out = {}
 try:
-    for logic_id in ids:
+    count = ctypes.c_uint32(0)
+    if lib.aclrtGetDeviceCount(ctypes.byref(count)) != 0 or count.value != expected:
+        raise SystemExit(3)
+    # This API's parameter is the visible/user index (renumbered from 0), not
+    # the host-level value written in ASCEND_RT_VISIBLE_DEVICES.
+    fn = getattr(lib, "aclrtGetPhyDevIdByUserDevId", None)
+    if fn is None:
+        fn = lib.aclrtGetPhyDevIdByLogicDevId
+    fn.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_int32)]
+    fn.restype = ctypes.c_int
+    for index in range(count.value):
         phy = ctypes.c_int32(-1)
-        rc = lib.aclrtGetPhyDevIdByLogicDevId(logic_id, ctypes.byref(phy))
+        rc = fn(index, ctypes.byref(phy))
         if rc != 0 or phy.value < 0:
-            raise SystemExit(3)
-        out[str(logic_id)] = int(phy.value)
+            raise SystemExit(4)
+        out[str(index)] = int(phy.value)
 finally:
     lib.aclFinalize()
 json.dump(out, sys.stdout)
@@ -1287,10 +1295,15 @@ def _probe_role_logical_to_phy_map(
     if not logical_ids:
         return None, "unbound_pd_visible_devices"
     probe_env = dict(os.environ)
+    # The collector may itself carry a visibility variable; never let it shadow
+    # the role's explicit env overrides in the probe child.
+    probe_env.pop("ASCEND_RT_VISIBLE_DEVICES", None)
+    probe_env.pop("ASCEND_VISIBLE_DEVICES", None)
     probe_env.update({str(k): str(v) for k, v in env.items()})
+    probe_env["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(i) for i in logical_ids)
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _ACL_LOGIC_TO_PHY_PROBE, *[str(i) for i in logical_ids]],
+            [sys.executable, "-c", _ACL_LOGIC_TO_PHY_PROBE, str(len(logical_ids))],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -1305,14 +1318,35 @@ def _probe_role_logical_to_phy_map(
         raw = json.loads(proc.stdout.strip())
     except (TypeError, ValueError):
         return None, "acl_logical_to_phy_probe_invalid_output"
-    if not isinstance(raw, dict) or set(raw) != {str(i) for i in logical_ids}:
+    if not isinstance(raw, dict) or set(raw) != {
+        str(i) for i in range(len(logical_ids))
+    }:
         return None, "acl_logical_to_phy_probe_invalid_output"
     mapping: dict[int, int] = {}
-    for key, value in raw.items():
-        if type(value) is not int or value < 0:
+    for index, env_value in enumerate(logical_ids):
+        physical = raw[str(index)]
+        if type(physical) is not int or physical < 0:
             return None, "acl_logical_to_phy_probe_invalid_output"
-        mapping[int(key)] = value
+        mapping[env_value] = physical
     return mapping, None
+
+
+def _logical_to_phy_detail(
+    verified_ident: dict, maps: dict[str, dict[int, int]] | None
+) -> dict[str, list[dict[str, int]]] | None:
+    """Retain the visible-index -> env value -> Phy-ID triple for the receipt."""
+    if maps is None:
+        return None
+    detail: dict[str, list[dict[str, int]]] = {}
+    for role in ("prefill", "decode"):
+        env = verified_ident.get(f"{role}_env_overrides") or {}
+        logical_ids = _parse_visible_device_ids(env.get("ASCEND_RT_VISIBLE_DEVICES")) or []
+        role_map = maps.get(role) or {}
+        detail[role] = [
+            {"visible_index": index, "env_value": env_value, "phy_id": role_map[env_value]}
+            for index, env_value in enumerate(logical_ids)
+        ]
+    return detail
 
 
 def _probe_role_logical_to_phy_maps(
@@ -2664,6 +2698,9 @@ def collect(
                 else None
             ),
             "logical_to_phy": logical_to_phy,
+            "logical_to_phy_detail": _logical_to_phy_detail(
+                verified_ident, logical_to_phy
+            ),
             "logical_to_phy_source": (
                 "aclrtGetPhyDevIdByLogicDevId" if logical_to_phy is not None else None
             ),
