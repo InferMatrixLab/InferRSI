@@ -21,9 +21,7 @@ def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def read_receipt(path, phase):
-    if phase != "ready":
-        return path.read_text()
+def read_ready_receipt(path):
     until = time.monotonic() + 5
     while True:
         try:
@@ -150,7 +148,12 @@ else:
         time.sleep(30)
     if phase == "profile" and config.get("profile_mode") == "timeout":
         time.sleep(30)
-    endpoint = json.loads(read_receipt(receipt_path, phase))["endpoint"]
+    # Backfill recovery tests inject a readiness timeout at this branch.
+    if phase == "ready":
+        receipt = read_ready_receipt(receipt_path)
+    else:
+        receipt = receipt_path.read_text()
+    endpoint = json.loads(receipt)["endpoint"]
     # Each short-lived client talks only to this fixture's loopback server.
     prefix = f"http://{HOST}:"
     if not endpoint.startswith(prefix):
