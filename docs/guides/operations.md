@@ -395,10 +395,12 @@ is attached to the hit, and `searchspace_source` reports the matrix path and
 SHA-256 along with the Skill registry and metadata digests.
 
 Add `--searchspace-coordinate SSD Configure` to restrict the result to Skills
-with that exact pair. Each remaining hit still shows all its pairs. Find reports
-an error if the index is missing, stale or from a different checkout source.
-Run `python tools/knowledge/build_skill_coverage.py --searchspace-index` in that checkout
-to regenerate the index, then retry.
+with that exact pair. Each remaining hit still shows all its pairs. In a clean
+checkout Find computes these pairs from the matrix, registry and Skill metadata
+without writing an index. Missing sources, invalid entries and foreign or stale
+local exports cause an error. Refresh an existing export with
+`python tools/knowledge/build_skill_coverage.py --searchspace-index` in that
+checkout and retry.
 
 #### External channels are not installed with this package
 
