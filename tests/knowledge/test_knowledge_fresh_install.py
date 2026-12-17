@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src" / "inferrsi" / "knowledge" / "data" / "skill_library"
@@ -46,7 +47,7 @@ def _short_workspace() -> Path:
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir()
-    return workspace
+    return workspace.resolve()
 
 
 def _venv_python(venv: Path) -> Path:
@@ -186,7 +187,19 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
         assert proof["locator"] == "skill-procedure"
         assert proof["source_sha256"] == hashlib.sha256(raw).hexdigest()
         assert proof["sha256"] == hashlib.sha256(content).hexdigest()
-        assert content == b"".join(raw[start:end] for start, end in proof["source_byte_ranges"])
+        first, second = proof["source_byte_ranges"]
+        assert first[0] == 0 < first[1] < second[0] < second[1] == len(raw)
+        assert content == raw[:first[1]] + raw[second[0]:]
+
+        # A truncated procedure can still agree with its own ranges and digest.
+        source_header, source_body = raw.split(b"---", 2)[1:]
+        header, body = content.split(b"---", 2)[1:]
+        assert body == source_body
+        expected = yaml.safe_load(source_header)
+        del expected["metadata"]["inferrsi"]
+        if not expected["metadata"]:
+            del expected["metadata"]
+        assert yaml.safe_load(header) == expected
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -218,23 +231,6 @@ def walk(parts):
 inventory = {**walk(("knowledge", "data")), **walk(("resources", "repo_packs"))}
 json.dump({"package": inferrsi.__file__, "inventory": inventory}, sys.stdout)
 """
-
-
-def _short_source_copy(workspace: Path) -> Path:
-    """Copy the build inputs under a short base.
-
-    The K02 resource roots add a directory level to already deep canonical
-    resource names. A wheel build under a long checkout path can exceed Windows'
-    260-character limit inside its own build tree, so the inputs are staged under
-    the short workspace before the build.
-    """
-    source = workspace / "source"
-    source.mkdir()
-    shutil.copytree(REPO / "src", source / "src",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("pyproject.toml", "README.md", "LICENSE", "MANIFEST.in"):
-        shutil.copyfile(REPO / name, source / name)
-    return source
 
 
 def _check_installed_doctor(python, package, workspace):
