@@ -77,7 +77,9 @@ def _start_fake_uds_server(
 
     server = ThreadingUnixStreamServer(str(uds_path), Handler)
     os.chmod(uds_path, 0o600)
-    thread = Thread(target=server.serve_forever, daemon=True)
+    thread = Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     thread.start()
     return server, thread, calls, stop_gate
 
