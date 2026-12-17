@@ -50,6 +50,33 @@ def project(tmp_path):
     return tmp_path
 
 
+def test_prebuild_inventory_survives_source_loss_and_uses_local_metadata(project):
+    from tests.knowledge.skill_inventory import freeze_skills
+
+    root = project / builder.LIBRARY
+    manifest = root / "workflows/research/inference-engine-research/references/source-manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b'{"sources":[]}')
+    candidate(root / "methods/old")
+    owner = root / "systems/platforms/cuda/prefetch"
+    candidate(owner)
+    entry = owner / "SKILL.md"
+    entry.write_bytes(entry.read_bytes().replace(b"Candidate", b"Candidate --- procedure"))
+    candidate(owner / "sub-skills/prefetch")
+    frozen = freeze_skills(root)
+    entry.unlink()
+    assert set(frozen) == {"old", "prefetch"}
+    assert frozen["old"]["registration"]["backend"] == "cuda"
+    assert frozen["prefetch"]["registration"] == {
+        "backend": "cuda", "path": "systems/platforms/cuda/prefetch",
+    }
+    assert frozen["prefetch"]["status"] == "candidate"
+    inputs = frozen["prefetch"]["inputs"]
+    assert inputs["header"] == {"name": "prefetch", "description": "Candidate --- procedure"}
+    assert inputs["files"]["notes.md"] == hashlib.sha256(b"evidence").hexdigest()
+    assert "sub-skills/prefetch/SKILL.md" in inputs["files"]
+
+
 @pytest.mark.parametrize("injected", ["disk full", "Incomplete staged"])
 def test_catalog_publication_is_atomic(project, monkeypatch, injected):
     monkeypatch.setattr(builder, "PROJECT", project)
