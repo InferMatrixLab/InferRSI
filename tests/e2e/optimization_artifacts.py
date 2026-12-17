@@ -1,16 +1,71 @@
-"""Write shared Buildkite metrics for InferRSI and direct benchmark runs."""
+"""Write Buildkite metrics for Omni project sessions and name benchmark artifacts."""
 
 import hashlib
 import json
 import math
 import os
 import re
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from inferrsi.benchmark.omni_http.trial import protocol_path
 from inferrsi.benchmark.summary import POLICY, single
 from inferrsi.harness.manager import read_session_records
+
+
+class RunTiming:
+    """Exclusive wall time for synchronous stages, including interrupted calls."""
+
+    def __init__(self):
+        self.started = time.monotonic()
+        self.seconds = dict.fromkeys(
+            ("baseline", "optimization", "profile", "round", "resume", "final",
+             "accuracy", "export"),
+            0.0,
+        )
+        self.events = []
+        self.parent = None
+
+    @contextmanager
+    def stage(self, name):
+        parent = self.parent
+        event = {"stage": name, "seconds": 0.0}
+        self.events.append(event)
+        self.parent = event
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            elapsed = time.monotonic() - start
+            event["seconds"] += elapsed
+            self.seconds[name] += event["seconds"]
+            if parent is not None:
+                parent["seconds"] -= elapsed
+            self.parent = parent
+
+    def summary(self):
+        total = time.monotonic() - self.started
+        performance = sum(self.seconds[k] for k in ("baseline", "round", "resume", "final"))
+        return {
+            "total_seconds": total,
+            "performance_seconds": performance,
+            **{f"{k}_seconds": v for k, v in self.seconds.items()},
+            "other_seconds": max(0.0, total - sum(self.seconds.values())),
+            "events": self.events,
+        }
+
+
+@contextmanager
+def record_metrics(path, metrics):
+    timing = RunTiming()
+    try:
+        yield timing.stage
+    finally:
+        metrics["timing"] = timing.summary()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def metric_prefix(task, *, started=None):
@@ -66,8 +121,7 @@ def measurement(step, digest, result):
     }
 
 
-def write_optimization_metrics(path, campaign, report, *, source_revision, dataset,
-                               primary_metric, usage):
+def optimization_metrics(campaign, report, *, source_revision, dataset, primary_metric, usage):
     _, state, _ = read_session_records(campaign)
     final = report["final"] or {}
     final_id = final.get("attempt_id")
@@ -81,8 +135,8 @@ def write_optimization_metrics(path, campaign, report, *, source_revision, datas
         "selected": record.get("selected"),
         "measurements": _trial_measurements(campaign, record),
     } for record in state["attempts"]]
-    write_benchmark_summary(
-        path, trials, report["rounds"], source_revision=source_revision, dataset=dataset,
+    return _benchmark_summary(
+        trials, report["rounds"], source_revision=source_revision, dataset=dataset,
         primary_metric=primary_metric, usage=usage, final_id=final_id,
         accepted=(final.get("binding", {}).get("verified")
                   and report["acceptance"]["delivery_accepted"]),
@@ -90,7 +144,7 @@ def write_optimization_metrics(path, campaign, report, *, source_revision, datas
     )
 
 
-def write_benchmark_summary(path, trials, rounds, *, source_revision, dataset, primary_metric,
+def _benchmark_summary(trials, rounds, *, source_revision, dataset, primary_metric,
                             usage, final_id, accepted, verdict, wall_seconds):
     token_record = {
         "scope": POLICY["token_scope"],
@@ -109,20 +163,17 @@ def write_benchmark_summary(path, trials, rounds, *, source_revision, dataset, p
         metrics["final_speedup"] = min(ratios)
         metrics["final_kind"] = "candidate"
         metrics["missing_reasons"].pop("final_speedup", None)
-    path.write_text(
-        json.dumps({
-            "schema_version": 1,
-            "benchmark": "omni-http-e2e",
-            "dataset": dataset,
-            "baseline_revision": source_revision,
-            "final_attempt_id": final_id,
-            "verdict": verdict,
-            "primary_metric": primary_metric,
-            "final_speedup_aggregation": "minimum primary metric ratio across retest samples",
-            "benchmark_summary": metrics,
-            "agent_usage": usage,
-            "wall_seconds": wall_seconds,
-            "attempts": trials,
-        }, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    return {
+        "schema_version": 1,
+        "benchmark": "omni-http-e2e",
+        "dataset": dataset,
+        "baseline_revision": source_revision,
+        "final_attempt_id": final_id,
+        "verdict": verdict,
+        "primary_metric": primary_metric,
+        "final_speedup_aggregation": "minimum primary metric ratio across retest samples",
+        "benchmark_summary": metrics,
+        "agent_usage": usage,
+        "wall_seconds": wall_seconds,
+        "attempts": trials,
+    }

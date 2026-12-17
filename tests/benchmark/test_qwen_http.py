@@ -29,7 +29,7 @@ def put(root, name, obj):
     path.write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
 
 
-def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=""):
+def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch="", offload=False):
     passed = ssim >= 0.99 and float(psnr) >= 40
     problem = "" if passed else "<failure/>"
     path.mkdir(parents=True)
@@ -39,6 +39,9 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
         '<testcase name="test_qwen_image_21_matches_reference">' + problem
         + '</testcase></testsuite></testsuites>', encoding="utf-8")
     status = "M  vllm_omni/a.py" if patch else ""
+    if offload:
+        suite = Path(SPEC["entrypoint"]).parent.as_posix()
+        status = f"M {suite}/http_server.py\n M {suite}/run_reference.py\n{status}".strip()
     for file in ("performance/server.json", "accuracy/native/server.json"):
         put(path, file, {"commit": SPEC["revision"], "status": status,
                          "checkout": "/engine", "import": "/engine/vllm_omni/__init__.py",
@@ -47,7 +50,8 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
                                      "--served-model-name", SPEC["model"], "--enforce-eager",
                                      "--dtype", "bfloat16", "--num-gpus", "1",
                                      "--tensor-parallel-size", "1", "--usp", "1",
-                                     "--max-num-seqs", "1"]})
+                                     "--max-num-seqs", "1",
+                                     *(["--enable-cpu-offload"] if offload else [])]})
     counts = {"completed_requests": 6, "failed_requests": 0}
     put(path, "performance/summary.json", {
         **counts, "model": SPEC["model"], "latency_median_s": latency,
@@ -64,7 +68,8 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
         "model": SPEC["model"], "case": "t2i", "metrics": {"ssim": ssim, "psnr_db": psnr},
         "accuracy_passed": passed})
     put(path, "accuracy/reference/reference.json", {
-        "assets": assets, "device": "Ascend910B1", "versions": {"diffusers": "0.42.0"},
+        "assets": assets, "device": "Ascend910B4" if offload else "Ascend910B1",
+        "versions": {"diffusers": "0.42.0"}, "cpu_offload": offload,
         "generator_device": "cpu", "use_kv_cache": True,
         "sigmas": SPEC["sigmas"], "requests": [SPEC["case"]]})
     if patch is not None:
@@ -84,6 +89,21 @@ def protocol(tmp_path):
             "--repo", str(tmp_path)]
     module = runpy.run_path(str(TASK / "optimization.py"))
     return module, args
+
+
+def test_910b4_freezes_offload_across_baseline_and_candidates(tmp_path, protocol):
+    mod, args = protocol
+    with pytest.raises(ValueError, match="910B4"):
+        mod["validate_arguments"]([*args, "--cpu-offload"])
+    args[1] = str(tmp_path / "b4")
+    fixture_ci(tmp_path / "b4", tmp_path / "model", offload=True)
+    settings = mod["validate_arguments"]([*args, "--cpu-offload"])
+    assert "--cpu-offload" in mod["arguments"](tmp_path / "candidate.py", tmp_path, settings)
+    with pytest.raises(ValueError):
+        mod["validate_arguments"](args)
+    fixture_ci(tmp_path / "changed", tmp_path / "model", offload=True, patch="x")
+    result = mod["inspect_ci"](tmp_path / "changed", patch=b"x", cpu_offload=True)
+    assert result["device"] == "Ascend910B4"
 
 
 def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):

@@ -6,8 +6,36 @@ import os
 import subprocess
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from uuid import uuid4
+
+
+def codex_command(command, environment):
+    base_url = environment.get("INFERRSI_CODEX_BASE_URL")
+    model = environment.get("INFERRSI_CODEX_MODEL")
+    key_names = ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
+    key_name = next((name for name in key_names if environment.get(name)), None)
+    if not (base_url or model or key_name):
+        return command
+    assert Path(command[0]).stem == "codex", "Custom provider requires a Codex agent command"
+    assert base_url and model, "Set INFERRSI_CODEX_BASE_URL and INFERRSI_CODEX_MODEL"
+    assert key_name, "Set INFERRSI_CODEX_API_KEY or YIBU_API_KEY"
+
+    overrides = {
+        "model": json.dumps(model, ensure_ascii=False),
+        "model_provider": '"inferrsi_runner"',
+        "model_providers.inferrsi_runner.name": '"InferRSI runner"',
+        "model_providers.inferrsi_runner.base_url": json.dumps(base_url, ensure_ascii=False),
+        "model_providers.inferrsi_runner.env_key": json.dumps(key_name),
+        "model_providers.inferrsi_runner.wire_api": '"responses"',
+        "model_providers.inferrsi_runner.requires_openai_auth": "false",
+        "model_providers.inferrsi_runner.supports_websockets": "false",
+    }
+    argv = [command[0]]
+    for key, value in overrides.items():
+        argv.extend(["-c", f"{key}={value}"])
+    return [*argv, *command[1:]]
 
 
 def codex_usage(log):
@@ -78,7 +106,8 @@ def _ready_for_retest(status, minimum_score):
 
 
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
-              *, profile=None, minimum_score=None, summarize_turn=None, private_values=()):
+              *, profile=None, minimum_score=None, summarize_turn=None, private_values=(),
+              stage=nullcontext):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
     deadline = time.monotonic() + timeout
@@ -96,7 +125,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, timeout, cli, campaign, mailbox, final_initiators,
-                profile, profile_evidence, minimum_score,
+                profile, profile_evidence, minimum_score, stage,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -129,12 +158,14 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 stop_reason = "session time budget exhausted"
                 break
             if status["can_finalize"] and _ready_for_retest(status, minimum_score):
-                completed = subprocess.run(
-                    [*cli, "session", "final", "--directory", str(campaign),
-                     "--reason=Independently retest the selected candidate after the agent exited"],
-                    cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
-                    capture_output=True, encoding="utf-8", check=False,
-                )
+                with stage("final"):
+                    completed = subprocess.run(
+                        [*cli, "session", "final", "--directory", str(campaign),
+                         "--reason=Independently retest the selected candidate "
+                         "after the agent exited"],
+                        cwd=project, env=environment, timeout=_remaining(deadline, cli, timeout),
+                        capture_output=True, encoding="utf-8", check=False,
+                    )
                 print(completed.stdout, end="", flush=True)
                 if completed.stderr:
                     print(completed.stderr, end="", flush=True)
@@ -306,7 +337,7 @@ def _profile_for_round(campaign, cache, profile, remaining):
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
     cli, campaign, mailbox, final_initiators, profile=None, profile_evidence=None,
-    minimum_score=None,
+    minimum_score=None, stage=nullcontext,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
@@ -375,12 +406,13 @@ def _run_agent_turn(
                         else:
                             if action in ("round", "resume") and profile is not None:
                                 profile_evidence.clear()
-                            completed = subprocess.run(
-                                [*cli, "session", action, "--directory", str(campaign), *extra],
-                                cwd=project, env=environment, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace",
-                                timeout=_remaining(deadline, command, timeout), check=False,
-                            )
+                            with stage(action):
+                                completed = subprocess.run(
+                                    [*cli, "session", action, "--directory", str(campaign), *extra],
+                                    cwd=project, env=environment, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace",
+                                    timeout=_remaining(deadline, command, timeout), check=False,
+                                )
                             if action == "final":
                                 _record_final_initiator(final_initiators, campaign, "agent")
                             result = {"returncode": completed.returncode,

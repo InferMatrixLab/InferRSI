@@ -52,7 +52,34 @@ def verify_model(model):
             raise ValueError(f"Model digest mismatch for {name}")
 
 
-def measure(repo, model, output, patch):
+def adapt_910b4(engine):
+    """Adapt only placement in the isolated pinned suite, never the candidate patch."""
+    suite = engine / Path(SPEC["entrypoint"]).parent
+    edits = {
+        "http_server.py": [
+            ('    source = {"checkout":', '    cmd.append("--enable-cpu-offload")\n'
+             '    source = {"checkout":'),
+        ],
+        "run_reference.py": [
+            ('local_files_only=True).to("npu")', 'local_files_only=True)'),
+            ('device = pipe.text_encoder.device', 'device = torch.device("npu:0")'),
+            ('    with real_rope_on_npu(pipe.transformer):',
+             '    pipe.enable_model_cpu_offload(device="npu", gpu_id=0)\n'
+             '    metadata["cpu_offload"] = True\n'
+             '    with real_rope_on_npu(pipe.transformer):'),
+        ],
+    }
+    for name, replacements in edits.items():
+        path = suite / name
+        source = path.read_text(encoding="utf-8")
+        for old, new in replacements:
+            if source.count(old) != 1:
+                raise ValueError(f"Unexpected pinned suite layout in {name}")
+            source = source.replace(old, new)
+        path.write_text(source, encoding="utf-8")
+
+
+def measure(repo, model, output, patch, *, cpu_offload=False):
     verify_model(model)
     with tempfile.TemporaryDirectory(prefix="q21-") as folder:
         engine = Path(folder) / "engine"
@@ -60,12 +87,18 @@ def measure(repo, model, output, patch):
         status = subprocess.check_output(["git", "status", "--short"], cwd=engine).decode().strip()
         if bool(patch) != bool(status):
             raise ValueError("Unexpected checkout changes")
+        if cpu_offload:
+            adapt_910b4(engine)
+            status = subprocess.check_output(
+                ["git", "status", "--short"], cwd=engine, text=True).strip()
+        harness = subprocess.check_output(["git", "diff", "--binary"], cwd=engine)
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("PYTEST_ADDOPTS", None)
         proc = subprocess.run(["bash", SPEC["entrypoint"], model, output], cwd=engine, env=env)
         if subprocess.check_output(["git", "write-tree"], cwd=engine) != tree:
             raise ValueError("Index changed during measurement")
-        subprocess.run(["git", "diff", "--quiet"], cwd=engine, check=True)
+        if subprocess.check_output(["git", "diff", "--binary"], cwd=engine) != harness:
+            raise ValueError("Unstaged changes during measurement")
         if all((output / f).is_file() for f in CI_FILES):
             receipt = {"checkout": str(engine), "tree": tree.decode().strip(), "status": status,
                        "patch_sha256": hashlib.sha256(patch).hexdigest(),
@@ -78,11 +111,13 @@ def run(args):
     output = args.output_dir.resolve()
     repo, model = args.repo.resolve(strict=True), args.model.resolve(strict=True)
     if args.candidate is None:
-        measure(repo, model, output, b"").check_returncode()
-        print(json.dumps(inspect_ci(output, baseline=True)), flush=True)
+        measure(repo, model, output, b"", cpu_offload=args.cpu_offload).check_returncode()
+        baseline = inspect_ci(output, baseline=True, cpu_offload=args.cpu_offload)
+        print(json.dumps(baseline), flush=True)
         return
     settings = validate_arguments(["--repo", str(repo), "--model", str(model),
-                                   "--reference", str(args.reference)])
+                                   "--reference", str(args.reference),
+                                   *(["--cpu-offload"] if args.cpu_offload else [])])
     output.mkdir(parents=True)
     try:
         patch = read_patch(args.candidate)
@@ -96,7 +131,7 @@ def run(args):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.reference / name, target)
     (output / "engine.patch").write_bytes(patch)
-    proc = measure(repo, model, output / "ci", patch)
+    proc = measure(repo, model, output / "ci", patch, cpu_offload=args.cpu_offload)
     result = evaluate(output, args.candidate, settings)
     # pytest exits 1 on a measured image-quality rejection. Other failures are not scores.
     if proc.returncode != (0 if result["quality_passed"] else 1):

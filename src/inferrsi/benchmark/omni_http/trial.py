@@ -54,12 +54,16 @@ def compare_metrics(current, baseline, directions):
     return comparison
 
 
-def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_improvement_pct=0):
+def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_improvement_pct=0,
+                     no_regression_metrics=()):
     if not comparisons:
         raise ValueError("No scenario measurements for the performance gate")
     primary_gains = {}
     regressions = []
     for load, metrics in comparisons.items():
+        missing = set(no_regression_metrics) - metrics.keys()
+        if missing:
+            raise ValueError(f"Missing required metrics for {load}: {sorted(missing)}")
         if primary_metric not in metrics:
             raise ValueError(f"Missing primary metric {primary_metric} for {load}")
         for metric, row in metrics.items():
@@ -69,7 +73,8 @@ def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_imp
                 gain = change * direction
                 if metric == primary_metric:
                     primary_gains[load] = gain
-                if gain < -max_regression_pct:
+                tolerance = 0 if metric in no_regression_metrics else max_regression_pct
+                if gain < -tolerance:
                     regressions.append(f"{load}.{metric}")
             elif (row["candidate"] - row["baseline"]) * direction < 0:
                 regressions.append(f"{load}.{metric}")
@@ -91,6 +96,7 @@ def performance_gate(comparisons, max_regression_pct, *, primary_metric, min_imp
         "unmet_scenarios": unmet,
         "regressions": regressions,
         "max_regression_pct": max_regression_pct,
+        **({"no_regression_metrics": list(no_regression_metrics)} if no_regression_metrics else {}),
     }
 
 
@@ -157,6 +163,7 @@ def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=Non
                 document["comparison"], gate["max_regression_pct"],
                 primary_metric=gate["primary_metric"],
                 min_improvement_pct=gate.get("min_improvement_pct", 0),
+                no_regression_metrics=gate.get("no_regression_metrics", ()),
             )
     result.write_text(json.dumps(document), encoding="utf-8")
 

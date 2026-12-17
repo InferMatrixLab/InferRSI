@@ -2292,6 +2292,137 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     return True
 
 
+def _measure_trial(
+    prepared, engine, model_path, output, arm, scratch, *, ready_timeout_seconds,
+    host="127.0.0.1", port=0, tokenizer_path=None, max_model_len=None,
+    extra_serve_args=None, collect_timeout_seconds=600.0,
+) -> tuple[Path, int]:
+    policy, _, _ = load_prepared(prepared)
+    task_spec = read(prepared / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+
+    chosen_port = _pick_free_port(host) if port == 0 else port
+    identity = output / f"{arm}-identity.json"
+    launch_cmd = [
+        sys.executable,
+        str((prepared / "baseline.py").resolve()),
+        "--model-path",
+        str(model_path),
+        "--port",
+        str(chosen_port),
+        "--host",
+        host,
+        "--profile",
+        str(policy["profile"]),
+        "--image-digest",
+        str(policy["image_digest"]),
+        "--vllm-ascend-dir",
+        str(engine),
+        "--identity-output",
+        str(identity),
+        "--verify-assets",
+        "full",
+        "--ready-timeout-seconds",
+        str(ready_timeout_seconds),
+        "--watch-parent-stdin",
+    ]
+    if max_model_len is not None:
+        launch_cmd.extend(["--max-model-len", str(max_model_len)])
+    for extra in extra_serve_args or []:
+        launch_cmd.append(f"--extra-serve-arg={extra}")
+    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    vllm_cache = Path(scratch) / "vllm-cache"
+    vllm_cache.mkdir(parents=True, exist_ok=True)
+    launch_env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "VLLM_CACHE_ROOT": str(vllm_cache),
+    }
+    log_path = output / "server.log"
+    with log_path.open("wb") as log_stream:
+        proc = subprocess.Popen(
+            launch_cmd,
+            env=launch_env,
+            stdin=subprocess.PIPE,
+            stdout=log_stream,
+            stderr=subprocess.STDOUT,
+            **popen_kwargs,
+        )
+        serving_pgids: tuple[int, ...] = ()
+        collected_ok = False
+        try:
+            started = time.monotonic()
+            deadline = started + ready_timeout_seconds + 60.0
+            ready_ident = None
+            while time.monotonic() < deadline:
+                if identity.is_file():
+                    try:
+                        ready_ident = json.loads(identity.read_bytes())
+                        break
+                    except ValueError:
+                        pass
+                if proc.poll() is not None:
+                    raise RuntimeError(
+                        f"{arm} launcher exited before ready (rc={proc.returncode}); "
+                        f"see {log_path}"
+                    )
+                elapsed = time.monotonic() - started
+                time.sleep(0.1 if elapsed < 5.0 else 0.5)
+            if ready_ident is None:
+                raise TimeoutError("Timed out waiting for launch identity")
+            if isinstance(ready_ident.get("launch_pid"), int):
+                serving_pgids = (ready_ident["launch_pid"],)
+            probe = _probe_host(host)
+            endpoint = f"http://{_url_host(probe)}:{chosen_port}/v1/chat/completions"
+            collected = collect(
+                prepared,
+                output / arm,
+                endpoint=endpoint,
+                model=profile_spec["served_model_name"],
+                timeout=collect_timeout_seconds,
+                service_identity=identity,
+                tokenizer_path=tokenizer_path or model_path,
+            )
+            if collected.get("status") != "collected":
+                raise RuntimeError(
+                    f"{arm} collection failed: "
+                    + str(collected.get("error") or collected.get("status"))
+                )
+            collected_ok = True
+        finally:
+            try:
+                launcher_rc = _stop_launcher_process(
+                    proc,
+                    serving_pgids=serving_pgids,
+                    require_zero_exit=collected_ok,
+                )
+            finally:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+    return identity, launcher_rc
+
+
+def measure_baseline(prepared: Path, repo: Path, model_path: Path, output: Path) -> dict:
+    repo = repo.resolve(strict=True)
+    model_path = model_path.resolve(strict=True)
+    policy, _, _ = load_prepared(prepared)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30)
+    if head.strip() != policy["baseline_vllm_ascend_commit"]:
+        raise ValueError("Unexpected vllm-ascend baseline revision")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, timeout=30):
+        raise ValueError("A clean vllm-ascend baseline is required")
+    with tempfile.TemporaryDirectory(prefix="qwen4-ttft-baseline-") as scratch:
+        identity, _ = _measure_trial(
+            prepared, repo, model_path, output, "baseline", scratch, ready_timeout_seconds=2400,
+        )
+    verified = verify_baseline(prepared, output / "baseline", identity)
+    write(output / "verified.json", verified)
+    return verified
+
+
 def evaluate(
     *,
     candidate: Path,
@@ -2320,8 +2451,6 @@ def evaluate(
 
     policy, _, _ = load_prepared(prepared)
     verify_baseline(prepared, reference_trial, reference_identity)
-    task_spec = read(prepared / "task.json")
-    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
 
     output.mkdir(parents=True, exist_ok=False)
     baseline_bytes = (prepared / "baseline.py").read_bytes()
@@ -2356,109 +2485,13 @@ def evaluate(
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
-        chosen_port = _pick_free_port(host) if port == 0 else port
-        cand_identity_path = output / "candidate-identity.json"
-        launch_cmd = [
-            sys.executable,
-            str((prepared / "baseline.py").resolve()),
-            "--model-path",
-            str(model_path),
-            "--port",
-            str(chosen_port),
-            "--host",
-            host,
-            "--profile",
-            str(policy["profile"]),
-            "--image-digest",
-            str(policy["image_digest"]),
-            "--vllm-ascend-dir",
-            str(engine),
-            "--identity-output",
-            str(cand_identity_path),
-            "--verify-assets",
-            "full",
-            "--ready-timeout-seconds",
-            str(ready_timeout_seconds),
-            "--watch-parent-stdin",
-        ]
-        if max_model_len is not None:
-            launch_cmd.extend(["--max-model-len", str(max_model_len)])
-        for extra in extra_serve_args or []:
-            launch_cmd.append(f"--extra-serve-arg={extra}")
+        cand_identity_path, launcher_rc = _measure_trial(
+            prepared, engine, model_path, output, "candidate", scratch,
+            host=host, port=port, tokenizer_path=tokenizer_path, max_model_len=max_model_len,
+            extra_serve_args=extra_serve_args, ready_timeout_seconds=ready_timeout_seconds,
+            collect_timeout_seconds=collect_timeout_seconds,
+        )
 
-        popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-        vllm_cache = Path(scratch) / "vllm-cache"
-        vllm_cache.mkdir(parents=True, exist_ok=True)
-        launch_env = {
-            **os.environ,
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "VLLM_CACHE_ROOT": str(vllm_cache),
-        }
-        log_path = output / "server.log"
-        with log_path.open("wb") as log_stream:
-            proc = subprocess.Popen(
-                launch_cmd,
-                env=launch_env,
-                stdin=subprocess.PIPE,
-                stdout=log_stream,
-                stderr=subprocess.STDOUT,
-                **popen_kwargs,
-            )
-            serving_pgids: tuple[int, ...] = ()
-            collected_ok = False
-            try:
-                started = time.monotonic()
-                deadline = started + ready_timeout_seconds + 60.0
-                ready_ident = None
-                while time.monotonic() < deadline:
-                    if cand_identity_path.is_file():
-                        try:
-                            ready_ident = json.loads(cand_identity_path.read_bytes())
-                            break
-                        except ValueError:
-                            pass
-                    if proc.poll() is not None:
-                        raise RuntimeError(
-                            f"Candidate launcher exited before ready (rc={proc.returncode}); "
-                            f"see {log_path}"
-                        )
-                    elapsed = time.monotonic() - started
-                    time.sleep(0.1 if elapsed < 5.0 else 0.5)
-                if ready_ident is None:
-                    raise TimeoutError("Timed out waiting for candidate launch identity")
-                if isinstance(ready_ident.get("launch_pid"), int):
-                    serving_pgids = (ready_ident["launch_pid"],)
-
-                probe = _probe_host(host)
-                endpoint = f"http://{_url_host(probe)}:{chosen_port}/v1/chat/completions"
-                collected = collect(
-                    prepared,
-                    output / "candidate",
-                    endpoint=endpoint,
-                    model=profile_spec["served_model_name"],
-                    timeout=collect_timeout_seconds,
-                    service_identity=cand_identity_path,
-                    tokenizer_path=tokenizer_path or model_path,
-                )
-                if collected.get("status") != "collected":
-                    raise RuntimeError(
-                        "Candidate collection failed: "
-                        + str(collected.get("error") or collected.get("status"))
-                    )
-                collected_ok = True
-            finally:
-                try:
-                    launcher_rc = _stop_launcher_process(
-                        proc,
-                        serving_pgids=serving_pgids,
-                        require_zero_exit=collected_ok,
-                    )
-                finally:
-                    if proc.stdin is not None:
-                        try:
-                            proc.stdin.close()
-                        except OSError:
-                            pass
 
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30
@@ -2543,9 +2576,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
 
-    prep_cmd = commands.add_parser(
-        "prepare", help="Freeze task, 128K workload specs, hardware profile, and explicit gates"
-    )
+    prep_cmd = argparse.ArgumentParser(add_help=False)
     prep_cmd.add_argument("--output-dir", type=Path, required=True)
     prep_cmd.add_argument("--concurrency", type=int, nargs="+", default=[1])
     prep_cmd.add_argument("--warmups", type=int, required=True)
@@ -2564,6 +2595,13 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--min-improvement-pct", type=float, required=True)
     prep_cmd.add_argument("--max-tpot-regression-pct", type=float, required=True)
     prep_cmd.add_argument("--min-needle-recall", type=float, required=True)
+
+    commands.add_parser("prepare", parents=[prep_cmd], help="Freeze workload, profile and gates")
+    baseline_cmd = commands.add_parser(
+        "prepare-baseline", parents=[prep_cmd], help="Freeze, measure and verify a clean baseline"
+    )
+    baseline_cmd.add_argument("--repo", type=Path, required=True)
+    baseline_cmd.add_argument("--model-path", type=Path, required=True)
 
     serve_cmd = commands.add_parser(
         "serve",
@@ -2709,14 +2747,18 @@ def main(argv=None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
         return rc
 
-    if args.action == "prepare":
+    if args.action in ("prepare", "prepare-baseline"):
+        prepared = args.output_dir
+        if args.action == "prepare-baseline":
+            args.output_dir.mkdir(parents=True, exist_ok=False)
+            prepared = args.output_dir / "prepared"
         gates = {
             "min_improvement_pct": args.min_improvement_pct,
             "max_tpot_regression_pct": args.max_tpot_regression_pct,
             "min_needle_recall": args.min_needle_recall,
         }
         result = prepare(
-            args.output_dir,
+            prepared,
             concurrencies=args.concurrency,
             warmups=args.warmups,
             profile=args.profile,
@@ -2729,6 +2771,8 @@ def main(argv=None) -> int:
             gates=gates,
             allow_unverified_profile=args.allow_unverified_profile,
         )
+        if args.action == "prepare-baseline":
+            result = measure_baseline(prepared, args.repo, args.model_path, args.output_dir)
     elif args.action == "collect":
         result = collect(
             args.prepared,
@@ -2753,7 +2797,7 @@ def main(argv=None) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     if args.action == "assess":
         return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}[result["verdict"]]
-    return 0 if args.action == "prepare" or result["status"] == "collected" else 1
+    return 1 if args.action == "collect" and result["status"] != "collected" else 0
 
 
 if __name__ == "__main__":

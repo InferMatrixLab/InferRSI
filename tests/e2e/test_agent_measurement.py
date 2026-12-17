@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -6,6 +7,7 @@ from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
+import optimization_artifacts
 import pytest
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
@@ -14,6 +16,33 @@ from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
+
+
+def test_timing_excludes_nested_measurements_and_survives_timeout(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    ticks = iter([0, 1, 3, 4, 7, 9, 10, 15, 16, 20, 21, 22])
+    monkeypatch.setattr(optimization_artifacts, "time", SimpleNamespace(monotonic=ticks.__next__))
+    path = tmp_path / "metrics.json"
+    with pytest.raises(TimeoutError):
+        with optimization_artifacts.record_metrics(path, {"verdict": "INCONCLUSIVE"}) as stage:
+            with stage("baseline"):
+                pass
+            with stage("optimization"):
+                with stage("profile"):
+                    pass
+                with stage("round"):
+                    pass
+                with stage("final"):
+                    raise TimeoutError
+    report = json.loads(path.read_bytes())
+    assert report["verdict"] == "INCONCLUSIVE"
+    timing = report["timing"]
+    assert timing["total_seconds"] == 22
+    assert timing["optimization_seconds"] == 6
+    assert timing["performance_seconds"] == 11
+    assert timing["other_seconds"] == 3
+    assert timing["events"][-1] == {"stage": "final", "seconds": 4}
 
 
 def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_shot, tmp_path):

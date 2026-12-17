@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+# Resolve the build's immutable image before the Docker plugin expands its image field.
+if [[ ${BENCHMARK_TASK:-} == qwen4-35b-ttft-npu ]]; then
+  digest=$(buildkite-agent meta-data get qwen4-ttft-image-digest) || exit 1
+  if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo 'Missing or invalid Qwen4 image digest' >&2
+    exit 2
+  fi
+  export QWEN4_TTFT_IMAGE="${INFERRSI_E2E_IMAGE_REPOSITORY:?}@$digest"
+fi
+
 # The deployment hook reserves the physical devices configured for its queue.
 validate_npu_reservation() {
   local reservation=$1 id
@@ -25,4 +35,12 @@ if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
   validate_npu_reservation "$BUILDKITE_NPU_RESERVED" || exit "$?"
   export ASCEND_VISIBLE_DEVICES="$BUILDKITE_NPU_RESERVED"
   mkdir -p -- buildkite-artifacts || exit 1
+fi
+
+# Only project jobs need an identity. Never mount the agent token in the container.
+if [[ -n ${INFERRSI_TEST_AGENT_TASK:-} && ${BUILDKITE_STEP_KEY:-} == *-agent-a2 ]]; then
+  case $- in *x*) set +x; restore_trace=1 ;; esac
+  INFERRSI_JOB_OIDC=$(buildkite-agent oidc request-token --audience inferrsi-omni --lifetime 3600) || exit 1
+  export INFERRSI_JOB_OIDC
+  if [[ ${restore_trace:-} == 1 ]]; then unset restore_trace; set -x; fi
 fi

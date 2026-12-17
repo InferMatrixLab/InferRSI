@@ -143,7 +143,16 @@ Keep that commit available in a local clone or mirror. The
 [task manifest](../../src/inferrsi/benchmark/tasks/vllm-omni-qwen-image-npu/task.json)
 pins the [checkpoint](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/tree/fc13ba1986fcb905854dc8de2f52eee395f49b5b)
 and SHA-256 digests for all 14 required assets. Each measurement verifies them before
-loading the model. Use a 64 GiB card. The model alone uses about 30.2 GiB.
+loading the model. The default profile uses a 64 GiB card. The model alone
+uses about 30.2 GiB.
+
+The Buildkite single-card 910B4 profile passes `--cpu-offload` to both the
+baseline and the session evaluation arguments. In each temporary checkout
+the adapter enables CPU offload for native serving and model-level offload
+for the independent Diffusers reference. The evaluator checks these settings
+and retains the original HTTP workload, quality thresholds and latency target.
+Compare results within the same profile only. Peak memory on a 32 GiB card
+requires hardware validation.
 
 ### Prepare the ARM64 Docker host
 

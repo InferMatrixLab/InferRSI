@@ -547,14 +547,16 @@ def _build_ttft_fixture(
     monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
     monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
 
-    prepared = tmp_path / "prepared-ttft"
+    reference = tmp_path / "reference-ttft"
     prep = subprocess.run(
         [
             sys.executable,
             str(task_dir / "benchmark.py"),
-            "prepare",
+            "prepare-baseline",
+            "--repo", str(repo),
+            "--model-path", str(model),
             "--output-dir",
-            str(prepared),
+            str(reference),
             "--profile",
             "a2",
             "--image-digest",
@@ -587,79 +589,16 @@ def _build_ttft_fixture(
     )
     assert json.loads(prep.stdout)["task_id"] == "qwen4-35b-ttft-npu-v1"
 
-    port = _free_port()
-    base_ident = tmp_path / "base-ttft-identity.json"
-    base_trial = tmp_path / "base-ttft-trial"
-    srv = subprocess.Popen(
-        [
-            sys.executable,
-            str(prepared / "baseline.py"),
-            "--model-path",
-            str(model),
-            "--port",
-            str(port),
-            "--host",
-            "127.0.0.1",
-            "--profile",
-            "a2",
-            "--vllm-ascend-dir",
-            str(repo),
-            "--image-digest",
-            TEST_IMAGE_DIGEST,
-            "--identity-output",
-            str(base_ident),
-            "--verify-assets",
-            "full",
-            "--ready-timeout-seconds",
-            "30",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        deadline = time.monotonic() + 20.0
-        while not base_ident.is_file() and time.monotonic() < deadline:
-            assert srv.poll() is None, srv.stdout.read().decode("utf-8", "replace")
-            time.sleep(0.05)
-        assert base_ident.is_file()
-        col = subprocess.run(
-            [
-                sys.executable,
-                str(task_dir / "benchmark.py"),
-                "collect",
-                "--prepared",
-                str(prepared),
-                "--service-identity",
-                str(base_ident),
-                "--endpoint",
-                f"http://127.0.0.1:{port}/v1/chat/completions",
-                "--model",
-                "qwen4-35B",
-                "--tokenizer-path",
-                str(model),
-                "--timeout-seconds",
-                "30",
-                "--output-dir",
-                str(base_trial),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        assert json.loads(col.stdout)["status"] == "collected"
-    finally:
-        srv.terminate()
-        srv.wait(timeout=15)
+    assert json.loads((reference / "verified.json").read_bytes())["status"] == "verified"
 
     return {
         "task_dir": task_dir,
-        "prepared": prepared,
+        "prepared": reference / "prepared",
         "repo": repo,
         "commit": commit,
         "model": model,
-        "base_trial": base_trial,
-        "base_ident": base_ident,
+        "base_trial": reference / "baseline",
+        "base_ident": reference / "baseline-identity.json",
     }
 
 

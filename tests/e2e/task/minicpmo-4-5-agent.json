@@ -1,0 +1,96 @@
+{
+  "platform": "linux",
+  "profiling": {
+    "requests": 2
+  },
+  "prompt": "Aim for a 2x speedup at C64 by reducing mean audio RTF to at most half of the local dual-A2 baseline. Mean English WER must not increase and mean speaker similarity must not decrease. Before every edit cite the retained version's measured operator or stage bottleneck and the expected effect. Preserve weights, English Seed-TTS inputs, placement and evaluation settings. Do not publish a PR.",
+  "device": {
+    "model": "Ascend 910B4",
+    "count": 2
+  },
+  "model": {
+    "repo_id": "openbmb/MiniCPM-o-4_5"
+  },
+  "session": {
+    "include": [
+      "vllm_omni"
+    ],
+    "instructions": "README.md",
+    "workload": "MiniCPM-o 4.5 English Seed-TTS Turn with speculative decoding",
+    "repetitions": 1,
+    "rounds": 4,
+    "max_minutes": 720,
+    "evaluation_timeout_seconds": 14400,
+    "final_reserve_seconds": 14400
+  },
+  "agent_command": [
+    "codex",
+    "exec",
+    "-"
+  ],
+  "upstream_pr": {
+    "repository": "vllm-project/vllm-omni",
+    "base": "main",
+    "title": "Reduce MiniCPM-o 4.5 audio RTF on dual Ascend A2",
+    "summary": "Optimize MiniCPM-o 4.5 for English Seed-TTS at concurrency 64 on two Ascend A2 devices. The independent retest compares audio RTF, TTFP, throughput, WER and speaker similarity.",
+    "contributor_intent": "- **Outcome** — Reduce mean audio real-time factor at concurrency 64.\n- **Scope** — Optimize inference code while preserving weights, speculative decoding, placement and evaluation inputs. Keep mean WER at or below baseline and speaker similarity at or above baseline.\n- **Users and needs** — Dual-A2 operators serving concurrent English speech synthesis requests need faster generation without losing speech quality."
+  },
+  "reference_guard": {
+    "max_age_seconds": 43200
+  },
+  "intake": {
+    "optimization.objective": "Reduce mean audio real-time factor",
+    "optimization.framework": "vllm",
+    "optimization.plane": "model",
+    "environment.backend": "ascend"
+  },
+  "omni_bench": {
+    "dataset_id": "seed-tts",
+    "concurrency": 64,
+    "metrics": {
+      "mean_audio_rtf": "minimize",
+      "mean_audio_ttfp_ms": "minimize",
+      "audio_throughput": "maximize",
+      "request_throughput": "maximize",
+      "seed_tts_content_error_mean": "minimize",
+      "seed_tts_sim_mean": "maximize"
+    },
+    "performance_gate": {
+      "max_regression_pct": 0,
+      "primary_metric": "mean_audio_rtf",
+      "min_improvement_pct": 5
+    },
+    "upstream_cases": [
+      "test_minicpmo_4_5_a3_2card"
+    ],
+    "expected_params": {
+      "dataset_name": "seed-tts",
+      "dataset_path": "zhaochenyang20/seed-tts-eval",
+      "backend": "openai-chat-omni",
+      "endpoint": "/v1/chat/completions",
+      "seed_tts_locale": "en",
+      "num_prompts": [1088],
+      "seed_tts_wer_eval": true,
+      "require_seed_tts_sim_coverage": true,
+      "benchmark_env": {
+        "SEED_TTS_WER_EVAL": "1",
+        "SEED_TTS_SIM_EVAL": "1",
+        "SEED_TTS_UTMOS_EVAL": "0",
+        "SEED_TTS_EVAL_DEVICE": "npu:0",
+        "SEED_TTS_SIM_DEVICE": "npu:0"
+      },
+      "metadata": [
+        "session_mode=turn",
+        "ttft_event=first_streamed_text_delta"
+      ],
+      "require_speculative_stage": 0
+    },
+    "deploy_updates": {
+      "platforms.npu.stages.0.kv_cache_memory_bytes": 2147483648,
+      "platforms.npu.stages.0.max_model_len": 8192,
+      "platforms.npu.stages.0.max_num_seqs": 4,
+      "platforms.npu.stages.1.kv_cache_memory_bytes": 1073741824,
+      "platforms.npu.stages.1.max_num_seqs": 4
+    }
+  }
+}
