@@ -52,11 +52,15 @@ RUN set -eu; \
     && codex --version \
     && python3 -m pytest --noconftest --version
 
-# The pinned Omni fixture imports this module during collection, before model startup.
-# Check the installed package without loading torch_npu on the CPU build worker.
+# Check the fixture and the lazy Ascend RoPE import without loading torch_npu
+# on the CPU build worker. Test collection alone never executes the latter.
 RUN if [ "$RSI_TEST_IMAGE" = 1 ]; then \
-        python3 -c 'from importlib.util import find_spec; from pathlib import Path; \
-            (Path(find_spec("vllm").origin).parent / "v1/sample/sampler.py").stat()'; \
+        python3 -c 'import ast, sys; from importlib.util import find_spec; from pathlib import Path; \
+            (Path(find_spec("vllm").origin).parent / "v1/sample/sampler.py").stat(); \
+            rope = Path(find_spec("diffusers").origin).parent / "models/transformers/transformer_qwenimage21.py"; \
+            tree = ast.parse(rope.read_bytes(), filename=str(rope)); \
+            any(isinstance(n, ast.FunctionDef) and n.name == "apply_rotary_emb_qwen" for n in tree.body) \
+                or sys.exit("Missing Qwen-Image 2.1 apply_rotary_emb_qwen")'; \
     fi
 
 RUN set -eu; \
