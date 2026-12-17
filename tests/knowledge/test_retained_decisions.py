@@ -445,7 +445,7 @@ def test_service_publication_retries_only_transient_windows_locks(
     calls = []
 
     def publish(path, destination):
-        if destination != root:
+        if destination.name != root.name or not destination.parent.samefile(root.parent):
             return original(path, destination)
         calls.append(path)
         assert not root.exists()
@@ -475,7 +475,8 @@ def test_managed_read_samples_time_after_both_grants(clock, tmp_path, mode, adva
     row, basis = shared()
     base, _ = authority(row, basis)
     base = replace(base, by_value=mode == "by_value")
-    root = tmp_path / "snapshot" if mode != "local" else None
+    # Both the independent witness and the live read must reopen the same deep snapshot.
+    root = tmp_path / ("campaign/" * 30) / "snapshot" if mode != "local" else None
     hit, = KnowledgeReader(decisions=base).find("cache", retained_source=root, **OPTIONS)["items"]
     if base.by_value:
         del hit["decision_view"]

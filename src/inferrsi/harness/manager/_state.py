@@ -802,7 +802,7 @@ def _open_knowledge_search(root, campaign, state, ticket, location, *, service):
 
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
-                        external_provider_for, sealed_source_for=None) -> dict:
+                        external_provider_for, sealed_source_for=None, retained_path=Path) -> dict:
     """Run a Find or pinned Read and register its actual receipts under the session lock."""
     from ._runtime import session_runtime_identity
 
@@ -849,8 +849,10 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 # Only Record decisions have a by-value receipt for a sealed service search.
                 if sealed is not None and "decision" not in options:
                     raise ValueError("Service Find on a sealed release requires --purpose")
+                # The cleanup owner must be able to remove deep, read-only descendants
+                # on Windows if delivery fails after staging but before publication.
                 retained_source = Path(scratch.enter_context(
-                    TemporaryDirectory(prefix=".find-", dir=root)
+                    TemporaryDirectory(prefix=".find-", dir=retained_path(root))
                 )) / context_id
         if ticket is None:
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
@@ -893,6 +895,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
         _active(active, reserve=plan["final_reserve_seconds"])
         return _commit_knowledge(
             root, ticket, delivery, external_search=external, retained_source=retained_source,
+            retained_path=retained_path,
         )
 
 
@@ -936,7 +939,8 @@ def _check_knowledge_scope(state, ticket):
         raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
 
 
-def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_source=None):
+def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_source=None,
+                      retained_path=Path):
     """Register a checked delivery while the caller holds the session lock."""
     plan, state = _control(root)
     _check_knowledge_scope(state, ticket)
@@ -985,7 +989,7 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
         raise ValueError("Knowledge delivery belongs to an earlier round")
     if service_mode:
         if snapshot := context.get("source_snapshot"):
-            target = service_io.safe_path(root, snapshot)
+            target = retained_path(service_io.safe_path(root, snapshot))
             if not target.is_dir():
                 if retained_source is None:
                     raise ValueError("Find is missing its retained sources")

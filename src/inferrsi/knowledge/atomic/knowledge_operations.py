@@ -527,8 +527,16 @@ def read_page(view, requested, *, source_hash=None, source_ranges=None):
     view["content"] = text
 
 
+def _retained_root(root: Path) -> Path:
+    # generation imports Bundle and safe_path from this module.
+    from .generation import filesystem_root
+
+    return filesystem_root(root)
+
+
 def _retain_service_sources(destination, selections, decisions, required, complete):
     """Publish only complete, byte-consistent source sets before their search receipt."""
+    destination = _retained_root(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A failed dependency check can leave earlier sources read-only on
     # Windows. TemporaryDirectory handles them without masking that error.
@@ -645,6 +653,7 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
 
 
 def _read_service_hit(source_root, hit, resource):
+    source_root = _retained_root(source_root)
     metadata = source_root / "record.json"
     if metadata.is_symlink():
         raise ValueError("Symbolic retained knowledge record")

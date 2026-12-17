@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager import read_session_records
 from inferrsi.harness.records import service_io
 from inferrsi.knowledge import knowledge_find, knowledge_operations
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.catalog import lookup_record
 from tests.apps.test_campaign_task_selection import BASELINE_CUE
 from tests.fixtures.service_reuse import call, diagnose, rejected
@@ -76,11 +78,16 @@ def finish(campaign, first):
 def test_service_reads_and_continuations_keep_the_find_source(campaign, installed_source):
     found = find(campaign)
     hit, = found["items"]
+    root = campaign["root"]
+    search = service_io.read(root / found["reference"]["path"])
+    assert search["source_snapshot"] == "knowledge/sources/" + search["context_id"]
+    assert hit["read_args"][hit["read_args"].index("--session") + 1] == str(root)
     primary = installed_source["primary"]
     primary.write_bytes(primary.read_bytes() + b"\nEdited after Find.\n")
     body = read(campaign, hit["read_args"])
     assert body["revision"] == hit["revision"]
     assert "next_read_args" in body
+    assert body["next_read_args"][body["next_read_args"].index("--session") + 1] == str(root)
     assert finish(campaign, body) == installed_source["body"]
 
     attachment = read(campaign, [*hit["read_args"], "--resource", LINK,
@@ -101,6 +108,26 @@ def test_service_reads_and_continuations_keep_the_find_source(campaign, installe
     _, state, _ = read_session_records(campaign["root"])
     assert any(item.get("search_ref") == found["reference"]["path"]
                for item in state["contexts"])
+
+
+def test_aborting_after_source_retention_cleans_the_entire_staging_tree(campaign, monkeypatch):
+    root = campaign["root"]
+    call(campaign, "start")
+    diagnose(campaign)
+    before = (root / "state.json").read_bytes()
+    inventory = set(root.rglob("*"))
+
+    def abort(root, ticket, delivery, *, retained_source, **kwargs):
+        hit, = delivery["context"]["items"]
+        attachment = retained_source / IDENTITY / Path(hit["body_resource"]).parent / LINK
+        assert not attachment.stat().st_mode & stat.S_IWUSR
+        raise RuntimeError("interrupted before publishing")
+
+    monkeypatch.setattr(optimization, "_commit_knowledge", abort)
+    with pytest.raises(RuntimeError, match="interrupted before publishing"):
+        main(["find", BASELINE_CUE, "--backend", "cuda", "--session", str(root), "--limit", "1"])
+    assert (root / "state.json").read_bytes() == before
+    assert set(root.rglob("*")) == inventory
 
 
 def test_service_search_does_not_publish_a_changed_ranked_body(campaign, installed_source,
@@ -164,7 +191,7 @@ def test_missing_retained_attachment_never_falls_back_to_current_package(campaig
     hit, = found["items"]
     root = campaign["root"]
     search = json.loads((root / found["reference"]["path"]).read_bytes())
-    retained = root / search["source_snapshot"] / IDENTITY
+    retained = filesystem_root(root / search["source_snapshot"] / IDENTITY)
     primary = Path(hit["body_resource"])
     attachment = retained / primary.parent / LINK
     mode = attachment.stat().st_mode

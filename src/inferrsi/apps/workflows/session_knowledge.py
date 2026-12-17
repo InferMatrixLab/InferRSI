@@ -3,6 +3,7 @@
 from inferrsi.harness.manager import ReadSessionKnowledge, knowledge_operation, run_session
 from inferrsi.harness.records.knowledge_capture import scoped_response
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
 
 from ..integrations.external_channels import round_provider
@@ -13,7 +14,7 @@ def _operate(args, reader, action, options, *, sealed_source_for):
         args.session, reader, action, options, default_policy=DEFAULT_RANKING_POLICY,
         ranking_policy_for=managed_ranking_policy,
         assemble_context=assemble_context_text, external_provider_for=round_provider,
-        sealed_source_for=sealed_source_for,
+        sealed_source_for=sealed_source_for, retained_path=filesystem_root,
     )
 
 
