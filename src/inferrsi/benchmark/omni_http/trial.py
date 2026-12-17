@@ -1,16 +1,19 @@
 """Run configured Omni Bench trials against a Harness source snapshot."""
 
 import argparse
+import csv
 import hashlib
 import json
 import math
 import re
+import subprocess
 import time
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
+from xml.etree.ElementTree import ParseError
 
-from .upstream_omni import run_upstream
+from .upstream_omni import UpstreamReportError, run_upstream
 
 
 def read_json(path):
@@ -158,6 +161,44 @@ def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=Non
     result.write_text(json.dumps(document), encoding="utf-8")
 
 
+def profile_snapshot(snapshot, directory, protocol, deadline):
+    from .omni_profile import KernelTimingError, kernel_summary, read_kernels
+
+    frozen = protocol / "upstream-omni"
+    profile = read_json(protocol / "diagnostic-profiling.json")
+    pending = [case["test_name"] for case in read_json(frozen / "cases.json")]
+    if not pending:
+        raise ValueError("No frozen scenarios to profile")
+    scenarios = {}
+    for attempt in range(2):
+        output = directory if not attempt else directory / "retry"
+        failed = []
+        for name in pending:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Profiling deadline expired before the next scenario")
+            try:
+                run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
+                             deadline=deadline, profile_case=name)
+                scenarios[name] = read_kernels(output / name)
+            except (
+                UpstreamReportError, KernelTimingError, csv.Error, ParseError, UnicodeDecodeError,
+                TimeoutError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
+            ) as exc:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Profiling deadline expired during collection") from exc
+                reason = type(exc).__name__
+                if isinstance(exc, subprocess.CalledProcessError):
+                    reason += f" (exit {exc.returncode})"
+                print(f"Profile attempt {attempt + 1} failed for {name}: {reason}", flush=True)
+                failed.append(name)
+        if not failed:
+            return kernel_summary(scenarios)
+        pending = failed
+        if not attempt:
+            print(f"Retrying incomplete profiles: {', '.join(pending)}", flush=True)
+    raise ValueError(f"Incomplete Ascend kernel timings after retry: {', '.join(pending)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -178,14 +219,7 @@ def main():
         deadline = time.monotonic() + args.timeout_seconds
     result = args.result.resolve()
     if args.phase == "profile-snapshot":
-        from .omni_profile import kernel_summary
-
-        profile = read_json(args.protocol / "diagnostic-profiling.json")
-        run_upstream(
-            args.snapshot, result.parent, args.protocol / "upstream-omni",
-            collect_only=False, profile=profile, deadline=deadline,
-        )
-        summary = kernel_summary(result.parent)
+        summary = profile_snapshot(args.snapshot, result.parent, args.protocol, deadline)
         result.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         return
     if args.phase == "observe-snapshot":

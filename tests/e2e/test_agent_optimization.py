@@ -14,13 +14,25 @@ from threading import Event, Thread
 
 import pytest
 from agent_measurement import codex_usage, run_agent
-from optimization_artifacts import write_optimization_metrics
+from optimization_artifacts import metric_prefix, write_optimization_metrics
 
 from inferrsi.benchmark.omni_http.trial import performance_gate
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_OMNI_CHECKOUT = Path("/workspace/vllm-omni")
+
+
+OPTIMIZATION_GUIDANCE = (
+    "Before editing, diagnose the retained source using the current profile and measurements. "
+    "Cite the profile ID or name, a kernel duration or call count and the expected effect. "
+    "Consider at least three distinct approaches grounded in the trace. If one is already "
+    "enabled or unsupported, inspect another. Implement the safest viable hypothesis as a "
+    "minimal reversible patch for measurement. The driver tests the hypothesis. You need "
+    "not prove the gain before submitting. Never submit a dummy change. If no safe change "
+    "exists, explain which paths you ruled out and why. End with a concise summary of "
+    "changes, exclusions and the next direction."
+)
 
 
 def _private_log_values():
@@ -41,6 +53,24 @@ def _redact_log_line(text, private_values):
     return sanitized_text(text, default="", limit=None)
 
 
+def _turn_summary(log, offset, private_values):
+    """Only carry bounded, redacted agent messages, never tool output."""
+    messages = []
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "item.completed":
+                continue
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                messages.append(_redact_log_line(str(item.get("text", "")), private_values))
+    return "\n".join(messages)[-2400:]
+
+
 def _save_agent_log(log, artifact_directory, *, private_values=None):
     if log.is_symlink() or not log.is_file():
         return
@@ -56,10 +86,10 @@ def _save_agent_log(log, artifact_directory, *, private_values=None):
             destination.write(_redact_log_line(line, private_values))
 
 
-def _save_codex_usage(log, artifact_directory):
+def _save_codex_usage(log, artifact_directory, prefix):
     usage = codex_usage(log)
     usage["model"] = os.environ.get("INFERRSI_CODEX_MODEL")
-    (artifact_directory / "agent-usage.json").write_text(
+    (artifact_directory / f"{prefix}agent-usage.json").write_text(
         json.dumps(usage, indent=2) + "\n", encoding="utf-8",
     )
     return usage
@@ -75,7 +105,7 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
 
 
 @contextmanager
-def _stream_measurement_logs(campaign, patterns, private_values):
+def _stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
     campaign = campaign.resolve()
     offsets = {}
     stop = Event()
@@ -95,7 +125,15 @@ def _stream_measurement_logs(campaign, patterns, private_values):
                             if log not in offsets:
                                 print(f"\nMeasurement log · {log.relative_to(campaign)}")
                             text = line.decode("utf-8", errors="replace")
-                            print(_redact_log_line(text, private_values), end="", flush=True)
+                            clean = _redact_log_line(text, private_values)
+                            print(clean, end="", flush=True)
+                            retry = log.relative_to(campaign).parts[0] == "retry"
+                            warning = "profiler.py:" in text and (
+                                "[ERROR]" in text or "[WARNING]" in text
+                            )
+                            if profile_errors and (retry or warning):
+                                with profile_errors.open("a", encoding="utf-8") as errors:
+                                    errors.write(f"{log.relative_to(campaign)} {clean}")
                             offsets[log] = stream.tell()
                 except OSError:
                     continue
@@ -112,6 +150,18 @@ def _stream_measurement_logs(campaign, patterns, private_values):
         stop.set()
         reader.join()
         drain(complete=True)
+
+
+def _check_image_policy(policy_json, rule_id, branch, pinned):
+    try:
+        rule = json.loads(policy_json)["rules"][rule_id]
+        expected = rule.get("upstream_ref", "refs/heads/main")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f"Missing or invalid CI policy rule: {rule_id}") from None
+    if expected != f"refs/heads/{branch}":
+        raise ValueError(f"Image branch does not match upstream_ref for {rule_id}")
+    if branch != "main" and not pinned:
+        raise ValueError("A non-main image requires a pinned Omni commit")
 
 
 def _find_omni_checkout():
@@ -254,6 +304,7 @@ def test_agent_optimization(tmp_path):
     if not config_path:
         pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
     config_path = Path(config_path).resolve(strict=True)
+    metrics_prefix = metric_prefix(config_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     artifacts = ("buildkite-artifacts" if os.environ.get("BUILDKITE_BUILD_ID")
                  else os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY"))
@@ -271,6 +322,11 @@ def test_agent_optimization(tmp_path):
     source_revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=project, text=True,
     ).strip()
+    pinned = os.getenv("INFERRSI_E2E_OMNI_COMMIT")
+    if ci_policy and (os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID")):
+        _check_image_policy(ci_policy, ci_rule, os.environ["VLLM_OMNI_BRANCH"], pinned)
+    if pinned:
+        assert source_revision == pinned.lower(), "Image checkout differs from the pinned commit"
     task_prompt = config["prompt"]
     assert isinstance(task_prompt, str) and task_prompt.strip()
     upstream_pr = config.get("upstream_pr")
@@ -450,21 +506,25 @@ def test_agent_optimization(tmp_path):
         output = tmp_path / "round-profiling" / evidence_id
         output.mkdir(parents=True)
         profile_result = output / "summary.json"
-        subprocess.run(
-            [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
-             "--protocol", str(staged)],
-            cwd=config_path.parent, env=environment, check=True, timeout=remaining,
-        )
+        with _stream_measurement_logs(
+            output, ["*/pytest.log", "retry/*/pytest.log"], _private_log_values(),
+            profile_errors=Path(artifacts) / f"profile-{evidence_id}.log" if artifacts else None,
+        ):
+            subprocess.run(
+                [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
+                 "--protocol", str(staged), "--timeout-seconds", str(remaining)],
+                cwd=config_path.parent, env=environment, check=True, timeout=remaining,
+            )
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
                        retained_score=retained["score"])
         summary_text = json.dumps(summary, indent=2) + "\n"
         if artifacts:
             artifact_directory = Path(artifacts)
-            (artifact_directory / f"round-profile-{evidence_id}.json").write_text(
+            (artifact_directory / f"{metrics_prefix}round-profile-{evidence_id}.json").write_text(
                 summary_text, encoding="utf-8",
             )
-            baseline_profile = artifact_directory / "baseline-profile-summary.json"
+            baseline_profile = artifact_directory / f"{metrics_prefix}baseline-profile-summary.json"
             if retained["kind"] == "baseline" and not baseline_profile.exists():
                 baseline_profile.write_text(summary_text, encoding="utf-8")
         return summary
@@ -519,13 +579,19 @@ def test_agent_optimization(tmp_path):
     if profiling is not None:
         prompt += (
             f"Before editing in every round, restore the retained source and run {relay} profile. "
-            "Use the fresh diagnostic trace and settled measurements to analyze the retained "
-            "version's bottleneck. Record the diagnosis before editing. Cite the returned "
-            "evidence ID and a measured hotspot with its time or count in your round hypothesis, "
-            "and explain the expected effect. Profile replay is separate from scored timing.\n"
+            f"{OPTIMIZATION_GUIDANCE}\n"
+            "Include the returned evidence ID in your round hypothesis. Repeated profile "
+            "requests on the same retained source before submission reuse the trace. "
+            "Profile replay is separate from scored timing.\n"
         )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
+        "If a candidate blocks the session with a tensor device mismatch, inspect the "
+        "failure and undo only the failed edits to restore the exact comparison parent. "
+        f"Use {relay} resume --reason '<diagnosis and changes reverted>'. "
+        "If resume succeeds, keep the failed round in the budget, profile the retained "
+        "source again before any new edit, and try a different hypothesis. If no search "
+        "budget remains, request final for the retained candidate. Stop on other blocks. "
         f"Request independent retesting with {relay} final --reason '<why search stopped>'. "
         "These commands run the approved measurements on the NPU outside your shell sandbox.\n"
     )
@@ -543,6 +609,8 @@ def test_agent_optimization(tmp_path):
                 environment, agent_environment, timeout, cli, campaign,
                 profile=profile_retained if profiling is not None else None,
                 minimum_score=1 + minimum_gain / 100,
+                summarize_turn=_turn_summary if using_codex else None,
+                private_values=_private_log_values(),
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure
@@ -555,7 +623,7 @@ def test_agent_optimization(tmp_path):
             artifact_directory = Path(artifacts)
             _save_agent_log(agent_log, artifact_directory)
             if using_codex and agent_log.is_file():
-                usage = _save_codex_usage(agent_log, artifact_directory)
+                usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
 
     try:
         subprocess.run(
@@ -575,7 +643,7 @@ def test_agent_optimization(tmp_path):
     initiator = final_initiators.get(final_id)
     if artifacts:
         artifact_directory = Path(artifacts)
-        (artifact_directory / "final-retest.json").write_text(
+        (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
             json.dumps({
                 "baseline_revision": source_revision,
                 "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
@@ -588,7 +656,7 @@ def test_agent_optimization(tmp_path):
             encoding="utf-8",
         )
         write_optimization_metrics(
-            artifact_directory / "optimization-metrics.json", campaign, report,
+            artifact_directory / f"{metrics_prefix}optimization-metrics.json", campaign, report,
             source_revision=source_revision, dataset=omni_config["dataset_id"],
             primary_metric=primary_metric, usage=usage,
         )
@@ -661,6 +729,7 @@ def test_agent_optimization(tmp_path):
             (artifact_directory / "publication.json").write_text(
                 json.dumps({
                     "schema_version": 2,
+                    "metrics_prefix": metrics_prefix,
                     "baseline_revision": source_revision,
                     "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
                     "final_attempt_id": final_id,

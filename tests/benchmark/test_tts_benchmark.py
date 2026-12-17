@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import json
+import math
 import shutil
 import struct
 import threading
@@ -179,6 +180,9 @@ def comparison(tmp_path):
         for row in cohort["requests"] + cohort["warmups"]:
             row["elapsed_seconds"] *= 0.5
             row["ttfa_seconds"] *= 0.5
+            for chunk in row["chunks"]:
+                chunk["seconds"] *= 0.5
+            tts.write(after / (row["id"] + ".json"), row)
         cohort["wall_seconds"] *= 0.5
         cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
     tts.write(after / "result.json", document)
@@ -260,9 +264,38 @@ def test_prepared_launcher_drift_is_rejected(tmp_path):
     )
 
 
-def test_cli_assess_exit_code_and_packaged_resource(comparison, capsys):
+@pytest.mark.parametrize(
+    "arrival,reported,verdict,code",
+    [(0.08, 0.08, "PASS", 0), (0.20, 0.20, "FAIL", 1), (0.20, 0.08, "INCONCLUSIVE", 2)],
+)
+def test_cli_assess_exit_code_and_packaged_resource(
+    comparison, capsys, arrival, reported, verdict, code
+):
     assert tts.task_resources().joinpath("baseline.py").is_file()
     plan, before, after, quality = comparison
+    trials = [(before, 1.0, 0.1, 0.1), (after, 0.5, arrival, reported)]
+    for directory, elapsed, actual, ttfa in trials:
+        document = tts.read(directory / "result.json")
+        for cohort in document["cohorts"]:
+            for row in cohort["requests"]:
+                row.update(elapsed_seconds=elapsed, ttfa_seconds=ttfa)
+                # Empty deltas at the same time as the first byte do not complete a sample.
+                first, rest = row["chunks"]
+                assert first["bytes"] == 1
+                first["seconds"] = 0.04
+                rest["seconds"] = actual
+                row["chunks"].insert(1, {"bytes": 0, "seconds": 0.04})
+                row["chunks"].append({"bytes": 0, "seconds": elapsed})
+                tts.write(directory / (row["id"] + ".json"), row)
+            cohort["wall_seconds"] = (elapsed + 0.01) * len(cohort["requests"])
+            cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
+        tts.write(directory / "result.json", document)
+    result = tts.assess(*comparison)
+    assert result["verdict"] == verdict
+    assert result["speedup"] == (pytest.approx(2) if verdict == "PASS" else None)
+    if verdict == "INCONCLUSIVE":
+        assert "candidate c1-r0" in result["reasons"][0]
+        assert "ttfa_seconds" in result["reasons"][0]
     assert (
         main(
             [
@@ -277,9 +310,51 @@ def test_cli_assess_exit_code_and_packaged_resource(comparison, capsys):
                 str(quality),
             ]
         )
-        == 0
+        == code
     )
-    assert json.loads(capsys.readouterr().out)["speedup"] == pytest.approx(2)
+    assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("bytes", -1), ("bytes", True), ("bytes", 1.0), ("bytes", None),
+        ("seconds", -1), ("seconds", True), ("seconds", math.nan), ("seconds", math.inf),
+        ("seconds", None),
+    ],
+)
+def test_invalid_warmup_chunk(comparison, field, value):
+    path = comparison[1] / "result.json"
+    document = tts.read(path)
+    chunk = document["cohorts"][0]["warmups"][0]["chunks"][0]
+    if value is None:
+        del chunk[field]
+    else:
+        chunk[field] = value
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = tts.assess(*comparison)
+    assert (result["verdict"], result["speedup"]) == ("INCONCLUSIVE", None)
+    assert "baseline c1-w0" in result["reasons"][0]
+    assert f"chunks[0].{field}" in result["reasons"][0]
+
+
+@pytest.mark.parametrize("change", ["earlier", "late", "ttfa", "missing"])
+def test_check_full_chunk_history_even_for_warmups(comparison, change):
+    path = comparison[2] / "result.json"
+    document = tts.read(path)
+    row = document["cohorts"][0]["warmups"][0]
+    if change == "missing":
+        del row["chunks"]
+    elif change == "ttfa":
+        row["ttfa_seconds"] = math.nextafter(row["ttfa_seconds"], 0.0)
+    else:
+        seconds = 0.0 if change == "earlier" else row["elapsed_seconds"] + 1
+        row["chunks"].append({"bytes": 0, "seconds": seconds})
+    tts.write(path, document)
+    result = tts.assess(*comparison)
+    assert (result["verdict"], result["speedup"]) == ("INCONCLUSIVE", None)
+    field = "ttfa_seconds" if change == "ttfa" else "chunks"
+    assert "candidate c1-w0" in result["reasons"][0] and field in result["reasons"][0]
 
 
 def test_concurrency_cannot_exceed_actual_request_count(tmp_path):
