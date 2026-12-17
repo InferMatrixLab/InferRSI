@@ -6,16 +6,20 @@ steps:
         key: build-qwen-image-agent-a2
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
-        timeout_in_minutes: 90
+        timeout_in_minutes: 180
+        secrets: &build_policy
+          INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
+        env:
+          INFERRSI_E2E_CI_RULE: &nightly_rule qwen-a2-nightly
         command: bash .buildkite/build_image.sh
       - label: "Qwen-Image 2.1 Turbo · Ascend A2"
         key: qwen-image-agent-a2
-        secrets:
+        secrets: &qwen_secrets
           HF_TOKEN: HF_TOKEN
           YIBU_API_KEY: YIBU_API_KEY
           INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
         env:
-          INFERRSI_E2E_CI_RULE: qwen-a2-nightly
+          INFERRSI_E2E_CI_RULE: *nightly_rule
           INFERRSI_TEST_AGENT_TASK: &qwen_task tests/e2e/task/qwen-image-21-turbo-agent.json
         depends_on: build-qwen-image-agent-a2
         mirror_hardwares: 910B4_1
@@ -50,9 +54,8 @@ steps:
           python3 .buildkite/publish_upstream_pr.py
           --task "$$INFERRSI_TEST_AGENT_TASK"
           --artifacts buildkite-artifacts
-          --output buildkite-artifacts/upstream-pr-url.txt
         artifact_paths:
-          - "buildkite-artifacts/upstream-pr-url.txt"
+          - "buildkite-artifacts/*_upstream-pr-url.txt"
   - group: "RSI Test"
     if: build.env("NIGHTLY") == "1"
     steps:
@@ -60,10 +63,12 @@ steps:
         key: build-qwen-image-rsi-test-a2
         depends_on: upload-nightly-pipeline
         mirror_hardwares: cpu
-        timeout_in_minutes: 90
+        timeout_in_minutes: 180
+        secrets: *build_policy
         env: &rsi_test_omni
           INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
-          INFERRSI_E2E_OMNI_COMMIT: "ea2941630adf462f69211c8e1f440ef07421057f"
+          INFERRSI_E2E_CI_RULE: qwen-a2-baseline
+          INFERRSI_E2E_OMNI_COMMIT: "1c5684af1b6b1cf8a3b33c19e3c2351cd267a5d5"
         command: bash .buildkite/build_image.sh --rsi-test
       - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
         key: qwen-image-direct-codex-a2
@@ -73,11 +78,12 @@ steps:
         env:
           <<: *rsi_test_omni
           DIRECT_CODEX: "1"
-        secrets:
-          HF_TOKEN: HF_TOKEN
-          YIBU_API_KEY: YIBU_API_KEY
-          INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON: INFERRSI_E2E_DIRECT_CODEX_POLICY_JSON
+          INFERRSI_E2E_CI_RULE: qwen-a2-direct-codex
+        secrets: *qwen_secrets
+        # The 0.31 image aborts during CANN teardown with the default allocator.
+        # Use its bundled jemalloc for all three arms, including child processes.
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-direct-codex tests/e2e/test_direct_codex_optimization.py
         artifact_paths:
@@ -87,15 +93,12 @@ steps:
         depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
-        secrets: &rsi_test_secrets
-          HF_TOKEN: HF_TOKEN
-          YIBU_API_KEY: YIBU_API_KEY
-          INFERRSI_E2E_CI_POLICY_JSON: INFERRSI_E2E_CI_POLICY_JSON
+        secrets: *qwen_secrets
         env: &rsi_test_env
           <<: *rsi_test_omni
-          INFERRSI_E2E_CI_RULE: qwen-a2-nightly
           INFERRSI_TEST_AGENT_TASK: *qwen_task
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths: &rsi_test_artifacts
@@ -105,11 +108,12 @@ steps:
         depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
-        secrets: *rsi_test_secrets
+        secrets: *qwen_secrets
         env:
           <<: *rsi_test_env
           INFERRSI_CODEX_MODEL: "gpt-5.2"
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths: *rsi_test_artifacts
