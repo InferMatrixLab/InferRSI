@@ -81,7 +81,10 @@ steps:
           DIRECT_CODEX: "1"
           INFERRSI_E2E_CI_RULE: qwen-a2-direct-codex
         secrets: *qwen_secrets
+        # The 0.31 image aborts during CANN teardown with the default allocator.
+        # Use its bundled jemalloc for all three arms, including child processes.
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-direct-codex tests/e2e/test_direct_codex_optimization.py
         artifact_paths:
@@ -96,6 +99,7 @@ steps:
           <<: *rsi_test_omni
           INFERRSI_TEST_AGENT_TASK: *qwen_task
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths: &rsi_test_artifacts
@@ -110,6 +114,7 @@ steps:
           <<: *rsi_test_env
           INFERRSI_CODEX_MODEL: "gpt-5.2"
         command: >-
+          LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths: *rsi_test_artifacts
