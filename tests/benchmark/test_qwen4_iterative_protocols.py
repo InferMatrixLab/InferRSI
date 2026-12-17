@@ -522,22 +522,24 @@ server.server_close()
 """
 
 
-def _build_ttft_fixture(tmp_path: Path, monkeypatch) -> dict:
+def _build_ttft_fixture(
+    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(TTFT_TASK_DIR, tmp_path / "task-ttft", manifest)
     repo = tmp_path / "repo-ttft"
-    commit = _init_git_repo(
-        repo,
-        {
-            "README.md": "synthetic vllm-ascend repo\n",
-            "vllm_ascend/__init__.py": "",
-            "vllm_ascend/tune.py": (
-                "PREFILL_DELAY_S = 0.12\n"
-                "CHUNK_DELAY_S = 0.015\n"
-                "CORRUPT_NEEDLE = False\n"
-            ),
-        },
-    )
+    repo_files = {
+        "README.md": "synthetic vllm-ascend repo\n",
+        "vllm_ascend/__init__.py": "",
+        "vllm_ascend/tune.py": (
+            "PREFILL_DELAY_S = 0.12\n"
+            "CHUNK_DELAY_S = 0.015\n"
+            "CORRUPT_NEEDLE = False\n"
+        ),
+    }
+    if extra_repo_files:
+        repo_files.update(extra_repo_files)
+    commit = _init_git_repo(repo, repo_files)
     bin_dir = tmp_path / "bin-ttft"
     _install_fake_vllm(bin_dir, _FAKE_TTFT_VLLM)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
@@ -660,20 +662,22 @@ def _build_ttft_fixture(tmp_path: Path, monkeypatch) -> dict:
     }
 
 
-def _build_pd_fixture(tmp_path: Path, monkeypatch) -> dict:
+def _build_pd_fixture(
+    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(PD_TASK_DIR, tmp_path / "task-pd", manifest)
     repo = tmp_path / "repo-pd"
-    commit = _init_git_repo(
-        repo,
-        {
-            "vllm_ascend/__init__.py": "",
-            "vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.15\n",
-            "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
-                _FAKE_PD_PROXY
-            ),
-        },
-    )
+    repo_files = {
+        "vllm_ascend/__init__.py": "",
+        "vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.15\n",
+        "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
+            _FAKE_PD_PROXY
+        ),
+    }
+    if extra_repo_files:
+        repo_files.update(extra_repo_files)
+    commit = _init_git_repo(repo, repo_files)
     bin_dir = tmp_path / "bin-pd"
     _install_fake_vllm(bin_dir, _FAKE_PD_VLLM)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
@@ -1578,6 +1582,8 @@ def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatc
 def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path):
     ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
     pd_bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    ttft_opt = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))
+    pd_opt = runpy.run_path(str(PD_TASK_DIR / "optimization.py"))
     repo = tmp_path / "repo-prebuilt"
     commit = _init_git_repo(
         repo,
@@ -1606,25 +1612,36 @@ def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path
 
     exclude_file = repo / ".git" / "info" / "exclude"
     exclude_file.parent.mkdir(parents=True, exist_ok=True)
-    exclude_file.write_text("vllm_ascend/_local_only.so\n", encoding="utf-8")
+    exclude_file.write_text(
+        "vllm_ascend/_local_only.so\nvllm_ascend/_local\\[1\\].bin\n",
+        encoding="utf-8",
+    )
     (repo / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFlocal-exclude")
+    (repo / "vllm_ascend" / "_local[1].bin").write_bytes(b"\x7fELFbrackets")
 
-    for name, bench in (("ttft", ttft_bench), ("pd", pd_bench)):
+    for name, bench, opt in (("ttft", ttft_bench, ttft_opt), ("pd", pd_bench, pd_opt)):
         with pytest.raises(ValueError, match="Invalid pinned commit SHA"):
             bench._checkout_and_patch(repo, "not-a-sha", b"", tmp_path / f"bad-sha-{name}")
+        with pytest.raises(ValueError, match="Unsupported newline"):
+            bench._escape_gitignore_literal("vllm_ascend/bad\nname.so")
 
         eng = tmp_path / f"staged-{name}"
         tree, status = bench._checkout_and_patch(repo, commit, b"", eng)
         staged_sha, staged_rels = bench._stage_gitignored_build_artifacts(repo, eng)
+        initial_ignored = tuple(sorted(bench._discover_gitignored_build_files(eng).keys()))
         assert staged_sha == bench._hash_gitignored_build_artifacts(repo)
+        assert staged_sha == opt["_hash_gitignored_build_artifacts"](repo)
         assert staged_sha == bench._hash_staged_paths(eng, staged_rels)
+        assert initial_ignored == staged_rels
         assert "vllm_ascend/_local_only.so" in staged_rels
+        assert "vllm_ascend/_local[1].bin" in staged_rels
         assert status == ""
         assert (eng / "vllm_ascend" / "_version.py").read_text(encoding="utf-8") == (
             "__version__ = '0.34.0'\n"
         )
         assert (eng / "vllm_ascend" / "libkernels.so").read_bytes() == b"\x7fELFprebuilt"
         assert (eng / "vllm_ascend" / "_local_only.so").read_bytes() == b"\x7fELFlocal-exclude"
+        assert (eng / "vllm_ascend" / "_local[1].bin").read_bytes() == b"\x7fELFbrackets"
         assert (eng / "vllm_ascend" / "_custom" / "lib" / "real.so").is_file()
         if os.name == "posix":
             alias = eng / "vllm_ascend" / "_custom" / "lib" / "alias.so"
@@ -1635,6 +1652,15 @@ def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path
         post_tree = subprocess.check_output(["git", "write-tree"], cwd=eng, text=True).strip()
         assert post_tree == tree
         assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+
+        extra = eng / "vllm_ascend" / "_custom" / "lib" / "runtime_extra.so"
+        extra.write_bytes(b"created-at-runtime")
+        assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+        assert bench._hash_staged_paths(eng, staged_rels) == staged_sha
+        final_ignored = tuple(sorted(bench._discover_gitignored_build_files(eng).keys()))
+        assert final_ignored != initial_ignored
+        assert "vllm_ascend/_custom/lib/runtime_extra.so" in final_ignored
+        extra.unlink()
 
         (eng / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFmutated")
         assert bench._hash_staged_paths(eng, staged_rels) != staged_sha
@@ -2165,13 +2191,43 @@ def test_abrupt_launcher_exit_and_surviving_serving_pgroup_rejected_as_non_promo
 def test_caller_local_exclude_prebuilt_artifact_scores_and_detects_mid_session_drift(
     tmp_path, monkeypatch
 ):
-    for label, builder, patch_updates in (
-        ("ttft", _build_ttft_fixture, {"vllm_ascend/tune.py": (
-            "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
-        )}),
-        ("pd", _build_pd_fixture, {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"}),
+    new_ignored_writer = (
+        "from pathlib import Path as _P\n"
+        "_d = _P(__file__).resolve().parent / '_ignored_build'\n"
+        "_d.mkdir(parents=True, exist_ok=True)\n"
+        "(_d / 'runtime_extra.so').write_bytes(b'created-during-measurement')\n"
+    )
+    for label, builder, patch_updates, new_ignored_updates in (
+        (
+            "ttft",
+            _build_ttft_fixture,
+            {
+                "vllm_ascend/tune.py": (
+                    "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+                )
+            },
+            {
+                "vllm_ascend/tune.py": (
+                    new_ignored_writer
+                    + "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+                )
+            },
+        ),
+        (
+            "pd",
+            _build_pd_fixture,
+            {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+            {"vllm_ascend/decode_tuning.py": new_ignored_writer + "CHUNK_DELAY_S = 0.03\n"},
+        ),
     ):
-        fx = builder(tmp_path / label, monkeypatch)
+        fx = builder(
+            tmp_path / label,
+            monkeypatch,
+            extra_repo_files={".gitignore": "vllm_ascend/_ignored_build/\n"},
+        )
+        ignored_dir = fx["repo"] / "vllm_ascend" / "_ignored_build"
+        ignored_dir.mkdir(parents=True, exist_ok=True)
+        (ignored_dir / "pre.so").write_bytes(b"\x7fELFtracked-ignored-pre")
         exclude_file = fx["repo"] / ".git" / "info" / "exclude"
         exclude_file.parent.mkdir(parents=True, exist_ok=True)
         exclude_file.write_text("vllm_ascend/_local_prebuilt.so\n", encoding="utf-8")
@@ -2273,6 +2329,47 @@ def test_caller_local_exclude_prebuilt_artifact_scores_and_detects_mid_session_d
         assert v_fast["status"] == "completed"
         assert v_fast["eligible"] is True
         assert v_fast["verdict"] == "PASS"
+
+        new_ign_dir = tmp_path / f"new-ignored-during-run-{label}"
+        new_ign_dir.mkdir()
+        new_ign_cand = new_ign_dir / "candidate.py"
+        new_ign_patch = _make_patch_from_repo(fx["repo"], fx["commit"], new_ignored_updates)
+        new_ign_cand.write_text(repr(new_ign_patch), encoding="utf-8")
+        new_ign_out = new_ign_dir / "measurement"
+        new_ign_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(new_ign_cand),
+            output=str(new_ign_out),
+            settings=settings,
+        )
+        r_new_ign = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *new_ign_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_new_ign.returncode != 0
+        assert "Ignored vllm-ascend build artifact set changed during measurement" in (
+            r_new_ign.stderr
+        )
+        assert not (new_ign_out / "checkout-receipt.json").exists()
+        assert not (new_ign_out / "result.json").exists()
+        v_new_ign = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(new_ign_dir),
+            settings=settings,
+            execution={"status": "failed", "returncode": r_new_ign.returncode},
+        )
+        assert v_new_ign["status"] == "infrastructure_failure"
+        assert v_new_ign["verdict"] == "INCONCLUSIVE"
+        assert v_new_ign["reason"] == "missing_or_failed_evaluation"
+        assert v_new_ign["score"] is None
+        assert not v_new_ign.get("eligible", False)
 
         prebuilt.write_bytes(b"\x7fELFlocal-prebuilt-v2-mutated")
         mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))

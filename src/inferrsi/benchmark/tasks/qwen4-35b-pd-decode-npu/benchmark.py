@@ -2880,11 +2880,14 @@ def _discover_gitignored_build_files(repo: Path) -> dict[str, Path]:
 
 
 def _escape_gitignore_literal(rel: str) -> str:
+    if "\n" in rel or "\r" in rel:
+        raise ValueError(f"Unsupported newline in staged prebuilt artifact path: {rel!r}")
     escaped = (
         rel.replace("\\", "\\\\")
         .replace("*", "\\*")
         .replace("?", "\\?")
         .replace("[", "\\[")
+        .replace("]", "\\]")
     )
     return "/" + escaped
 
@@ -3319,6 +3322,7 @@ def evaluate(
             return _reject("patch_syntax_error", str(exc))
 
         staged_artifacts_sha, staged_rels = _stage_gitignored_build_artifacts(repo, engine)
+        initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
 
         _copy_regular_tree(reference_trial, output / "baseline")
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
@@ -3472,6 +3476,11 @@ def evaluate(
             raise RuntimeError("Candidate vllm-ascend git status changed during measurement")
         if _hash_staged_paths(engine, staged_rels) != staged_artifacts_sha:
             raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
+        final_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+        if final_ignored_rels != initial_ignored_rels:
+            raise RuntimeError(
+                "Ignored vllm-ascend build artifact set changed during measurement"
+            )
 
         cand_ident = read(cand_identity_path)
         receipt = {
