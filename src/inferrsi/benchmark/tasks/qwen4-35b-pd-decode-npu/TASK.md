@@ -65,9 +65,15 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
   the earliest cohort request emits its first non-empty token delta (excluding initial Prefill
   and P->D KV transfer wait) and ends when the last cohort request emits its final non-empty
   token delta. `decode_output_tok_per_s = sum(completion_tokens) / decode_span_seconds`.
-- **`wall_output_tok_per_s` and `ttft_ms`:** `wall_seconds` spans from just before cohort
-  dispatch until all cohort requests receive `[DONE]` (including Prefill, Mooncake KV
-  transfer, and queueing), so `wall_output_tok_per_s = sum(completion_tokens) / wall_seconds`.
+- **`wall_output_tok_per_s`, 6-metric cluster/power telemetry, and `ttft_ms`:** `wall_seconds`
+  spans from just before cohort dispatch until all cohort requests receive `[DONE]` (including
+  Prefill, Mooncake KV transfer, and queueing). Each cohort reports combined-cluster (Prefill +
+  Decode) per-device throughput (`input_tok_per_s_per_npu`, `output_tok_per_s_per_npu`,
+  `total_tok_per_s_per_npu`), interactivity tail latency (`tpot_p90_ms`,
+  `p90_interactivity_tok_per_s`, `chunk_itl_p99_ms`, `e2e_p95_ms`), and — when
+  `--sample-npu-power` (with optional `--power-npu-ids`) is passed to `collect` — real
+  `npu-smi info` board power (`avg_power_w`, `peak_power_w`, `j_per_tok`, `tok_per_mw`, plus
+  `input_tok_per_mw`, `output_tok_per_mw`, `total_tok_per_mw`).
   Per-request `ttft_ms = (first_token_ns - dispatch_ns) / 1e6` and
   `tpot_ms = (last_token_ns - first_token_ns) / 1e6 / (completion_tokens - 1)`.
 - **Cohort aggregation and gate scope:** `--concurrency` is an explicit required `prepare`

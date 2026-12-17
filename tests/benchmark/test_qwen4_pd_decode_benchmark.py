@@ -561,7 +561,7 @@ def _set_trial_timings(
             qwen4_pd.write(trial_dir / (row["id"] + ".json"), row)
         cohort["wall_seconds"] = max(wall_s, decode_span_s + 0.05)
         cohort["metrics"] = qwen4_pd.summarize_throughput_cohort(
-            rows, cohort["wall_seconds"], decode_devices
+            rows, cohort["wall_seconds"], decode_devices, total_devices=decode_devices * 2
         )
     qwen4_pd.write(trial_dir / "result.json", doc)
 
@@ -844,7 +844,7 @@ def test_candidate_gate_failures_return_fail_with_no_speedup(
         row["e2e_ms"] = (row["last_token_ns"] - row["dispatch_ns"]) / 1e6 + 1.0
         qwen4_pd.write(cand / (row["id"] + ".json"), row)
         cand_doc["cohorts"][0]["metrics"] = qwen4_pd.summarize_throughput_cohort(
-            cand_doc["cohorts"][0]["requests"], cand_doc["cohorts"][0]["wall_seconds"], 2
+            cand_doc["cohorts"][0]["requests"], cand_doc["cohorts"][0]["wall_seconds"], 2, 4
         )
         qwen4_pd.write(cand / "result.json", cand_doc)
     elif failure_case == "ttft_reg":
@@ -1197,10 +1197,13 @@ def test_device_resolution_and_profiles_fail_closed(tmp_path):
                 image_digest=_TEST_IMAGE_DIGEST,
             )
 
-    # Opt-in a3 bring-up launch spec carries A3 runtime guardrails and kv_lease_duration
-    a3_plan = tmp_path / "optin-a3"
+    # Reserved a3 profile still builds launch spec under --allow-unverified-profile
+    a3_plan = _prepare_synthetic(
+        tmp_path, name="optin-a3-spec", profile="a3", allow_unverified_profile=True
+    )
     a3_model = tmp_path / "model-a3"
-    a3_src = tmp_path / "src-a3"
+    a3_model.mkdir(exist_ok=True)
+    a3_src = _make_vllm_ascend_dir(tmp_path, "src-a3")
     cmds, envs, ident = launcher.build_launch_spec(
         task_root=a3_plan, model_path=str(a3_model), host="127.0.0.1",
         proxy_port=18510, prefill_port=18911, decode_port=18913,
@@ -2339,3 +2342,623 @@ def test_assess_rejects_missing_or_unhealthy_proxy_healthcheck_as_inconclusive(
     assert report["verdict"] == "INCONCLUSIVE"
     assert report["speedup"] is None
     assert any("/healthcheck" in r for r in report["reasons"])
+
+
+def test_inferencex_p90_interactivity_itl_p99_and_e2e_p95_metrics():
+    records = [
+        {
+            "success": True,
+            "first_token_ns": 1_000_000_000,
+            "last_token_ns": 2_000_000_000,
+            "usage": {"prompt_tokens": 4096, "completion_tokens": 1024},
+            "ttft_ms": 200.0 + i * 10.0,
+            "tpot_ms": 15.0 + i * 0.5,
+            "chunk_itl_median_ms": 0.02,
+            "chunk_itl_p99_ms": 30.0 + i * 2.0,
+            "e2e_ms": 15500.0 + i * 500.0,
+            "repetition_ratio": 0.05,
+            "cached_tokens": 0,
+        }
+        for i in range(10)
+    ]
+    m = qwen4_pd.summarize_throughput_cohort(
+        records, wall_seconds=18.0, decode_devices=2, total_devices=4
+    )
+    assert m is not None
+    expected_p90 = qwen4_pd.percentile([r["tpot_ms"] for r in records], 90.0)
+    assert m["tpot_p90_ms"] == pytest.approx(expected_p90)
+    assert m["p90_interactivity_tok_per_s"] == pytest.approx(1000.0 / m["tpot_p90_ms"])
+    assert m["chunk_itl_p99_ms"] >= 40.0
+    assert m["e2e_p95_ms"] >= 19500.0
+    assert m["input_tok_per_s_per_npu"] == pytest.approx((10 * 4096 / 18.0) / 4.0)
+    assert m["output_tok_per_s_per_npu"] == pytest.approx((10 * 1024 / 18.0) / 4.0)
+    assert m["total_tok_per_s_per_npu"] == pytest.approx((10 * 5120 / 18.0) / 4.0)
+
+
+def test_npu_power_sampler_parses_board_watts_and_computes_j_per_tok(monkeypatch):
+    sample_stdout = (
+        "| 0     Ascend910 | OK | 162.5  46  0 / 0 |\n"
+        "| 1     Ascend910 | OK | 168.0  47  0 / 0 |\n"
+        "| 2     Ascend910 | OK | 155.0  45  0 / 0 |\n"
+    )
+    assert qwen4_pd.parse_npu_smi_power_w(sample_stdout) == pytest.approx(485.5)
+    assert qwen4_pd.parse_npu_smi_power_w(sample_stdout, [0, 1]) == pytest.approx(330.5)
+    assert qwen4_pd.parse_npu_smi_power_w(sample_stdout, [7]) is None
+    # Partial reading: board 1 missing when [0, 1] requested must fail closed.
+    partial_stdout = "| 0     Ascend910 | OK | 162.5  46  0 / 0 |\n"
+    assert qwen4_pd.parse_npu_smi_power_w(partial_stdout, [0, 1]) is None
+    assert qwen4_pd.parse_npu_smi_power_w(sample_stdout, [0, 7]) is None
+
+    sampler = qwen4_pd._NpuPowerSampler(
+        npu_ids=[0, 1], expected_pd_npu_ids=[0, 1], interval_s=0.1
+    )
+    monkeypatch.setattr(sampler, "_poll_once", lambda: 330.5)
+    sampler._samples_w = [320.0, 340.0]
+    summary = sampler.stop_and_summarize(
+        decode_tok_per_s=660.0,
+        wall_input_tok_per_s=1320.0,
+        wall_output_tok_per_s=330.0,
+        wall_total_tok_per_s=1650.0,
+    )
+    assert summary["available"] is True
+    assert summary["cluster_efficiency_available"] is True
+    assert summary["avg_power_w"] == pytest.approx(330.0)
+    assert summary["peak_power_w"] == pytest.approx(340.0)
+    # Energy uses the cohort wall window (same window the sampler spans), not the
+    # shorter decode span: decode rate 660 vs wall output rate 330 -> 330 W / 330 tok/s.
+    assert summary["j_per_tok"] == pytest.approx(1.0)
+    assert summary["tok_per_mw"] == pytest.approx(1_000_000.0)
+    assert summary["tok_per_mw"] == summary["output_tok_per_mw"]
+    assert summary["input_tok_per_mw"] == pytest.approx(4_000_000.0)
+    assert summary["output_tok_per_mw"] == pytest.approx(1_000_000.0)
+    assert summary["total_tok_per_mw"] == pytest.approx(5_000_000.0)
+
+    # All-partial / missing-board sampler records explicit unavailability.
+    missing_sampler = qwen4_pd._NpuPowerSampler(
+        npu_ids=[0, 1], expected_pd_npu_ids=[0, 1], interval_s=0.1
+    )
+    missing_sampler._dropped_samples = 3
+    unavail = missing_sampler.stop_and_summarize(decode_tok_per_s=660.0)
+    assert unavail["available"] is False
+    assert unavail["cluster_efficiency_available"] is False
+    assert unavail["samples"] == 0
+    assert unavail["dropped_samples"] == 3
+    assert "incomplete_requested_npu_ids" in unavail["unavailable_reason"]
+
+
+def test_npu_power_coverage_rejects_partial_wrong_and_unproven_pd_boards():
+    hdr = (
+        "| NPU   Name        | Health | Power(W)  Temp(C)  Hugepages-Usage(page) |\n"
+        "| Chip  Phy-ID      | Bus-Id | AICore(%) Memory-Usage(MB) HBM-Usage(MB) |\n"
+    )
+    a2_stdout = hdr + (
+        "| 0     910B4       | OK     | 162.5     46       0 / 0                 |\n"
+        "| 0     0           | 0000:C1:00.0 | 0   0 / 0    1000 / 32768          |\n"
+        "| 1     910B4       | OK     | 168.0     47       0 / 0                 |\n"
+        "| 0     1           | 0000:C2:00.0 | 0   0 / 0    1000 / 32768          |\n"
+        "| 2     910B4       | OK     | 155.0     45       0 / 0                 |\n"
+        "| 0     2           | 0000:C3:00.0 | 0   0 / 0    1000 / 32768          |\n"
+        "| 3     910B4       | OK     | 150.0     44       0 / 0                 |\n"
+        "| 0     3           | 0000:C4:00.0 | 0   0 / 0    1000 / 32768          |\n"
+    )
+    a3_stdout = hdr + (
+        "| 0     910_9391    | OK     | 340.0     46       0 / 0                 |\n"
+        "| 0     0           | 0000:9D:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 0     910_9391    | OK     | -         49       0 / 0                 |\n"
+        "| 1     1           | 0000:9F:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1     910_9391    | OK     | 165.0     45       0 / 0                 |\n"
+        "| 0     2           | 0000:99:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1     910_9391    | OK     | -         48       0 / 0                 |\n"
+        "| 1     3           | 0000:9B:00.0 | 0   0 / 0    1000 / 65536          |\n"
+    )
+    # Non-sequential Phy-ID assignment: board 0 owns Phy-IDs 2,3; board 1 owns Phy-IDs 0,1.
+    a3_nonseq_stdout = hdr + (
+        "| 0     910_9391    | OK     | 340.0     46       0 / 0                 |\n"
+        "| 0     2           | 0000:9D:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1     3           | 0000:9F:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1     910_9391    | OK     | 165.0     45       0 / 0                 |\n"
+        "| 0     0           | 0000:99:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1     1           | 0000:9B:00.0 | 0   0 / 0    1000 / 65536          |\n"
+    )
+    # Multi-chip output lacking Phy-ID column must fail closed rather than guessing dev // 2.
+    a3_no_phy_stdout = (
+        "| NPU   Name        | Health | Power(W)  Temp(C)  Hugepages-Usage(page) |\n"
+        "| Chip              | Bus-Id | AICore(%) Memory-Usage(MB) HBM-Usage(MB) |\n"
+        "| 0     910_9391    | OK     | 340.0     46       0 / 0                 |\n"
+        "| 0                 | 0000:9D:00.0 | 0   0 / 0    1000 / 65536          |\n"
+        "| 1                 | 0000:9F:00.0 | 0   0 / 0    1000 / 65536          |\n"
+    )
+    ident_a2 = {
+        "bind_host": "127.0.0.1",
+        "prefill_devices": 1,
+        "decode_devices": 1,
+        "prefill_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "0"},
+        "decode_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "1"},
+    }
+    boards, reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_a2, endpoint_host="127.0.0.1", npu_smi_stdout=a2_stdout, collector_env={},
+        logical_to_phy={"prefill": {0: 0}, "decode": {1: 1}},
+    )
+    assert boards == [0, 1] and reason is None
+
+    # A3 dual-die board: Phy-IDs 0 and 1 share physical NPU board 0.
+    ident_a3 = {
+        "bind_host": "127.0.0.1",
+        "prefill_devices": 1,
+        "decode_devices": 1,
+        "prefill_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "0"},
+        "decode_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "1"},
+    }
+    a3_boards, a3_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_a3, endpoint_host="127.0.0.1", npu_smi_stdout=a3_stdout, collector_env={},
+        logical_to_phy={"prefill": {0: 0}, "decode": {1: 1}},
+    )
+    assert a3_boards == [0] and a3_reason is None
+
+    # ASCEND_RT_VISIBLE_DEVICES holds logical IDs. Even when their numbers overlap
+    # the npu-smi Phy-ID range, only the verified per-role map may decide the boards.
+    mapped_boards, mapped_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_a3,
+        endpoint_host="127.0.0.1",
+        npu_smi_stdout=a3_stdout,
+        collector_env={},
+        logical_to_phy={"prefill": {0: 2}, "decode": {1: 3}},
+    )
+    assert mapped_boards == [1] and mapped_reason is None
+    unmapped_boards, unmapped_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_a3,
+        endpoint_host="127.0.0.1",
+        npu_smi_stdout=a3_stdout,
+        collector_env={},
+    )
+    assert (
+        unmapped_boards is None
+        and unmapped_reason == "logical_to_phy_mapping_unavailable"
+    )
+
+    # Non-sequential Phy-IDs: Phy-IDs 2,3 belong to board 0 (not board 1 from 2 // 2).
+    ident_nonseq = {
+        "bind_host": "127.0.0.1",
+        "prefill_devices": 1,
+        "decode_devices": 1,
+        "prefill_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "2"},
+        "decode_env_overrides": {"ASCEND_RT_VISIBLE_DEVICES": "3"},
+    }
+    ns_boards, ns_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_nonseq, endpoint_host="127.0.0.1", npu_smi_stdout=a3_nonseq_stdout, collector_env={},
+        logical_to_phy={"prefill": {2: 2}, "decode": {3: 3}},
+    )
+    assert ns_boards == [0] and ns_reason is None
+    assert qwen4_pd.parse_npu_smi_power_w(a3_nonseq_stdout, ns_boards) == pytest.approx(340.0)
+
+    # Missing Phy-ID on multi-chip board fails closed instead of row-index guessing.
+    amb_boards, amb_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        ident_a3, endpoint_host="127.0.0.1", npu_smi_stdout=a3_no_phy_stdout, collector_env={},
+        logical_to_phy={"prefill": {0: 0}, "decode": {1: 1}},
+    )
+    assert amb_boards is None and amb_reason == "npu_smi_phy_id_mapping_ambiguous"
+
+    # Remote service host cannot prove local npu-smi coverage.
+    rem_boards, rem_reason = qwen4_pd.resolve_bound_pd_npu_boards(
+        {**ident_a2, "bind_host": "192.0.2.10"},
+        endpoint_host="192.0.2.10",
+        npu_smi_stdout=a2_stdout,
+        collector_env={},
+        logical_to_phy={"prefill": {0: 0}, "decode": {1: 1}},
+    )
+    assert rem_boards is None and rem_reason == "non_local_service_host"
+
+    # Under-specified --power-npu-ids (only P board [0] when bound P+D is [0, 1]):
+    # keeps local measured watts separately, never publishes cluster J/tok or tok/MW.
+    p_only = qwen4_pd._NpuPowerSampler(npu_ids=[0], expected_pd_npu_ids=[0, 1], interval_s=0.1)
+    p_only._samples_w = [162.5]
+    p_only_sum = p_only.stop_and_summarize(decode_tok_per_s=660.0, wall_total_tok_per_s=1650.0)
+    assert p_only_sum["available"] is False
+    assert p_only_sum["cluster_efficiency_available"] is False
+    assert p_only_sum["measured_avg_power_w"] == pytest.approx(162.5)
+    assert p_only_sum["j_per_tok"] is None
+    assert p_only_sum["tok_per_mw"] is None
+    assert p_only_sum["total_tok_per_mw"] is None
+    assert p_only_sum["unavailable_reason"] == "power_npu_ids_mismatch_bound_pd_boards"
+
+    # Wrong board set ([0, 2] when bound P+D is [0, 1]) also blocks cluster efficiency.
+    wrong_boards = qwen4_pd._NpuPowerSampler(
+        npu_ids=[0, 2], expected_pd_npu_ids=[0, 1], interval_s=0.1
+    )
+    wrong_boards._samples_w = [317.5]
+    wrong_sum = wrong_boards.stop_and_summarize(decode_tok_per_s=660.0)
+    assert wrong_sum["available"] is False
+    assert wrong_sum["cluster_efficiency_available"] is False
+    assert wrong_sum["j_per_tok"] is None
+    assert wrong_sum["unavailable_reason"] == "power_npu_ids_mismatch_bound_pd_boards"
+
+    # Omitting --power-npu-ids on a multi-board host auto-scopes strictly to bound [0, 1],
+    # never including unrelated tenant boards 2 and 3.
+    unscoped = qwen4_pd._NpuPowerSampler(npu_ids=None, expected_pd_npu_ids=[0, 1], interval_s=0.1)
+    assert unscoped._sample_npu_ids == [0, 1]
+    assert qwen4_pd.parse_npu_smi_power_w(
+        a2_stdout, unscoped._sample_npu_ids
+    ) == pytest.approx(330.5)
+
+    # Unproven coverage (e.g. remote host) fails closed without publishing cluster efficiency.
+    unproven = qwen4_pd._NpuPowerSampler(
+        npu_ids=None, expected_pd_npu_ids=None, coverage_unavailable_reason="non_local_service_host"
+    )
+    unproven._samples_w = [635.5]
+    unproven_sum = unproven.stop_and_summarize(decode_tok_per_s=660.0)
+    assert unproven_sum["available"] is False
+    assert unproven_sum["cluster_efficiency_available"] is False
+    assert unproven_sum["measured_avg_power_w"] == pytest.approx(635.5)
+    assert unproven_sum["j_per_tok"] is None
+    assert unproven_sum["unavailable_reason"] == "non_local_service_host"
+
+    # End-to-end _aggregate_arm must also withhold cluster efficiency when a trial
+    # recorded complete local watts on an under-specified (P-only) board subset.
+    dummy_row = {
+        "success": True, "needle_matched": True, "usage": {"prompt_tokens": 1320},
+        "ttft_ms": 50.0, "tpot_ms": 10.0, "chunk_itl_median_ms": 10.0,
+        "chunk_itl_p99_ms": 12.0, "e2e_ms": 200.0, "repetition_ratio": 0.0,
+        "cached_tokens": 0,
+    }
+    doc = {
+        "quality_probe": {"requests": [dummy_row]},
+        "cohorts": [{
+            "concurrency": 1,
+            "requests": [dummy_row],
+            "metrics": {
+                "decode_output_tok_per_s": 660.0,
+                "wall_input_tok_per_s": 1320.0,
+                "wall_output_tok_per_s": 330.0,
+                "wall_total_tok_per_s": 1650.0,
+                "total_prompt_tokens": 1320,
+                "wall_seconds": 1.0,
+            },
+            "power_metrics": p_only_sum,
+        }],
+    }
+    _, agg = qwen4_pd._aggregate_arm([doc], decode_devices=1, total_devices=2)
+    pm = agg[1]["power_metrics"]
+    assert pm["available"] is False
+    assert pm["cluster_efficiency_available"] is False
+    assert pm["j_per_tok"] is None
+    assert pm["tok_per_mw"] is None
+    assert pm["measured_avg_power_w"] == pytest.approx(162.5)
+    assert "power_npu_ids_mismatch_bound_pd_boards" in pm["unavailable_reason"]
+
+
+def test_power_sampler_stops_before_post_cohort_metrics_scrape(tmp_path, monkeypatch):
+    plan = _prepare_synthetic(tmp_path, name="pwr-window")
+    trial = tmp_path / "trial-pwr"
+    src = _make_vllm_ascend_dir(tmp_path, "vllm-pwr", "v = 1\n")
+    events: list[str] = []
+    orig_scrape = qwen4_pd._scrape_role_metrics
+    orig_stop = qwen4_pd._NpuPowerSampler.stop
+    orig_req = qwen4_pd._request
+
+    def _traced_scrape(url, timeout):
+        events.append("scrape")
+        return orig_scrape(url, timeout)
+
+    def _traced_req(*args, **kwargs):
+        if kwargs.get("phase") == "throughput":
+            events.append("cohort_req")
+        return orig_req(*args, **kwargs)
+
+    def _traced_stop(self):
+        events.append("power_stop")
+        return orig_stop(self)
+
+    monkeypatch.setattr(qwen4_pd, "_scrape_role_metrics", _traced_scrape)
+    monkeypatch.setattr(qwen4_pd, "_request", _traced_req)
+    monkeypatch.setattr(qwen4_pd._NpuPowerSampler, "stop", _traced_stop)
+    monkeypatch.setattr(qwen4_pd._NpuPowerSampler, "_poll_once", lambda self: 320.0)
+    with pd_stack_service() as stack:
+        ident = _write_identity(
+            plan, tmp_path, "id-pwr.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=src,
+        )
+        _collect_live(
+            plan, trial, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="pwr-win-1",
+            sample_npu_power=True,
+        )
+    stop_idx = events.index("power_stop")
+    last_req_idx = max(i for i, e in enumerate(events) if e == "cohort_req")
+    assert stop_idx > last_req_idx
+    assert events[stop_idx + 1 : stop_idx + 3] == ["scrape", "scrape"]
+
+
+def test_verify_trial_rejects_tampered_power_metrics(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="pwr-verify")
+    trial = tmp_path / "trial-v"
+    src = _make_vllm_ascend_dir(tmp_path, "vllm-v", "v = 1\n")
+    with pd_stack_service() as stack:
+        ident = _write_identity(
+            plan, tmp_path, "id-v.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=src,
+        )
+        _collect_live(
+            plan, trial, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="pwr-v-1",
+        )
+    policy, workload, policy_hash = qwen4_pd.load_prepared(plan)
+    res_path = trial / "result.json"
+    doc = json.loads(res_path.read_text(encoding="utf-8"))
+    cm = doc["cohorts"][0]["metrics"]
+    avg_w = 320.0
+    valid_pm = {
+        "available": True,
+        "cluster_efficiency_available": True,
+        "npu_ids": [0, 1],
+        "expected_pd_npu_ids": [0, 1],
+        "samples": 5,
+        "dropped_samples": 0,
+        "avg_power_w": avg_w,
+        "peak_power_w": 340.0,
+        "j_per_tok": avg_w / cm["wall_output_tok_per_s"],
+        "tok_per_mw": cm["wall_output_tok_per_s"] * 1e6 / avg_w,
+        "input_tok_per_mw": cm["wall_input_tok_per_s"] * 1e6 / avg_w,
+        "output_tok_per_mw": cm["wall_output_tok_per_s"] * 1e6 / avg_w,
+        "total_tok_per_mw": cm["wall_total_tok_per_s"] * 1e6 / avg_w,
+    }
+    doc["cohorts"][0]["power_metrics"] = dict(valid_pm)
+    res_path.write_text(json.dumps(doc), encoding="utf-8")
+    qwen4_pd._verify_trial(
+        trial,
+        policy,
+        workload,
+        policy_hash,
+        decode_devices=2,
+        total_devices=4,
+        expected_pd_npu_ids=[0, 1],
+    )
+
+    for bad_patch, match in (
+        ({"j_per_tok": 0.001}, "j_per_tok arithmetic mismatch"),
+        ({"peak_power_w": 300.0}, "Invalid avg_power_w/peak_power_w"),
+        ({"npu_ids": [0]}, "verified P\\+D board set"),
+        ({"npu_ids": [0], "expected_pd_npu_ids": [0]}, "P\\+D board set"),
+        (
+            {
+                "available": False,
+                "cluster_efficiency_available": False,
+                "unavailable_reason": "partial",
+                "avg_power_w": None,
+                "peak_power_w": None,
+                "tok_per_mw": None,
+                "input_tok_per_mw": None,
+                "output_tok_per_mw": None,
+                "total_tok_per_mw": None,
+                "j_per_tok": 0.5,
+            },
+            "must not publish j_per_tok",
+        ),
+    ):
+        tampered = json.loads(json.dumps(doc))
+        tampered["cohorts"][0]["power_metrics"].update(bad_patch)
+        res_path.write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            qwen4_pd._verify_trial(
+                trial,
+                policy,
+                workload,
+                policy_hash,
+                decode_devices=2,
+                total_devices=4,
+                expected_pd_npu_ids=[0, 1],
+            )
+
+
+def test_verify_trial_requires_identity_derived_board_set(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="pwr-identity")
+    trial = tmp_path / "trial-id"
+    src = _make_vllm_ascend_dir(tmp_path, "vllm-id", "v = 1\n")
+    with pd_stack_service() as stack:
+        ident = _write_identity(
+            plan,
+            tmp_path,
+            "id-pwr-identity.json",
+            proxy_port=stack["proxy_port"],
+            prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+            vllm_ascend_dir=src,
+        )
+        _collect_live(
+            plan,
+            trial,
+            endpoint=stack["proxy_url"],
+            model="Qwen4-35B-A3B",
+            timeout=5,
+            service_identity=ident,
+            trial_nonce="pwr-identity-1",
+        )
+    policy, workload, policy_hash = qwen4_pd.load_prepared(plan)
+    res_path = trial / "result.json"
+    doc = json.loads(res_path.read_text(encoding="utf-8"))
+    cm = doc["cohorts"][0]["metrics"]
+    avg_w = 320.0
+    doc["cohorts"][0]["power_metrics"] = {
+        "available": True,
+        "cluster_efficiency_available": True,
+        "npu_ids": [0, 1],
+        "expected_pd_npu_ids": [0, 1],
+        "samples": 5,
+        "dropped_samples": 0,
+        "avg_power_w": avg_w,
+        "peak_power_w": 340.0,
+        "j_per_tok": avg_w / cm["wall_output_tok_per_s"],
+        "tok_per_mw": cm["wall_output_tok_per_s"] * 1e6 / avg_w,
+        "input_tok_per_mw": cm["wall_input_tok_per_s"] * 1e6 / avg_w,
+        "output_tok_per_mw": cm["wall_output_tok_per_s"] * 1e6 / avg_w,
+        "total_tok_per_mw": cm["wall_total_tok_per_s"] * 1e6 / avg_w,
+    }
+    res_path.write_text(json.dumps(doc), encoding="utf-8")
+    without_receipt = qwen4_pd._verify_trial(
+        trial, policy, workload, policy_hash, decode_devices=2, total_devices=4
+    )
+    withheld = without_receipt["cohorts"][0]["power_metrics"]
+    assert withheld["available"] is False
+    assert withheld["cluster_efficiency_available"] is False
+    assert withheld["j_per_tok"] is None
+    assert "receipt" in withheld["unavailable_reason"]
+    assert without_receipt["cohorts"][0]["metrics"] == doc["cohorts"][0]["metrics"]
+
+
+def test_collection_topology_receipt_enables_offline_power_verification(tmp_path, monkeypatch):
+    plan = _prepare_synthetic(tmp_path, name="pwr-receipt")
+    trial = tmp_path / "trial-receipt"
+    src = _make_vllm_ascend_dir(tmp_path, "vllm-receipt", "v = 1\n")
+    topology = (
+        "| NPU Name | Health | Power(W) |\n"
+        "| Chip Phy-ID | Bus-Id | AICore(%) |\n"
+        "| 0 910B4 | OK | 162.5 |\n"
+        "| 0 0 | 0000:C1:00.0 | 0 |\n"
+        "| 1 910B4 | OK | 168.0 |\n"
+        "| 0 1 | 0000:C2:00.0 | 0 |\n"
+        "| 2 910B4 | OK | 155.0 |\n"
+        "| 0 2 | 0000:C3:00.0 | 0 |\n"
+        "| 3 910B4 | OK | 150.0 |\n"
+        "| 0 3 | 0000:C4:00.0 | 0 |\n"
+    )
+    monkeypatch.setattr(qwen4_pd, "_probe_local_npu_smi_topology", lambda: topology)
+    monkeypatch.setattr(
+        qwen4_pd,
+        "_probe_role_logical_to_phy_maps",
+        lambda _ident: (
+            {"prefill": {0: 0, 1: 1}, "decode": {2: 2, 3: 3}},
+            None,
+        ),
+    )
+    monkeypatch.setattr(qwen4_pd._NpuPowerSampler, "_poll_once", lambda self: 320.0)
+    with pd_stack_service() as stack:
+        ident_path = _write_identity(
+            plan,
+            tmp_path,
+            "id-pwr-receipt.json",
+            proxy_port=stack["proxy_port"],
+            prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+            vllm_ascend_dir=src,
+        )
+        _collect_live(
+            plan,
+            trial,
+            endpoint=stack["proxy_url"],
+            model="Qwen4-35B-A3B",
+            timeout=5,
+            service_identity=ident_path,
+            trial_nonce="pwr-receipt-1",
+            sample_npu_power=True,
+        )
+    res_path = trial / "result.json"
+    doc = json.loads(res_path.read_text(encoding="utf-8"))
+    receipt = doc["power_topology_receipt"]
+    assert receipt["npu_smi_stdout"] == topology
+    assert receipt["identity_sha256"] == doc["service_identity_sha256"]
+    assert receipt["trial_nonce"] == doc["trial_nonce"]
+    assert receipt["expected_pd_npu_ids"] == [0, 1, 2, 3]
+    assert receipt["logical_to_phy"] == {
+        "prefill": {"0": 0, "1": 1},
+        "decode": {"2": 2, "3": 3},
+    }
+    assert receipt["logical_to_phy_source"] == "aclrtGetPhyDevIdByLogicDevId"
+    assert doc["cohorts"][0]["power_metrics"]["available"] is True
+    policy, workload, policy_hash = qwen4_pd.load_prepared(plan)
+    ident = json.loads(ident_path.read_text(encoding="utf-8"))
+
+    def _forbidden_probe():
+        raise AssertionError("verification must not probe the verifying host's npu-smi")
+
+    monkeypatch.setattr(qwen4_pd, "_probe_local_npu_smi_topology", _forbidden_probe)
+    verified = qwen4_pd._verify_trial(
+        trial,
+        policy,
+        workload,
+        policy_hash,
+        decode_devices=2,
+        total_devices=4,
+        verified_identity=ident,
+    )
+    assert verified["cohorts"][0]["power_metrics"]["available"] is True
+
+    doc["power_topology_receipt"].pop("logical_to_phy")
+    res_path.write_text(json.dumps(doc), encoding="utf-8")
+    no_map = qwen4_pd._verify_trial(
+        trial,
+        policy,
+        workload,
+        policy_hash,
+        decode_devices=2,
+        total_devices=4,
+        verified_identity=ident,
+    )
+    assert no_map["cohorts"][0]["metrics"] == doc["cohorts"][0]["metrics"]
+    assert no_map["cohorts"][0]["power_metrics"]["available"] is False
+
+    doc.pop("power_topology_receipt")
+    res_path.write_text(json.dumps(doc), encoding="utf-8")
+    without_receipt = qwen4_pd._verify_trial(
+        trial,
+        policy,
+        workload,
+        policy_hash,
+        decode_devices=2,
+        total_devices=4,
+        verified_identity=ident,
+    )
+    assert without_receipt["cohorts"][0]["metrics"] == doc["cohorts"][0]["metrics"]
+    withheld = without_receipt["cohorts"][0]["power_metrics"]
+    assert withheld["available"] is False
+    assert withheld["cluster_efficiency_available"] is False
+    assert withheld["j_per_tok"] is None
+    assert "receipt" in withheld["unavailable_reason"]
+
+
+def test_npu_smi_timeout_is_unavailable_not_fatal(monkeypatch):
+    import subprocess
+
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["npu-smi", "info"], timeout=3.0)
+
+    monkeypatch.setattr(qwen4_pd.subprocess, "run", _timeout)
+    sampler = qwen4_pd._NpuPowerSampler(npu_ids=[0], expected_pd_npu_ids=[0], interval_s=0.1)
+    assert sampler._poll_once() is None
+    assert qwen4_pd._probe_local_npu_smi_topology() is None
+
+
+def test_a2_assess_reports_six_metric_cluster_telemetry_and_a3_stays_reserved(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="a2-6m", profile="a2")
+    base, cand = tmp_path / "base-a2", tmp_path / "cand-a2"
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base-a2", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand-a2", "v = 2\n")
+    with pd_stack_service() as stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi-a2.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=base_src,
+            profile="a2",
+        )
+        ci = _write_identity(
+            plan, tmp_path, "ci-a2.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=cand_src,
+            profile="a2", git_dirty=True,
+        )
+        _collect_live(
+            plan, base, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="a2-b1",
+        )
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    shutil.copytree(base, cand)
+    _rewrite_copied_trial(cand, "a2-c1", ci)
+    _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report
+    assert report["speedup"] == pytest.approx(2.0, rel=1e-2)
+    assert report["cases"][0]["candidate"]["p90_interactivity_tok_per_s"] > 100.0
+    assert report["cases"][0]["candidate"]["total_tok_per_s_per_npu"] == pytest.approx(
+        report["cases"][0]["candidate"]["input_tok_per_s_per_npu"]
+        + report["cases"][0]["candidate"]["output_tok_per_s_per_npu"]
+    )
