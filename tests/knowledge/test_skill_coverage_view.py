@@ -47,15 +47,36 @@ def test_coverage_discovers_a_candidate_without_claiming_a_matrix_mapping(tmp_pa
     index = tmp_path / coverage.INDEX
     index.write_bytes(b'{"schema_version":1,"skills":{}}')
     (tmp_path / "docs").mkdir()
-    for matrix in (coverage.REFERENCE, coverage.SEARCHSPACE):
-        (tmp_path / matrix).write_bytes(b"# No editorial decision\n")
+    target = f"../{coverage.LIBRARY.as_posix()}/{path}"
+    missing = f"{target}/sub-skills/missing/SKILL.md"
+    matrices = (coverage.REFERENCE, coverage.SEARCHSPACE)
+    for matrix in matrices:
+        (tmp_path / matrix).write_text(
+            "## 1 · Graphics Card / Accelerator\n"
+            f"| Diagnose | [prefetch]({target}/sub-skills/prefetch/SKILL.md) |\n"
+            f"| Verify | [`prefetch`]({missing}) |\n",
+            encoding="utf-8",
+        )
 
     rows, unregistered, documents, dead, _ = coverage.collect(tmp_path)
     assert [row["id"] for row in rows] == ["prefetch"]
     assert rows[0]["path"] == path and rows[0]["backend"] == "cuda"
     assert rows[0]["status"] == "candidate" and coverage.layer_state(rows[0]) == "unknown"
     assert unregistered == [f"{path}/sub-skills/prefetch"] and documents == 2
-    assert not dead and json.loads(index.read_bytes())["skills"] == {}
+    assert {"no-SearchSpace-layer", "no-Reference-Matrix-row"} <= set(coverage.gaps(rows[0]))
+    assert dead == sorted((str(matrix), missing) for matrix in matrices)
+    assert json.loads(index.read_bytes())["skills"] == {}
+
+    for matrix in matrices:
+        (tmp_path / matrix).write_text(
+            "## 1 · Graphics Card / Accelerator\n"
+            f"| Configure | [prefetch]({target}/SKILL.md) |\n"
+            f"| Verify | [`prefetch` reference]({target}/references/note.md) |\n",
+            encoding="utf-8",
+        )
+    rows, _, _, dead, _ = coverage.collect(tmp_path)
+    assert not dead and len(rows[0]["rm"]) == 2
+    assert rows[0]["layers"]["1"][0] == ["Configure", "Verify"]
 
 
 def test_view_rows_copy_owner_state_without_promotion():

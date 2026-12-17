@@ -96,9 +96,9 @@ def collect(root):
     documents = {path.parent.as_posix() for path in owners.dependencies if path.name == "SKILL.md"}
     unregistered = sorted(documents - {row["path"] for row in registry.values()})
 
-    registered = set(registry)
-    ss, ss_dead = references(root, SEARCHSPACE, registered)
-    rm, rm_dead = references(root, REFERENCE, registered)
+    paths = {name: f"{row['path']}/SKILL.md" for name, row in registry.items()}
+    ss, ss_dead = references(root, SEARCHSPACE, paths, check_links=True)
+    rm, rm_dead = references(root, REFERENCE, paths, check_links=True)
     plans = eval_campaigns(root)
 
     inputs = [root / INDEX, root / SEARCHSPACE, root / REFERENCE]
