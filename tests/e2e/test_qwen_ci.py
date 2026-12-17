@@ -9,6 +9,8 @@ import pytest
 import run_qwen4_ttft as ttft
 import test_direct_codex_optimization as direct
 
+from inferrsi.benchmark.omni_http import upstream_omni
+
 ROOT = Path(__file__).resolve().parents[2]
 pipeline_for = runpy.run_path(str(ROOT / ".buildkite/upload_pipeline.py"))["pipeline_for"]
 
@@ -29,6 +31,66 @@ def test_weak_direct_uses_pinned_image_and_reaches_authorization(monkeypatch, tm
     monkeypatch.setattr(direct, "_git", lambda *_: b"a" * 40)
     with pytest.raises(ValueError, match="fixed vLLM-Omni"):
         direct.test_direct_codex_optimization(tmp_path, monkeypatch)
+
+
+def test_tts_uses_rolling_image_on_dual_queue_with_separate_policy():
+    rolling, _ = pipeline_for({"NIGHTLY": "1", "QWEN4_TTFT": "1"})["steps"]
+    jobs = {job["key"]: job for job in rolling["steps"]}
+    tts = jobs["qwen3-tts-agent-a2"]
+    image = jobs["qwen-image-agent-a2"]
+    assert tts["agents"]["queue"] == "910B4_2"
+    assert tts["plugins"] == image["plugins"]
+    assert tts["depends_on"] == image["depends_on"]
+    assert tts["env"]["INFERRSI_E2E_CI_RULE"] == "qwen3-tts-a2"
+    assert jobs["qwen-image-agent-a2-publish"]["depends_on"] == image["key"]
+    task = json.loads((ROOT / tts["env"]["INFERRSI_TEST_AGENT_TASK"]).read_bytes())
+    assert task["device"]["count"] == 2 and "upstream_pr" not in task
+
+
+@pytest.mark.parametrize("drift", [None, "disabled", "duplicate", "locale", "count"])
+def test_freeze_seed_tts_throughput(tmp_path, monkeypatch, drift):
+    task = json.loads((ROOT / "tests/e2e/task/qwen3-tts-base-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    params = {
+        **bench["expected_params"], "eval_phase": "throughput", "max_concurrency": [8, 16, 64],
+        "num_prompts": [80, 128, 64 if drift == "count" else 128],
+        "seed_tts_locale": "zh" if drift == "locale" else "en", "enabled": drift != "disabled",
+        "baseline": {"A3": {"mean_audio_rtf": [1, 2, 3]}},
+    }
+    phases = [{"eval_phase": "latency"}, {"eval_phase": "quality", "enabled": False}, params]
+    if drift == "duplicate":
+        phases.append(params)
+    config = tmp_path / upstream_omni.CONFIGS / "test_tts.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps([{
+        "test_name": "test_qwen3_tts_base", "benchmark_params": phases,
+        "server_params": {"model": task["model"]["repo_id"],
+                          "stage_overrides": {"1": {"other": True}}},
+    }]))
+    tracked = config.relative_to(tmp_path).as_posix().encode() + b"\0"
+    monkeypatch.setattr(subprocess, "check_output", lambda cmd, **kw:
+                        b"" if cmd[1] == "status" else tracked)
+    frozen = tmp_path / "frozen"
+
+    def freeze():
+        upstream_omni.freeze_runner(
+            tmp_path, frozen, bench["upstream_cases"], task["model"]["repo_id"],
+            concurrency=bench["concurrency"], phase=bench["phase"],
+            stage_overrides=bench["stage_overrides"], expected_params=bench["expected_params"],
+        )
+
+    if drift:
+        with pytest.raises(ValueError, match="throughput|seed_tts_locale|num_prompts"):
+            freeze()
+        return
+    freeze()
+    case, = json.loads((frozen / "cases.json").read_bytes())
+    selected, = case["benchmark_params"]
+    assert selected["max_concurrency"] == [64] and selected["num_prompts"] == [128]
+    assert selected["baseline"]["A3"]["mean_audio_rtf"] == [3]
+    assert case["server_params"]["stage_overrides"] == {
+        "0": {"devices": "0"}, "1": {"devices": "1", "other": True},
+    }
 
 
 def test_qwen4_joins_rsi_test_without_requiring_an_omni_build():

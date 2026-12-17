@@ -1,12 +1,28 @@
 #!/usr/bin/env bash
 
-# The agent has already reserved one physical NPU for this job.
-if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
-  if [[ ! $BUILDKITE_NPU_RESERVED =~ ^[0-9]+$ ]]; then
-    printf 'Expected a single numeric NPU ID from the Buildkite agent hook.\n' >&2
-    exit 2
+# The deployment hook reserves the physical devices configured for its queue.
+validate_npu_reservation() {
+  local reservation=$1 id
+  local -a ids
+  local -A seen=()
+  if [[ ! $reservation =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+    printf 'Expected comma-separated numeric NPU IDs from the Buildkite agent hook.\n' >&2
+    return 2
   fi
+  IFS=, read -r -a ids <<< "$reservation"
+  for id in "${ids[@]}"; do
+    id=${id#"${id%%[!0]*}"}
+    id=${id:-0}
+    if [[ -v seen[$id] ]]; then
+      printf 'Expected distinct physical NPU IDs from the Buildkite agent hook.\n' >&2
+      return 2
+    fi
+    seen[$id]=1
+  done
+}
+
+if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
+  validate_npu_reservation "$BUILDKITE_NPU_RESERVED" || exit "$?"
   export ASCEND_VISIBLE_DEVICES="$BUILDKITE_NPU_RESERVED"
-  # The agent must own the directory so it can unlink files written by Docker.
   mkdir -p -- buildkite-artifacts || exit 1
 fi

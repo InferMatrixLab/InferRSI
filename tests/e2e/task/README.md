@@ -90,6 +90,26 @@ measured outcomes to subsequent calls. Empty attempts still spend wall time
 and tokens. Compare agent costs separately from measured candidate counts.
 After three empty attempts, it stops searching and retests the best available patch, if any.
 
+### Qwen3-TTS on two A2 devices
+
+Set `NIGHTLY=1` and `QWEN3_TTS=1` to include `qwen3-tts-agent-a2` in the
+real-agent group. It uses the rolling Omni image and the `910B4_2` queue.
+The deployment hook owns allocation. The repository hook forwards its
+comma-separated physical IDs. The two stages use logical devices 0 and 1.
+The Qwen4 job on the same queue uses its own TTFT image.
+
+Prepare the intake with `INFERRSI_E2E_PREPARE_INTAKE=1` and the same
+provider and checkout intended for execution. Review the TTS launch digest
+and authorize a separate `qwen3-tts-a2` rule in `INFERRSI_E2E_CI_POLICY_JSON`
+before removing the preparation flag. The Qwen-Image rule stays separate.
+
+The frozen throughput case uses 128 English Seed-TTS voice-cloning requests
+at C64. The independent retest must reduce mean audio RTF against the local
+baseline. Mean audio TTFP, audio throughput and request throughput may each
+regress by at most 5%. Per-round profiling runs separately from timing.
+This pilot checks performance only. No Whisper, WER or audio parity verdict
+is produced. Only the Qwen-Image job feeds the publication step.
+
 ### Nightly comparison
 
 The rolling group uses the current upstream main by default with the 0.35

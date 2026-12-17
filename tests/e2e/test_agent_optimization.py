@@ -371,10 +371,13 @@ def test_agent_optimization(tmp_path):
     assert type(count) is int and count > 0, "Set device.count to a positive integer"
     device_scope = f"{count} x {model.strip()}"
     objective = config["intake"]["optimization.objective"]
+    requirement = (
+        f"at least {minimum_gain:g}% improvement" if minimum_gain else "strict improvement"
+    )
     task_prompt = (
         f"Optimize {config['model']['repo_id']} on {device_scope}. "
         f"Run {options['--scope']}. {objective}. "
-        f"Final retest requires at least {minimum_gain:g}% improvement in {primary_metric} "
+        f"Final retest requires {requirement} in {primary_metric} "
         "in every scenario. Smaller gains can be retained during search. Keep improving "
         "the retained version until the target is reached or the search budget runs out. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
@@ -406,7 +409,9 @@ def test_agent_optimization(tmp_path):
     freeze_runner(
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
-        concurrency=omni_config.get("concurrency"),
+        concurrency=omni_config.get("concurrency"), phase=omni_config.get("phase"),
+        stage_overrides=omni_config.get("stage_overrides"),
+        expected_params=omni_config.get("expected_params"),
     )
 
     campaign = tmp_path / "campaign"

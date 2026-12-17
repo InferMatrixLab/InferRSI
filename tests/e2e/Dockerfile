@@ -38,7 +38,7 @@ COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
 RUN set -eu; \
-    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2'; \
+    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1'; \
     if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
         set -- --constraint /opt/inferrsi/direct-codex-constraints.txt \
             transformers diffusers accelerate kernels; \

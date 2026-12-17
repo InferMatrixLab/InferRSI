@@ -12,7 +12,8 @@ steps:
         env:
           INFERRSI_E2E_CI_RULE: &nightly_rule qwen-a2-nightly
         command: bash .buildkite/build_image.sh
-      - label: "Qwen-Image 2.1 Turbo · Ascend A2"
+      - &omni_agent
+        label: "Qwen-Image 2.1 Turbo · Ascend A2"
         key: qwen-image-agent-a2
         secrets: &qwen_secrets
           HF_TOKEN: HF_TOKEN
@@ -29,6 +30,14 @@ steps:
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths:
           - "buildkite-artifacts/*"
+      - <<: *omni_agent
+        label: "Qwen3-TTS Base · Seed-TTS C64 · Ascend A2 × 2"
+        key: qwen3-tts-agent-a2
+        if: build.env("QWEN3_TTS") == "1"
+        mirror_hardwares: 910B4_2
+        env:
+          INFERRSI_E2E_CI_RULE: qwen3-tts-a2
+          INFERRSI_TEST_AGENT_TASK: tests/e2e/task/qwen3-tts-base-agent.json
       - label: "Qwen-Image 2.1 Turbo · Publish PR"
         key: qwen-image-agent-a2-publish
         if: >-
@@ -128,7 +137,7 @@ steps:
       - label: "Qwen4-35B-A3B · 128K cold prefill TTFT · Ascend A2 × 2"
         key: qwen4-35b-ttft-a2
         depends_on: upload-nightly-pipeline
-        mirror_hardwares: 910B4_2
+        mirror_hardwares: 910B4_2_ttft
         timeout_in_minutes: 780
         command: python3 tests/e2e/run_qwen4_ttft.py
         artifact_paths:
