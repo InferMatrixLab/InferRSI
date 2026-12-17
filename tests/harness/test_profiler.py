@@ -662,19 +662,10 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
 
     base = tmp_path / "resident"
     base.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    sentinel = outside / "keep.txt"
-    sentinel.write_text("keep", encoding="utf-8")
 
     for bad in (".", "..", "../outside", "/tmp/abs", ""):
         with pytest.raises(ValueError):
             validate_trace_directory(base, bad, create=True)
-
-    sym_dir = base / "sym-traces"
-    os.symlink(str(outside), str(sym_dir))
-    with pytest.raises(ValueError, match="Symbolic|symbolic"):
-        validate_trace_directory(base, "sym-traces", create=True)
 
     loose = base / "loose-traces"
     loose.mkdir(mode=0o755)
@@ -696,9 +687,34 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
     assert drain_trace_directory(base, "profile-traces") == 0
     require_empty_trace_directory(trace_dir)
 
-    os.symlink(str(sentinel), str(trace_dir / "escape.json"))
-    with pytest.raises(ValueError, match="symbolic"):
-        drain_trace_directory(base, "profile-traces")
+
+@pytest.mark.parametrize("directory", [True, False], ids=["directory", "file"])
+def test_trace_directory_rejects_symlinks(tmp_path, directory):
+    import os
+
+    from inferrsi.harness.profiler.capture import drain_trace_directory, validate_trace_directory
+
+    base = tmp_path / "resident"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    trace_dir = validate_trace_directory(base, "profile-traces", create=True)
+    link = base / "sym-traces" if directory else trace_dir / "escape.json"
+    try:
+        link.symlink_to(outside if directory else sentinel, target_is_directory=directory)
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privileges")
+        raise
+
+    if directory:
+        with pytest.raises(ValueError, match="Symbolic|symbolic"):
+            validate_trace_directory(base, "sym-traces", create=True)
+    else:
+        with pytest.raises(ValueError, match="symbolic"):
+            drain_trace_directory(base, "profile-traces")
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
