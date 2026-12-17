@@ -1,5 +1,6 @@
 """Synthetic HTTP service exercising real process ownership, never model performance."""
 
+import errno
 import json
 import os
 import runpy
@@ -18,6 +19,23 @@ config = runpy.run_path(str(candidate / "engine.py"))["CONFIG"]
 
 def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def read_ready_receipt(path):
+    until = time.monotonic() + 5
+    while True:
+        try:
+            return path.read_text()
+        except (FileNotFoundError, PermissionError) as exc:
+            retryable = isinstance(exc, FileNotFoundError) or (
+                os.name == "nt" and exc.errno == errno.EACCES
+            )
+            remaining = until - time.monotonic()
+            if not retryable or remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
+            if time.monotonic() >= until:
+                raise
 
 
 # Each phase starts a fresh interpreter. Only the service hosts an HTTP server.
@@ -132,10 +150,10 @@ else:
     if phase == "profile" and config.get("profile_mode") == "timeout":
         time.sleep(30)
     if phase == "ready":
-        until = time.monotonic() + 5
-        while not receipt_path.is_file() and time.monotonic() < until:
-            time.sleep(0.01)
-    endpoint = json.loads(receipt_path.read_text())["endpoint"]
+        receipt = read_ready_receipt(receipt_path)
+    else:
+        receipt = receipt_path.read_text()
+    endpoint = json.loads(receipt)["endpoint"]
     # Each short-lived client talks only to this fixture's loopback server.
     prefix = f"http://{HOST}:"
     if not endpoint.startswith(prefix):
