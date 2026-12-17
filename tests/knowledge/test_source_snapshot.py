@@ -10,6 +10,7 @@ import pytest
 
 from inferrsi.knowledge import _source_snapshot as snapshot
 from inferrsi.knowledge.catalog import INPUTS, recommendations, search_knowledge, skill_views
+from tests.knowledge.skill_inventory import skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import DESTINATION
 
@@ -86,9 +87,10 @@ def test_compiled_inputs_expand_to_public_records():
     records = list(skill_views(root))
     manifest = json.loads((GENERATED / snapshot.MANIFEST).read_bytes())
     assert {p.name for p in GENERATED.iterdir()} == {INPUTS, snapshot.MANIFEST}
-    assert len(records) == len(inputs) == 93
-    public = search_knowledge(repo="inferrsi", limit=100)
-    assert {r["id"] for r in records} == {r["id"] for r in public}
+    assert inputs.keys() == skill_owners(root).keys()
+    assert sorted(r["title"] for r in records) == sorted(inputs)
+    public = search_knowledge(repo="inferrsi", limit=len(inputs) + 1)
+    assert sorted(r["id"] for r in records) == sorted(r["id"] for r in public)
     for record in records:
         assert set(inputs[record["title"]]) == {"files", "header"}
         assert record["schema_version"] == 1

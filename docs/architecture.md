@@ -169,7 +169,7 @@ The current WIP develops three connected objectives:
    implements or verifies an autonomous development pipeline.
 3. **Skill System:** reusable candidate skills, knowledge and cases, the
    [Reference Matrix](reference-matrix.md),
-   [SearchSpace Matrix](searchspace-matrix.md) and the generated
+   [SearchSpace Matrix](searchspace-matrix.md) and the locally generated
    [Skill Coverage View](skill-coverage.md), and explicit read-only access.
    The Reference Matrix records inspected sources. The SearchSpace Matrix also
    supplies the verified resource/stage pairs used when a caller selects a

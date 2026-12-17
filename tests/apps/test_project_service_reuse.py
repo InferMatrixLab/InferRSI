@@ -1139,6 +1139,32 @@ def test_profile_interruption_retains_verdict_with_verified_cleanup(campaign, mo
     assert result["latest_observation"]["execution"]["cleanup_verified"] is True
 
 
+def test_service_baseline_rejects_wrong_ready_pid(campaign, tmp_path):
+    protocol = tmp_path / "protocol/protocol.py"
+    protocol.write_bytes(
+        protocol.read_bytes().replace(b"owner_pid=os.getpid()", b"owner_pid=os.getpid() + 1", 1)
+    )
+    call(campaign, "start")
+    attempt = call(campaign, "baseline", expected=2)["latest_observation"]
+    directory = campaign["root"] / attempt["path"]
+    owner = service_io.read(directory / "service/owner.json")
+    execution = attempt["execution"]
+    ready = next(step for step in execution["steps"] if step["id"] == "ready")
+    assert ready["result"] == {
+        "status": "completed",
+        "binding": execution["binding"],
+        "ready": True,
+        "ownership": "local_process_domain",
+        "owner_pid": owner["pid"] + 1,
+        "loaded_root": str((directory / "workspace").resolve()),
+        "loaded_revision": owner["revision"],
+    }
+    assert ready["reason"] == "Service readiness/ownership unverified"
+    assert [row["stage"] for row in events(campaign, attempt)] == ["ready", "stop"]
+    assert execution["cleanup_verified"] is True
+    assert owner["domain_empty"] is True
+
+
 def test_incomplete_baseline_prevents_candidate_search(campaign):
     commit(campaign["repo"], missing_metric=True)
     call(campaign, "start")

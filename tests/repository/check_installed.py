@@ -206,10 +206,44 @@ def _inventory(root, prefix):
     return found
 
 
+def check_skill_membership(library, checkout):
+    # CI supplies the full source tree. Count neither the wheel's own index nor
+    # its compiled views as evidence that a source owner made it into the wheel.
+    source = Path(checkout) / "knowledge/data/skill_library" if checkout else library
+    expected = {}
+    for entry in source.rglob("SKILL.md"):
+        relative = entry.parent.relative_to(source)
+        if "sub-skills" in relative.parts:
+            continue
+        header = entry.read_text(encoding="utf-8").split("---", 2)[1]
+        if _split_skill_metadata(header)[1] is None:  # imported research routers
+            continue
+        assert entry.parent.name not in expected, relative
+        expected[entry.parent.name] = relative.as_posix()
+    registry = json.loads(library.joinpath("skill-index.json").read_bytes())["skills"]
+    compiled = json.loads(library.joinpath("_compiled", "inputs.json").read_bytes())
+    for kind, actual in (("registry", registry), ("compiled inputs", compiled)):
+        missing = sorted(expected.keys() - actual.keys())
+        extra = sorted(actual.keys() - expected.keys())
+        assert expected and not (missing or extra), f"{kind}: {missing=} {extra=}"
+    for name, relative in expected.items():
+        assert registry[name]["path"] == relative, name
+        assert library.joinpath(*relative.split("/"), "SKILL.md").is_file(), name
+    if checkout:
+        assert registry == json.loads((source / "skill-index.json").read_bytes())["skills"]
+    records = search_knowledge(repo="inferrsi", limit=len(expected) + 1)
+    assert sorted((r["title"], r["backend"]) for r in records) == sorted(
+        (name, row["backend"]) for name, row in registry.items()
+    ), "Installed skill abstracts differ from the registry"
+    return registry, records
+
+
 def check_legacy_knowledge(checkout):
+    library = resource("data/skill_library")
+    registry, skill_index = check_skill_membership(library, checkout)
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
-    records = authored_records(resource("data/skill_library"))
+    records = authored_records(library)
     assert len(records) == 49 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
@@ -240,8 +274,6 @@ def check_legacy_knowledge(checkout):
     assert reader.resource(
         mlx_ref, mlx_document, revision=bundle.revision,
     ) == resource(mlx_document).read_bytes()
-    skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 93, "Missing installed skill abstracts"
     assert all(not item["verification"]["locally_verified"] for item in skill_index)
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
@@ -424,7 +456,7 @@ def check_legacy_knowledge(checkout):
         ("FlashMLA", mla_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
-            query, repo="inferrsi", backend=backend, limit=100,
+            query, repo="inferrsi", backend=backend, limit=len(skill_index) + 1,
         ))
     selection_reader = KnowledgeReader()
     found = find("cgroupv2 cpu.stat.local", load_corpus(repo="inferrsi"), limit=1,
@@ -460,7 +492,6 @@ def check_legacy_knowledge(checkout):
                 and r["scenario"] == "audio.tts"]
     assert len(qwen_tts) == 3, "Missing installed Qwen3-TTS peer techniques"
     assert all(not record["verification"]["locally_verified"] for record in qwen_tts)
-    library = resource("data/skill_library")
     for record in skill_index:
         for relative, expected_hash in record["source_files"].items():
             pinned = resource(relative)
@@ -472,11 +503,6 @@ def check_legacy_knowledge(checkout):
             if digest != expected_hash:
                 digest = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             assert digest == expected_hash, relative
-    skill_index_path = library.joinpath("skill-index.json")
-    registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 93
-    for entry in registry.values():
-        assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
     for task in ("day-0", "performance", "debug", "accuracy", "version-alignment",
                  "derived-engine", "independent-engine"):
@@ -889,7 +915,6 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 802, f"installed resource count is {len(inventory)}, expected 802"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
