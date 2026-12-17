@@ -34,7 +34,7 @@ LAYERS = {
     "5": "OS / System",
 }
 HEADING = re.compile(r"^## ([1-5]) · (.+)$")
-LINK = re.compile(r"\(([^()\s]*/skill_library/[^()\s]+/SKILL\.md)\)")
+LINK = re.compile(r"(?:\[[^\[\]]*\])?\(([^()\s]*/skill_library/[^()\s]+/SKILL\.md)\)")
 BOLD = re.compile(r"\*\*(.+?)\*\*")
 CANDIDATE_LINK = r"\[(?P<label>[^\[\]\n]+)\]\((?P<target>[^()\s]+)\)"
 CANDIDATE_TOKEN = re.compile(rf"{CANDIDATE_LINK}|`[^`\n]+`|[^\s]")
@@ -155,18 +155,18 @@ def _coordinate_inputs(
     return sources, paths, skills
 
 
-def references(root, path, registered, *, canonical_paths=None):
+def references(root, path, paths, *, check_links=False):
     """Skill ids a document mentions, plus links whose target does not exist.
 
     Each mention keeps the heading, the first cell and, when the heading is a
     supplementary ``| Resource | Stage |`` table, the resource cell as well.
-    Pass canonical paths when mentions must come from the registered source.
+    Match links by full owner path. Only the offline audit probes the targets.
     """
     found, dead = {}, []
     headers, heading = {}, None
-    linked_skills = None if canonical_paths is None else {
+    linked_skills = {
         f"../{LIBRARY.as_posix()}/{canonical_path}": name
-        for name, canonical_path in canonical_paths.items()
+        for name, canonical_path in paths.items()
     }
     for line in (root / path).read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
@@ -181,17 +181,14 @@ def references(root, path, registered, *, canonical_paths=None):
             headers[heading] = parts[0] == "Resource"
             continue
         joined = " | ".join(parts)
-        mentions = {name for name in registered if f"`{name}`" in joined}
+        # A SKILL.md link with a code-formatted label still identifies only its target.
+        text = LINK.sub(" ", joined)
+        mentions = {name for name in paths if f"`{name}`" in text}
         for target in LINK.findall(joined):
-            if linked_skills is not None:
-                if target in linked_skills:
-                    mentions.add(linked_skills[target])
-                continue
-            resolved = (root / "docs" / target).resolve()
-            if not resolved.is_file():
+            if check_links and not (root / "docs" / target).resolve().is_file():
                 dead.append((str(path), target))
-                continue
-            mentions.add(resolved.parent.name)
+            elif target in linked_skills:
+                mentions.add(linked_skills[target])
         resource = parts[0] if headers.get(heading) else None
         for name in mentions:
             found.setdefault(name, []).append((heading, parts[0], resource))
@@ -334,7 +331,7 @@ def layer_state(row):
 def project_coordinate_entries(root: Path, paths: Mapping[str, str]) -> dict[str, dict]:
     """Project canonical rows for generation and verification."""
     pairs = _coordinate_pairs(root, paths)
-    mentions, _ = references(root, MATRIX, paths, canonical_paths=paths)
+    mentions, _ = references(root, MATRIX, paths)
     rows = {}
     for name, path in paths.items():
         guidance = [ref for ref in mentions.get(name, []) if not HEADING.match(ref[0])]
