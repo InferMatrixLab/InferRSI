@@ -22,16 +22,24 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
     legacy = capabilities()
     assert legacy["protocol_minor"] == 0 and "cli_actions" not in legacy
+    assert "skill_reference" not in legacy
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     assert cli.main(["plugin", "capabilities", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     actions = result.pop("cli_actions")
     commands = {action["id"]: action["command"] for action in actions}
-    assert len(commands) == len(actions) == 22
+    assert len(commands) == len(actions) == 21
+    reference = result.pop("skill_reference")
+    assert (REPO / "plugins/inferrsi/skills/inferrsi" / reference).is_file()
     assert {a["component"] for a in actions} == {
         "Session", "Knowledge", "Profiler", "Analyzer", "Evaluation", "Trace",
     }
-    assert commands["knowledge.find"] == "find"
+    knowledge = [a for a in actions if a["component"] == "Knowledge"]
+    assert {a["id"]: a["command"] for a in knowledge} == {
+        "knowledge.find": "find", "knowledge.read": "read",
+    }
+    assert all(a["effect"] == "session_write" for a in knowledge)
+    assert "--no-external" in next(a["inputs"] for a in knowledge if a["id"] == "knowledge.find")
     assert commands["candidate.evaluate"] == "session round"
     assert commands["trace.report"] == "trace report"
     for action in actions:
@@ -58,6 +66,16 @@ def test_cli_discovery_matches_installed_parser_without_executing_actions(monkey
                 assert token in current.format_help()
             else:
                 current = command_parser(current, token)
+
+
+def test_default_session_help_does_not_prompt_new_work(monkeypatch):
+    for flag in ("0", "1"):
+        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", flag)
+        session = command_parser(parser(), "session")
+        round_help = command_parser(session, "round").format_help()
+        status_help = command_parser(session, "status").format_help()
+        assert ("Before blocking" in round_help) == (flag == "1")
+        assert ("--attempt" in status_help) == (flag == "1")
 
 
 def test_capabilities_keep_bundle_identity(capsys):

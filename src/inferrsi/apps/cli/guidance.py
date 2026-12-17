@@ -10,10 +10,7 @@ from pathlib import Path
 from ...harness.records import agent_trace
 from ...harness.records.evidence import bounded_record_bytes
 
-
-def requested() -> bool:
-    """The host scopes this to a task or a single compatible invocation."""
-    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+SKILL_REFERENCE = "references/agent-trace.md"
 
 
 def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
@@ -49,12 +46,16 @@ def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
     return "summarize_profile", "profile-evidence/receipt"
 
 
+def _can_delegate(plan: dict) -> bool:
+    # Both facts must come from the invoking host. A mode switch grants no rights.
+    return (plan.get("task_source") == "project"
+            and os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
+            and os.getenv("INFERRSI_AGENT_ISOLATED") == "1")
+
+
 def _before_wait(plan: dict) -> dict:
     options = ["review_delivered_evidence", "prepare_isolated_draft"]
-    # Both facts must come from the invoking host. A mode switch grants no rights.
-    if (plan.get("task_source") == "project"
-            and os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
-            and os.getenv("INFERRSI_AGENT_ISOLATED") == "1"):
+    if _can_delegate(plan):
         options.append("consider_independent_subtask")
     return {
         "suggestions": options,
@@ -110,6 +111,8 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         return None
     common = {"schema_version": 1, "device_availability": "unknown",
               "sources": ["plan", "receipt"]}
+    if action in {"start", "status", "resume"}:
+        common["skill_reference"] = SKILL_REFERENCE
     next_action = receipt.get("next_action")
     if next_action in {"switch_evaluation_stage", "restore_frozen_runtime",
                        "recover_pending_round", "confirm_interrupted_process_cleanup"}:
@@ -141,7 +144,7 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         return None
     if receipt.get("state") == "needs_baseline":
         return {**common, "suggestions": ["establish_baseline"],
-                "discovery": "plugin capabilities --json"}
+                "discovery": "plugin capabilities --json", "skill_reference": SKILL_REFERENCE}
     view = {**common, "suggestions": []}
     suggestions = view["suggestions"]
     if action == "start":
@@ -188,14 +191,19 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         suggestions.append("verify_target_independently")
     elif assessment:
         suggestions.append("check_critical_path_and_offsetting_costs")
-    if plan.get("knowledge_allowed") is True and receipt.get("diagnosis"):
-        suggestions.append("consider_targeted_find_if_uncertain")
-        if receipt.get("retrieval_guidance"):
-            view["sources"].append("receipt.retrieval_guidance")
-            suggestions.append("review_existing_retrieval_guidance")
     if receipt.get("next_action") == "record_bottleneck_diagnosis":
         suggestions.append("record_measured_bottleneck")
-    if receipt.get("diagnosis") or not plan.get("diagnosis_required"):
+    elif receipt.get("diagnosis") or not plan.get("diagnosis_required"):
+        if plan.get("knowledge_allowed") is True:
+            # Describe the corpus and tools without planning a query or calling a model.
+            view["knowledge"] = {
+                "scope": "session", "actions": ["knowledge.find", "knowledge.read"],
+                "researchers": ["agent", "subagent"] if _can_delegate(plan) else ["agent"],
+                "guidance": "Choose whether and how to search within the frozen requirements. "
+                            "Use --no-external in this session for local searches. "
+                            "Return read references.",
+            }
+            suggestions.append("knowledge_available")
         view["before_wait"] = _before_wait(plan)
         async_ok = (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
                     and not plan.get("candidate_pre_check")
@@ -207,7 +215,7 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
 
 def present(args, receipt: dict) -> dict:
     """Opt-in only at the CLI boundary, after normal validation and final handling."""
-    if not requested() or getattr(args, "round_receipt", None) is not None:
+    if not agent_trace.enabled() or getattr(args, "round_receipt", None) is not None:
         return receipt
     try:
         root = Path(args.session).resolve()

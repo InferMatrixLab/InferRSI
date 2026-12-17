@@ -1,24 +1,69 @@
-# Trace optimization work
+# Organize and trace an optimization
 
-Use the same launcher and managed session throughout. Only compatible hosts
-should set `INFERRSI_AGENT_GUIDANCE=1`, scoped to the intended task. Read the
-unmodified `receipt` inside the optional envelope. If there is no hint, process
-the original result directly. Use `plugin capabilities --json` to discover the
-CLI actions. For session tasks look at `before_wait` before a blocking call.
+Use this companion only when the host explicitly sets
+`INFERRSI_AGENT_GUIDANCE=1` for this task. Otherwise follow the original Skill.
+Keep the same launcher and managed session throughout. In the examples `S`
+is the session directory. Discover components with `plugin capabilities --json`.
+Check `session status --session "$S"` when taking over an existing session.
+Use the original `receipt` inside an optional guidance envelope for all
+formal decisions. If there is no envelope, use the result directly.
 
-The packaged benchmark execution chat never delegates. On ordinary projects,
-only consider a subtask when the assignment allows it and the host can isolate
-its workspace, tools, data and CPU use. With knowledge off, restrict everyone
-to the target and this run's evidence. Never send an agent to retrieve by proxy.
+## Choose the next action
 
-In the examples `S` stands for the session directory. The session owner records compact facts.
-Keep codes short and non-sensitive. Do not copy prompts, private reasoning,
-commands, user data, paths or secrets into identifiers.
+In this mode you choose the order of independent work, the search strategy
+and when to wait. Treat the default procedure's search sequence, example
+queries and `retrieval_guidance` as suggestions. Preserve the approved scope,
+frozen task requirements, required evidence and citations, admission checks,
+budget, device restrictions, quality gates and independent final measurement.
+
+Before editing, ask which measurements could change your choice. If the only
+number is end-to-end latency, inspect existing logs or an earlier capture.
+Consider a separate profile when authorized and supported. Record a diagnosis
+from the evidence. If an operation speeds up but the request does not, check
+for extra conversion or synchronization costs and other work on the critical
+path. Keep the settled verdict while investigating the mechanism.
+
+## Knowledge as a library
+
+When session knowledge is available, decide whether a lookup would change
+the next experiment. You or an authorized research subagent choose the
+questions, terms, filters, hits to open, follow-ups and stopping point.
+You can also work from the measurements alone. Complete any frozen required
+query and named card first. With knowledge off, everyone stays within the
+target and this run's evidence. Never retrieve by proxy.
+
+- For local material use `inferrsi find "<your question>" --session "$S" --no-external`.
+  Run a relevant hit's `read_args` as returned. Follow `next_read_args` for more
+  pages. Cite the delivered Read's `reference.path` via `session round --knowledge-ref`
+  when used. Keep the host's managed evidence procedure, including any required
+  rollout markers. The Indexer ranks matches and the session records delivery.
+  Research requires neither `session assist knowledge` nor `--delegate-indexer`.
+- The packaged benchmark execution chat never delegates. For ordinary projects,
+  consider a helper only when the assignment allows it and the host can isolate
+  its workspace, tools, data and CPU. For research, scope the helper to this
+  session's permitted Find and Read calls. Keep candidate integration, device
+  access and session control with the owner. If the host cannot provide scoped
+  access or retain the evidence, research locally.
+
+For example, the engine speeds up while HTTP latency stays about 0.7 s above
+engine time. You might inspect response code yourself. If another investigator
+can help, ask which cases explain such a gap under this output format. Let
+them choose how to search and return applicable conditions, evidence references
+and any mismatches. Check the explanation against your own timings before
+choosing the next candidate.
 
 ## Decide before waiting
 
-Consider a substantial, independent question that will still matter if the
-candidate fails. Prefer authorized delegation when it frees you for other work.
+At the start, when the evidence changes and before blocking, check
+`before_wait` if available. Consider a substantial, independent question that
+will still matter if the candidate fails. Prefer authorized delegation when
+it frees you for useful work, such as analyzing a prior capture while another
+agent prepares a separate candidate. Wait when the next choice depends on
+the result or concurrent work would disturb measurement.
+
+The session owner records compact facts. Keep codes short and non-sensitive.
+Do not copy prompts, private reasoning, commands, user data, paths or secrets
+into identifiers.
 Record a choice when it changes the plan, including a deliberate wait. Use
 distinct work IDs for parallel tasks. For example, a local draft could use
 `draft2` while a delegated analysis uses `analysis2`.
@@ -41,7 +86,7 @@ means the owner reused it, without changing the evaluator's verdict.
 
 ## Keep experiment inputs stable
 
-- For a normal benchmark keep the original `session round` handle. If your host
+- For a synchronous evaluation keep the original `session round` handle. If your host
   supports background execution, work on saved evidence or an isolated draft
   while it runs. Keep the working candidate and trial inputs unchanged. Do not
   add `--async` or use `session wait` on this path.
@@ -53,12 +98,14 @@ means the owner reused it, without changing the evaluator's verdict.
   Defer heavy CPU checks until after measurement or isolate them on other cores.
 - Do not compete for the measurement device or its host resources. While a
   round is pending, use previously delivered evidence within its allowed scope.
-  Do not issue a managed Find/Read or bypass the session's knowledge restrictions.
+  Neither owner nor helper may issue new managed Find, Read or Indexer ticket
+  requests or start additional device work until settlement.
 
 ## Review
 
-The first explicit trace write opts the session into observation of supported
-managed CLI writes. A single invocation can pass an `INFERRSI_TRACE_WORK_ID`
+Only calls made with `INFERRSI_AGENT_GUIDANCE=1` enable automatic observations
+and the Dashboard trace panel. A manual event records just that event. A prior
+trace never activates a new call. An invocation can pass `INFERRSI_TRACE_WORK_ID`
 to associate that call with a decision. Keep the evaluation call separate
 from concurrent work. The v1 host also records delivered guidance codes in `agent_trace.jsonl`
 when present, including on status and wait. Trace reports are read-only.

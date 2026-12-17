@@ -139,16 +139,6 @@ replay. Device and service actions continue to require their own authorization.
 
 ## Run the procedure
 
-For explicitly enabled component guidance, read the original receipt for all
-formal decisions. Use the optional `agent_guidance` to consider evidence gaps
-before editing and independent work before blocking. Keep the next hypothesis
-open when a local gain fails to reduce end-to-end time. Check extra conversion
-or synchronization costs and the critical path. During evaluation use only
-already delivered evidence or isolated drafts. No new Find, Read, Indexer
-tickets or device work. Only a project that allows delegation and a host that
-can isolate it may delegate a bounded check. Packaged benchmark execution
-remains single-agent. If no independent work is useful, wait and record why.
-
 1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.
 2. Identify the stage dominating the target metric. If the user chose profiling, collect diagnostic traces separately from timed measurements. If they declined, use existing traces and benchmark evidence. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
    With `knowledge-off`, proceed directly to candidate design. With retrieval

@@ -88,6 +88,7 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     assert view["receipt"]["state"] == "active"
     assert "agent_guidance" not in view["receipt"]
     assert "before_wait" in view["agent_guidance"]
+    assert view["agent_guidance"]["skill_reference"] == "references/agent-trace.md"
     assert (session / "state.json").read_bytes() == before
     decision = ["--session", str(session), "--work-id", "audit"]
     assert main(["trace", "decision", *decision, "--task", "analysis", "--action", "local",
@@ -104,12 +105,22 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     assert 'id="agent-observations"' in html and "__DASHBOARD_AGENT_TRACE__" not in html
     assert "layout_check" in html
     monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    assert "layout_check" not in render_dashboard(snapshot)
     assert main(["session", "status", "--session", str(session)]) == 0
     legacy = json.loads(capsys.readouterr().out)
     assert "agent_guidance" not in legacy and legacy["completed_rounds"] == 1
+    original = dashboard_snapshot(session)
+    assert "agent_trace" not in original["data"]
+    assert 'id="agent-observations"' not in render_dashboard(original)
+    before_trace = (session / "agent_trace.jsonl").read_bytes()
+    assert submit(session, 3, capsys)["completed_rounds"] == 2
+    assert (session / "agent_trace.jsonl").read_bytes() == before_trace
 
 
-def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(session, capsys):
+def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(
+    session, capsys, monkeypatch,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     assert main([
         "trace", "decision", "--session", str(session), "--work-id", "draft",
         "--task", "candidate", "--action", "local", "--reason", "single_change",
@@ -1231,6 +1242,31 @@ def test_scoped_read_records_bytes_independently_of_the_experiment_limit(
         assert card_hit["delivered"] and card_hit["reads"] == [
             {"path": card["reference"]["path"], "resource": "record.json"},
         ]
+
+
+def test_opted_in_knowledge_only_searches_on_request(session, capsys, monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_ISOLATED", "1")
+    state = session / "state.json"
+    before = state.read_bytes()
+    assert main(["session", "status", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    # A packaged benchmark never delegates, even when the host can isolate workers.
+    assert view["agent_guidance"]["knowledge"]["researchers"] == ["agent"]
+    assert state.read_bytes() == before
+    assert main(["find", "cache per-step masks ran out of device memory", "--no-external",
+                 "--limit", "1", "--session", str(session)]) == 0
+    found = json.loads(capsys.readouterr().out)
+    hit, = found["items"]
+    assert main(hit["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    search = json.loads((session / found["reference"]["path"]).read_bytes())
+    assert search["request"]["external_source"] == "none"
+    contexts = json.loads(state.read_bytes())["contexts"]
+    assert contexts[-1]["search_ref"] == found["reference"]["path"]
+    assert contexts[-1]["path"] == read["reference"]["path"]
+    assert json.loads(state.read_bytes())["rounds"] == []
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):

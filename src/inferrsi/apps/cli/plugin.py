@@ -75,14 +75,11 @@ _CLI_ACTIONS = (
     ("Session", "session.resume", "session resume", "session_write",
      "Resume an eligible session", "continuation",
      "--session DIR --reason TEXT", "Resumed session status"),
-    ("Knowledge", "knowledge.find", "find", "session_write", "Find relevant evidence", "retrieval",
-     "QUERY --session DIR", "Ranked hits with managed read arguments"),
+    ("Knowledge", "knowledge.find", "find", "session_write", "Search the local knowledge base",
+     "retrieval", "QUERY --session DIR --no-external", "Ranked hits with managed read arguments"),
     ("Knowledge", "knowledge.read", "read", "session_write", "Read a selected hit",
      "search_receipt",
      "Use read_args from a managed hit", "Source content with evidence reference"),
-    ("Knowledge", "knowledge.assist", "session assist knowledge", "model_call",
-     "Request a cited research result", "configured_assistant",
-     "--session DIR --question TEXT", "Cited material under the session policy"),
     ("Profiler", "profile.analyze", "profile summarize", "offline_cpu",
      "Summarize a capture", "capture",
      "--directory DIR --capture-id ID", "Decoded profile summary"),
@@ -153,10 +150,12 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
             "reason_code": None if available else "missing_pyyaml",
         }],
     }
-    from .guidance import requested
+    from ...harness.records import agent_trace
+    from .guidance import SKILL_REFERENCE
 
-    if requested():
+    if agent_trace.enabled():
         result["protocol_minor"] = 1
+        result["skill_reference"] = SKILL_REFERENCE
         result["cli_actions"] = [
             {"component": component, "id": name, "command": command,
              "effect": effect, "purpose": purpose, "requires": requires,

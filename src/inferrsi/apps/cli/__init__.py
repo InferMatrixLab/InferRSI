@@ -126,6 +126,10 @@ def _read_primary_task(
             "--target-revision, --target-checkout and --target-context require --native"
         )
     result["instructions"] = primary_task_instructions(skill_root, name)
+    if name == "task-performance" and root is None and agent_trace.enabled():
+        from .guidance import SKILL_REFERENCE
+
+        result["skill_reference"] = SKILL_REFERENCE
     _print(result)
     return 0
 
@@ -555,6 +559,8 @@ def _trace_command(args) -> int:
 
 def _observed_command(args, execute) -> int:
     """Only observe parsed, opted-in session operations. Never retain argv or output."""
+    if not agent_trace.enabled():
+        return execute()
     session = getattr(args, "session", None)
     command = args.command
     if command in ("session", "benchmarks") and hasattr(args, "session_action"):
@@ -570,18 +576,13 @@ def _observed_command(args, execute) -> int:
     if session is None or command not in agent_trace.CLI_COMMANDS:
         return execute()
     try:
-        if not agent_trace.enabled(session):
-            context = None
-        else:
-            context = {"command": command, "call_id": uuid.uuid4().hex}
-            work_id = os.getenv("INFERRSI_TRACE_WORK_ID")
-            if agent_trace.valid_code(work_id):
-                context["work_id"] = work_id
-            agent_trace.record_event(session, "cli_start", **context)
+        context = {"command": command, "call_id": uuid.uuid4().hex}
+        work_id = os.getenv("INFERRSI_TRACE_WORK_ID")
+        if agent_trace.valid_code(work_id):
+            context["work_id"] = work_id
+        agent_trace.record_event(session, "cli_start", **context)
     except Exception:
         # A broken trace must not block, retry or change an experiment.
-        context = None
-    if context is None:
         return execute()
     code = 1
     try:

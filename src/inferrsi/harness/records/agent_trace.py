@@ -137,11 +137,9 @@ def _path(root: Path) -> Path:
     return path
 
 
-def enabled(session_dir: Path) -> bool:
-    """Only explicit v1 clients or an explicit first trace write observe commands."""
-    if "INFERRSI_AGENT_GUIDANCE" in os.environ:
-        return os.environ["INFERRSI_AGENT_GUIDANCE"] == "1"
-    return _path(session_dir.resolve()).is_file()
+def enabled() -> bool:
+    """A prior trace is data, never permission to observe a later invocation."""
+    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
 def _domain() -> str:
@@ -192,7 +190,7 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
 
 def observe_stage(root: Path, attempt_id: str, stage: str) -> None:
     try:
-        if enabled(root):
+        if enabled():
             record_event(root, "box_stage", attempt_id=attempt_id, stage=stage)
     except Exception:
         pass  # Worker progress and settlement must not depend on a trace sink.

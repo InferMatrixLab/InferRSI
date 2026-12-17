@@ -307,6 +307,24 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
+def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_path, monkeypatch):
+    def read(*args):
+        result = invoke(distribution, tmp_path, *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    task = ("read", "--task", "task-performance")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    original = read(*task)
+    assert "skill_reference" not in original
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    reference = read("plugin", "capabilities", "--json")["skill_reference"]
+    assert read(*task) == {**original, "skill_reference": reference}
+    guide = distribution / "skills/inferrsi" / reference
+    source = PROJECT / "plugins/inferrsi/skills/inferrsi" / reference
+    assert guide.read_bytes() == source.read_bytes()
+
+
 def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):
     skill_dir = distribution / "skills/inferrsi"
     entry = (skill_dir / "SKILL.md").read_text(encoding="utf-8")

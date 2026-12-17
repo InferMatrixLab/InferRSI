@@ -10,6 +10,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
+from inferrsi.harness.records import agent_trace
 from inferrsi.harness.records.evidence import inside, sanitized_text
 
 from .attempt_html import render_attempt
@@ -310,7 +311,7 @@ def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
     """Read one view and its charts from the currently recorded evidence."""
     source = Path(source).resolve()
     view = load_dashboard(source)
-    if (source / "agent_trace.jsonl").is_file():
+    if agent_trace.enabled() and (source / agent_trace.FILENAME).is_file():
         from .agent_trace import agent_trace_report
 
         try:
@@ -363,6 +364,8 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     if "fixed_attempt" in snapshot["data"]:
         return render_attempt(snapshot["data"]["fixed_attempt"], title="fixed attempt Dashboard")
     view = {**snapshot["data"], "live": live}
+    if not agent_trace.enabled():
+        view.pop("agent_trace", None)
     payload = json.dumps(view, ensure_ascii=False, allow_nan=False)
     # The JSON data block cannot terminate its script element or create markup.
     payload = (payload.replace("&", "\\u0026").replace("<", "\\u003c")
@@ -387,8 +390,9 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
-                    "__DASHBOARD_AGENT_TRACE__": files("inferrsi").joinpath(
-                        "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8"),
+                    "__DASHBOARD_AGENT_TRACE__": (files("inferrsi").joinpath(
+                        "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8")
+                        if agent_trace.enabled() else ""),
                     "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),

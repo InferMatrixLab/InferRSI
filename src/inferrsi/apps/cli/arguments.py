@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...harness.records.agent_trace import MANUAL_FIELDS
+from ...harness.records import agent_trace
 from ...knowledge.atomic.read_contract import DECISION_PURPOSES
 from ...knowledge.atomic.source_catalog import (
     BACKENDS,
@@ -341,7 +341,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             "baseline", "refresh-references", "resume", "profile", "screen-candidates", "wait",
         )
     for name in actions:
-        if name == "round":
+        if name == "round" and agent_trace.enabled():
             stage = stages.add_parser(name, description=(
                 "Before blocking, consider independent work on earlier evidence or an "
                 "isolated draft. Keep the submitted files fixed. Observe all task restrictions."
@@ -351,7 +351,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         stage.set_defaults(session_action=name)
         stage.add_argument("--session", "--directory", dest="session", type=Path, required=True)
         if name == "status":
-            stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
+            if agent_trace.enabled():
+                stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
             stage.add_argument("--round-receipt", type=int, metavar="N",
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":
@@ -726,7 +727,7 @@ def _trace_arguments(commands) -> None:
     trace = commands.add_parser(
         "trace", help="Inspect a RecordRef or trace managed session work",
         description="Record decisions, work and outcomes in an existing managed session. "
-                    "The first write also enables observation of managed writes. Set "
+                    "Only INFERRSI_AGENT_GUIDANCE=1 enables automatic observation. Set "
                     "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
                     "Use --record-ref with --storage-config to inspect a fixed attempt.",
     )
@@ -738,10 +739,10 @@ def _trace_arguments(commands) -> None:
         "span_end": "Close a span using its original work and span IDs",
         "artifact": "Record whether the work item's output was used",
     }
-    for event_type, fields in MANUAL_FIELDS.items():
+    for event_type, fields in agent_trace.MANUAL_FIELDS.items():
         action = actions.add_parser(
             event_type.replace("_", "-"), help=descriptions[event_type],
-            description="Record an observation and enable tracing of managed writes. "
+            description="Record a single observation. "
                         "Use non-sensitive IDs and reason codes (letter first, then letters, "
                         "digits, '-' or '_', up to 48 characters).",
         )

@@ -32,7 +32,27 @@ def test_only_authorized_projects_can_offer_subtasks(
     assert before["while_evaluating"]["managed_find_read"] == "blocked"
     assert before["while_evaluating"]["new_indexer_ticket"] == "blocked"
     assert not any("find" in code for code in hint["suggestions"])
+    assert "knowledge" not in hint
     assert hint["device_availability"] == "unknown"
+    allowed = {**plan, "knowledge_allowed": True}
+    view = guidance(tmp_path, "status", _ACTIVE, allowed)
+    knowledge = view["knowledge"]
+    assert knowledge["scope"] == "session"
+    assert knowledge["actions"] == ["knowledge.find", "knowledge.read"]
+    assert knowledge["researchers"] == (["agent", "subagent"] if offer else ["agent"])
+    assert "query" not in knowledge and "knowledge_available" in view["suggestions"]
+    assert view["before_wait"]["while_evaluating"]["managed_find_read"] == "blocked"
+
+
+@pytest.mark.parametrize("change", [
+    {"diagnosis": None, "next_action": "record_bottleneck_diagnosis"},
+    {"pending": {"kind": "round"}}, {"state": "blocked"}, {"remaining_search_seconds": 0},
+    {"state": "completed"}, {"completed_rounds": 8, "round_limit": 8},
+])
+def test_no_knowledge_offer_outside_active_search(tmp_path, change):
+    hint = guidance(tmp_path, "status", {**_ACTIVE, **change}, _PLAN)
+    assert "knowledge" not in (hint or {})
+    assert "knowledge_available" not in (hint or {}).get("suggestions", [])
 
 
 @pytest.mark.parametrize("progress,expected", [
@@ -118,7 +138,7 @@ def test_guidance_and_observer_failure_never_mutate_receipts(tmp_path, monkeypat
     assert result["agent_guidance"]["schema_version"] == 1
     events, invalid = agent_trace.read_events(tmp_path)
     assert invalid == 0 and events[0]["type"] == "guidance"
-    assert "consider_targeted_find_if_uncertain" in events[0]["suggestions"]
+    assert "knowledge_available" in events[0]["suggestions"]
     (tmp_path / agent_trace.FILENAME).write_bytes(b'{"partial":')
     assert present(args, receipt)["receipt"] is receipt
 

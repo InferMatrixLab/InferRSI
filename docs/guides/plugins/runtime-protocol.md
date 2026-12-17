@@ -47,27 +47,42 @@ Without importable PyYAML, discovery still exits 0 and reports preview as
 
 For clients that understand the extended output, the host sets
 `INFERRSI_AGENT_GUIDANCE=1` for each invocation in the opted-in task.
-Other values keep protocol 1.0 and legacy results. Version 1.1 adds
-`cli_actions`, including component, purpose and prerequisites.
+Unset or other values keep protocol 1.0, the default Skill and legacy results.
+Version 1.1 adds `cli_actions` and `skill_reference`. At task start the host
+loads the [companion guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+named by `skill_reference` relative to the installed plugin's `skills/inferrsi/`
+directory. The opt-in `read --task task-performance` also points to the guide
+alongside the unchanged installed instructions. Hosts using a source or wheel
+runtime can supply the matching guide from the same release.
 Each entry lists an ID such as `candidate.evaluate`, a command prefix such as
 `session round`, its principal effect, typical `inputs` and what it `returns`.
 Use the matching CLI help for all flags and local requirements.
-In a managed task, bind Find and Read to the session
-and execute the returned `read_args` directly. The directory does not convey
-authorization, guarantee a valid action at this instant or introduce new RPCs.
+The directory does not convey authorization, guarantee a valid action at this
+instant or introduce new RPCs.
 When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
 {"schema_version": 1, ...}}` after normal validation. Without guidance the
 original result is returned directly. The opt-in host can consume hints on
 start, status, diagnosis, baseline, round and wait. Only eligible resident Box
 sessions advertise async submission. Recheck admission on each call.
 
+During eligible search, `agent_guidance.knowledge` lists the session scope,
+Find and Read operations and eligible researchers. The agent decides whether
+to search, what to ask and which sources to inspect within frozen requirements.
+Use `find QUERY --session DIR --no-external` for local material, then follow
+the returned `read_args` in the same session. The existing Indexer ranks hits
+and the session retains delivery references. Discovery and hints start no
+search, assistant model or worker. During a pending round use only previously
+delivered evidence within the allowed scope.
+
 In an ordinary project, the host can attest explicit assignment permission with
 `INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
 `INFERRSI_AGENT_ISOLATED=1`. Both are required for a delegation suggestion.
 These are advisory inputs only. They do not grant access, start processes or
 relax managed knowledge checks. Packaged tasks never receive that suggestion.
-Set `INFERRSI_AGENT_GUIDANCE=0` to disable both hints and automatic tracing
-even when a trace already exists. Never parse
+Unset `INFERRSI_AGENT_GUIDANCE` or set it to `0` to return to the default
+procedure, responses and Dashboard without automatic tracing. Neither a
+previous trace nor `INFERRSI_TRACE_WORK_ID` enables this mode. Explicit trace
+events and read-only `trace report` remain available in either mode. Never parse
 `agent_trace.jsonl` as a result, proof of permission, or publication criterion.
 
 The typed operation list contains only `task.preview`, using file or

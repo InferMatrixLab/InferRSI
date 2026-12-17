@@ -15,9 +15,8 @@ setup. The core bundle needs no pip install. If the launcher or interpreter
 is missing, repair the installed bundle or select a compatible interpreter
 before continuing.
 
-Collect each launcher command's output before depending on the result. If the
-command tool returns an active session, retain and poll that same handle to
-completion. Independent work can proceed in the meantime.
+Wait for the installed launcher command to finish and read its output. If the
+command tool returns an active session, poll that same session until it exits.
 Use the launcher for Task entry and Knowledge retrieval. Reading the runtime
 archive or its extraction cache bypasses those operations.
 
@@ -198,34 +197,6 @@ or `revise`. Regenerate and show a revised brief for fresh approval. Keep
 preparation read-only until approval. Start using the same record and options
 with `session start project --intake <record.json>`.
 
-## Organize an optimization
-
-This mode is opt-in. Follow the original task procedure unless the host explicitly
-enables `INFERRSI_AGENT_GUIDANCE=1` for the assignment. When a tool returns a
-`receipt` beside `agent_guidance`, use the receipt for official results.
-Optimize for time to an independently verified result within the frozen rules.
-Use `plugin capabilities --json` for CLI discovery and `session status` for the
-current state. Choose the next action from the evidence. A suggestion never
-overrides a task requirement, knowledge condition, resource limit or quality gate.
-
-Before editing, ask whether existing measurements distinguish the likely causes.
-Use an authorized separate capture if it could change the choice. After required
-checks, use Knowledge when a specific uncertainty affects the implementation.
-If a faster operation leaves end-to-end time unchanged, check for added conversion
-costs or another branch on the critical path before discarding the mechanism.
-
-At the start, when evidence changes and before waiting, look for independent
-work. Prefer delegating substantial work when the host and assignment allow it
-and you can make progress in parallel. Examples include checking an alternative
-against delivered knowledge, analyzing an earlier capture on isolated resources
-or drafting an independent candidate. Give helpers a bounded question and the
-same access limits. Keep session writes and integration with the owner. Wait
-when the next choice depends on the result or work would disturb measurement.
-
-For an optimization with process tracing, use the [trace procedure](references/agent-trace.md).
-Record key choices, including why work stayed local or waited. Mark actual work
-as it happens. Omit speculative timing and private reasoning.
-
 ## Optimize an ordinary user project
 
 Use the current chat and `session start project --help`. Take the workload,
@@ -300,11 +271,9 @@ workspace and host/model. Bind the native ID and creation receipt via
 with `agents record`. If creation is unavailable or uncertain, report it and
 verify any existing session before proceeding. The execution chat owns
 measurement and final reporting and runs without delegating again.
-This restriction also applies when component guidance is enabled.
 
 In that chat, use `session start benchmark` with the assigned controls and
-read the frozen `TASK.md`. With explicit v1 opt-in, use the [trace procedure](references/agent-trace.md)
-to record choices and review overlap. When the frozen knowledge condition allows retrieval,
+read the frozen `TASK.md`. When the frozen knowledge condition allows retrieval,
 record the round's starting line in a separate tool call before the first
 `find` in a Codex rollout and follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
