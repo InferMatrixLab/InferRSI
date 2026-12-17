@@ -83,19 +83,16 @@ def _short_source_copy(workspace: Path) -> Path:
 
 
 def _cli(venv_python: Path, *args: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
-    env["PYTHONUTF8"] = "1"
     return subprocess.run(
-        [str(venv_python), "-m", "inferrsi", *args],
+        [str(venv_python), "-I", "-X", "utf8", "-m", "inferrsi", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=REPO,
-        env=env,
+        cwd=venv_python.parent,
     )
 
 
-def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alias():
+def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alias(monkeypatch):
     workspace = _short_workspace()
     try:
         venv = workspace / "venv"
@@ -111,6 +108,11 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
 
         _pip(python, "install", str(build_input))  # base: core PyYAML, no extras or pytest/ruff
 
+        # A developer's PYTHONPATH must never stand in for the installed package.
+        (workspace / "inferrsi.py").write_text(
+            'raise RuntimeError("CLI inherited PYTHONPATH")', encoding="utf-8"
+        )
+        monkeypatch.setenv("PYTHONPATH", str(workspace))
         package_only = _cli(python, "collect", "--limit", "2", "--json")
         assert package_only.returncode == 0, package_only.stderr
         assert json.loads(package_only.stdout)["items"]
@@ -160,7 +162,8 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
             "--material",
         )
         assert read.returncode == 0, read.stderr
-        assert json.loads(read.stdout)["revision"] == revision
+        view = json.loads(read.stdout)
+        assert view["revision"] == revision
 
         output = workspace / "entry.md"
         resource = _cli(
@@ -176,8 +179,14 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
             str(output),
         )
         assert resource.returncode == 0, resource.stderr
-        expected = json.loads(read.stdout)["content"].encode("utf-8")
-        assert output.read_bytes() == expected
+        # resource exports the original file. Read delivers its procedure view.
+        raw = output.read_bytes()
+        assert raw == (SKILLS / entrypoint).read_bytes()
+        content, proof = view["content"].encode("utf-8"), view["content_view"]
+        assert proof["locator"] == "skill-procedure"
+        assert proof["source_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert proof["sha256"] == hashlib.sha256(content).hexdigest()
+        assert content == b"".join(raw[start:end] for start, end in proof["source_byte_ranges"])
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
