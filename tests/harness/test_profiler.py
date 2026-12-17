@@ -2,6 +2,8 @@ import gzip
 import hashlib
 import io
 import json
+import os
+import socketserver
 import sqlite3
 import tarfile
 from dataclasses import asdict, replace
@@ -644,12 +646,14 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socketserver, "ThreadingUnixStreamServer"),
+    reason="UDS profiler tests require POSIX and socketserver.ThreadingUnixStreamServer",
+)
 def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
-    import os
     import tempfile
     import time
     from http.server import BaseHTTPRequestHandler
-    from socketserver import ThreadingUnixStreamServer
     from threading import Thread
     from types import SimpleNamespace
 
@@ -659,9 +663,6 @@ def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
     from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
     from inferrsi.harness.profiler.capture import UdsProfileCapture, capture_session
     from inferrsi.harness.profiler.plan import ProfilerPlan
-
-    if os.name != "posix":
-        pytest.skip("Unix domain sockets require POSIX")
 
     with tempfile.TemporaryDirectory(prefix="bx-p2-", dir="/tmp") as td:
         uds_dir = Path(td)
@@ -748,7 +749,7 @@ def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
                     return
                 self._send(200, {})
 
-        server = ThreadingUnixStreamServer(str(uds_path), Handler)
+        server = socketserver.ThreadingUnixStreamServer(str(uds_path), Handler)
         os.chmod(uds_path, 0o600)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
