@@ -611,7 +611,7 @@ __DASHBOARD_ROUND_DECISIONS__
     return translated(text);
   }
   function localizePage() {
-    document.documentElement.lang=language==='zh'?'zh-CN':'en';__DASHBOARD_AGENT_RENDER__
+    document.documentElement.lang=language==='zh'?'zh-CN':'en';/*__DASHBOARD_AGENT_RENDER__*/
     document.title=translated('InferRSI · Optimization dashboard');
     byId('language-en').setAttribute('aria-pressed',String(language==='en'));
     byId('language-zh').setAttribute('aria-pressed',String(language==='zh'));

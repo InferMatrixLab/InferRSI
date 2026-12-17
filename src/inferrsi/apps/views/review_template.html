@@ -805,7 +805,7 @@ function renderCaptures(opened){
 function render(){
   const opened=new Set([...document.querySelectorAll('details[open]')].map(f=>f.dataset.key));
   const previousFocus=document.activeElement?.closest('#round-decisions')?null:document.activeElement?.closest('details')?.dataset.key;
-  document.documentElement.lang=language==='zh'?'zh-CN':'en';__DASHBOARD_AGENT_RENDER__
+  document.documentElement.lang=language==='zh'?'zh-CN':'en';/*__DASHBOARD_AGENT_RENDER__*/
   const reviewTitle=tr('实验复盘','Experiment review');
   document.title='InferRSI · '+reviewTitle;
   byId('review-title').textContent=reviewTitle;

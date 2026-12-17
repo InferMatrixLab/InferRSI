@@ -49,8 +49,8 @@ def distribution(tmp_path_factory, request):
     return extracted / "inferrsi"
 
 
-def invoke(distribution, cwd, *args):
-    launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
+def invoke(distribution, cwd, *args, skill="inferrsi"):
+    launcher = distribution / "skills" / skill / "scripts/inferrsi.py"
     cache_base = distribution.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
@@ -331,11 +331,7 @@ def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, 
     assert "自主编排模式" in (entry / "SKILL.md").read_text(encoding="utf-8")
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0")
     args = ["plugin", "capabilities", "--json"]
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", "-X", "utf8", str(entry / "scripts/inferrsi.py"), *args],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=45,
-        env=dict(os.environ, LOCALAPPDATA=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path)),
-    )
+    result = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
     assert doc["protocol_minor"] == 1

@@ -394,7 +394,7 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                     "__DASHBOARD_AGENT_TRACE__": (files("inferrsi").joinpath(
                         "apps", "views", "agent_trace_view.html").read_text(encoding="utf-8")
                         if show_trace else ""),
-                    "__DASHBOARD_AGENT_RENDER__": (
+                    "/*__DASHBOARD_AGENT_RENDER__*/": (
                         "renderAgentTrace(data.agent_trace, language);" if show_trace else ""),
                     "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
@@ -404,7 +404,7 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
         r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
-        r"AGENT_TRACE|AGENT_RENDER|ROUND_DECISIONS)__",
+        r"AGENT_TRACE|ROUND_DECISIONS)__|/\*__DASHBOARD_AGENT_RENDER__\*/",
         lambda match: replacements[match.group()],
         template,
     )
