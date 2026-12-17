@@ -55,6 +55,8 @@ def test_check_labels_preserve_recorded_details(browser, tmp_path, sequential):
         ("zh", "检查", "检查通过", "性能测试与验证", "质量得分"),
     ]:
         page.locator(f"#language-{lang}").click()
+        check_label = "检查" if lang == "zh" else "Check"
+        assert check_label in page.locator(".candidate-table thead th").all_text_contents()
         assert review.get_by_role("progressbar", name=label, exact=True).is_visible()
         assert review.locator(".progress-card").get_by_text(label, exact=True).is_visible()
         sentence = review.locator(".review-verdict p").inner_text()
@@ -64,6 +66,11 @@ def test_check_labels_preserve_recorded_details(browser, tmp_path, sequential):
             assert score in details
         else:
             assert outcome in sentence
+            summary = review.locator(".review-result")
+            check = summary.locator("span").filter(
+                has=page.get_by_text(check_label, exact=True),
+            )
+            assert check.locator("strong").inner_text() == ("通过" if lang == "zh" else "passed")
             method = "验证方法 / 结果" if lang == "zh" else "Validation method / result"
             assert method in details
             assert title in details and "Exact-match accuracy 92%" in details
@@ -306,6 +313,32 @@ def test_service_reuse_dashboard_observes_a_missing_or_malformed_native_capture(
             server.shutdown()
             worker.join(timeout=5)
             server.server_close()
+
+
+def test_experiments_distinguish_native_checks_from_external_quality(browser, dashboard_campaign):
+    page = browser.new_page()
+    page.goto((dashboard_campaign / "dashboard.html").as_uri())
+    root = page.locator("#summary-experiments")
+    table = root.locator("[data-xp-table] table")
+    for lang, check, passed, quality in [
+        ("en", "Check", "passed", "Quality"),
+        ("zh", "检查", "通过", "质量状态"),
+    ]:
+        page.locator(f"#language-{lang}").click()
+        assert check in table.locator("thead th").all_text_contents()
+        for title, label, status, cell in [
+            ("native-run-b", check, passed, passed),
+            ("quality-rejected", quality, "FAIL", f"{quality}: FAIL"),
+        ]:
+            point = root.locator(f'.xp-point[aria-label^="{title}"]')
+            assert point.get_attribute("aria-label").endswith(f"{label}: {status}")
+            point.focus()
+            detail = root.locator(".xp-detail")
+            index = detail.locator("dt").all_text_contents().index(label)
+            assert detail.locator("dd").nth(index).text_content() == status
+            row = table.locator("tr").filter(has=page.get_by_text(title, exact=True))
+            assert cell in row.locator("td").all_text_contents()
+    page.close()
 
 
 def test_offline_axes_keyboard_exact_run_and_shared_selection(browser, dashboard_campaign):

@@ -105,6 +105,35 @@ assert.equal(zh({direction:'maximize',metric_key:'throughput',improvement_pct:5,
     run_template_script(script)
 
 
+def test_measured_run_summary_does_not_infer_quality_from_a_check():
+    script = r"""
+const labels=html.slice(html.indexOf('  const chinese = {'),html.indexOf('  const stageNames = {'));
+const fields=html.slice(html.indexOf("      const unit=row.metric_unit || '';"),
+                        html.indexOf('      for(const [label,text,note] of values)'));
+const summary=new Function('localStorage','row','reading','value',labels+fields+'\nreturn values;');
+const measured=html.slice(html.indexOf('  function measuredText('),
+                          html.indexOf('  function renderIterations('));
+const candidate=new Function('localStorage','row',
+  labels+measured+'\nreturn translated(measuredText(row));');
+for(const [quality,en,zh] of [
+  ['passed','passed','通过'],['failed','failed','失败'],
+  ['not_recorded','Not recorded','未记录'],[null,'Not recorded','未记录'],
+  [undefined,'Not recorded','未记录'],
+]){
+  const row={baseline_median:9,candidate_median:8,metric_unit:'ms',quality,verdict:'FAIL'};
+  for(const [lang,label,status] of [['en','Check',en],['zh','检查',zh]]){
+    const fields=summary({getItem:()=>lang},row,String,String);
+    assert.deepEqual(fields[3],[label,status,'']);
+    assert.equal(fields[4][1],lang==='zh'?'FAIL（失败）':'FAIL');
+    const result=candidate({getItem:()=>lang},
+      {state:'recorded',outcome:'improved',improvement_pct:5,quality});
+    assert.ok(result.endsWith(label+' '+status),result);
+  }
+}
+"""
+    run_template_script(script)
+
+
 def test_profile_summary_labels_external_evidence_as_unverified_in_both_languages():
     script = r"""
 const source=html.slice(html.indexOf('function status(state)'),
