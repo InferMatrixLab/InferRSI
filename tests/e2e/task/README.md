@@ -93,13 +93,16 @@ After three empty attempts, it stops searching and retests the best available pa
 ### Nightly comparison
 
 The rolling group uses the current upstream main by default with the 0.35
-image. The three RSI Test jobs share a pinned checkout and the compatible
+image. The RSI Test jobs share a pinned checkout and the compatible
 0.31.0 image matching the baseline's NPU CI Dockerfile. The pinned jobs
 share the dependency constraints in `tests/e2e/direct-codex-constraints.txt`.
 Each job requests one card. The runner reserves distinct cards
-and waits when none are available. The four jobs may run concurrently.
+and waits when none are available. Jobs may run concurrently.
+After authorizing the extra arm, set `DIRECT_CODEX_WEAK=1` alongside
+`NIGHTLY=1` to run Direct Codex with the weak InferRSI job's model.
+Both Direct jobs share the command and policy, with separate step keys for metrics.
 
-The pinned fork is a common starting point for the three RSI Test jobs.
+The pinned fork is a common starting point for the RSI Test jobs.
 Compare each candidate only against its own measured baseline. Results from
 this fork cannot establish a gain on current upstream main. Record the approved
 reference, its owner and the measured revision before publishing any claim.
@@ -110,7 +113,7 @@ reference, its owner and the measured revision before publishing any claim.
 | Pinned image build and both InferRSI agents | `qwen-a2-baseline` |
 | Direct Codex | `qwen-a2-direct-codex` |
 
-Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+Both CPU image builds and all comparison tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
 The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and
 `upstream_ref` (default `refs/heads/main`) from the selected rule and pass only
 the public HTTPS URL and branch name from that rule to Docker. Include the mirror prefix in that URL when using a mirror.

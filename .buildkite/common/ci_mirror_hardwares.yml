@@ -23,7 +23,7 @@ cpu:
         security-opts:
           - seccomp=unconfined
           - apparmor=unconfined
-        volumes:
+        volumes: &a2_volumes
           - /usr/local/dcmi:/usr/local/dcmi:ro
           - /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro
           - /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro
@@ -50,3 +50,26 @@ cpu:
           - BUILDKITE_STEP_KEY
           - DIRECT_CODEX
           - INFERRSI_E2E_OMNI_COMMIT
+
+910B4_2:
+  agents:
+    queue: "910B4_2"
+  plugins:
+    - docker#v5.15.0:
+        image: "${QWEN4_TTFT_IMAGE?}"
+        entrypoint: ""
+        always-pull: true
+        workdir: /workspace/inferrsi
+        shm-size: "64gb"
+        volumes: *a2_volumes
+        environment:
+          - ASCEND_VISIBLE_DEVICES
+          - PYTHONPATH=/workspace/inferrsi/src
+          - PYTHONDONTWRITEBYTECODE=1
+          - QWEN4_TTFT_IMAGE
+          - QWEN4_TTFT_COMMIT
+          - QWEN4_TTFT_REPO
+          - QWEN4_TTFT_MODEL
+          - QWEN4_TTFT_MIN_GAIN_PCT
+          - QWEN4_TTFT_CANDIDATE
+          - BUILDKITE_STEP_KEY

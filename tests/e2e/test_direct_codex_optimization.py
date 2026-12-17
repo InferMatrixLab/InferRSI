@@ -150,7 +150,9 @@ def test_direct_codex_optimization(tmp_path, monkeypatch):
     ci = bool(os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID"))
     ci_source = {}
     if ci:
-        if os.getenv("BUILDKITE_STEP_KEY") != "qwen-image-direct-codex-a2":
+        if os.getenv("BUILDKITE_STEP_KEY") not in {
+            "qwen-image-direct-codex-a2", "qwen-image-direct-codex-weak-a2",
+        }:
             pytest.skip("Direct Codex runs only in its dedicated Buildkite job")
         assert os.getenv("DIRECT_CODEX") == "1", "The direct Codex job requires DIRECT_CODEX=1"
         checkout = Path(__file__).resolve().parents[2]

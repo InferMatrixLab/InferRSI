@@ -70,18 +70,19 @@ steps:
           INFERRSI_E2E_CI_RULE: qwen-a2-baseline
           INFERRSI_E2E_OMNI_COMMIT: "1c5684af1b6b1cf8a3b33c19e3c2351cd267a5d5"
         command: bash .buildkite/build_image.sh --rsi-test
-      - label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
+      - &direct_codex
+        label: "Qwen-Image 2.1 Turbo · Direct Codex · Ascend A2"
         key: qwen-image-direct-codex-a2
         depends_on: build-qwen-image-rsi-test-a2
         mirror_hardwares: 910B4_1
         timeout_in_minutes: 780
-        env:
+        env: &direct_env
           <<: *rsi_test_omni
           DIRECT_CODEX: "1"
           INFERRSI_E2E_CI_RULE: qwen-a2-direct-codex
         secrets: *qwen_secrets
         # The 0.31 image aborts during CANN teardown with the default allocator.
-        # Use its bundled jemalloc for all three arms, including child processes.
+        # Use its bundled jemalloc for all comparison arms, including child processes.
         command: >-
           LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
@@ -111,9 +112,16 @@ steps:
         secrets: *qwen_secrets
         env:
           <<: *rsi_test_env
-          INFERRSI_CODEX_MODEL: "gpt-5.2"
+          INFERRSI_CODEX_MODEL: &weak_model "gpt-5.2"
         command: >-
           LD_PRELOAD=/lib/aarch64-linux-gnu/libjemalloc.so.2
           python3 -m pytest -sv -p no:cacheprovider
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths: *rsi_test_artifacts
+      - <<: *direct_codex
+        label: "Qwen-Image 2.1 Turbo · Direct Codex with weak model · Ascend A2"
+        key: qwen-image-direct-codex-weak-a2
+        if: build.env("DIRECT_CODEX_WEAK") == "1"
+        env:
+          <<: *direct_env
+          INFERRSI_CODEX_MODEL: *weak_model

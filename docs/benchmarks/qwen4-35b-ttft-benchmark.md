@@ -11,6 +11,37 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 `inferrsi session start benchmark qwen4-35b-ttft-npu`），发现与 `--help` 仅依赖标准库，
 不导入 `torch`、`torch_npu`、`vllm` 或 `vllm_ascend`。
 
+## Buildkite 双卡运行
+
+在受信任的 Buildkite 构建中设置以下变量。单独运行时不设置 `NIGHTLY`。
+同时设置 `NIGHTLY=1` 会追加原有 Qwen-Image 任务。
+
+```dotenv
+QWEN4_TTFT=1
+QWEN4_TTFT_IMAGE=<registry>/<repository>@sha256:<64-hex>
+QWEN4_TTFT_COMMIT=<40-hex-vllm-ascend-baseline>
+QWEN4_TTFT_MIN_GAIN_PCT=<approved-gain-percent>
+```
+
+任务在 `910B4_2` 队列直接拉取指定镜像。使用能运行该题包的 A2 镜像，预装
+Git、Python、PyYAML、Transformers 及匹配的 vLLM、vLLM-Ascend 和算子依赖。
+镜像内 `/workspace/vllm-ascend` 应是包含构建产物的干净 Git 工作树。
+调度侧通过 `ASCEND_VISIBLE_DEVICES` 提供两张卡。模型须提前放在共享模型目录的
+`Qwen4-35B-A3B-w4a8` 子目录，运行时完整校验题包资产清单。
+可用 `QWEN4_TTFT_REPO` 和 `QWEN4_TTFT_MODEL` 覆盖容器内源码和本地权重路径。
+
+在同样配置的 Linux 环境也可从仓库根目录直接执行
+`PYTHONPATH=src python3 tests/e2e/run_qwen4_ttft.py`。
+每次启动独立服务，以 C1 预热一次，再测完整六条请求。
+
+- 只给基线时，`verify-baseline` 成功会记录 `baseline_verified`。没有候选对比，
+  性能结论保持 `INCONCLUSIVE`。
+- 设置 `QWEN4_TTFT_CANDIDATE` 为容器内另一份已准备好的 vLLM-Ascend 源码路径，
+  依次测量 AB/BA，逐次校验基线，由题包 `assess` 判定 TTFT、TPOT 和 Needle 召回。
+  脚本不生成候选，也不启动优化 Agent。
+- `buildkite-artifacts/qwen4-35b-ttft-npu_<日期>_<步骤>_metrics.json` 保存校验摘要和
+  可用的对比指标。原始请求及启动身份记录仅保留在运行时临时目录，摘要不能替代完整验收归档。
+
 ## 题包文件与职责
 
 | 文件 | 作用 |

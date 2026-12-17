@@ -1,5 +1,6 @@
 """Expand hardware presets before sending test steps to Buildkite."""
 
+import os
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -40,11 +41,19 @@ def expand(steps, presets):
             expand(step["steps"], presets)
 
 
-if __name__ == "__main__":
-    pipeline = yaml.safe_load(
-        (PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"),
-    )
+def pipeline_for(environment):
+    # Do not interpolate required image variables for jobs outside the selected run.
+    steps = []
+    for flag, filename in (("NIGHTLY", "test-nightly.yml"), ("QWEN4_TTFT", "test-qwen4.yml")):
+        if environment.get(flag) == "1":
+            config = yaml.safe_load((PIPELINE_DIR / filename).read_text(encoding="utf-8"))
+            steps.extend(config["steps"])
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
-    expand(pipeline["steps"], presets)
+    expand(steps, presets)
+    return {"steps": steps}
+
+
+if __name__ == "__main__":
+    pipeline = pipeline_for(os.environ)
     print(yaml.safe_dump(pipeline, sort_keys=False, allow_unicode=True), end="")
