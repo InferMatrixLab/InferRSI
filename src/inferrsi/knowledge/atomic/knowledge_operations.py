@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import sqlite3
@@ -34,6 +35,8 @@ from .source_catalog import (
     KNOWLEDGE_SCOPES,
     SCENARIO_ALIASES,
     _catalog_corpus,
+    _is_installed_library,
+    _package_files,
     knowledge_records,
     lookup_record,
 )
@@ -437,9 +440,13 @@ def _service_node(root, path):
     return node
 
 
+def _installed_knowledge():
+    return _package_files(files("inferrsi")).joinpath("knowledge")
+
+
 def service_resources(record):
     """Capture the exact owner and declared files this service hit can subsequently read."""
-    root = files("inferrsi").joinpath("knowledge")
+    root = _installed_knowledge()
     _, owner, declared = _service_scope(record)
     resources = {"record.json": _json(record)}
     if owner:
@@ -455,7 +462,7 @@ def service_resources(record):
 def service_body(record, resource=None, *, source_root=None):
     """Open one resource from the installed package or an already retained service source."""
     primary, owner, declared = _service_scope(record)
-    root = files("inferrsi").joinpath("knowledge") if source_root is None else source_root
+    root = _installed_knowledge() if source_root is None else source_root
     requested = primary if resource is None else resource
     for path in _resource_candidates(requested, primary):
         if path == "record.json":
@@ -700,6 +707,15 @@ class KnowledgeReader:
         self.skill_root = skill_root.resolve() if skill_root is not None else None
         if store is not None and store.skill_root != self.skill_root:
             raise ValueError("Store must reserve identities from the same checkout")
+        # Keep the selected root for identity and store checks. Only the installed
+        # library needs a different spelling for filesystem access on Windows.
+        self._skill_files = self.skill_root
+        if os.name == "nt" and self.skill_root is not None:
+            installed = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+            if isinstance(installed, Path) and _is_installed_library(
+                self.skill_root, installed.resolve()
+            ):
+                self._skill_files = _package_files(self.skill_root)
         self.store = store
         self._include_package = include_package
         self._decisions = decisions if include_package else None
@@ -890,7 +906,7 @@ class KnowledgeReader:
             # K02 moved the physical corpus under the Knowledge module. The bundle
             # key prefix stays "data/skill_library" so resource keys, dependency
             # keys and pinned record hashes keep their existing values.
-            root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+            root = _installed_knowledge().joinpath("data", "skill_library")
             library = _tree(root, "data/skill_library")
             digest = _hash(_json({path: _hash(data) for path, data in sorted(library.items())}))
             self._library = (library, "sha256:" + digest)
@@ -915,7 +931,7 @@ class KnowledgeReader:
         # Enumeration reads registered names. Collect validates metadata per item.
         from .skill_catalog import skill_directories
 
-        directories = skill_directories(self.skill_root)
+        directories = skill_directories(self._skill_files)
         identities = [*directories, *self._cases(directories)]
         if len(set(identities)) != len(identities):
             raise IdentityError("collision", "Duplicate identity inside the checkout")
@@ -968,10 +984,10 @@ class KnowledgeReader:
             from .skill_catalog import skill_directories
 
             if directories is None:
-                directories = skill_directories(self.skill_root)
+                directories = skill_directories(self._skill_files)
             for directory in directories.values():
                 for path in sorted(directory.glob("cases/*.json")):
-                    if path.is_symlink() or not path.resolve().is_relative_to(self.skill_root):
+                    if path.is_symlink() or not path.resolve().is_relative_to(self._skill_files):
                         raise ValueError("Case must stay inside the selected skills root")
                     record = json.loads(path.read_text(encoding="utf-8"))
                     if record.get("kind") == "case":
@@ -1050,7 +1066,7 @@ class KnowledgeReader:
             relative = required[0]
             content = {"case.json": original}
             for resource in (relative, *required[2:]):
-                resource_path = case_resource_path(self.skill_root, path, resource)
+                resource_path = case_resource_path(self._skill_files, path, resource)
                 if not resource_path.is_file():
                     raise ValueError(f"Missing case resource: {resource}")
                 content[resource] = (
@@ -1118,7 +1134,7 @@ class KnowledgeReader:
     def _skill(self, identity: str) -> Bundle:
         from .skill_catalog import _effective, skill_directory
 
-        root = self.skill_root
+        root = self._skill_files
         directory = skill_directory(root, identity)
         metadata = _effective(directory)
         content, dependencies = _checkout_skill_resources(
