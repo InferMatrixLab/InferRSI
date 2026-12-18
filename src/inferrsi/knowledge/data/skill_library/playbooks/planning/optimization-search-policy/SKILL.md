@@ -196,6 +196,42 @@ Before generating a new candidate, consult:
    Compute the Amdahl contribution before committing to expensive work.
    Source: performance-ceiling-analysis skill.
 
+4. **Measured path**: does this candidate sit on the code path the gate request
+   actually runs for the served model? A clean edit on a sibling product in the
+   same monorepo is still a miss. Prefer a smaller change on the measured path
+   over a larger change elsewhere. Record off-path edits as negative for this
+   Test, not as pending wins.
+
+5. **Median of many requests**: on a short image gate, one or three requests
+   leave the median inside the run-to-run spread. Take a fixed N (default 30 on
+   a cheap gate; declare a smaller N only for an expensive large canvas) and
+   judge that median. A single cold first request does not decide it. Do not
+   treat the max-min of those N as the uncertainty of the median.
+
+6. **Wrong device branch and host dispatch**: when the gate runs on one device
+   class, a change that only touches another class's branch, or that only
+   removes a Python lookup, an import, or an idle timeout, is a miss even
+   inside the served model's files. It compiles and can pass a noisy median
+   without moving the joint. Record that class as a negative.
+
+7. **Sibling product and dead code**: the same monorepo may hold more than one
+   product path. A symbol that only siblings call, or that has no production
+   import in the incumbent, is off the measured path. Record it as a negative
+   for this Test. Do not spend the next Round rediscovering the same miss under
+   a new file name.
+
+8. **Init-once and unique-key caches**: a call that runs only at
+   `__init__` / registry validate / boot admission, or a cache whose key is
+   unique every step so it never hits, is not the per-step hot path. Prefer
+   work that repeats every layer × every step, or a stage whose share of the
+   request is already measured.
+
+9. **Gate resolution**: the request size is part of the metric when the product
+   ranks a fixed canvas. Wins on a smaller request do not score a larger
+   contest. Freeze the contest size before Round 1. After a large structural
+   win, prefer the next Round's directions to name another measured fraction of
+   the same gate, not another 0.01 s host tidy.
+
 ## Exploration vs exploitation
 
 **Use prior art as a hypothesis, not a predetermined winner.** Retain a bounded
