@@ -128,8 +128,10 @@ defaults, experimental HPA preconditions, and kernel documentation citations.
 2. **Process memory split:** read `/proc/<pid>/status` (`VmRSS`, `RssAnon`,
    `RssFile`, `VmHWM`, `VmLck`, `VmPin`, `HugetlbPages`, `THP_enabled`) and
    `/proc/<pid>/smaps_rollup` (`Rss`, `Pss`, `Anonymous`, `AnonHugePages`,
-   `LazyFree`, `Locked`, `THPeligible`). Prefer `smaps_rollup` over scanning
-   full `/proc/<pid>/smaps` (`transhuge.rst` warns `smaps` reads are expensive).
+   `LazyFree`, `Locked`) for process-level totals. Read `THPeligible` only
+   on demand from per-VMA `/proc/<pid>/smaps` (`smaps_rollup` does not emit
+   `THPeligible`, so its absence there does not mean VMAs are THP-ineligible;
+   `transhuge.rst` warns full `smaps` scans are expensive).
 3. **THP and khugepaged state:** read
    `/sys/kernel/mm/transparent_hugepage/{enabled,defrag,hpage_pmd_size,shmem_enabled}`
    and `khugepaged/{defrag,pages_to_scan,scan_sleep_millisecs,alloc_sleep_millisecs,max_ptes_none,max_ptes_swap,max_ptes_shared,pages_collapsed,full_scans}`.
