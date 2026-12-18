@@ -968,6 +968,20 @@ class ContractsPackageTest(unittest.TestCase):
 class HarnessEntryTest(unittest.TestCase):
     """A01-3: no harness module reaches Knowledge through an old root shell."""
 
+    def test_registered_harness_entries_are_unique(self) -> None:
+        self.assertEqual(len(support.NEW_H_ENTRIES), len(set(support.NEW_H_ENTRIES)))
+
+    def test_evaluator_reaching_old_catalog_is_blocked_once(self) -> None:
+        self.assertIn("inferrsi.harness.evaluator", support.NEW_H_ENTRIES)
+        report = _report(
+            {"harness/evaluator/__init__.py": "from ...catalog import search_knowledge\n"},
+            h_entries=support.NEW_H_ENTRIES,
+        )
+        self.assertTrue(report.blockers)
+        self.assertFalse(report.new_core_closure_isolated)
+        expected = "inferrsi.harness.evaluator reaches inferrsi.catalog"
+        self.assertEqual(sum(expected in item for item in report.violations), 1, report.violations)
+
     def test_new_h_entry_through_old_shell_fails(self) -> None:
         cases = (
             (
