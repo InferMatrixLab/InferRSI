@@ -82,7 +82,7 @@ metadata:
         "failure_modes": [
           "Applying legacy DeepEP V1 NVSHMEM/IBGDA knobs (low_latency_mode, num_nvl_bytes, num_rdma_bytes, num_qps_per_rank, NVSHMEM_IB_ENABLE_IBGDA, return_recv_hook) to DeepEP V2.6 where V1 and NVSHMEM were fully removed in favor of unified EPBuffer and NCCL Gin",
           "Disabling allow_hybrid_mode on a multi-plane network where NCCL_GIN_CONNECTION_FULL is unavailable or forcing direct RDMA without checking physical rail/LSA topology",
-          "Starving hybrid dispatch/combine QPs (num_qps > num_allocated_qps or undersizing num_allocated_qps below num_sms*16+1) or mixing EP RDMA traffic on the same InfiniBand SL/VL as congested collective traffic",
+          "Passing an explicit num_qps > num_allocated_qps (hard error), leaving hybrid num_allocated_qps below the num_sms*16+1 demand estimate (causing automatic QP capping and sharing), or mixing EP RDMA traffic on the same InfiniBand SL/VL as congested collective traffic",
           "Relying on get_theoretical_num_sms under skewed or group-limited MoE gates, where the balanced-gate combinatorial formula under-provisions communication SMs and hides forwarding stalls",
           "Violating hard transport invariants (2 MB buffer alignment, 32-byte TMA / 16-byte int4 hidden alignment, num_experts % num_ranks == 0, topk <= 32, scaleout <= 32, scaleup <= 64, cached-handle CPU sync, or mutating topk_idx while EPHandle is live)"
         ],
@@ -173,13 +173,18 @@ Separate fabric bottlenecks from kernel/compute stalls:
    every `kScaleoutUpdateInterval=6` slots. Disabling hybrid mode on multi-plane
    networks fails NCCL Gin initialization (`NCCL_GIN_CONNECTION_FULL` unavailable)
    or forces unforwarded remote traffic.
-2. **QP contention and allocation failures:** check `get_theoretical_num_qps(num_sms)`:
-   - Direct mode uses `min(num_sms, 9)` (fewer QPs reduce doorbell overhead).
-   - Hybrid mode uses `num_sms * 16 + 1` (per-channel + notify QP; QP 0 is
+2. **QP contention and allocation failures:** `get_theoretical_num_qps(num_sms)`
+   computes a demand estimate and caps the returned count with
+   `min(demand, num_allocated_qps)`:
+   - Direct-mode demand estimate is `min(num_sms, 9)` (fewer QPs reduce doorbell overhead).
+   - Hybrid-mode demand estimate is `num_sms * 16 + 1` (per-channel + notify QP; QP 0 is
      reserved for notify warps when `kWithNotifyWarps` is active).
-   - Verify `num_qps <= num_allocated_qps <= 1024`; auto-defaults are `65` (fast
-     RDMA atomics) or `129` in hybrid mode and `17` in direct mode, plus `+1`
-     context QP in C++ when `num_rdma_ranks > 1`.
+   - Auto-defaults for `num_allocated_qps` are `65` (fast RDMA atomics) or `129`
+     in hybrid mode and `17` in direct mode, plus `+1` context QP in C++ when
+     `num_rdma_ranks > 1` (max `1024`). When `num_allocated_qps` is below the
+     demand estimate, automatic mode truncates and shares QPs rather than failing
+     startup; hard configuration errors occur only when an explicit
+     `num_qps > num_allocated_qps` is requested.
 3. **SM-count under-provisioning under skewed gates:** `get_theoretical_num_sms`
    assumes a balanced combinatorial gate (`C(E - E/G, k) / C(E, k)`) and asserts
    `num_scaleout_topk == 0`. Under group-limited or skewed routing, measured
