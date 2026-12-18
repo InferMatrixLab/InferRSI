@@ -209,6 +209,14 @@ still open against the policy branch with an unchanged head; applicable approval
 are reread before publication. The collection request count scales with its page
 count, not page count times PRs.
 
+A PR can move across the page boundary while a scan is in progress. Both scans
+must include the target PR at its current head. If either omits it, the checker
+reports `unverified` and requests a bounded retry, even for a cached verdict.
+Reading the target directly can confirm its lifecycle but cannot prove uniqueness.
+Seeing only a different PR at that head leaves sharing possible. A shared-head
+rejection requires seeing both PRs in the collection. An omission alone never
+reopens a terminal status write in the same invocation.
+
 ## Lifecycle and reruns
 
 A merged or closed PR that is no longer part of the sweep receives no new status;
