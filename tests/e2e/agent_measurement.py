@@ -1,21 +1,27 @@
 """Relay fixed InferRSI measurement actions from the agent sandbox to pytest."""
 
 import argparse
+import ast
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager, nullcontext
+from importlib.machinery import PathFinder
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
 
 
 def candidate_feedback(diagnostic):
-    return (f"Candidate rejected: {diagnostic}. This measurement used one round. "
+    hint = ""
+    if diagnostic.startswith(("ModuleNotFoundError at ", "ImportError at ")):
+        hint = "Check the installed module path and exported names before retrying. "
+    return (f"Candidate rejected: {diagnostic}. This measurement used one round. {hint}"
             "Investigate the failed change and correct it from the retained source. "
             "Do not resubmit the same failing edit or rerun the baseline.")
 
@@ -36,14 +42,59 @@ def _python_issues(name, source, deadline):
     return issues
 
 
+def _vllm_imports(source):
+    """Only unconditional imports of vLLM submodules, excluding optional fallbacks."""
+    imports = {}
+    if not source or b"vllm." not in source:
+        return imports
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # Ruff handles syntax errors. A different host grammar cannot prove a missing import.
+        return imports
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            modules = [node.module]
+        else:
+            continue
+        for module in modules:
+            if module.startswith("vllm."):
+                imports[module] = node.lineno
+    return imports
+
+
+def _check_vllm_imports(name, source, previous):
+    # Do not execute candidate code or import vLLM (which may initialize the device).
+    imports = _vllm_imports(source)
+    if not imports:
+        return
+    new = imports.keys() - _vllm_imports(previous).keys()
+    for module in sorted(new):
+        parent = "vllm"
+        spec = PathFinder.find_spec(parent)
+        for part in module.split(".")[1:]:
+            if not spec or not spec.submodule_search_locations:
+                break
+            parent += "." + part
+            # The parent's directory is explicit. A dotted lookup would require an
+            # imported parent in sys.modules for namespace packages.
+            spec = PathFinder.find_spec(part, spec.submodule_search_locations)
+            if spec is None and parent not in sys.modules:
+                raise ValueError(
+                    f"Static check rejected {name}:{imports[module]} before measurement. "
+                    f"Module {parent} is unavailable in the installed vLLM. "
+                    "Check the installed API and resubmit."
+                )
+
+
 def check_python_change(name, source, previous, deadline):
     """Lint edited bytes without importing code or imposing new rules on upstream files."""
     issues = _python_issues(name, source, deadline)
-    if not issues:
-        return
     existing = Counter(
         (issue["code"], issue["message"])
-        for issue in (_python_issues(name, previous, deadline) if previous else [])
+        for issue in (_python_issues(name, previous, deadline) if issues and previous else [])
     )
     details = []
     for issue in issues:
@@ -59,6 +110,7 @@ def check_python_change(name, source, previous, deadline):
     if details:
         raise ValueError("Static check rejected the edit before measurement. Fix and resubmit. "
                          + " | ".join(details))
+    _check_vllm_imports(name, source, previous)
 
 
 @contextmanager
@@ -238,10 +290,11 @@ def _ready_for_retest(status, minimum_score):
 
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
               *, profile=None, minimum_score=None, summarize_turn=None, private_values=(),
-              stage=nullcontext):
+              stage=nullcontext, search_deadline=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir()
     deadline = time.monotonic() + timeout
+    search_deadline = deadline if search_deadline is None else min(search_deadline, deadline)
     original_prompt = prompt.read_text(encoding="utf-8")
     last_round_count = -1
     retried_without_progress = False
@@ -255,8 +308,8 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             offset = output.tell()
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
-                deadline, timeout, cli, campaign, mailbox, final_initiators, history,
-                profile, profile_evidence, minimum_score, stage,
+                deadline, search_deadline, timeout, cli, campaign, mailbox, final_initiators,
+                history, profile, profile_evidence, minimum_score, stage,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -265,7 +318,8 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             remaining = status["round_limit"] - status["allocated_rounds"]
             if status["blocked_action"]:
                 failure = _recoverable_attempt(status, campaign)
-                if failure and failure["attempt_id"] != recovery_attempt:
+                if (failure and failure["attempt_id"] != recovery_attempt
+                        and time.monotonic() < search_deadline):
                     recovery_attempt = failure["attempt_id"]
                     profile_evidence.clear()
                     output.flush()
@@ -309,7 +363,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             if remaining <= 0:
                 stop_reason = "round budget exhausted"
                 break
-            if status["remaining_search_seconds"] <= 0:
+            if status["remaining_search_seconds"] <= 0 or time.monotonic() >= search_deadline:
                 stop_reason = "search time budget exhausted"
                 break
 
@@ -433,15 +487,18 @@ def _recoverable_attempt(status, campaign):
 def _candidate_error(log, snapshot, retained):
     from inferrsi.benchmark.candidate_errors import candidate_diagnostic
 
-    def changed(path, row):
+    def added_line(path, row):
         source, previous = snapshot / path, retained / path
         if not source.is_file() or source.resolve() != source.absolute():
-            return False
+            return None
         lines = source.read_bytes().splitlines()
-        return (0 < row <= len(lines) and
-                (not previous.exists() or lines[row - 1] not in previous.read_bytes().splitlines()))
+        if 0 < row <= len(lines) and (
+            not previous.exists() or lines[row - 1] not in previous.read_bytes().splitlines()
+        ):
+            return lines[row - 1].decode("utf-8", errors="replace")
+        return None
 
-    return candidate_diagnostic(log, "vllm_omni/", changed, allow_device_mismatch=True)
+    return candidate_diagnostic(log, "vllm_omni/", added_line, allow_device_mismatch=True)
 
 
 def _resume_error(status, campaign, project):
@@ -497,7 +554,7 @@ def _profile_key(campaign):
     return (len(state["rounds"]), state["reference_epoch"], parent["sha256"])
 
 
-def _profile_for_round(campaign, cache, profile, remaining):
+def _profile_for_round(campaign, cache, profile, deadline):
     key = _profile_key(campaign)
     if key is None:
         cache.clear()
@@ -505,7 +562,7 @@ def _profile_for_round(campaign, cache, profile, remaining):
     if cache.get("key") != key:
         cache.clear()
         evidence_id = uuid4().hex
-        evidence = profile(evidence_id, remaining)
+        evidence = profile(evidence_id, deadline)
         if _profile_key(campaign) != key or evidence["snapshot_sha256"] != key[-1]:
             raise ValueError("Retained source changed during profiling")
         cache.update(key=key, id=evidence_id, evidence=evidence)
@@ -513,18 +570,22 @@ def _profile_for_round(campaign, cache, profile, remaining):
 
 
 def _run_agent_turn(
-    command, prompt, output, project, environment, sandbox_env, deadline, timeout,
+    command, prompt, output, project, environment, sandbox_env, deadline, search_deadline, timeout,
     cli, campaign, mailbox, final_initiators, history, profile=None, profile_evidence=None,
     minimum_score=None, stage=nullcontext,
 ):
+    if time.monotonic() >= search_deadline:
+        return 0
     with prompt.open("rb") as stdin, subprocess.Popen(
         command, stdin=stdin, stdout=output, stderr=subprocess.STDOUT,
         cwd=project, env=sandbox_env,
     ) as agent:
         try:
-            while True:
+            while time.monotonic() < search_deadline:
                 returncode = agent.poll()
                 for request in sorted(mailbox.glob("*.request.json")):
+                    if time.monotonic() >= search_deadline:
+                        return 0
                     response = request.with_name(request.name.replace(".request.", ".response."))
                     if response.exists():
                         continue
@@ -549,8 +610,7 @@ def _run_agent_turn(
                                           "Profile requires the unchanged retained source."}
                             else:
                                 evidence = _profile_for_round(
-                                    campaign, profile_evidence, profile,
-                                    _remaining(deadline, command, timeout),
+                                    campaign, profile_evidence, profile, search_deadline,
                                 )
                                 if evidence is None:
                                     result = {"returncode": 2, "stdout": "", "stderr":
@@ -573,7 +633,7 @@ def _run_agent_turn(
                             result = {"returncode": 2, "stdout": "", "stderr":
                                       "Run profile before editing and cite its evidence ID."}
                         elif action == "round" and (error := _check_project_changes(
-                            campaign, project, deadline,
+                            campaign, project, search_deadline,
                         )):
                             print(error, flush=True)
                             history.append({"static_rejection": error})
@@ -616,10 +676,17 @@ def _run_agent_turn(
                     Path(stream.name).replace(response)
                 if returncode is not None:
                     return returncode
-                time.sleep(min(0.25, _remaining(deadline, command, timeout)))
+                time.sleep(min(0.25, max(0, search_deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            # Search-only operations (profiling and static checks) can expire
+            # while the selected candidate still has time for an independent run.
+            if not search_deadline <= time.monotonic() < deadline:
+                raise
         finally:
             if agent.poll() is None:
                 agent.kill()
+        print("Search time exhausted. Checking for a candidate to retest.", flush=True)
+        return 0
 
 
 def main():

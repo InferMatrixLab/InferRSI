@@ -6,6 +6,7 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -78,6 +79,27 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
         for suffix in ("*/*/pytest.log", "*/stderr.log")
     ]
     return stream_measurement_logs(campaign, patterns, private_log_values())
+
+
+def _run_profile(command, cwd, environment, deadline):
+    """Stop the diagnostic runner and its inner pytest before the final retest."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    command = [*command, "--timeout-seconds", str(remaining)]
+    with subprocess.Popen(
+        command, cwd=cwd, env=environment, start_new_session=True,
+    ) as process:
+        try:
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
 def _verified_task(config_path, token):
@@ -424,7 +446,12 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     finally:
         policy_file.unlink(missing_ok=True)
     artifact_directory.mkdir(parents=True, exist_ok=True)
-    plan = json.loads((campaign / "plan.json").read_text(encoding="utf-8"))
+    from inferrsi.harness.manager import read_session_records
+
+    plan, initial_state, _ = read_session_records(campaign)
+    # Use the Harness clock for the entire run, including baseline time.
+    deadline = time.monotonic() + (initial_state["deadline"] - time.time())
+    search_deadline = deadline - plan["final_reserve_seconds"]
     receipt = json.loads(
         (campaign / plan["intake_receipt"]).read_text(encoding="utf-8"),
     )
@@ -441,15 +468,12 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         }, indent=2) + "\n",
         encoding="utf-8",
     )
-    deadline = time.monotonic() + session["max_minutes"] * 60
     with stage("baseline"), _stream_upstream_logs(campaign, "baseline/attempt-*"):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
         )
-    def profile_retained(evidence_id, remaining):
-        from inferrsi.harness.manager import read_session_records
-
+    def profile_retained(evidence_id, profile_deadline):
         _, state, _ = read_session_records(campaign)
         retained = state["comparison_parent"]
         snapshot = (campaign / retained["path"]).resolve(strict=True)
@@ -461,10 +485,10 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
             output, ["*/pytest.log", "retry/*/pytest.log"], private_log_values(),
             profile_errors=artifact_directory / f"profile-{evidence_id}.log",
         ):
-            subprocess.run(
+            _run_profile(
                 [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
-                 "--protocol", str(staged), "--timeout-seconds", str(remaining)],
-                cwd=config_path.parent, env=environment, check=True, timeout=remaining,
+                 "--protocol", str(staged)],
+                config_path.parent, environment, profile_deadline,
             )
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
@@ -556,8 +580,8 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         ):
             search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
-                environment, agent_environment, timeout, cli, campaign,
-                stage=stage,
+                environment, agent_environment, min(timeout, deadline - time.monotonic()),
+                cli, campaign, stage=stage, search_deadline=search_deadline,
                 profile=profile_retained if profiling is not None else None,
                 minimum_score=1 + minimum_gain / 100,
                 summarize_turn=_turn_summary if using_codex else None,

@@ -1073,7 +1073,7 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     (fx["prepared"] / "policy.json").write_bytes(orig_policy)
 
 
-@pytest.mark.parametrize("startup_error", [False, True])
+@pytest.mark.parametrize("startup_error", [None, "AttributeError", "ModuleNotFoundError"])
 def test_ttft_full_managed_iterative_session_and_final(
     tmp_path, monkeypatch, capsys, startup_error,
 ):
@@ -1133,12 +1133,16 @@ def test_ttft_full_managed_iterative_session_and_final(
     assert cli_main(diagnosis_args(session, "session")) == 0
     capsys.readouterr()
 
+    broken_source = {
+        "AttributeError": "PREFILL_DELAY_S = object().missing\n",
+        "ModuleNotFoundError": "import missing_candidate_backend\n",
+    }
     r1_patch = _make_patch_from_repo(
         fx["repo"],
         fx["commit"],
         {
             "vllm_ascend/tune.py": (
-                "PREFILL_DELAY_S = object().missing\n" if startup_error else
+                broken_source[startup_error] if startup_error else
                 "PREFILL_DELAY_S = 0.02\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = True\n"
             )
         },
@@ -1165,7 +1169,7 @@ def test_ttft_full_managed_iterative_session_and_final(
     if startup_error:
         assessment = r1_status["latest_observation"]["assessment"]
         assert assessment["reason"] == "candidate_code_error"
-        assert assessment["diagnostic"] == "AttributeError at vllm_ascend/tune.py:1"
+        assert assessment["diagnostic"] == f"{startup_error} at vllm_ascend/tune.py:1"
         assert assessment["score"] is None and not assessment["eligible"]
 
     r2_patch = _make_patch_from_repo(

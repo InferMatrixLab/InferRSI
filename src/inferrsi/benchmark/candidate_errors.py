@@ -6,11 +6,24 @@ from pathlib import Path
 
 _ERROR = re.compile(r"\b(\w+Error):")
 _CODE_ERRORS = {"NameError", "UnboundLocalError", "AttributeError", "TypeError"}
+_MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'")
+_MISSING_SYMBOL = re.compile(r"ImportError: cannot import name '(\w+)' from '([\w.]+)'")
 _MISMATCH = "RuntimeError: Expected all tensors to be on the same device"
 
 
-def candidate_diagnostic(log, scope, changed, *, allow_device_mismatch=False):
-    """Require the innermost frame to match the candidate. Return only bounded metadata."""
+def _failed_import(source, error):
+    """Only attribute a missing dependency explicitly imported by this edit."""
+    if missing := _MISSING_MODULE.match(error):
+        module = re.escape(missing[1])
+        return re.match(rf"\s*(?:from|import)\s+{module}(?=[.\s,]|$)", source)
+    if missing := _MISSING_SYMBOL.match(error):
+        module = re.escape(missing[2])
+        return re.match(rf"\s*from\s+{module}\s+import\s+.*\b{missing[1]}\b", source)
+    return False
+
+
+def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False):
+    """Match the innermost frame to added source. Never forward raw error messages."""
     if not log.is_file() or log.resolve() != log.absolute():
         return None
     location = re.compile(rf'File "(?:[^"]*/)?({re.escape(scope)}[\w./-]+\.py)", line (\d+)')
@@ -29,10 +42,12 @@ def candidate_diagnostic(log, scope, changed, *, allow_device_mismatch=False):
                 continue
             path, row = frame.groups()
             frame = None
-            if (error[1] not in _CODE_ERRORS or index - frame_line > 5
-                    or ".." in Path(path).parts or len(path) > 256 or len(row) > 8):
+            if (index - frame_line > 5 or ".." in Path(path).parts
+                    or len(path) > 256 or len(row) > 8):
                 continue
-            if changed(path, int(row)):
+            source = added_line(path, int(row))
+            if source and (error[1] in _CODE_ERRORS
+                           or _failed_import(source, line[error.start():])):
                 return f"{error[1]} at {path}:{row}"
     return None
 
@@ -49,16 +64,16 @@ def _added_lines(patch):
             row = int(match[1])
         elif name and row is not None and line.startswith(("+", " ")):
             if line.startswith("+"):
-                yield name, row
+                yield (name, row), line[1:]
             row += 1
 
 
 def startup_failure(output, patch, scope, logs):
     """The worker may request a scoreless rejection only with evidence from this attempt."""
-    added = set(_added_lines(patch))
+    added = dict(_added_lines(patch))
     for name in logs:
         log = output / name
-        diagnostic = candidate_diagnostic(log, scope, lambda path, row: (path, row) in added)
+        diagnostic = candidate_diagnostic(log, scope, lambda path, row: added.get((path, row)))
         if diagnostic:
             return {"diagnostic": diagnostic, "log": name,
                     "patch_sha256": hashlib.sha256(patch).hexdigest(),

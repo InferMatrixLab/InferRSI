@@ -116,6 +116,8 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     def pytest_run(command, *, env, check, **kwargs):
         assert check and "omni_profile" in command
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        args = json.loads((case / "case.json").read_bytes())[0]["server_params"]["extra_cli_args"]
+        assert args[0] == "--profiler-config" and "--stage-overrides" not in args
         calls.append(case.name)
         first = len(calls) == 1
         if first and failure == "programming":
@@ -151,6 +153,78 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert calls == ["edit", "t2i", "edit"]
     assert set(summary["scenarios"]) == {"edit", "t2i"}
+
+
+@pytest.mark.parametrize("incomplete", [None, "missing", "empty", "zero", "persistent"])
+def test_minicpm_scopes_profiler_to_stages_only_during_replay(
+    tmp_path, monkeypatch, capsys, incomplete,
+):
+    task = json.loads((Path(__file__).parent / "task/minicpmo-4-5-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    (name,) = bench["upstream_cases"]
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    server = {
+        "extra_cli_args": ["--deploy-config", "deploy.yaml"], "update": bench["deploy_updates"],
+    }
+    params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]]}
+    case = {"test_name": name, "server_params": server, "benchmark_params": [params]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    (tmp_path / "diagnostic-profiling.json").write_text(json.dumps(task["profiling"]))
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    attempts = []
+
+    def pytest_run(command, *, env, **kwargs):
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        (config,) = json.loads((directory / "case.json").read_bytes())
+        launch = config["server_params"]
+        args = launch["extra_cli_args"]
+        assert launch["update"] == server["update"]
+        if "omni_profile" not in command:
+            assert args == server["extra_cli_args"]
+            assert config["benchmark_params"] == [params]
+            assert params["require_speculative_stage"] == 0
+            return
+        attempts.append(directory)
+        assert args[:-1] == [*server["extra_cli_args"], "--stage-overrides"]
+        overrides = json.loads(args[-1])
+        assert set(overrides) == {"0", "1", "2"}
+        for stage, options in overrides.items():
+            trace = directory / "traces" / f"stage-{stage}"
+            assert options["profiler_config"]["torch_profiler_dir"] == str(trace)
+            assert options["profiler_config"]["profiler"] == "torch"
+            row = "MatMul,5\n"
+            if stage == "1" and incomplete and (len(attempts) == 1 or incomplete == "persistent"):
+                if incomplete in ("missing", "persistent"):
+                    continue
+                row = "" if incomplete == "empty" else "MatMul,0\n"
+            trace = trace / "worker"
+            trace.mkdir(parents=True)
+            (trace / "kernel_details.csv").write_text("Name,Duration(us)\n" + row)
+        (replay,) = config["benchmark_params"]
+        assert replay["num_prompts"] == [2] and replay["max_concurrency"] == [64]
+        assert "seed_tts_wer_eval" not in replay
+        assert "require_speculative_stage" not in replay
+        (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+        (directory / "service-source-1.json").write_text("{}")
+        (directory / "reports/result_1.json").write_text(
+            '{"max_concurrency":64,"completed":2,"num_prompts":2,"failed":0}'
+        )
+
+    monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
+    if incomplete == "persistent":
+        with pytest.raises(ValueError, match="after retry"):
+            trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+        assert len(attempts) == 2
+        assert "stage-1" in capsys.readouterr().out
+        return
+    summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert len(attempts) == (2 if incomplete else 1)
+    assert summary["kernels"] == [{"name": "MatMul", "count": 3, "total_us": 15}]
+    upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen, collect_only=True)
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [

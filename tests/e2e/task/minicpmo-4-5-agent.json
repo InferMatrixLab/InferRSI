@@ -1,7 +1,8 @@
 {
   "platform": "linux",
   "profiling": {
-    "requests": 2
+    "requests": 2,
+    "stages": [0, 1, 2]
   },
   "prompt": "Aim for a 2x speedup at C64 by reducing mean audio RTF to at most half of the local dual-A2 baseline. Mean English WER must not increase and mean speaker similarity must not decrease. Before every edit cite the retained version's measured operator or stage bottleneck and the expected effect. Preserve weights, English Seed-TTS inputs, placement and evaluation settings. Do not publish a PR.",
   "device": {

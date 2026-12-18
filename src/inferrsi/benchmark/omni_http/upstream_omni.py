@@ -107,6 +107,26 @@ class UpstreamReportError(ValueError):
     """An upstream run produced missing or invalid evidence."""
 
 
+def _profiler_args(profile, traces):
+    def config(directory):
+        return {"profiler": "torch", "torch_profiler_dir": str(directory),
+                "torch_profiler_record_shapes": True}
+
+    if "stages" not in profile:
+        return ["--profiler-config", json.dumps(config(traces))]
+    stages = profile["stages"]
+    if (not isinstance(stages, list) or not stages
+            or any(type(stage) is not int or stage < 0 for stage in stages)
+            or len(set(stages)) != len(stages)):
+        raise ValueError("profiling.stages must list unique non-negative stage IDs")
+    # A flat profiler flag is ambiguous when multiple engines own it.
+    overrides = {
+        str(stage): {"profiler_config": config(traces / f"stage-{stage}")}
+        for stage in stages
+    }
+    return ["--stage-overrides", json.dumps(overrides)]
+
+
 def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
                  profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
@@ -147,17 +167,16 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
         if profile is not None:
             traces = directory / "traces"
             server = case["server_params"]
-            server.setdefault("extra_cli_args", []).extend([
-                "--profiler-config",
-                json.dumps({"profiler": "torch", "torch_profiler_dir": str(traces),
-                            "torch_profiler_record_shapes": True}),
-            ])
+            server.setdefault("extra_cli_args", []).extend(_profiler_args(profile, traces))
             for params in case["benchmark_params"]:
                 params["num_prompts"] = [
                     min(count, profile["requests"]) for count in params["num_prompts"]
                 ]
                 params["num_warmups"] = 0
                 params.pop("baseline", None)
+                # A short replay may accept zero draft tokens. Keep decoding
+                # enabled and enforce token acceptance on the scored run only.
+                params.pop("require_speculative_stage", None)
                 # The diagnostic replay profiles generation only. Scoring models
                 # would add unrelated operators to the MiniCPM trace.
                 if params.pop("seed_tts_wer_eval", False):

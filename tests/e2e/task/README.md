@@ -24,7 +24,7 @@ directory. The local acceptance file supplies the gates without a GitHub Issue.
 | `session` | Managed campaign source includes, instructions, workload, sampling and budget. The driver supplies the Omni Bench metric and quality contract, plus the checkout, intake, protocol and commands. |
 | `intake` | Task objective, framework, optimization plane and backend. The driver supplies shared intake fields from the session and benchmark settings. |
 | `agent_command` | Argv for a real agent that reads the prompt from stdin and runs in the editable checkout. |
-| `agent_timeout_seconds` | Optional override for the agent process timeout. Managed runs default to `session.max_minutes` converted to seconds. |
+| `agent_timeout_seconds` | Optional additional timeout for the agent. It cannot extend the remaining session budget. |
 | `model` | Hugging Face `repo_id` and optional `revision`. The test reuses or downloads one snapshot and supplies it as `INFERRSI_E2E_MODEL_SNAPSHOT`. |
 | `device` | Device `model` and positive integer `count` for managed runs. The test derives the RSI device scope from these fields. The runner allocates the devices. |
 
@@ -85,6 +85,11 @@ scenario gets one replay within the original deadline. A second failure
 stops the run. The profile log includes profiler warnings and errors plus
 redacted pytest output from the retry. Timed measurements never use this retry.
 
+The project driver uses the Harness deadline from session start. Baseline
+measurement, agent work and all profile attempts share the search window.
+When only `session.final_reserve_seconds` remains, pytest stops the search
+and checks whether the retained candidate can be independently retested.
+
 The project driver asks the agent to evaluate multiple approaches before editing.
 When pytest restarts Codex in an InferRSI session, it includes the latest
 session feedback and bounded, redacted summaries from previous calls.
@@ -97,14 +102,19 @@ candidate is rejected.
 Before requesting a measurement, both drivers check changed Python files
 with Ruff in isolated mode. Syntax errors, new undefined names and new
 references to unbound locals go back to the agent without using a round.
+Both drivers check new top-level imports of vLLM submodules against the
+installed package layout without loading the engine.
+Optional imports and imports already present in the retained source are exempt.
 Omni can reuse the current profile for these corrections. The packaged
 driver gives each retry a fresh workspace containing the retained edits.
 
 The drivers share traceback attribution and feedback. A measured candidate
 failure uses one round and cannot replace the retained version. The packaged
 tasks require a failed startup with a traceback on a line added by the patch
-and bind the diagnostic to the patch and log digests. Omni also recognizes
-the existing tensor device mismatch diagnostic. Its relay requires the agent
+and bind the diagnostic to the patch and log digests. For a missing module
+or symbol, the failing import must name it on that edited line. An unrelated
+missing dependency or native library load error still blocks the run.
+Omni also recognizes tensor device mismatches. Its relay requires the agent
 to restore the exact comparison parent and record a reason before resuming.
 The next round profiles the retained version again. Missing evidence alone,
 timeouts, unconfirmed cleanup and reference drift never authorize a retry.
@@ -141,7 +151,15 @@ throughput must not decrease. Per-round profiling runs separately from timing.
 The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
 on logical NPU 0. Mean WER must not increase and mean speaker similarity must
 not decrease relative to the local baseline. Missing scores block acceptance.
-The two-request diagnostic profile disables scoring. When `INFERRSI_E2E_PR_FORK`
+The two-request diagnostic profile disables scoring and skips the assertion
+that the model accepted speculative tokens. Speculative decoding stays enabled.
+The full C64 measurement requires token acceptance on the configured stage.
+The task lists the
+Thinker, Talker and Code2Wav stage IDs in `profiling.stages`. Diagnostic
+replays pass separate profiler settings through `--stage-overrides` and
+write traces under `traces/stage-<id>/`. Each configured stage must report
+positive kernel time in the same attempt. Timed runs omit these settings.
+When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
 
@@ -207,6 +225,21 @@ records the pushed digest in Buildkite metadata. Its four jobs pull by digest
 and pass the same immutable image identifier to the benchmark.
 Each job saves benchmark metrics and observed Codex usage in
 `buildkite-artifacts/<task>_<date>_<step>_optimization-metrics.json`.
+For both RSI and Direct Codex, `rounds` is the count of settled rounds.
+Each entry in `attempts` identifies the round, candidate, diagnostic profile,
+selection outcome and evaluator verdict. Selection describes the decision at
+that round and does not imply independent acceptance. Inspect
+`attempts[].measurements[].benchmark_metrics` for the measured values.
+
+- Qwen-Image records median `baseline_s` and `candidate_s`, percentage
+  reduction, speedup, SSIM and PSNR.
+- Qwen4 records `cases[]` by concurrency. Each case compares `baseline` and
+  `candidate` TTFT, TPOT, end-to-end latency and Needle recall and includes
+  `observed_speedup` and `ttft_improvement_pct`.
+
+Rejected candidates retain their measurements. If the evaluator obtained no
+measurements, the list is empty. The separate `final` object contains the
+independent retest. Settled rounds remain in the report on handled failures.
 
 ### Rolling vLLM-Omni group
 
@@ -350,7 +383,7 @@ including service startup and cleanup. Do not add this subtotal twice.
 Separate fields cover profiling, standalone accuracy, export and other work.
 The ordered `events` list records exclusive seconds per call. Accuracy performed
 inside a packaged evaluator is included in its measurement time.
-It contains hash-verified upstream scalar measurements from the baseline, rounds
+The Omni report contains hash-verified upstream scalar measurements from the baseline, rounds
 and final retest, along with per-scenario percentage changes and ratios. The final
 speedup is the smallest primary metric ratio across verified accepted retest
 samples. A latency ratio divides baseline time by candidate time. The report

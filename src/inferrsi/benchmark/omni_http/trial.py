@@ -186,7 +186,7 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
             try:
                 run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
                              deadline=deadline, profile_case=name)
-                scenarios[name] = read_kernels(output / name)
+                scenarios[name] = read_kernels(output / name, profile.get("stages", ()))
             except (
                 UpstreamReportError, KernelTimingError, csv.Error, ParseError, UnicodeDecodeError,
                 TimeoutError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
@@ -196,6 +196,8 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
                 reason = type(exc).__name__
                 if isinstance(exc, subprocess.CalledProcessError):
                     reason += f" (exit {exc.returncode})"
+                elif isinstance(exc, KernelTimingError):
+                    reason += f": {exc}"
                 print(f"Profile attempt {attempt + 1} failed for {name}: {reason}", flush=True)
                 failed.append(name)
         if not failed:

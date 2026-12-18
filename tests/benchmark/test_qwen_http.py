@@ -233,7 +233,9 @@ def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
         mod["assess"](tmp_path, settings, execution)
 
 
-@pytest.mark.parametrize("fault", ["NameError", "OutOfMemoryError", "unmodified", "other"])
+@pytest.mark.parametrize("fault", [
+    "NameError", "ModuleNotFoundError", "ImportError", "OutOfMemoryError", "unmodified", "other",
+])
 def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, monkeypatch, fault):
     mod, args = protocol
     settings = mod["validate_arguments"](args)
@@ -241,26 +243,31 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
     bench = runpy.run_path(str(TASK / "benchmark.py"))
     output = tmp_path / "measurement"
     candidate = tmp_path / "candidate.py"
+    error = "OutOfMemoryError" if fault == "OutOfMemoryError" else "NameError"
+    code, message = {
+        "ModuleNotFoundError": ("from vllm.attention import AttentionMetadata",
+                                "ModuleNotFoundError: No module named 'vllm.attention'"),
+        "ImportError": ("from vllm import Missing",
+                        "ImportError: cannot import name 'Missing' from 'vllm' (private)"),
+    }.get(fault, ("cached = getattr(self, _cache, None)", f"{error}: private"))
     patch = ("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
              "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1,2 +1,2 @@\n"
-             " unchanged()\n-x\n+cached = getattr(self, _cache, None)\n")
+             f" unchanged()\n-x\n+{code}\n")
     candidate.write_text(repr(patch), encoding="utf-8")
     log = output / "ci/performance/server.log"
 
     def measure(*args, **kwargs):
         log.parent.mkdir(parents=True)
         row = 1 if fault == "unmodified" else 2
-        error = "OutOfMemoryError" if fault == "OutOfMemoryError" else "NameError"
         inner = 'File "/lib/external.py", line 7\n' if fault == "other" else ""
         log.write_text(f'ERROR File "/engine/vllm_omni/a.py", line {row}, in decode\n'
-                       f"ERROR cached = getattr(self, _cache, None)\n{inner}"
-                       f"ERROR {error}: private error text\n")
+                       f"ERROR {code}\n{inner}ERROR {message}\n")
         return subprocess.CompletedProcess([], 1)
 
     monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
     parsed = mod["parser"]().parse_args(args)
     parsed.output_dir, parsed.candidate = output, candidate
-    if fault != "NameError":
+    if fault not in ("NameError", "ModuleNotFoundError", "ImportError"):
         with pytest.raises(RuntimeError, match="before producing a receipt"):
             bench["run"](parsed)
         assert not (output / "result.json").exists()
@@ -273,7 +280,7 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
                                    directory=tmp_path, settings=settings, execution=execution)
     assert assessment["status"] == "candidate_failure" and not assessment["eligible"]
     assert assessment["score"] is None and assessment["verdict"] == "FAIL"
-    assert assessment["diagnostic"] == "NameError at vllm_omni/a.py:2"
+    assert assessment["diagnostic"] == f"{fault} at vllm_omni/a.py:2"
     assert "private" not in json.dumps(assessment)
     log.write_text("different failure")
     with pytest.raises(ValueError, match="Invalid candidate failure evidence"):

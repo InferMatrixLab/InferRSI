@@ -1,4 +1,4 @@
-"""Write Buildkite metrics for Omni project sessions and name benchmark artifacts."""
+"""Write Buildkite metrics for Omni project sessions and packaged benchmarks."""
 
 import hashlib
 import json
@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from inferrsi.benchmark.omni_http.trial import protocol_path
+from inferrsi.benchmark.omni_http.trial import numeric_report_metrics, protocol_path
 from inferrsi.benchmark.summary import POLICY, single
 from inferrsi.harness.manager import read_session_records
 
@@ -77,6 +77,47 @@ def metric_prefix(task, *, started=None):
         raise ValueError("Invalid Buildkite step key for metric filename")
     prefix = f"{Path(task).stem}_{date:%Y%m%d}_"
     return f"{prefix}{step}_" if step else prefix
+
+
+def packaged_metrics(assessment):
+    """Project the evaluator's checked measurements without logs or request payloads."""
+    metrics = {name: assessment[name] for name in (
+        "verdict", "speedup", "raw_speedup", "baseline_s", "candidate_s", "reduction_pct",
+        "target_met", "quality_passed", "ssim", "psnr_db", "revision",
+    ) if name in assessment}
+    if "cases" in assessment:
+        metrics["cases"] = [numeric_report_metrics(case) for case in assessment["cases"]]
+    return metrics
+
+
+def packaged_attempt(record, number, profile_id):
+    assessment = record["assessment"]
+    outcome = (record.get("selection") or {}).get("outcome")
+    reason = assessment.get("reason")
+    # Infrastructure errors can contain private paths or subprocess output.
+    if reason and not re.fullmatch(r"[a-z_0-9]+", reason):
+        reason = assessment.get("status")
+    measurements = []
+    if "candidate_s" in assessment or assessment.get("cases"):
+        measurements.append({
+            "step": "measurement",
+            "receipt_sha256": assessment.get("evidence_files", {}).get("measurement/result.json"),
+            "benchmark_metrics": packaged_metrics(assessment),
+        })
+    return {
+        "kind": "round",
+        "round": number,
+        "candidate_id": record.get("candidate_id"),
+        "candidate_sha256": record.get("candidate_sha256"),
+        "profile_id": profile_id,
+        "elapsed_seconds": record.get("elapsed_seconds"),
+        "status": assessment.get("status"),
+        "verdict": assessment.get("verdict"),
+        "reason": reason,
+        "selection": outcome,
+        "selected": outcome == "adopted" if outcome else None,
+        "measurements": measurements,
+    }
 
 
 def _scenario_comparisons(comparison):

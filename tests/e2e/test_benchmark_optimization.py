@@ -23,7 +23,7 @@ from agent_measurement import (
     stream_measurement_logs,
 )
 from benchmark_profile import profile_retained
-from optimization_artifacts import metric_prefix, record_metrics
+from optimization_artifacts import metric_prefix, packaged_attempt, packaged_metrics, record_metrics
 
 from inferrsi.benchmark import registry
 from inferrsi.harness.manager import read_session_records
@@ -251,10 +251,17 @@ def _settle(cli, binding, stage, report):
             cli("session", "recover", *binding)
             state = cli("session", "status", *binding)
     report["session_state"] = state["state"]
-    report["rounds"] = state.get("completed_rounds", report.get("rounds", 0))
+    previous = report.get("rounds", 0)
+    report["rounds"] = state.get("completed_rounds", previous)
+    # Keep settled rounds even if a later profile, final retest or export fails.
+    last = state.get("latest_observation") or {}
+    if report["rounds"] > previous and last.get("assessment"):
+        profiles = report.get("profiles", [])
+        report.setdefault("attempts", []).append(packaged_attempt(
+            last, report["rounds"], profiles[-1] if profiles else None,
+        ))
     if state.get("pending") or state.get("cleanup_unconfirmed") or state["state"] == "blocked":
         report["stop_reason"] = "session_requires_recovery"
-        last = state.get("latest_observation") or {}
         reason = (last.get("assessment") or {}).get("reason") or state.get("next_action")
         raise RuntimeError(f"Session cannot safely continue: {reason}")
     return state
@@ -419,10 +426,7 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     report.update(benchmark_metrics=result["benchmark_metrics"], outcome=result["outcome"])
     _, records, _ = read_session_records(session)
     final = (records.get("final") or {}).get("assessment") or {}
-    report["final"] = {name: final[name] for name in (
-        "verdict", "speedup", "baseline_s", "candidate_s", "reduction_pct", "target_met",
-        "quality_passed", "ssim", "psnr_db", "revision",
-    ) if name in final}
+    report["final"] = packaged_metrics(final)
     if (result["outcome"]["kind"] != "improved" or final.get("verdict") != "PASS"
             or final.get("target_met") is False):
         report["status"] = final.get("verdict", "INCONCLUSIVE")
@@ -443,7 +447,7 @@ def test_benchmark_optimization():
     path = output / f"{prefix}optimization-metrics.json"
     secrets = private_log_values()
     report = {"task": task, "mode": mode, "requested_model": os.environ["INFERRSI_CODEX_MODEL"],
-              "status": "inconclusive"}
+              "status": "inconclusive", "attempts": []}
     if task == QWEN_HTTP:
         report["profile"] = "910B4_1-cpu-offload"
     # Codex refuses to create its Linux sandbox helpers under /tmp.
