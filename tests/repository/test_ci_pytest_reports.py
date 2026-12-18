@@ -60,9 +60,12 @@ def test_real_pytest_reports_preserve_exit_status(tmp_path, workflow, job, name,
         "[pytest]\naddopts = -q\nmarkers = serial: synthetic serial test\n", encoding="utf-8"
     )
     (suite / "test_probe.py").write_text(
+        "from pathlib import Path\n"
         "import pytest\n"
         + ("pytestmark = pytest.mark.serial\n" if report == "serial" else "")
-        + f"def test_probe():\n    assert {not failing!r}, 'deliberate report probe'\n"
+        + "def test_probe(tmp_path):\n"
+        + "    assert Path.cwd().resolve().parent in tmp_path.resolve().parents\n"
+        + f"    assert {not failing!r}, 'deliberate report probe'\n"
         + "def test_skip():\n    pytest.skip('retained skip reason')\n"
         + "@pytest.mark.xfail(reason='retained xfail reason', strict=True)\n"
         + "def test_xfail():\n    assert False\n",
@@ -70,7 +73,11 @@ def test_real_pytest_reports_preserve_exit_status(tmp_path, workflow, job, name,
     )
     reports = tmp_path / "reports with spaces"
     reports.mkdir()
-    environment = dict(os.environ, RUNNER_TEMP=reports.as_posix())
+    # Keep nested sessions out of the outer pytest directory rotation. Otherwise
+    # the next serial run can end up deleting the entire parallel test tree.
+    environment = dict(
+        os.environ, RUNNER_TEMP=reports.as_posix(), PYTEST_DEBUG_TEMPROOT=tmp_path.as_posix(),
+    )
     for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
         environment.pop(key, None)
     python = shlex.quote(Path(sys.executable).as_posix())
