@@ -14,7 +14,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -821,6 +821,24 @@ def _build_pd_fixture(
     }
 
 
+def _stop_pd_reference(srv):
+    # Match the benchmark's grace period for the launcher's three child sessions.
+    # Only the launcher belongs to this fixture.
+    try:
+        srv.terminate()
+    finally:
+        try:
+            code = srv.wait(timeout=75)
+        except subprocess.TimeoutExpired:
+            try:
+                if srv.poll() is None:
+                    srv.kill()
+            finally:
+                srv.wait(timeout=5)
+            raise
+    return code
+
+
 @contextmanager
 def _pd_reference(command, base_ident):
     deadline = time.monotonic() + 20.0
@@ -844,7 +862,7 @@ def _pd_reference(command, base_ident):
                 stderr=subprocess.STDOUT,
             )
         code = None
-        collected = False
+        primary = None
         try:
             while time.monotonic() < deadline:
                 published = base_ident.is_file()
@@ -852,7 +870,6 @@ def _pd_reference(command, base_ident):
                 if code is None:
                     if published:
                         yield proxy_p
-                        collected = True
                         return
                     time.sleep(0.05)
                     continue
@@ -875,13 +892,26 @@ def _pd_reference(command, base_ident):
                 break
             else:
                 raise AssertionError("PD reference startup timed out")
+        except BaseException as exc:
+            primary = exc
+            raise
         finally:
             if code is None:
-                srv.terminate()
-                code = srv.wait(timeout=15)
-                if collected and code != 0:
-                    text = log.read_text(encoding="utf-8", errors="replace")
-                    raise AssertionError(f"PD reference exited {code}: {text}")
+                try:
+                    code = _stop_pd_reference(srv)
+                    if code != 0:
+                        text = log.read_text(encoding="utf-8", errors="replace")
+                        raise AssertionError(f"PD reference exited {code}: {text}")
+                except Exception as cleanup:
+                    if primary is None:
+                        raise
+                    while cleanup is not None and cleanup is not primary:
+                        detail = f"PD reference cleanup failed: {cleanup}"
+                        if hasattr(primary, "add_note"):
+                            primary.add_note(detail)
+                        else:  # Python 3.10
+                            print(detail, file=sys.stderr)
+                        cleanup = cleanup.__context__
 
 
 @pytest.mark.parametrize(
@@ -925,11 +955,25 @@ def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, su
 
 
 @pytest.mark.parametrize("collection_failed", [False, True])
-def test_pd_reference_cleanup_failure_after_identity(tmp_path, monkeypatch, collection_failed):
+@pytest.mark.parametrize(
+    ("fault", "error", "message"),
+    [
+        ("exit86", AssertionError, "exited 86: 1P1D cleanup failed"),
+        ("terminate", PermissionError, "termination denied"),
+        ("timeout", subprocess.TimeoutExpired, "timed out"),
+    ],
+)
+def test_pd_reference_cleanup_failure_after_identity(
+    tmp_path, monkeypatch, capsys, collection_failed, fault, error, message,
+):
     identity = tmp_path / "identity.json"
     process = Mock()
     process.poll.return_value = None
-    process.wait.return_value = 86
+    process.wait.return_value = 86 if fault == "exit86" else 0
+    if fault == "terminate":
+        process.terminate.side_effect = PermissionError(message)
+    if fault == "timeout":
+        process.wait.side_effect = [subprocess.TimeoutExpired("pd-reference", 75), -9]
 
     def launch(argv, *, stdout, **kwargs):
         identity.touch()
@@ -937,14 +981,22 @@ def test_pd_reference_cleanup_failure_after_identity(tmp_path, monkeypatch, coll
         return process
 
     monkeypatch.setattr(subprocess, "Popen", launch)
-    error = RuntimeError if collection_failed else AssertionError
-    message = "collection failed" if collection_failed else "exited 86: 1P1D cleanup failed"
-    with pytest.raises(error, match=message), _pd_reference([], identity):
+    failure = RuntimeError("collection failed")
+    with (
+        pytest.raises(RuntimeError if collection_failed else error) as caught,
+        _pd_reference([], identity),
+    ):
         if collection_failed:
-            raise RuntimeError("collection failed")
-    process.poll.assert_called_once()
-    process.terminate.assert_called_once()
-    process.wait.assert_called_once_with(timeout=15)
+            raise failure
+    if collection_failed:
+        assert caught.value is failure
+        assert message in "\n".join(getattr(failure, "__notes__", ())) + capsys.readouterr().err
+    else:
+        assert message in str(caught.value)
+    expected = [call.poll(), call.terminate(), call.wait(timeout=75)]
+    if fault == "timeout":
+        expected.extend([call.poll(), call.kill(), call.wait(timeout=5)])
+    assert process.method_calls == expected
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX PD launcher and bind semantics")
