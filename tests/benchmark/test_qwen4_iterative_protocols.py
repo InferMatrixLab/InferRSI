@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main as cli_main
+from inferrsi.apps.cli.arguments import _session_parser, parser
 from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
@@ -27,6 +28,41 @@ ROOT = Path(__file__).resolve().parents[2]
 TTFT_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu"
 PD_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu"
 TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+
+
+def _benchmark_start_block(path: Path) -> str:
+    text = path.read_bytes().decode("utf-8")
+    match = re.search(r"^(inferrsi session start benchmark .*?)\r?\n```", text, re.M | re.S)
+    assert match, path
+    return match.group(1)
+
+
+@pytest.mark.parametrize("task_dir", [TTFT_TASK_DIR, PD_TASK_DIR], ids=lambda path: path.name)
+@pytest.mark.parametrize("guide", [False, True], ids=["task", "guide"])
+def test_qwen4_documented_benchmark_start(task_dir, guide):
+    task = task_dir / "TASK.md"
+    block = _benchmark_start_block(task)
+    if guide:
+        slug = task_dir.name.removesuffix("-npu")
+        published = _benchmark_start_block(ROOT / "docs/benchmarks" / f"{slug}-benchmark.md")
+        assert published == block
+        block = published
+
+    numbers = {"<N>": "2", "<M>": "60", "<T>": "600"}
+    argv = shlex.split(block.replace("\r\n", "\n").replace("\\\n", ""))[1:]
+    argv = [numbers.get(arg, arg) for arg in argv]
+    expected = (
+        "--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> "
+        "--reference-trial <baseline-dir> --reference-identity <baseline-identity.json>"
+    )
+    if task_dir == PD_TASK_DIR:
+        expected += " --local-ip <host-service-ip> --nic-name <service-network-interface>"
+
+    for build_parser in (parser, _session_parser):
+        args = build_parser().parse_args(argv)
+        assert args.task == task_dir.name
+        assert args.condition == "current-agent-with-rsi"
+        assert args.evaluation_args == expected
 
 
 def _sha256(path: Path) -> str:
