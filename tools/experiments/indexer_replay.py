@@ -10,7 +10,7 @@ from pathlib import Path
 from inferrsi.harness.indexer import resolve_frozen_ranking
 from inferrsi.harness.indexer.find import prepare_find
 from inferrsi.knowledge.atomic.knowledge_find import installed_skill_root, load_corpus
-from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader, reuse_resource_digests
 from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
 from inferrsi.knowledge.atomic.ranking_replay import corpus_digest
 from inferrsi.knowledge.atomic.source_catalog import packaged_skill_id
@@ -191,6 +191,7 @@ def expanded_targets(case):
     return left.keys() & right.keys(), "disputed" if left or right else "no_nomination"
 
 
+@reuse_resource_digests()
 def replay(*, expanded=False):
     manifest, cases, pilot, reviews = load_inputs()
     plan = {"ranking_policy": DEFAULT_RANKING_POLICY.receipt()}
