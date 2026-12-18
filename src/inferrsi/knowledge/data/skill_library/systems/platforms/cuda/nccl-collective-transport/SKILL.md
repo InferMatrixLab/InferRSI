@@ -172,8 +172,10 @@ Never assume NVLink, NVLS, or GPUDirect RDMA is active without logs:
    - `algbw = S / t` varies with rank count `n` and does not represent link speed.
    - `busbw = algbw * factor`: `2*(n-1)/n` for **AllReduce**, `(n-1)/n` for
      **ReduceScatter / AllGather / AlltoAll**, and `1` for **Broadcast / Reduce**.
-   - Separate **small-message latency** (`-b 8 -e 64K`, inspect `time (us)`) from
-     **large-message bandwidth** (`-b 1M -e 1G`, inspect `busbw (GB/s)`).
+   - Separate **small-message latency** (`-b 8 -e 64K -f 2`, inspect `time (us)`) from
+     **large-message bandwidth** (`-b 1M -e 1G -f 2`, inspect `busbw (GB/s)`);
+     omitting `-f` falls back to the default `+1 MiB` additive step (`-b 8 -e 64K`
+     alone only runs `8 B`).
 2. **Diagnose silent fallbacks and topology blocks:**
    - **Silent SHM fallback:** happens when `p2pCanConnect` fails (ACS enabled,
      tight `NCCL_P2P_LEVEL`, or `NCCL_P2P_DISABLE=1`). Note that if NVLink GPUs
