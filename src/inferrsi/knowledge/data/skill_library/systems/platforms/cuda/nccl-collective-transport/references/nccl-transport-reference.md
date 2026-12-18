@@ -25,7 +25,7 @@ CollNet and NVLS `canConnect` return `0` for P2P edges.
   `CU_DEVICE_ATTRIBUTE_MULTICAST_SUPPORTED` and fails on alloc errors (2.29+).
   `NCCL_NVLS_ENABLE=1` with multiple ranks per GPU returns `ncclInvalidUsage`.
 
-## 2. Topology path constants (`src/graph/paths.cc`, `src/graph/topo.cc`)
+## 2. Topology path constants (`src/include/graph.h`, `src/graph/paths.cc`, `src/graph/topo.cc`)
 
 | Constant | Value | String | Scope |
 | --- | --- | --- | --- |
@@ -35,9 +35,10 @@ CollNet and NVLS `canConnect` return `0` for P2P edges.
 | `PATH_C2C` | `3` | `C2C` | Chip-to-Chip (Grace-Hopper/Blackwell) |
 | `PATH_PIX` | `4` | `PIX` | Single PCIe switch |
 | `PATH_PXB` | `5` | `PXB` | Multiple PCIe switches (same host bridge) |
-| `PATH_PXN` | `6` | `PXN` | Peer GPU NIC via NVLink |
-| `PATH_PHB` | `7` | `PHB` | Same PCIe Host Bridge / NUMA node |
-| `PATH_SYS` | `8` | `SYS` | Cross-NUMA (QPI/UPI/xGMI) |
+| `PATH_P2C` | `6` | `P2C` | GPU-NIC via C2C to CPU and PCIe to NIC |
+| `PATH_PXN` | `7` | `PXN` | Peer GPU NIC via NVLink |
+| `PATH_PHB` | `8` | `PHB` | Same PCIe Host Bridge / NUMA node |
+| `PATH_SYS` | `9` | `SYS` | Cross-NUMA (QPI/UPI/xGMI) |
 | `PATH_NET` | `10` | `NET` | Network |
 | `PATH_DIS` | `11` | `DIS` | Disconnected |
 
