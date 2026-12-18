@@ -18,7 +18,7 @@ Source: `man/io_uring_setup.2`, `man/io_uring_register.2`,
 | `IORING_SETUP_SINGLE_ISSUER` | Enables lockless single-submitter fast paths; non-owner submitter fails with `-EEXIST`. |
 | `IORING_SETUP_DEFER_TASKRUN` | Defers completion `task_work` until owner enters kernel waiting for events (`IORING_ENTER_GETEVENTS`). Requires `IORING_SETUP_SINGLE_ISSUER`; incompatible with `IORING_SETUP_SQPOLL`. |
 | `IORING_SETUP_COOP_TASKRUN` | Runs `task_work` cooperatively at user/kernel transitions to reduce IPI interruptions. |
-| `IORING_REGISTER_BUFFERS` (`io_uring_register_buffers`) | Pre-pins user `iovec` buffers for `io_uring_prep_read_fixed` / `write_fixed` (`buf_index`). Cap: **1 GiB per buffer** (`SZ_1G`); anonymous memory; accounts against `RLIMIT_MEMLOCK`; cannot unmap while I/O is in flight. |
+| `IORING_REGISTER_BUFFERS` (`io_uring_register_buffers`) | Pre-pins user `iovec` buffers for `io_uring_prep_read_fixed` / `write_fixed` (`buf_index`). Cap: **1 GiB per buffer** (`SZ_1G`, rejected with `-EFAULT` in `io_buffer_validate`); anonymous memory; accounts against `RLIMIT_MEMLOCK` (`-ENOMEM` when budget exceeded); cannot unmap while I/O is in flight. |
 | `IORING_REGISTER_FILES` (`io_uring_register_files`) | Fixed-file descriptor table (`IOSQE_FIXED_FILE`) eliminating per-op `fget`/`fput` atomic refcount traffic; sparse updates via `IORING_REGISTER_FILES_UPDATE`. |
 
 ## 2. Linux v6.12 `blk-mq`, NVMe, and `O_DIRECT` contracts (`adc21867`)

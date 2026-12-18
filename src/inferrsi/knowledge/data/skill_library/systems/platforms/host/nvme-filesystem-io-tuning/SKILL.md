@@ -143,8 +143,12 @@ Record the storage baseline before changing any flag or sysfs knob:
      v6.12 is silently ignored (`block/blk-sysfs.c`).
    - **`-EEXIST` on `io_uring_enter`:** another thread submitted to a ring
      created with `IORING_SETUP_SINGLE_ISSUER`.
-   - **`-ENOMEM` on `io_uring_register_buffers`:** single buffer exceeds 1 GiB
-     (`SZ_1G`) or total registered anonymous buffers exceed `RLIMIT_MEMLOCK`.
+   - **`-EFAULT` on `io_uring_register_buffers`:** single buffer exceeds 1 GiB
+     (`SZ_1G` check in `io_buffer_validate`) or spans an invalid user address
+     range; split buffers to `<= 1 GiB` instead of raising `RLIMIT_MEMLOCK`.
+   - **`-ENOMEM` on `io_uring_register_buffers`:** total registered anonymous
+     buffers exceed the `RLIMIT_MEMLOCK` accounting budget or kernel memory
+     allocation fails.
    - **Host RSS / OOM during weight load or KV spill:** buffered I/O filling
      Linux page cache alongside pinned host tensors (double buffering).
    - **Unexpected 100% CPU core burn:** `IORING_SETUP_SQPOLL` kernel thread
