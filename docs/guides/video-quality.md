@@ -41,26 +41,6 @@ This is a palette/layout proxy, **not a complete semantic style detector**.
 VBench fallback assesses its applicable appearance/temporal-style dimensions.
 Pixel passing is a task-authorized similarity rule, not proof of perceptual equivalence.
 
-For a diagnostic run, freeze `--review-proxy-defects` at preparation in gates
-mode. This option applies only to candidate blur and appearance alerts. They
-disable pixel acceptance and force VBench on both sides of the entire selected
-target, unless a hard defect stops generation. Baseline checks, contract errors,
-whole-black videos and other hard failures keep their existing behavior.
-An alert on a video containing even one black frame still rejects that video.
-Inspect `proxy_alerts` by request and frame. A VBench failure still fails.
-An aggregate pass with alerts returns `INCONCLUSIVE` with
-`reason=proxy_review_required` and `vbench_verdict=PASS`. It cannot promote
-the candidate. Missing evidence remains inconclusive. Neither `run` nor
-offline assessment can switch policies on an existing protocol.
-
-Project sessions record a pending review as `quality_status=review_required`,
-`quality_passed=null` and `eligible=false`. The adapter requires the alert list,
-a completed VBench comparison and both hash-verified evidence manifests.
-A missing quality result cannot stand in for a review. In an AB/BA search the
-round keeps its performance data and the next candidate can be tried. A
-sequential session keeps its existing rule for inconclusive attempts and
-blocks pending retry. Neither path offers a manual override.
-
 To keep pixel shortcuts during search and verify the independent final,
 freeze `--require-vbench final` with `video-quality prepare --quality-mode gates`.
 Use `--require-vbench always` to measure agreement during search as well.
@@ -70,8 +50,7 @@ A scored candidate reports `pixel_shortcut_eligible` when the comparison
 completes. A true value means every screen would have passed without scoring.
 The complete score determines the quality verdict in that case.
 
-Both options work with `--review-proxy-defects`. A proxy alert still blocks
-promotion even if the score passes. Budget for scoring both sides on the first
+Budget for scoring both sides on the first
 fallback. Subsequent comparisons can reuse the verified baseline score.
 
 In gates mode, `run --full-target` bypasses the pixel shortcut. Hard defects

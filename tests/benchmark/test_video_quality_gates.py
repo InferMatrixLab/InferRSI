@@ -46,7 +46,6 @@ def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811 -- share
                       prompt_count=2, seed_count=1, first_seed=42, selection_seed=19,
                       max_loss_pct=loss, scorer_python=Path(sys.executable), scorer_runtime_root=[],
                       quality_mode="gates", output_dtype="uint8", min_psnr_db=45, min_ssim=.995,
-                      review_proxy_defects=kind == "review",
                       require_vbench=kind if kind in ("always", "final") else None,
                       min_sharpness_ratio=.2, max_style_distance=.25))
     return protocol, baseline, candidate, cache, output
@@ -63,16 +62,14 @@ def test_cli_gates_require_task_thresholds_and_output_dtype(tmp_path):
     assert missing_loss.value.code == 2
     args = parser.parse_args([*command, "--max-loss-pct", "1"])
     assert args.quality_mode == "gates" and args.seed_count == 1 and args.risk_pct is None
-    assert args.review_proxy_defects is False and args.require_vbench is None
+    assert args.require_vbench is None
     score = parser.parse_args([*command, "--max-loss-pct", "1", "--require-vbench", "final"])
     assert score.require_vbench == "final"
     score.quality_mode = "full"
     with pytest.raises(ValueError, match="requires --quality-mode gates"):
         prepare(score)
-    invalid = parser.parse_args([*command, "--max-loss-pct", "1", "--quality-mode", "full",
-                                 "--review-proxy-defects"])
-    with pytest.raises(ValueError, match="requires --quality-mode gates"):
-        prepare(invalid)
+    with pytest.raises(SystemExit):
+        parser.parse_args([*command, "--max-loss-pct", "1", "--review-proxy-defects"])
     with pytest.raises(ValueError, match="--min-psnr-db.*--min-ssim.*--min-sharpness-ratio"
                                         ".*--max-style-distance"):
         prepare(args)
@@ -230,77 +227,6 @@ def test_first_defect_rejects_and_stops_future_generation(gates_fixture, defect)
     assert assessment(gates_fixture, result)["verdict"] == "FAIL"
 
 
-def test_review_only_changes_candidate_frame_alerts(monkeypatch):
-    from inferrsi.benchmark.video_quality_gates import _assess_screen
-
-    gates = video_rules.OutputGates(45, 0.995, 0.2, 0.25, "uint8")
-    plan = {"review_proxy_defects": True}
-    report = {"version": video_rules.VERSION, "black_video": False, "frames": [
-        {"index": 0, "psnr_db": "inf", "ssim": 1, "sharpness_ratio": 0.1,
-         "style_distance": 0, "black": False}]}
-    assert _assess_screen(plan, report, gates, baseline=False)["verdict"] == "CONTINUE"
-    assert _assess_screen(plan, report, gates, baseline=True)["verdict"] == "FAIL"
-    assert _assess_screen({}, report, gates, baseline=False)["verdict"] == "FAIL"
-    contract = {**report, "contract_errors": ["blurred_frame:0"], "frames": []}
-    assert _assess_screen(plan, contract, gates, baseline=False)["verdict"] == "FAIL"
-    other = {"verdict": "FAIL", "defects": ["blurred_frame:0", "unknown_frame:0"]}
-    monkeypatch.setattr(video_rules, "assess_pair", lambda *args: other)
-    assert _assess_screen(plan, report, gates, baseline=False) == other
-
-
-@pytest.mark.parametrize("gates_fixture", ["review"], indirect=True)
-@pytest.mark.parametrize("quality,alert,verdict", [
-    (1, {"sharpness": 0}, "INCONCLUSIVE"),
-    (1, {"style": 0.8}, "INCONCLUSIVE"),
-    (0.96, {"style": 0.8, "sharpness": 0}, "FAIL"),
-])
-def test_proxy_review_replays_full_target_without_promoting(gates_fixture, quality, alert,
-                                                            verdict):
-    plan = vbench.read(gates_fixture[0] / "quality.json")
-    assert plan["review_proxy_defects"] is True
-    write_json(gates_fixture[2] / "config.json", {"quality": quality, **alert})
-    result = run_fixture(gates_fixture)
-    assert result["verdict"] == verdict
-    assert result["quality_passed"] is (False if verdict == "FAIL" else None)
-    assert result["vbench_verdict"] == ("FAIL" if verdict == "FAIL" else "PASS")
-    assert result["pixel_shortcut_eligible"] is False
-    assert result["vbench_status"] == "performed"
-    assert result["completed"] == {"videos": 2, "dimensions": 16}
-    assert set(result["proxy_alerts"]) == {r["id"] for r in plan["requests"]}
-    for defects in result["proxy_alerts"].values():
-        assert len(defects) == 8 * len(alert)
-    replay = assessment(gates_fixture, result)
-    assert replay["verdict"] == verdict
-    assert replay["proxy_alerts"] == result["proxy_alerts"]
-    if quality == 1:
-        assert replay["reason"] == "proxy_review_required"
-    switched = {key: value for key, value in plan.items() if key != "review_proxy_defects"}
-    invalid = vbench.assess(switched, Path(result["baseline_evidence"]).parent,
-                            Path(result["candidate_evidence"]).parent,
-                            result["baseline_identity"], result["candidate_identity"])
-    assert invalid["verdict"] == "INCONCLUSIVE" and "protocol" in invalid["detail"]
-    # Rewriting the completion route cannot turn an alert into pixel acceptance.
-    manifest = Path(result["candidate_evidence"])
-    data = vbench.read(manifest)
-    write_json(manifest, {**data, "route": "pixels"})
-    assert assessment(gates_fixture, result)["reason"] == "incomplete_or_invalid_quality_evidence"
-    data["evidence"].pop("steps/score/result.json")
-    write_json(manifest, data)
-    assert assessment(gates_fixture, result)["reason"] == "incomplete_or_invalid_quality_evidence"
-
-
-@pytest.mark.parametrize("gates_fixture", ["review"], indirect=True)
-@pytest.mark.parametrize("hard", [{"black": True}, {"black_at": 3},
-                                  {"nonfinite": 1, "no_media": True}])
-def test_proxy_review_keeps_hard_defect_early_stop(gates_fixture, hard):
-    write_json(gates_fixture[2] / "config.json", {"quality": 1, "style": 1, **hard})
-    result = run_fixture(gates_fixture)
-    assert result["verdict"] == "FAIL" and result["reason"] == "output_defect"
-    assert result["completed"] == {"videos": 1, "dimensions": 0}
-    assert not list(gates_fixture[4].rglob("steps/score"))
-    assert assessment(gates_fixture, result)["verdict"] == "FAIL"
-
-
 @pytest.mark.parametrize("quality,verdict", [(0.995, "PASS"), (0.98, "PASS"),
                                             (0.96, "FAIL")])
 def test_fallback_scores_complete_target_reuses_generated_media(gates_fixture, quality, verdict):
@@ -427,81 +353,3 @@ def test_project_session_performance_first_and_rule_gate_final(gates_fixture, ca
     assert result["vbench_status"] == ("performed" if required else "not_performed")
     if required:
         assert result["pixel_shortcut_eligible"] and result["relative_loss_pct"] == pytest.approx(5)
-
-
-@pytest.mark.parametrize("gates_fixture", ["review"], indirect=True)
-def test_project_review_preserves_evidence_and_never_selects(gates_fixture, capsys):
-    from inferrsi.harness.evaluator.project_replay import replay_project_attempt_evidence
-    from inferrsi.harness.manager import read_session_records
-    from tests.apps.test_video_quality_session import start, submit
-
-    root = start(gates_fixture, capsys)
-    candidate = gates_fixture[2]
-    write_json(candidate / "config.json", {"quality": 1, "latency": 5, "sharpness": 0.1})
-    observation = submit(root, candidate, capsys)
-    result = observation["assessment"]
-    assert result["status"] == "completed" and result["verdict"] == "INCONCLUSIVE"
-    assert result["reason"] == "proxy_review_required"
-    assert result["quality_status"] == "review_required"
-    assert result["quality_passed"] is None and result["eligible"] is False
-    assert result["speedup"] == 2
-    assert observation["selection"]["outcome"] == "not_eligible"
-    retained = "execution/quality-candidate/candidate-evidence/completed.json"
-    assert retained in result["evidence_files"]
-    replay = replay_project_attempt_evidence(root, observation["path"])
-    assert replay["status"] == "verified" and replay["assessment"] == result
-    _, state, _ = read_session_records(root)
-    assert state["best"]["kind"] == "baseline"
-    write_json(candidate / "config.json", {"quality": 1, "latency": 6})
-    assert submit(root, candidate, capsys)["assessment"]["verdict"] == "PASS"
-
-
-@pytest.mark.parametrize("change,reason", [
-    ({}, "proxy_review_required"),
-    ({"quality_passed": True}, "invalid_quality_review"),
-    ({"reason": "within_budget", "quality_passed": True}, "invalid_quality_review"),
-    ({"reason": "within_budget", "quality_passed": True, "verdict": "PASS"},
-     "invalid_quality_review"),
-    ({"reason": "score_unavailable", "quality_passed": True, "proxy_alerts": {}},
-     "invalid_quality_review"),
-    ({"proxy_alerts": {}}, "invalid_quality_review"),
-    ({"vbench_verdict": "FAIL"}, "invalid_quality_review"),
-    ({"retained_evidence": {}}, "invalid_quality_review"),
-    ({"reason": "score_unavailable"}, "missing_boolean_quality_evidence"),
-])
-def test_sequential_review_needs_an_explicit_completed_comparison(tmp_path, change, reason):
-    from inferrsi.harness.evaluator.project import assess_project_sequential, project_side_steps
-
-    settings = {"quality_command": [], "measure_command": [], "metric_key": "metric",
-                "quality_benchmark": "vbench-fixed-target-v1", "quality_key": "quality_passed",
-                "quality_order": "after_performance", "warmups": 0, "repetitions": 1}
-    execution = {"steps": [], "source_checks": []}
-    for step in project_side_steps(settings, "candidate"):
-        name = step["id"]
-        folder = tmp_path / "execution" / name
-        folder.mkdir(parents=True)
-        execution["steps"].append({"id": name, "status": "completed", "cleanup_verified": True})
-        execution["source_checks"].append({"step": name, "verified": True})
-        if step["phase"] == "measurement":
-            write_json(folder / "result.json", {"metric": 5})
-            continue
-        retained = {}
-        for side in ("baseline", "candidate"):
-            path = folder / (side + "-evidence") / "completed.json"
-            path.parent.mkdir()
-            write_json(path, {})
-            retained[path.relative_to(folder).as_posix()] = sha256(path)
-        write_json(folder / "result.json", {
-            "dataset": settings["quality_benchmark"], "assessment_basis": "video-output-gates-v1",
-            "verdict": "INCONCLUSIVE", "quality_passed": None, "reason": "proxy_review_required",
-            "proxy_alerts": {"a": ["blurred_frame:0"]}, "retained_evidence": retained,
-            "vbench_status": "performed", "vbench_verdict": "PASS", **change})
-    result = assess_project_sequential(tmp_path, settings, execution, parent_value=10,
-                                       initial_value=10, cumulative_regression_limit=0)
-    assert result["reason"] == reason and result["verdict"] == "INCONCLUSIVE"
-    assert result["quality_passed"] is None
-    if change:
-        assert result["status"] == "infrastructure_failure"
-    else:
-        assert result["status"] == "completed" and result["eligible"] is False
-        assert result["score"] == 5

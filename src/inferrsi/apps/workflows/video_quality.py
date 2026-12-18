@@ -35,9 +35,6 @@ def prepare(args):
     mode = getattr(args, "quality_mode", "full")
     if mode not in ("gates", "full"):
         raise ValueError("Unknown video quality mode")
-    review = getattr(args, "review_proxy_defects", False)
-    if type(review) is not bool or (review and mode != "gates"):
-        raise ValueError("--review-proxy-defects requires --quality-mode gates")
     required = getattr(args, "require_vbench", None)
     if required is not None and (mode != "gates" or required not in ("final", "always")):
         raise ValueError("--require-vbench final|always requires --quality-mode gates")
@@ -101,8 +98,6 @@ def prepare(args):
         plan["generation_mode"] = generation_mode
     if gates is not None:
         plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION)
-        if review:
-            plan["review_proxy_defects"] = True
         if required is not None:
             plan["require_vbench"] = required
     if getattr(args, "risk_pct", None) is not None:
@@ -195,7 +190,6 @@ def prepare(args):
             "seed_count": plan["seed_count"], "videos": len(plan["requests"]),
             "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
             "quality_mode": mode, "output_gates": gates, "generation_mode": generation_mode,
-            **({"review_proxy_defects": True} if review else {}),
             **({"require_vbench": required} if required is not None else {}),
             "quality_order": "after_performance", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
@@ -342,9 +336,6 @@ def register(commands):
     freeze.add_argument("--require-vbench", choices=("final", "always"),
                         help="Require full scores for final or all non-rejected candidates "
                              "even when every frame clears the pixel gates.")
-    freeze.add_argument("--review-proxy-defects", action="store_true",
-                        help="Score blur or appearance alerts on the complete target. "
-                             "An aggregate pass still requires review.")
     freeze.add_argument("--generation-mode", choices=("per_side", "per_request"),
                         default="per_side",
                         help="One generator context per source (default); per_request is legacy")

@@ -138,25 +138,6 @@ def inspect_project_step(
             return {**failure, "reason": "quality_preflight_rejected", "evidence_files": evidence}
         return {"status": "completed", "value": None, "profile": {}, "evidence_files": evidence}
     quality = _value(document, settings["quality_key"])
-    video_quality = definition["phase"] == "quality" and benchmark == "vbench-fixed-target-v1"
-    alerts = document.get("proxy_alerts")
-    if video_quality and quality is True and (alerts or document.get("verdict", "PASS") != "PASS"):
-        return {**failure, "reason": "invalid_quality_review", "evidence_files": evidence}
-    # A pending review requires both retained runs, already hash-checked above.
-    if video_quality and document.get("reason") == "proxy_review_required" and not rejected:
-        if (definition["side"] != "candidate" or settings["quality_key"] != "quality_passed"
-                or document.get("quality_passed", False) is not None
-                or document.get("verdict") != "INCONCLUSIVE"
-                or document.get("assessment_basis") != "video-output-gates-v1"
-                or document.get("vbench_status") != "performed"
-                or document.get("vbench_verdict") != "PASS"
-                or not isinstance(alerts, dict) or not alerts
-                or not all(isinstance(items, list) and items for items in alerts.values())
-                or not {"baseline-evidence/completed.json",
-                        "candidate-evidence/completed.json"} <= retained.keys()):
-            return {**failure, "reason": "invalid_quality_review", "evidence_files": evidence}
-        return {"status": "completed", "quality_passed": None, "quality_status": "review_required",
-                "reason": document["reason"], "evidence_files": evidence}
     bound = settings.get("quality_bound")
     if definition["phase"] == "quality" and bound and quality is True:
         score = _value(document, bound["metric"])
@@ -226,10 +207,7 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
                     "verdict": "FAIL" if failed else "INCONCLUSIVE",
                     "quality_passed": evaluated.get("quality_passed", result["quality_passed"])}
         if definition["phase"] == "quality":
-            result["quality_passed"] = evaluated.get("quality_passed", True)
-            if evaluated.get("quality_status") == "review_required":
-                result.update(reason=evaluated["reason"], quality_status="review_required",
-                              eligible=False)
+            result["quality_passed"] = True
         elif definition["phase"] == "measurement":
             samples.append(evaluated["value"])
     if len(actual) != len(expected):
@@ -237,8 +215,6 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
     value = median(samples)
     if not math.isfinite(value):
         return {**result, "reason": "nonfinite_derived_metric"}
-    if result.get("quality_status") == "review_required":
-        return {**result, "status": "completed", "score": value}
     unit = settings["metric_unit"]
     return {**result, "status": "completed", "verdict": "PASS", "score": value,
             "reason": "fixed_checks_satisfied", "scope": settings["scope"],
@@ -333,7 +309,6 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
     samples = {"baseline": [], "candidate": []}
     profiles = {"baseline": [], "candidate": []}
     candidate_quality = None
-    review = {}
     for definition, record in zip(expected, actual):
         if record.get("id") != definition["id"]:
             return result("infrastructure_failure", "failed_or_mismatched_execution")
@@ -345,9 +320,7 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
                                           if checked.get("quality_passed") is not None
                                           else candidate_quality))
         if definition["phase"] == "quality" and definition["side"] == "candidate":
-            candidate_quality = checked.get("quality_passed", True)
-            if checked.get("quality_status") == "review_required":
-                review["quality_status"] = checked["quality_status"]
+            candidate_quality = True
         if definition["phase"] == "measurement":
             samples[definition["side"]].append(checked["value"])
             profiles[definition["side"]].append(checked["profile"])
@@ -417,8 +390,6 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
             verdict, reason = "INCONCLUSIVE", "final_target_evidence_unavailable"
         elif not passed:
             verdict, reason = "FAIL", "final_performance_target_not_met"
-    if review and verdict == "PASS":
-        verdict, reason = "INCONCLUSIVE", "proxy_review_required"
     accepted = verdict == "PASS"
     point = {"improvement_pct": improvement, "speedup": speedup}
     score, baseline_score, basis = after, before, "candidate_median"
@@ -453,5 +424,4 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
         quality_contract=settings.get(
             "quality_bound", "Only the supplied frozen quality script and its boolean result"),
         environment_qualification="Caller-managed; no automatic hardware isolation claim",
-        **review,
     )

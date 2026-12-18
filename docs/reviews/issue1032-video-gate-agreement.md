@@ -126,8 +126,7 @@ This single constructed example disproves a guarantee of aggregate
 agreement. It cannot estimate the error rate on model candidates. For a
 comparison study use `--require-vbench always` to collect the reference for
 pixel matches. For search with an independently scored final use
-`--require-vbench final`. Either option can be combined with
-`--review-proxy-defects`. A hard rejection still needs independent
+`--require-vbench final`. A hard rejection still needs independent
 collection to establish a reference label.
 
 ## Cost of the decoded screen
