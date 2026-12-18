@@ -92,9 +92,16 @@ def _json(value: dict) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
-def build_catalog(project: Path, source_revision: str) -> dict[str, str]:
+def build_catalog(
+    project: Path, source_revision: str, *, for_package: bool = False,
+) -> dict[str, str]:
     """Render a complete staging set. Only actual Git bytes get Git fingerprints."""
     owners, revision, hashes = _pinned(project, source_revision)
+    if for_package:
+        # Git may reverse checkout filters. Installed readers only see the copied bytes.
+        for path, digest in hashes.items():
+            if hashlib.sha256((project / path).read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Packaged bytes must match their Git fingerprint: {path}")
     registry = _json({"schema_version": 1, "skills": owners.entries})
     snapshot = _source_snapshot.manifest(
         revision, hashes[_source_snapshot.REGISTRY], derived_registry=registry.encode("utf-8"),
