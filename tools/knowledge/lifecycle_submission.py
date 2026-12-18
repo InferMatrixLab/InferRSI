@@ -51,7 +51,7 @@ def _names(values) -> set[str]:
 
 def _feedback(tree: Tree, root: str, files: set[str]) -> set[str]:
     record_id = root.removeprefix("evidence/records/")
-    names = ("record.json", *optimization_records.ARTIFACTS.values())
+    names = ("record.json", *optimization_records.ALL_ARTIFACT_PATHS)
     allowed = {f"{root}/{name}" for name in names}
     if (not root.startswith("evidence/records/")
             or not re.fullmatch(optimization_records.RECORD_ID, record_id)

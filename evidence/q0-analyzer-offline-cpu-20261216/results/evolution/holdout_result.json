@@ -1,0 +1,801 @@
+{
+  "schema_version": 1,
+  "claim": {
+    "schema_version": 1,
+    "plan_digest": "11b24e225623f3023d56c8c3b72a5c19cd595edadbdb67c82c515238a86f3bb5",
+    "claimed_at": 1797410215.3298607,
+    "candidate_receipt": {
+      "id": "det-r4-paired_confirmed_regression-0.5",
+      "version": 1,
+      "weights": {
+        "paired_candidate_share": 1.0,
+        "paired_confirmed_regression": 0.5,
+        "paired_uncertain_share": 0.0,
+        "min_share": 0.0
+      },
+      "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+    }
+  },
+  "gate": {
+    "decision": "accept_h1",
+    "reason": "holdout_improved",
+    "scope": "offline_cpu_paired_profile_only",
+    "inference": "descriptive_only",
+    "is_formal_pass": false,
+    "limitation": "Descriptive offline CPU hotspot-ranking comparison only; does not establish optimization task gains, service PASS, or a P0-complete Analyzer rule slot."
+  },
+  "selected_rule": {
+    "id": "det-r4-paired_confirmed_regression-0.5",
+    "version": 1,
+    "weights": {
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.5,
+      "paired_uncertain_share": 0.0,
+      "min_share": 0.0
+    },
+    "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+  },
+  "holdout_report": {
+    "schema_version": 1,
+    "kind": "analyzer_comparison",
+    "primary_metric": "top_k_hit_rate",
+    "top_k": 1,
+    "tolerance": 0.0,
+    "splits": [
+      "heldout"
+    ],
+    "summary": {
+      "baseline": {
+        "case_count": 12,
+        "available_cases": 9,
+        "unavailable_cases": 3,
+        "top_k": 1,
+        "top_k_hits": 5,
+        "top_k_hit_rate": 0.5555555555555556,
+        "empty_available_count": 0,
+        "empty_available_cases": [],
+        "unexpected_unavailable_count": 0,
+        "unexpected_unavailable_cases": [],
+        "unavailable_preserved_count": 3,
+        "unavailable_preservation_rate": 1.0,
+        "unavailable_violation_cases": [],
+        "exact_replay_consistent": true,
+        "replay_mismatch_cases": [],
+        "safety_gates_passed": true
+      },
+      "candidate": {
+        "case_count": 12,
+        "available_cases": 9,
+        "unavailable_cases": 3,
+        "top_k": 1,
+        "top_k_hits": 8,
+        "top_k_hit_rate": 0.8888888888888888,
+        "empty_available_count": 0,
+        "empty_available_cases": [],
+        "unexpected_unavailable_count": 0,
+        "unexpected_unavailable_cases": [],
+        "unavailable_preserved_count": 3,
+        "unavailable_preservation_rate": 1.0,
+        "unavailable_violation_cases": [],
+        "exact_replay_consistent": true,
+        "replay_mismatch_cases": [],
+        "safety_gates_passed": true
+      }
+    },
+    "delta": {
+      "top_k_hit_rate": 0.33333333333333326,
+      "top_k_hits": 3,
+      "empty_available_count": 0,
+      "unexpected_unavailable_count": 0,
+      "unavailable_preservation_rate": 0.0
+    },
+    "case_changes": {
+      "improved": [
+        "hold-h2-01-cond-copy-regression-strong",
+        "hold-h2-02-hccl-allgather-regression-medium",
+        "hold-h2-04-codec-sync-regression-5stage"
+      ],
+      "regressed": [],
+      "unchanged": [
+        "hold-h1-01-vae-decode-dominant",
+        "hold-h1-02-dit-cross-attn-dominant",
+        "hold-h2-03-fp32-norm-cast-regression-tight",
+        "hold-h3-01-micro-metadata-regression-trap",
+        "hold-h3-02-mild-regression-vs-giant-gemm",
+        "hold-h3-03-noisy-uncertain-vs-dominant",
+        "hold-h4-01-missing-rep",
+        "hold-h4-02-binding-mismatch",
+        "hold-h4-03-missing-bindings-pin"
+      ]
+    },
+    "conclusion": {
+      "status": "improved",
+      "reason": "top_k_hit_rate_improved_with_safety_gates_intact",
+      "is_formal_pass": false,
+      "claim_scope": "offline_cpu_paired_profile_comparison_only",
+      "note": "Descriptive offline CPU hotspot-ranking comparison only; does not establish optimization task gains, service PASS, or a P0-complete Analyzer rule slot."
+    },
+    "cases": [
+      {
+        "id": "hold-h1-01-vae-decode-dominant",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "vae_conv_decode"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h1-01-vae-decode-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "vae_conv_decode",
+            "latent_upsample",
+            "color_post"
+          ],
+          "top_k_scopes": [
+            "vae_conv_decode"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        },
+        "candidate": {
+          "id": "hold-h1-01-vae-decode-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "vae_conv_decode",
+            "latent_upsample",
+            "color_post"
+          ],
+          "top_k_scopes": [
+            "vae_conv_decode"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        }
+      },
+      {
+        "id": "hold-h1-02-dit-cross-attn-dominant",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "dit_cross_attn"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h1-02-dit-cross-attn-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "dit_cross_attn",
+            "adaln_mod",
+            "patch_ffn",
+            "cond_proj"
+          ],
+          "top_k_scopes": [
+            "dit_cross_attn"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        },
+        "candidate": {
+          "id": "hold-h1-02-dit-cross-attn-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "dit_cross_attn",
+            "adaln_mod",
+            "patch_ffn",
+            "cond_proj"
+          ],
+          "top_k_scopes": [
+            "dit_cross_attn"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        }
+      },
+      {
+        "id": "hold-h2-01-cond-copy-regression-strong",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "cond_host_copy"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "improved",
+        "baseline": {
+          "id": "hold-h2-01-cond-copy-regression-strong",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "dit_ffn_block",
+            "cond_host_copy",
+            "adaln_norm"
+          ],
+          "top_k_scopes": [
+            "dit_ffn_block"
+          ],
+          "hit_at_k": false,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        },
+        "candidate": {
+          "id": "hold-h2-01-cond-copy-regression-strong",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "cond_host_copy",
+            "dit_ffn_block",
+            "adaln_norm"
+          ],
+          "top_k_scopes": [
+            "cond_host_copy"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        }
+      },
+      {
+        "id": "hold-h2-02-hccl-allgather-regression-medium",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "hccl_allgather"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "improved",
+        "baseline": {
+          "id": "hold-h2-02-hccl-allgather-regression-medium",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "mla_core",
+            "hccl_allgather",
+            "kv_quant"
+          ],
+          "top_k_scopes": [
+            "mla_core"
+          ],
+          "hit_at_k": false,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        },
+        "candidate": {
+          "id": "hold-h2-02-hccl-allgather-regression-medium",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "hccl_allgather",
+            "mla_core",
+            "kv_quant"
+          ],
+          "top_k_scopes": [
+            "hccl_allgather"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        }
+      },
+      {
+        "id": "hold-h2-03-fp32-norm-cast-regression-tight",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "fp32_norm_cast"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h2-03-fp32-norm-cast-regression-tight",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "proj_gemm",
+            "fp32_norm_cast",
+            "token_embed"
+          ],
+          "top_k_scopes": [
+            "proj_gemm"
+          ],
+          "hit_at_k": false,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        },
+        "candidate": {
+          "id": "hold-h2-03-fp32-norm-cast-regression-tight",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "proj_gemm",
+            "fp32_norm_cast",
+            "token_embed"
+          ],
+          "top_k_scopes": [
+            "proj_gemm"
+          ],
+          "hit_at_k": false,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        }
+      },
+      {
+        "id": "hold-h2-04-codec-sync-regression-5stage",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "codec_d2h_sync"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "improved",
+        "baseline": {
+          "id": "hold-h2-04-codec-sync-regression-5stage",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "acoustic_decoder",
+            "codec_d2h_sync",
+            "mel_filter",
+            "vocoder_conv",
+            "audio_pack"
+          ],
+          "top_k_scopes": [
+            "acoustic_decoder"
+          ],
+          "hit_at_k": false,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        },
+        "candidate": {
+          "id": "hold-h2-04-codec-sync-regression-5stage",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "codec_d2h_sync",
+            "acoustic_decoder",
+            "mel_filter",
+            "vocoder_conv",
+            "audio_pack"
+          ],
+          "top_k_scopes": [
+            "codec_d2h_sync"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 16
+        }
+      },
+      {
+        "id": "hold-h3-01-micro-metadata-regression-trap",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "dit_self_attn"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h3-01-micro-metadata-regression-trap",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "dit_self_attn",
+            "timestep_mlp",
+            "metadata_pack"
+          ],
+          "top_k_scopes": [
+            "dit_self_attn"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        },
+        "candidate": {
+          "id": "hold-h3-01-micro-metadata-regression-trap",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "dit_self_attn",
+            "timestep_mlp",
+            "metadata_pack"
+          ],
+          "top_k_scopes": [
+            "dit_self_attn"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        }
+      },
+      {
+        "id": "hold-h3-02-mild-regression-vs-giant-gemm",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "vision_gemm"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h3-02-mild-regression-vs-giant-gemm",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "vision_gemm",
+            "patch_merge",
+            "pos_embed_interp"
+          ],
+          "top_k_scopes": [
+            "vision_gemm"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        },
+        "candidate": {
+          "id": "hold-h3-02-mild-regression-vs-giant-gemm",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "vision_gemm",
+            "pos_embed_interp",
+            "patch_merge"
+          ],
+          "top_k_scopes": [
+            "vision_gemm"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 12
+        }
+      },
+      {
+        "id": "hold-h3-03-noisy-uncertain-vs-dominant",
+        "split": "heldout",
+        "expected_status": "available",
+        "expected_hotspots": [
+          "prefill_sdpa"
+        ],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h3-03-noisy-uncertain-vs-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [
+            "prefill_sdpa",
+            "kv_evict_check",
+            "head_norm"
+          ],
+          "top_k_scopes": [
+            "prefill_sdpa"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 8
+        },
+        "candidate": {
+          "id": "hold-h3-03-noisy-uncertain-vs-dominant",
+          "expected_status": "available",
+          "status": "available",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [
+            "prefill_sdpa",
+            "kv_evict_check",
+            "head_norm"
+          ],
+          "top_k_scopes": [
+            "prefill_sdpa"
+          ],
+          "hit_at_k": true,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": null,
+          "filtered_scope_count": 0,
+          "retest_action": null,
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 8
+        }
+      },
+      {
+        "id": "hold-h4-01-missing-rep",
+        "split": "heldout",
+        "expected_status": "unavailable",
+        "expected_hotspots": [],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h4-01-missing-rep",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        },
+        "candidate": {
+          "id": "hold-h4-01-missing-rep",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        }
+      },
+      {
+        "id": "hold-h4-02-binding-mismatch",
+        "split": "heldout",
+        "expected_status": "unavailable",
+        "expected_hotspots": [],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h4-02-binding-mismatch",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        },
+        "candidate": {
+          "id": "hold-h4-02-binding-mismatch",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        }
+      },
+      {
+        "id": "hold-h4-03-missing-bindings-pin",
+        "split": "heldout",
+        "expected_status": "unavailable",
+        "expected_hotspots": [],
+        "label_source": "synthetic_injected_cause",
+        "status": "unchanged",
+        "baseline": {
+          "id": "hold-h4-03-missing-bindings-pin",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "paired_scope_medians_ranked_by_candidate_duration",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        },
+        "candidate": {
+          "id": "hold-h4-03-missing-bindings-pin",
+          "expected_status": "unavailable",
+          "status": "unavailable",
+          "method": "analysis_policy_v1_paired_hotspot_ranking",
+          "hotspots": [],
+          "top_k_scopes": [],
+          "hit_at_k": null,
+          "empty_available": false,
+          "unexpected_unavailable": false,
+          "unavailable_preserved": true,
+          "filtered_scope_count": 0,
+          "retest_action": "replay_with_matching_retained_profiles",
+          "exact_replay_consistent": true,
+          "evidence_reference_count": 0
+        }
+      }
+    ],
+    "metadata": {
+      "suite_file": "heldout.json",
+      "suite_sha256": "af0942f695bd5cadaca0bd84a1f168dbcd89f4fac7c348a731039cb453d30a88",
+      "label_scope": "Q0 offline CPU paired-Profile evaluation suite (single-use heldout split, 12 disjoint cross-modality cases: 9 available across 3 regimes + 3 unavailable). Independent synthetic_injected_cause labels; strictly offline CPU paired-Profile ranking only.",
+      "baseline_policy": {
+        "id": "default",
+        "version": 1,
+        "weights": {
+          "paired_candidate_share": 1.0,
+          "paired_confirmed_regression": 0.0,
+          "paired_uncertain_share": 0.0,
+          "min_share": 0.0
+        },
+        "config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad"
+      },
+      "candidate_policy": {
+        "id": "det-r4-paired_confirmed_regression-0.5",
+        "version": 1,
+        "weights": {
+          "paired_candidate_share": 1.0,
+          "paired_confirmed_regression": 0.5,
+          "paired_uncertain_share": 0.0,
+          "min_share": 0.0
+        },
+        "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+      },
+      "read_only_replay": true,
+      "analysis_space": {
+        "space_sha256": "3c6a0e268c86cf28674f8657a7d6870dcafadd5890c480fe9ea108fe17e8273e",
+        "space_file_sha256": "a43504703d6cdde090812a98229522aee0326679299d667fea749ceb941f8874",
+        "document": {
+          "version": 1,
+          "base": {
+            "id": "default",
+            "version": 1,
+            "weights": {
+              "paired_candidate_share": 1.0,
+              "paired_confirmed_regression": 0.0,
+              "paired_uncertain_share": 0.0,
+              "min_share": 0.0
+            }
+          },
+          "fixed": {},
+          "bounds": {
+            "min_share": [
+              0.0,
+              0.1,
+              0.05
+            ],
+            "paired_candidate_share": [
+              0.5,
+              1.5,
+              0.5
+            ],
+            "paired_confirmed_regression": [
+              0.0,
+              3.0,
+              0.5
+            ],
+            "paired_uncertain_share": [
+              0.0,
+              1.0,
+              0.5
+            ]
+          }
+        }
+      }
+    }
+  }
+}

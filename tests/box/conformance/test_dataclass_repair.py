@@ -4,14 +4,16 @@ import gc
 import importlib
 import inspect
 import sys
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from types import ModuleType
+from typing import get_type_hints
 from uuid import uuid4
 
 import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
+from inferrsi.box.kernel.field_annotations import annotation_binding_lines
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.protocol import Identity
@@ -41,19 +43,22 @@ def participant(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     boxes = []
 
-    def start(source=BASE, *, existing=True):
+    def start(source=BASE, *, existing=True, caches=None, auto_bind=False):
         name = "dataclass_repair_" + uuid4().hex[:8]
         (tmp_path / f"{name}.py").write_text(source, encoding="utf-8")
         mod = importlib.import_module(name)
         root = [mod.Metadata(3), mod.Metadata(4)] if existing else []
         state = State()
-        managed = ManagedModule(tmp_path, mod, discover_targets(tmp_path, mod))
+        managed = ManagedModule(
+            tmp_path, mod, discover_targets(tmp_path, mod), annotation_caches=caches,
+        )
         endpoint = Endpoint(
             Identity("cpu", "lease", name, 0, "start"),
             {name: managed},
             {"read": lambda tokens: mod.Metadata(tokens).read()},
             state,
             repair_root=root,
+            auto_bind_modules=auto_bind,
         )
         box = Box(LocalLab(endpoint))
         boxes.append((name, box))
@@ -228,3 +233,212 @@ def test_dataclass_failed_install_restores_source_and_fields(participant):
     assert tuple(f.name for f in fields(mod.Metadata)) == ("tokens",)
     assert state.requests == 5
     assert box.check("read", 8)["details"]["output"] == 8
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("is_dataclass", [False, True])
+def test_existing_annotation_matches_cold_and_preserves_identity(
+    participant, monkeypatch, deferred, is_dataclass,
+):
+    source = BASE if is_dataclass else BASE.replace("@dataclass\n", "")
+    if deferred:
+        source = "from __future__ import annotations\n" + source
+    cached = {}
+    mod, live, _, _, box = participant(
+        source, existing=is_dataclass, caches={"Metadata": (lambda: cached,)}, auto_bind=True,
+    )
+    owner = mod.Metadata
+    mapping = owner.__annotations__
+    constructor = owner.__init__
+    field = fields(owner)[0] if is_dataclass else None
+    init_mapping = constructor.__annotations__ if is_dataclass else None
+    snapshot = cached[owner] = get_type_hints(owner)
+    signature = inspect.signature(owner)
+    changed = source.replace("tokens: int", "tokens: int | None")
+    cold = ModuleType("cold_existing_annotations")
+    monkeypatch.setitem(sys.modules, cold.__name__, cold)
+    exec(changed, vars(cold))
+    check_unstarted_edit(source, changed)
+
+    installed = box.install(patch(box, mod.__name__, changed))
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["runtime_targets"] == {mod.__name__: []}
+    assert set(installed["details"]["annotation_writes"][mod.__name__]) == {"Metadata.tokens"}
+    assert owner is mod.Metadata and mapping is owner.__annotations__
+    assert owner.__annotations__ == cold.Metadata.__annotations__
+    assert constructor is owner.__init__ and owner not in cached
+    assert snapshot == {"tokens": int}
+    cached[owner] = get_type_hints(owner)
+    assert cached[owner] == {"tokens": int | None}
+    if is_dataclass:
+        assert field is fields(owner)[0] and field.type is mapping["tokens"]
+        assert init_mapping is constructor.__annotations__
+        assert inspect.signature(owner) == inspect.signature(cold.Metadata)
+        assert live[0].read() == 3
+
+    removed = box.uninstall()
+    assert removed["code"] == "ok", removed
+    assert owner not in cached and snapshot == get_type_hints(owner)
+    assert constructor is owner.__init__ and signature == inspect.signature(owner)
+    assert mapping["tokens"] == ("int" if deferred else int)
+
+
+@pytest.mark.parametrize("annotation", ["print('unexpected')", "InitVar[int]", "ClassVar[int]",
+                                        "KW_ONLY", "Optional[int]", "(int, str)", "None | None"])
+def test_existing_annotation_rejects_dynamic_or_different_field_category(participant, annotation):
+    source = "from dataclasses import InitVar, KW_ONLY\n"
+    source += "from typing import ClassVar, Optional\n" + BASE
+    mod, _, _, _, box = participant(source)
+    field = fields(mod.Metadata)[0]
+    changed = source.replace("tokens: int", "tokens: " + annotation)
+    result = box.install(patch(box, mod.__name__, changed))
+    assert result["code"] == "restart_required", result
+    assert field.type is int and mod.Metadata.__annotations__["tokens"] is int
+
+
+def test_existing_annotation_and_guarded_body_commit_and_reverse_together(participant):
+    source = BASE.replace("    def read(self):\n        return self.tokens\n", """\
+    if True:
+        def read(self):
+            return self.tokens
+    else:
+        def read(self):
+            return self.tokens
+""")
+    mod, live, _, _, box = participant(source, auto_bind=True)
+    parent = live[0].read
+    code = parent.__func__.__code__
+    changed = source.replace("tokens: int", "tokens: int | None").replace(
+        "return self.tokens", "return self.tokens + 10", 1,
+    )
+    installed = box.install(patch(box, mod.__name__, changed))
+    assert installed["code"] == "ok", installed
+    assert parent() == 13 and get_type_hints(mod.Metadata)["tokens"] == int | None
+    assert box.uninstall()["code"] == "ok"
+    assert parent.__func__.__code__ is code and parent() == 3
+    assert get_type_hints(mod.Metadata)["tokens"] is int
+
+
+def test_annotation_uninstall_cannot_restore_a_detached_field(participant):
+    mod, _, _, _, box = participant()
+    installed = box.install(patch(box, mod.__name__, BASE.replace("tokens: int", "tokens: str")))
+    assert installed["code"] == "ok", installed
+    from copy import copy
+
+    fields_by_name = mod.Metadata.__dataclass_fields__
+    detached = fields_by_name["tokens"]
+    fields_by_name["tokens"] = copy(detached)
+    result = box.uninstall()
+    assert result["code"] == "in_doubt" and box.isolated, result
+    assert mod.Metadata.__annotations__["tokens"] is detached.type is str
+
+
+def test_annotation_edit_preserves_unmodified_dataclass_field_categories(participant):
+    source = """\
+from dataclasses import InitVar, KW_ONLY, dataclass
+from typing import ClassVar, Optional
+
+@dataclass
+class Metadata:
+    kind: ClassVar[int] = 1
+    tokens: int
+    seed: InitVar[int] = 0
+    _: KW_ONLY
+    other: Optional[int] = None
+
+    def __post_init__(self, seed):
+        self.tokens += seed
+
+    def read(self):
+        return self.tokens
+"""
+    mod, _, _, _, box = participant(source)
+    owner = mod.Metadata
+    original = inspect.signature(owner)
+    field = fields(owner)[0]
+    snapshot = dict(owner.__annotations__)
+    installed = box.install(patch(box, mod.__name__, source.replace("tokens: int", "tokens: str")))
+    assert installed["code"] == "ok", installed
+    assert fields(owner)[0] is field and field.type is str
+    after = inspect.signature(owner)
+    assert after.parameters["tokens"].annotation is str
+    assert all(after.parameters[name] == original.parameters[name] for name in ("seed", "other"))
+    assert owner(2, 3).read() == 5
+    assert box.uninstall()["code"] == "ok" and owner.__annotations__ == snapshot
+
+
+@pytest.mark.parametrize("scope", ["class", "module", "attribute"])
+def test_immediate_annotation_rejects_a_late_rebinding(participant, scope):
+    source = BASE.replace("@dataclass\n", "")
+    if scope == "class":
+        source = source.replace(
+            "    tokens: int", "    Alias = int\n    tokens: int\n    Alias = str",
+        )
+    elif scope == "module":
+        source = "Alias = int\n" + source + "\nAlias = str\n"
+    else:
+        source = (
+            "from types import ModuleType\nProvider = ModuleType('provider')\n"
+            "Provider.Alias = int\n"
+            + source + "\nProvider.Alias = str\n"
+        )
+    mod, _, _, _, box = participant(source, existing=False)
+    annotation = "Provider.Alias" if scope == "attribute" else "Alias"
+    candidate = source.replace("tokens: int", f"tokens: {annotation}")
+    result = box.install(patch(box, mod.__name__, candidate))
+    assert result["code"] == "restart_required", result
+    assert mod.Metadata.__annotations__ == {"tokens": int}
+
+
+@pytest.mark.parametrize("argument", ["Alias", "UnboundAlias"])
+def test_deferred_generic_annotation_verifies_nested_references(
+    participant, monkeypatch, argument,
+):
+    source = "from __future__ import annotations\nAlias = int\n" + BASE
+    mod, _, _, _, box = participant(source)
+    candidate = source.replace("tokens: int", f"tokens: list[{argument!r}]")
+    result = box.install(patch(box, mod.__name__, candidate))
+    if argument == "Alias":
+        assert result["code"] == "ok", result
+        cold = ModuleType("cold_nested_annotation")
+        monkeypatch.setitem(sys.modules, cold.__name__, cold)
+        exec(candidate, vars(cold))
+        assert mod.Metadata.__annotations__ == cold.Metadata.__annotations__
+        assert get_type_hints(mod.Metadata) == get_type_hints(cold.Metadata)
+        assert box.uninstall()["code"] == "ok"
+    else:
+        assert result["code"] == "restart_required", result
+        assert get_type_hints(mod.Metadata) == {"tokens": int}
+
+
+def test_existing_annotation_does_not_require_a_generated_repr(participant):
+    source = BASE + "\n    def __repr__(self):\n        return f'Metadata<{self.tokens}>'\n"
+    mod, live, _, _, box = participant(source)
+    formatter = mod.Metadata.__repr__
+    candidate = source.replace("tokens: int", "tokens: str")
+    result = box.install(patch(box, mod.__name__, candidate))
+    assert result["code"] == "ok", result
+    assert mod.Metadata.__repr__ is formatter and repr(live[0]) == "Metadata<3>"
+    assert box.uninstall()["code"] == "ok"
+
+
+
+@pytest.mark.parametrize(("assignment", "path"), [
+    ("Provider.Alias = str", ("Provider", "Alias")),
+    ("Provider.Alias = 3", ("Provider", "Alias")),
+    ("torch.npu.Event = None", ("torch", "npu", "Event")),
+])
+def test_annotation_binding_lines_records_attribute_owner(assignment, path):
+    code = compile("pass\n" + assignment, "<annotations>", "exec")
+    assert annotation_binding_lines(code) == {path: 2}
+
+
+def test_existing_annotation_requires_structural_discovery(participant):
+    mod, _, _, _, box = participant()
+    candidate = patch(box, mod.__name__, BASE.replace("tokens: int", "tokens: str"))
+    refused = box.install(replace(candidate, targets=("Metadata.tokens",)))
+    assert refused["code"] == "restart_required", refused
+    assert refused["details"]["reason"] == "class annotation edits require structural discovery"
+    assert mod.Metadata.__annotations__["tokens"] is int
+    assert box.install(candidate)["code"] == "ok"
+    assert mod.Metadata.__annotations__["tokens"] is str

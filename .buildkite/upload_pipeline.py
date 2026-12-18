@@ -1,5 +1,7 @@
-"""Expand hardware presets before sending the Nightly steps to Buildkite."""
+"""Expand hardware presets before sending test steps to Buildkite."""
 
+import re
+from copy import deepcopy
 from pathlib import Path
 
 import yaml
@@ -16,6 +18,15 @@ def expand(steps, presets):
         hardware = step.pop("mirror_hardwares", None)
         if hardware is not None:
             preset = presets[hardware].copy()
+            suffix = step.get("env", {}).get("INFERRSI_E2E_IMAGE_SUFFIX")
+            if suffix:
+                if not re.fullmatch(r"-[a-z0-9][a-z0-9._-]{0,90}", suffix):
+                    raise ValueError("Invalid image suffix")
+                preset["plugins"] = deepcopy(preset["plugins"])
+                for plugin in preset["plugins"]:
+                    for name, config in plugin.items():
+                        if name.startswith("docker#"):
+                            config["image"] += suffix
             if "secrets" in preset or "secrets" in step:
                 step["secrets"] = {
                     **_secret_mapping(preset.pop("secrets", [])),
@@ -30,7 +41,9 @@ def expand(steps, presets):
 
 
 if __name__ == "__main__":
-    pipeline = yaml.safe_load((PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"))
+    pipeline = yaml.safe_load(
+        (PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"),
+    )
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
     expand(pipeline["steps"], presets)

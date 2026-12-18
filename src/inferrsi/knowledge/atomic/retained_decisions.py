@@ -144,7 +144,9 @@ def _prepare_decision_hit(
             or retained_source is not None and retained_source.name != hit["id"]):
         raise ValueError("Record decision request changed. Repeat Find")
     if retained_source is not None:
-        authority = _retained_reader(authority, retained_source.parent, registered)
+        from .generation import filesystem_root
+
+        authority = _retained_reader(authority, filesystem_root(retained_source.parent), registered)
     inputs = authority._open(ref)
 
     def project(as_of):

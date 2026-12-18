@@ -756,6 +756,7 @@ def _launch_http(
                 f"{MODULE}:TokenLayer.__init__",
                 f"{MODULE}:TokenLayer.adjust",
                 f"{MODULE}:TokenMetadata.__init__",
+                f"{MODULE}:TokenMetadata.offset",
                 f"{MODULE}:TokenMetadata.adjust",
             )
             if structural

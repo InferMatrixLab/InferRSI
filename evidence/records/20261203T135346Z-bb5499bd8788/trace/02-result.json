@@ -1,0 +1,1044 @@
+{
+  "outcome": "undetermined",
+  "final_status": "completed",
+  "assessment": "assessed",
+  "verdict": "INCONCLUSIVE",
+  "provenance": "reconstructed_multi_session",
+  "verification": "unverified",
+  "delivery_accepted": false,
+  "gap_codes": [
+    "EVIDENCE_UNVERIFIED",
+    "NON_NATIVE_MULTI_SESSION",
+    "LOSSLESS_GOAL_NOT_MET",
+    "FP8_LOSSY_T2VA_PARITY",
+    "FP8_REF2VA_REVERIFICATION_PENDING"
+  ],
+  "track_verdicts": {
+    "lossless_bf16": {
+      "best_candidate_id": "R41_cand14_yuv_r11b",
+      "goal_cleared": false,
+      "verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "lossy": false,
+      "summary": "Best verified lossless BF16 stack (cand14-u4 YUV420p) reached 8-step interleaved 6-run mean 26.9551 s (-4.45% vs unverified historical S0_b reference 28.2110 s, gap +154.7 ms to 26.8004 s; single-arm R41b 26.9407 s / -4.50%) and 50-step R44 mean 70.4628 s (-3.74% vs unverified historical S0 reference 73.2010 s, gap +921.9 ms), within the 80 GB deployment memory gate (68.28 / 66.82 GiB)."
+    },
+    "lossy_fp8_path_a": {
+      "best_candidate_id": "R46_R48_cand15_fp8_r12",
+      "goal_cleared": true,
+      "verdict": "INCONCLUSIVE",
+      "quality_verdict": "LOSSY_CAVEAT",
+      "lossy": true,
+      "ref2va_reverified_in_campaign": false,
+      "summary": "Cleared -5% on both 8-step (-10.00%, 25.4706 s vs 28.3007 s, 56.83 GiB) and 50-step (-14.81%, 62.5945 s vs 73.4784 s, 54.81 GiB) with deterministic outputs (PSNR=inf / SSIM=1.0) and MINIMAX_H3_ADALN_OFFLOAD=0. Cross-arm T2VA parity vs BF16 is lossy (26.28 dB / 0.8913 on 8-step; 20.27 dB / 0.7666 on 50-step), and Ref2VA gate evidence (38.4842 dB / 0.974766) is carried over from commit 36285f03 rather than re-run in Round 12."
+    }
+  },
+  "metrics": [
+    {
+      "track": "baseline",
+      "candidate_id": "B0_omni_main_hsdp4",
+      "campaign_round": 0,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        29.7942,
+        29.8812,
+        29.7039
+      ],
+      "mean_s": 29.7931,
+      "median_s": 29.7942,
+      "same_lease_s0_s": 28.3432,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_sglang_main_tp2u2"
+      ],
+      "target_minus_5pct_s": 26.926,
+      "delta_pct_vs_s0": 5.12,
+      "margin_to_gate_ms": 2867.1,
+      "clears_minus_5pct_gate": false,
+      "peak_vram_gib": null,
+      "quality": {
+        "verdict": "NOT_RUN",
+        "determinism": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": null,
+      "notes": "Frozen vLLM-Omni main baseline (USP4 + full HSDP4)."
+    },
+    {
+      "track": "competitor_reference",
+      "candidate_id": "S0_sglang_main_tp2u2",
+      "campaign_round": 0,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        28.3631,
+        28.3651,
+        28.3014
+      ],
+      "mean_s": 28.3432,
+      "median_s": 28.3631,
+      "same_lease_s0_s": 28.3432,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_sglang_main_tp2u2"
+      ],
+      "target_minus_5pct_s": 26.926,
+      "delta_pct_vs_s0": 0.0,
+      "margin_to_gate_ms": 1417.2,
+      "clears_minus_5pct_gate": false,
+      "peak_vram_gib": null,
+      "quality": {
+        "verdict": "NOT_RUN",
+        "determinism": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": null,
+      "notes": "Initial SGLang S0 TP2+U2 reference arm."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R15v7_pure_fa3",
+      "campaign_round": 16,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        28.0764,
+        28.129,
+        28.0502
+      ],
+      "mean_s": 28.0852,
+      "median_s": 28.0764,
+      "same_lease_s0_s": 28.2759,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.8621,
+      "delta_pct_vs_s0": -0.67,
+      "margin_to_gate_ms": 1223.1,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 60.42,
+      "quality": {
+        "verdict": "MARGINAL_BAND",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "BELOW_GUARDRAIL",
+          "psnr_db": 27.13,
+          "ssim": 0.893
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "dit_diffuse_s": 26.28,
+        "post_dit_s": 1.67,
+        "note": "Post-DiT already beat S0 (1.67 vs 2.00 s); DiT trailed S0 (26.28 vs 24.05 s) by +2.23 s."
+      },
+      "notes": "First clean Pure vLLM-Omni (zero sgl_fa3) TP2+U2 arm. B0 parity 27.13 dB / 0.893 sits in S0 band (27.63 dB / 0.899), slightly below the strict 28 dB / 0.90 Rule A guardrail; 50-step blocked by quack daemon-child assert."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R17v8_pure_fa3",
+      "campaign_round": 18,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        28.2503,
+        28.1887,
+        28.1904
+      ],
+      "mean_s": 28.2098,
+      "median_s": 28.1904,
+      "same_lease_s0_s": 28.3306,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.9141,
+      "delta_pct_vs_s0": -0.43,
+      "margin_to_gate_ms": 1295.7,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 60.69,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "PASS",
+          "psnr_db": 28.27,
+          "ssim": 0.9033
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": null,
+      "notes": "Same-lease S0 reference uses S0 median 28.3306 s (S0 run 1 had a 29.6225 s outlier, mean 28.7605 s). First Pure Omni arm clearing Rule A 28 dB / 0.90 guardrail."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R17v8_pure_fa3",
+      "campaign_round": 18,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        72.8737,
+        72.979,
+        72.8377
+      ],
+      "mean_s": 72.8968,
+      "median_s": 72.8737,
+      "same_lease_s0_s": 73.6554,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 69.9726,
+      "delta_pct_vs_s0": -1.03,
+      "margin_to_gate_ms": 2924.2,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 60.24,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "layer_wall_ms": 28.55,
+        "layer_idle_gap_ms": 0.565,
+        "note": "First clean 50-step Pure Omni benchmark after quack daemon-child fix; 0.565 ms/layer idle gap across 2500 layers (~1.41 s recoverable)."
+      },
+      "notes": "Peak VRAM 60.24 GiB taken directly from Track B R3 50-step summary JSON."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R19v9_hub1d",
+      "campaign_round": 19,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        27.6491,
+        27.5755,
+        27.5644
+      ],
+      "mean_s": 27.5963,
+      "median_s": 27.5755,
+      "same_lease_s0_s": 28.3191,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.9031,
+      "delta_pct_vs_s0": -2.55,
+      "margin_to_gate_ms": 693.2,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 63.52,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "PASS",
+          "psnr_db": 30.81,
+          "ssim": 0.9249
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "layer_wall_ms": 63.88,
+        "note": "HUB_FA3_DENSE + 1D QKV-CE + VAE tile CUDA Graph cut 8-step DiT layer wall 65.31 -> 63.88 ms."
+      },
+      "notes": "Largest TP2+U2 jump (-2.55% vs S0) with strong B0 parity (30.81 dB / 0.9249)."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R19v9_hub1d",
+      "campaign_round": 19,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        72.1732,
+        72.1421,
+        72.1213
+      ],
+      "mean_s": 72.1455,
+      "median_s": 72.1421,
+      "same_lease_s0_s": 73.5834,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 69.9042,
+      "delta_pct_vs_s0": -1.95,
+      "margin_to_gate_ms": 2241.3,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 61.38,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": null,
+      "notes": "50-step counterpart of cand9; peak VRAM 61.38 GiB taken directly from Track B R4 50-step summary JSON."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R28a_cand10_best_r7",
+      "campaign_round": 25,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 6,
+      "samples_s": [
+        27.423,
+        27.5302,
+        27.3786,
+        27.4984,
+        27.4314,
+        27.4484
+      ],
+      "mean_s": 27.4517,
+      "median_s": 27.4399,
+      "same_lease_s0_s": 28.3625,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.9444,
+      "delta_pct_vs_s0": -3.21,
+      "margin_to_gate_ms": 507.3,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 63.11,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "post_dit_s": 1.6767,
+        "note": "Interleaved 6-run R28a+R28b (NUMA=0, audio_overlap=0); single-arm R28a mean 27.4439 s; disabling audio_overlap saved 123 ms (t=3.70)."
+      },
+      "notes": "Peak TP2+U2 arm using 6 interleaved samples (R28a + R28b)."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R32_cand12_pure_u4_r9c",
+      "campaign_round": 27,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 6,
+      "samples_s": [
+        27.2019,
+        27.2164,
+        27.1719,
+        27.213,
+        27.1329,
+        27.2021
+      ],
+      "mean_s": 27.1897,
+      "median_s": 27.202,
+      "same_lease_s0_s": 28.2994,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.8844,
+      "delta_pct_vs_s0": -3.92,
+      "margin_to_gate_ms": 305.3,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 66.36,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "PASS",
+          "psnr_db": 33.55,
+          "ssim": 0.9436
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_tp2u2_ms": -161.6,
+        "note": "6-run interleaved R32a+R32b; Pure U4 + AdaLN CPU offload removed TP2 AllReduce and raised SM clocks +40-90 MHz."
+      },
+      "notes": "Architectural pivot to Pure Ulysses4 (TP=1, U=4) + AdaLN CPU offload; single-arm R32b mean 27.1827 s; Step 0 bit-exact."
+    },
+    {
+      "track": "lossless_bf16",
+      "candidate_id": "R32_cand12_pure_u4_r9c",
+      "campaign_round": 27,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        70.9241,
+        70.9187,
+        70.863
+      ],
+      "mean_s": 70.9019,
+      "median_s": 70.9187,
+      "same_lease_s0_s": 73.5204,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 69.8444,
+      "delta_pct_vs_s0": -3.56,
+      "margin_to_gate_ms": 1057.5,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 65.58,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_tp2u2_ms": -915.6,
+        "note": "50-step Pure U4 R34 beat same-lease TP2+U2 control R33 (71.8175 s) by -915.6 ms."
+      },
+      "notes": "50-step Pure U4 pivot (R34); peak VRAM matches cand12-u4 50-step envelope (65.58 GiB measured on R43 control)."
+    },
+    {
+      "track": "lossless_bf16_best",
+      "candidate_id": "R41_cand14_yuv_r11b",
+      "campaign_round": 32,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 6,
+      "samples_s": [
+        27.0686,
+        26.9513,
+        26.8888,
+        26.9434,
+        26.9587,
+        26.9199
+      ],
+      "mean_s": 26.9551,
+      "median_s": 26.9474,
+      "same_lease_s0_s": 28.211,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 26.8004,
+      "delta_pct_vs_s0": -4.45,
+      "margin_to_gate_ms": 154.7,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 68.28,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "PASS",
+          "psnr_db": 33.85,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "PASS",
+          "psnr_db": 48.93,
+          "ssim": 0.9894
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_ctrl_ms": -196.1,
+        "audio_vae_ms": 22.8,
+        "scatter_n_ms": 650.6,
+        "note": "6-run interleaved R41a+R41b mean 26.9551 s (-4.45% vs steady S0_b 28.2110 s, gap +154.7 ms); single-arm R41b mean 26.9407 s (-4.50%, gap +140.3 ms). t2va_parity_vs_bf16 records YUV420p vs RGB24 (R42)."
+      },
+      "notes": "Best verified lossless BF16 8-step arm (7-item cand14-u4 YUV420p); Step 0 CE-Overlap bit-exact."
+    },
+    {
+      "track": "lossless_bf16_best",
+      "candidate_id": "R41_cand14_yuv_r11b",
+      "campaign_round": 32,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        70.6282,
+        70.3745,
+        70.3858
+      ],
+      "mean_s": 70.4628,
+      "median_s": 70.3858,
+      "same_lease_s0_s": 73.201,
+      "reference_binding": "unverified_historical_reference",
+      "reference_control_ids": [],
+      "target_minus_5pct_s": 69.5409,
+      "delta_pct_vs_s0": -3.74,
+      "margin_to_gate_ms": 921.9,
+      "clears_minus_5pct_gate": null,
+      "peak_vram_gib": 66.82,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_ctrl_ms": -213.3,
+        "audio_vae_ms": 15.1,
+        "note": "50-step R44 beat R43 control by -213.3 ms mean / -265.1 ms median; SM clocks dipped ~22-27 MHz under 700 W power cap."
+      },
+      "notes": "Best verified lossless BF16 50-step arm (R44); raw 3-run samples loaded directly from raw_results/r11b/R44_cand14_yuv_50step.json."
+    },
+    {
+      "track": "lossless_bf16_rejected",
+      "candidate_id": "R45_R47_cand15_bf16_r12",
+      "campaign_round": 37,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        27.4532,
+        27.3914,
+        27.3224
+      ],
+      "mean_s": 27.389,
+      "median_s": 27.3914,
+      "same_lease_s0_s": 28.3007,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_a_8step_r12",
+        "S0_b_8step_r12"
+      ],
+      "target_minus_5pct_s": 26.8857,
+      "delta_pct_vs_s0": -3.22,
+      "margin_to_gate_ms": 503.3,
+      "clears_minus_5pct_gate": false,
+      "peak_vram_gib": 67.55,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_cand14_e2e_ms": 433.9,
+        "delta_vs_cand14_dit_ms": 111.7,
+        "delta_vs_cand14_post_dit_ms": 349.6,
+        "note": "Server-log phase split puts +349.6 ms in post-DiT vs +111.7 ms in DiT; co-tenants on other GPUs may contribute."
+      },
+      "notes": "cand15-u4 BF16 regressed +433.9 ms vs cand14-u4 6-run mean and was rejected."
+    },
+    {
+      "track": "lossless_bf16_rejected",
+      "candidate_id": "R45_R47_cand15_bf16_r12",
+      "campaign_round": 37,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        70.9747,
+        70.8162,
+        70.8815
+      ],
+      "mean_s": 70.8908,
+      "median_s": 70.8815,
+      "same_lease_s0_s": 73.4784,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_a_50step_r12",
+        "S0_b_50step_r12"
+      ],
+      "target_minus_5pct_s": 69.8045,
+      "delta_pct_vs_s0": -3.52,
+      "margin_to_gate_ms": 1086.3,
+      "clears_minus_5pct_gate": false,
+      "peak_vram_gib": 66.37,
+      "quality": {
+        "verdict": "PASS",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "ref2va_gate": {
+          "verdict": "NOT_RUN",
+          "carried_over_commit": null,
+          "psnr_db": null,
+          "ssim": null
+        }
+      },
+      "diagnosis": {
+        "delta_vs_cand14_e2e_ms": 428.0,
+        "delta_vs_cand14_dit_ms": 218.4,
+        "delta_vs_cand14_post_dit_ms": 272.2,
+        "note": "Post-DiT (+272.2 ms) and DiT (+218.4 ms) both regressed vs Round 11b R44."
+      },
+      "notes": "cand15-u4 BF16 50-step regressed +428.0 ms vs cand14-u4 R44 and was rejected."
+    },
+    {
+      "track": "lossy_fp8_path_a",
+      "candidate_id": "R46_R48_cand15_fp8_r12",
+      "campaign_round": 38,
+      "scenario": "8-step-209f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        25.5408,
+        25.4492,
+        25.4217
+      ],
+      "mean_s": 25.4706,
+      "median_s": 25.4492,
+      "same_lease_s0_s": 28.3007,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_a_8step_r12",
+        "S0_b_8step_r12"
+      ],
+      "target_minus_5pct_s": 26.8857,
+      "delta_pct_vs_s0": -10.0,
+      "margin_to_gate_ms": -1415.1,
+      "clears_minus_5pct_gate": true,
+      "peak_vram_gib": 56.83,
+      "quality": {
+        "verdict": "LOSSY_CAVEAT",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "BELOW_GUARDRAIL",
+          "psnr_db": 25.25,
+          "ssim": 0.8788
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "FAIL",
+          "psnr_db": 26.28,
+          "ssim": 0.8913
+        },
+        "ref2va_gate": {
+          "verdict": "UNVERIFIED_CARRIED_OVER",
+          "carried_over_commit": "36285f03",
+          "psnr_db": 38.4842,
+          "ssim": 0.974766
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_bf16_ms": -1918.4,
+        "delta_vs_same_lease_bf16_dit_ms": -1903.5,
+        "vram_delta_vs_bf16_gib": -10.72,
+        "note": "Almost entire 1.92 s win over R45 BF16 is inside DiT (-1903.5 ms) with MINIMAX_H3_ADALN_OFFLOAD=0."
+      },
+      "notes": "FP8 Path A clears -5% gate (-10.00% vs S0) with -10.72 GiB VRAM, but cross-arm T2VA parity is lossy and Ref2VA gate is carried over from commit 36285f03."
+    },
+    {
+      "track": "lossy_fp8_path_a",
+      "candidate_id": "R46_R48_cand15_fp8_r12",
+      "campaign_round": 38,
+      "scenario": "50-step-124f",
+      "unit": "s",
+      "sample_count": 3,
+      "samples_s": [
+        62.5558,
+        62.5726,
+        62.655
+      ],
+      "mean_s": 62.5945,
+      "median_s": 62.5726,
+      "same_lease_s0_s": 73.4784,
+      "reference_binding": "bound_control",
+      "reference_control_ids": [
+        "S0_a_50step_r12",
+        "S0_b_50step_r12"
+      ],
+      "target_minus_5pct_s": 69.8045,
+      "delta_pct_vs_s0": -14.81,
+      "margin_to_gate_ms": -7210.0,
+      "clears_minus_5pct_gate": true,
+      "peak_vram_gib": 54.81,
+      "quality": {
+        "verdict": "LOSSY_CAVEAT",
+        "determinism": {
+          "verdict": "PASS",
+          "psnr_db": "inf",
+          "ssim": 1.0
+        },
+        "t2va_parity_vs_b0": {
+          "verdict": "NOT_RUN",
+          "psnr_db": null,
+          "ssim": null
+        },
+        "t2va_parity_vs_bf16": {
+          "verdict": "FAIL",
+          "psnr_db": 20.27,
+          "ssim": 0.7666
+        },
+        "ref2va_gate": {
+          "verdict": "UNVERIFIED_CARRIED_OVER",
+          "carried_over_commit": "36285f03",
+          "psnr_db": 38.4842,
+          "ssim": 0.974766
+        }
+      },
+      "diagnosis": {
+        "delta_vs_same_lease_bf16_ms": -8296.3,
+        "delta_vs_same_lease_bf16_dit_ms": -8286.4,
+        "vram_delta_vs_bf16_gib": -11.56,
+        "note": "Almost entire 8.30 s win over R47 BF16 is inside DiT (-8286.4 ms) with MINIMAX_H3_ADALN_OFFLOAD=0."
+      },
+      "notes": "FP8 Path A clears -5% gate (-14.81% vs S0) with -11.56 GiB VRAM; lossy T2VA parity (20.27 dB / 0.7666) requires fresh upstream Ref2VA re-verification."
+    }
+  ],
+  "prestudies": [
+    {
+      "candidate_id": "P0a_r12_varchunk_prestudy",
+      "campaign_round": 34,
+      "hardware_scope": "4x H200 microbench",
+      "hypothesis": "Non-uniform head chunking [2,4,4,4] + overlapped gather_own_o to hide c0 compute",
+      "bit_exact": true,
+      "measured_impact": {
+        "step50_plain_ms": 2396.1,
+        "step50_overlapped_own_o_ms": 1431.6,
+        "step8_vs_k7_control_ms": 94.8
+      },
+      "decision": "rejected",
+      "leases_saved": 1,
+      "summary": "Regressed +1431.6 to +2396.1 ms over 2500 layers on 50-step and +94.8 ms vs k7 control on 8-step; kept uniform k=7."
+    },
+    {
+      "candidate_id": "P0b_r12_asym_fa3_prestudy",
+      "campaign_round": 35,
+      "hardware_scope": "4x H200 microbench",
+      "hypothesis": "Asymmetric FA3 tail-chunk Q-row offload R2->R0 / R3->R1 for +715.7 ms cross-rank skew",
+      "bit_exact": true,
+      "measured_impact": {
+        "step50_q_off_2560_ms": 152.8,
+        "step50_q_off_5120_ms": 590.5,
+        "step8_q_off_5120_ms": 108.4,
+        "step8_q_off_6400_ms": 146.7
+      },
+      "decision": "rejected",
+      "leases_saved": 1,
+      "summary": "Every tested q_off (2560..6400) regressed due to overshooting 0.40-0.46 ms skew and fast-rank contention; excluded from cand15-u4."
+    },
+    {
+      "candidate_id": "P1_r12_scatter_pdl_prestudy",
+      "campaign_round": 36,
+      "hardware_scope": "1x H200 microbench",
+      "hypothesis": "CUDA C++ half-warp reduction + Hopper PDL replacing Triton scatter_n (650.6 ms on Rank 2)",
+      "bit_exact": true,
+      "measured_impact": {
+        "standalone_gain_us_range": [
+          -32.9,
+          -24.8
+        ],
+        "paired_with_quack_qkv_proj": "slower_than_triton_all_shapes"
+      },
+      "decision": "rejected",
+      "leases_saved": 1,
+      "summary": "Beat Triton standalone by 24.8-32.9 us, but lost to Triton on every shape when paired back-to-back with QuACK qkv_proj GEMM; kept Triton kernel."
+    }
+  ],
+  "candidate_to_pr_map": [
+    {
+      "pr_number": 11759,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11759",
+      "state": "CLOSED",
+      "title": "[Perf][MiniMax-H3] Overlap audio decode with the first MP4 chunk",
+      "related_candidates": [
+        "R26a_cand10_base_r7",
+        "R28a_cand10_best_r7",
+        "R36b_cand13_full_r10"
+      ],
+      "disposition": "Closed on negative evidence: Round 7 interleaved ablation proved audio side-stream overlap regressed E2E by +123 ms (t=3.70)."
+    },
+    {
+      "pr_number": 11761,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11761",
+      "state": "MERGED",
+      "title": "[CI][MiniMax-H3] Add a 50-step A3 perf case for the NPU path",
+      "related_candidates": [
+        "R32_cand12_pure_u4_r9c",
+        "R41_cand14_yuv_r11b"
+      ],
+      "disposition": "Merged: cross-platform 50-step CI/NPU recipe alignment derived from campaign findings."
+    },
+    {
+      "pr_number": 11898,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11898",
+      "state": "MERGED",
+      "title": "[Perf][MiniMax-H3] Drop per-step host work from the AdaLN projection cache",
+      "related_candidates": [
+        "R17v8_pure_fa3",
+        "R32_cand12_pure_u4_r9c"
+      ],
+      "disposition": "Merged: upstreamed AdaLN projection cache host-overhead elimination."
+    },
+    {
+      "pr_number": 11902,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11902",
+      "state": "OPEN",
+      "title": "[Perf][MiniMax-H3] Cut per-step host round trips at the denoise boundary",
+      "related_candidates": [
+        "R32_cand12_pure_u4_r9c",
+        "R41_cand14_yuv_r11b"
+      ],
+      "disposition": "Open: removes per-step host round trips at denoise boundaries."
+    },
+    {
+      "pr_number": 11903,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11903",
+      "state": "OPEN",
+      "title": "[Perf][MiniMax-H3] Route the DiT fc1 through a QuACK gated BF16 GEMM on SM90",
+      "related_candidates": [
+        "R15v7_pure_fa3",
+        "R19v9_hub1d",
+        "R41_cand14_yuv_r11b"
+      ],
+      "disposition": "Open: SM90 QuACK gated BF16 fc1 GEMM routing."
+    },
+    {
+      "pr_number": 11940,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11940",
+      "state": "MERGED",
+      "title": "[Perf][MiniMax-H3] Accelerate Audio VAE with Triton Activation1d and weight_norm folding",
+      "related_candidates": [
+        "R41_cand14_yuv_r11b"
+      ],
+      "disposition": "Merged: upstreamed Audio VAE Triton fusion + weight_norm folding (92.2 -> 22.8 ms on 8-step)."
+    },
+    {
+      "pr_number": 11961,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11961",
+      "state": "OPEN",
+      "title": "[Perf][MiniMax-H3] Pool PinnedChunkRing and optimize pre-DiT initial noise prep",
+      "related_candidates": [
+        "R45_R47_cand15_bf16_r12"
+      ],
+      "disposition": "Open: isolated PinnedChunkRing pooling and pre-DiT noise prep extracted from cand15 work."
+    },
+    {
+      "pr_number": 11977,
+      "url": "https://github.com/vllm-project/vllm-omni/pull/11977",
+      "state": "OPEN",
+      "title": "[CI/Build] Run the MiniMax-H3 50-step GPU case without HSDP and size the adaLN projection cache",
+      "related_candidates": [
+        "R32_cand12_pure_u4_r9c",
+        "R41_cand14_yuv_r11b"
+      ],
+      "disposition": "Open: 50-step GPU CI recipe using Pure U4 without HSDP and tuned AdaLN cache sizing."
+    }
+  ],
+  "knowledge_backflow": {
+    "issue": "https://github.com/InferMatrixLab/InferRSI/issues/1391",
+    "pr": "https://github.com/InferMatrixLab/InferRSI/pull/1396",
+    "merged_commit": "214ef61d8a71c81c3c6c4608c2ba6a66b0e56d5a",
+    "records": [
+      "vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget",
+      "case.h3-rejected-directions"
+    ]
+  }
+}

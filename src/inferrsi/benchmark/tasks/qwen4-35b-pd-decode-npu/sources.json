@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "code_license": "Apache-2.0",
+  "code_license_scope": "Package LICENSE covers task code in this directory only; model checkpoints remain governed by their upstream weights licenses.",
+  "implementation": "Serving-level 1P1D Prefill/Decode disaggregated Decode throughput benchmark task targeting direct edits to a vllm-ascend source checkout under a frozen hardware profile, MooncakeConnectorV2 KV transfer, and OpenAI SSE streaming protocol",
+  "checkpoint_provenance": {
+    "base_model": "Qwen/Qwen4-35B-A3B",
+    "base_model_url": "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B",
+    "quantized_model": "Eco-Tech/Qwen4-35B-A3B-w4a8",
+    "quantized_revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+    "quantizer": "msModelSlim 26.1.0",
+    "quantizer_repo": "https://gitcode.com/Ascend/msmodelslim",
+    "quantizer_commit": "7889bce00c5f84750a51a21c90756db6b128d716",
+    "quantizer_config": "qwen4_w4a8_experts_qsa_w8a8_o_fp_ple_int8.yaml",
+    "weights_license": "Apache-2.0"
+  },
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/Qwen4-35B-A3B.md",
+      "role": "Official A2, A3, and 950DT Section 5.2 Basic PD Separation Deployment parameters using MooncakeConnectorV2 and load_balance_proxy_server_example.py",
+      "inspected": [
+        "docs/source/tutorials/models/Qwen4-35B-A3B.md",
+        "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py"
+      ]
+    },
+    {
+      "url": "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B",
+      "role": "Upstream Qwen4-35B-A3B base model referenced by Eco-Tech/Qwen4-35B-A3B-w4a8 README metadata",
+      "inspected": [
+        "README.md (referenced via quantized checkpoint metadata)"
+      ]
+    },
+    {
+      "url": "https://www.modelscope.cn/models/Eco-Tech/Qwen4-35B-A3B-w4a8",
+      "revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+      "role": "Official tutorial-referenced Apache-2.0 msModelSlim W4A8 quantized Qwen4-35B-A3B checkpoint for A2/A3 series",
+      "inspected": [
+        "config.json",
+        "README.md",
+        "tokenizer_config.json",
+        "tokenization_qwen4.py"
+      ]
+    },
+    {
+      "url": "https://github.com/InferMatrixLab/InferRSI",
+      "role": "Serving-level task CLI structure (prepare / serve / collect / assess), live launch readiness receipt, and session continuity pattern modeled on qwen4-35b-ttft-npu",
+      "inspected": [
+        "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu/benchmark.py",
+        "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu/baseline.py",
+        "src/inferrsi/benchmark/registry.py"
+      ]
+    }
+  ],
+  "decisions": [
+    "Target direct edits to a vllm-ascend source directory (candidate_kind: directory) via PYTHONPATH isolation, source-tree SHA256 + git HEAD capture, and frozen PD proxy script SHA256 parity across baseline and candidate launches",
+    "Manage all three 1P1D processes (Prefill vllm serve, Decode vllm serve, and PD proxy) inside baseline.py with pre-launch port checks across all five API/KV ports, sequential readiness polling, a live session-attestation listener bound to all three children, and POSIX process-group cleanup reaping vllm worker grandchildren on any failure or exit",
+    "Measure concurrent 1P1D Decode output token throughput (sum(completion_tokens) / decode_span_seconds, where decode_span_seconds = (max(last_token_ns) - min(first_token_ns)) / 1e9) across explicit prepare --concurrency cohorts of fixed-length ignore_eos=true decodes (finish_reason == length), enforcing min_improvement_pct on every cohort individually",
+    "Pair throughput cohorts with a deterministic temperature=0 quality probe (ignore_eos=false, finish_reason == stop) verifying lossless P->D hybrid GDN+QSA KV transfer via early, middle, and late Needle recall and non-degenerate output diversity",
+    "Verify real 1P1D execution via Prefill and Decode Prometheus /metrics deltas (Prefill prompt tokens, bounded Prefill generation tokens, Decode generation tokens, and Decode vllm:external_prefix_cache_hits_total >= explicit prepare --min-external-kv-hit-ratio reflecting MooncakeConnectorV2 per-request KV load), failing closed as INCONCLUSIVE if any required counter is absent or renamed",
+    "Default a2 profile uses --max-model-len 524288 (configured for 4x 32 GiB Ascend 910B4 HBM) while enforcing fail-closed rejection of >524288 overrides or reserved_unverified a3/a5 profiles unless --allow-unverified-profile is explicitly passed (and assess returns INCONCLUSIVE for unverified opt-ins)",
+    "Provide optimization.py iterative protocol and benchmark.py evaluate / verify-baseline subcommands accepting cumulative vllm_ascend/-only Git patches encoded as string literals (keeping the PD proxy script under examples/ immutable) while preserving standalone prepare / serve / collect / assess CLI compatibility"
+  ],
+  "qualification": "Offline CPU tests verify CLI, iterative session protocol, patch scope/tamper rejection, 3-process launcher lifecycle and cleanup, SSE timing and throughput recomputation, P/D /metrics anti-bypass checks, fail-closed profile guards, and assessment logic; live hardware qualification requires fresh-process paired device execution."
+}

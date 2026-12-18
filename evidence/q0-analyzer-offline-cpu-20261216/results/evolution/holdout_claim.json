@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "plan_digest": "11b24e225623f3023d56c8c3b72a5c19cd595edadbdb67c82c515238a86f3bb5",
+  "claimed_at": 1797410215.3298607,
+  "candidate_receipt": {
+    "id": "det-r4-paired_confirmed_regression-0.5",
+    "version": 1,
+    "weights": {
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.5,
+      "paired_uncertain_share": 0.0,
+      "min_share": 0.0
+    },
+    "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+  }
+}

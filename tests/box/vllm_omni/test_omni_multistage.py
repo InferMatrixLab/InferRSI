@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.box.kernel.transaction import class_witness
 from inferrsi.box.patch import (
     CompoundPatchSpec,
     PatchSpec,
@@ -15,7 +16,7 @@ from inferrsi.box.patch import (
     install_specs,
     module_key,
 )
-from inferrsi.box.protocol import BoxError, Command, Identity, source_hash
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
 from inferrsi.box.repos.vllm_omni import (
     FROZEN_MULTISTAGE_PIPELINE,
     MultiStageCoordinator,
@@ -2577,3 +2578,184 @@ def test_multistage_compound_core_and_all_roles_never_reach_the_manifest(tmp_pat
         importlib.invalidate_caches()
 
 
+
+
+
+@pytest.mark.parametrize(
+    "prepare_mode", [
+        "match", "rank_mismatch", "first_rank_refuses", "omit_uninstall_proof",
+        "foreign_uninstall_proof",
+    ],
+)
+def test_multistage_class_update_uses_stage_rank_witness(tmp_path, monkeypatch, prepare_mode):
+    pkg = "omni_multistage_class_update"
+    root = tmp_path / pkg
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    source = (
+        "ACTIVE = True\n"
+        "class Counter:\n"
+        "    total: int\n"
+        "    if ACTIVE:\n"
+        "        def read(self):\n"
+        "            return 1\n"
+    )
+    (root / "ar.py").write_text(source)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    name = f"{pkg}.ar"
+    module = importlib.import_module(name)
+
+    def participant(stage, model_role, rank):
+        return StageParticipant(
+            stage, model_role, rank, _make_service(stage, pkg, rank=rank),
+            lambda: ResidencyWitness(stage, model_role, rank, 2000 + stage * 2 + rank,
+                                     f"model-{stage}-{rank}", f"weights-{stage}-{rank}"),
+            StageResetState(stage, model_role, has_kv_cache=stage == 0),
+        )
+
+    try:
+        undo_fault = prepare_mode in ("omit_uninstall_proof", "foreign_uninstall_proof")
+        matching = prepare_mode == "match" or undo_fault
+        encoder_ranks = 1 if matching else 2
+        p0 = participant(0, "ar_encoder", 0)
+        p1 = participant(1, "dit_diffusion", 0)
+        participants = [p0, p1]
+        if not matching:
+            follower = participant(0, "ar_encoder", 1)
+            participants.append(follower)
+            if prepare_mode == "rank_mismatch":
+                original_prepare = follower.service.prepare
+
+                def mismatched_prepare(command):
+                    result = original_prepare(command)
+                    assert "class_witness" in result
+                    return {**result, "class_witness": "a" * 64}
+
+                monkeypatch.setattr(follower.service, "prepare", mismatched_prepare)
+            else:
+                monkeypatch.setattr(p0.service, "prepare", lambda cmd: {
+                    "rejection": encode(receipt(cmd, cmd.expected, "restart_required")),
+                })
+        coord = MultiStageCoordinator(
+            minimax_h3_disaggregated_profile(encoder_ranks=encoder_ranks, dit_ranks=1),
+            participants,
+            [VersionedStageConnector("shm_stage0_to_stage1", src_stage_id=0,
+                                     dst_stage_id=1, generation=0)],
+            Identity("pipe-class", "lease-class", "pipeline", 0, "act-0"),
+        )
+        coord.boot()
+        patch = PatchSpec(
+            "class-change", name, "pipe-class", 0, source_hash(source), (),
+            source.replace("total: int", "total: int | None").replace("return 1", "return 2"),
+            stage_id=0, model_role="ar_encoder",
+        )
+        command = Command(
+            "install", "class-install", "class-install", monotonic() + 10,
+            coord.identity, patch.payload(),
+        )
+        result = coord.execute_install(command)
+        if not matching:
+            assert (result["code"], result["phase"]) == ("binding_mismatch", "rejected"), result
+            assert coord.identity == command.expected and not coord.isolated
+            assert all(p.service.prepared is None for p in participants)
+            assert module.Counter.__annotations__["total"] is int
+            assert module.Counter().read() == 1
+            return
+
+        key = module_key("worker", name, stage_id=0, model_role="ar_encoder")
+        assert result["code"] == "ok", result
+        assert result["details"]["annotation_writes"] == {key: {"Counter.total": ["class"]}}
+        assert set(result["details"]["class_branches"][key]) == {"Counter.read"}
+        assert module.Counter.__annotations__["total"] == int | None
+        assert module.Counter().read() == 2
+        if undo_fault:
+            original_commit = p0.service.group_commit
+
+            def invalid_proof(command):
+                reply = decode(original_commit(command))
+                details = reply["details"]
+                if prepare_mode == "omit_uninstall_proof":
+                    del details["class_branches"]
+                    del details["annotation_writes"]
+                else:
+                    details["annotation_writes"][f"{pkg}.other"] = {"Counter.total": ["class"]}
+                return encode(reply)
+
+            with monkeypatch.context() as context:
+                context.setattr(p0.service, "group_commit", invalid_proof)
+                refused = coord.execute_uninstall(Command(
+                    "uninstall", "missing-proof", "missing-proof", monotonic() + 10,
+                    coord.identity, {"patch_id": patch.patch_id},
+                ))
+            assert (refused["code"], refused["phase"]) == ("in_doubt", "in_doubt"), refused
+            reason = (
+                "stage omitted the prepared class proof" if prepare_mode == "omit_uninstall_proof"
+                else "stage class proof names an unedited module"
+            )
+            assert reason in refused["details"]["reason"]
+            assert coord.isolated
+            assert module.Counter.__annotations__["total"] == int | None
+            assert module.Counter().read() == 2
+            return
+
+        undo = coord.execute_uninstall(Command(
+            "uninstall", "class-uninstall", "class-uninstall", monotonic() + 10,
+            coord.identity, {"patch_id": patch.patch_id},
+        ))
+        assert undo["code"] == "ok", undo
+        assert undo["details"]["annotation_writes"] == {key: {"Counter.total": ["class"]}}
+        assert set(undo["details"]["class_branches"][key]) == {"Counter.read"}
+        assert module.Counter.__annotations__["total"] is int
+        assert module.Counter().read() == 1
+    finally:
+        sys.modules.pop(name, None)
+        sys.modules.pop(pkg, None)
+
+
+
+def test_class_witness_binds_each_change_when_uninstalling_stacked_patches():
+    module = SimpleNamespace(module=SimpleNamespace(__name__="stacked_module"))
+
+    def annotation_change(before, after):
+        update = SimpleNamespace(evidence=lambda: {"Counter.total": (before, after)})
+        return SimpleNamespace(
+            module=module,
+            plan=SimpleNamespace(class_guards={}, field_annotations={"Counter": update}),
+        )
+
+    first = annotation_change("int", "str")
+    second = annotation_change("str", "bytes")
+    other = annotation_change("str", "float")
+
+    witness = class_witness(([second, first], [], {}))
+    assert witness != class_witness(([other, first], [], {}))
+    assert witness != class_witness(([first], [], {}))
+    assert witness != class_witness(([first, second], [], {}))
+
+
+def test_prepare_refusal_on_another_stage_does_not_inherit_class_witness():
+    coordinator = object.__new__(MultiStageCoordinator)
+    parent = coordinator.identity = Identity("pipe", "lease", "pipeline", 0, "active")
+    coordinator.isolated = False
+    command = Command("install", "op", "tx", monotonic() + 10, parent, {})
+
+    def cancel(_):
+        first.prepared = None
+        return True
+
+    first = SimpleNamespace(
+        prepared=command,
+        prepare=lambda cmd: {"authorized": cmd.transaction_id, "class_witness": "a" * 64},
+        cancel_prepare=cancel,
+    )
+    second = SimpleNamespace(
+        prepare=lambda cmd: {"rejection": encode(receipt(cmd, cmd.expected, "restart_required"))},
+    )
+    p0 = SimpleNamespace(service=first, address=(0, "ar"), key=(0, "ar", 0))
+    p1 = SimpleNamespace(service=second, address=(1, "dit"), key=(1, "dit", 0))
+    refusal, _ = coordinator._prepare_mutation(
+        command, [[(p0, command)], [(p1, command)]], [], monotonic(),
+    )
+    assert refusal["code"] == "restart_required"
+    assert refusal["details"]["rejected_stage"] == [1, "dit", 0]
+    assert first.prepared is None and not coordinator.isolated

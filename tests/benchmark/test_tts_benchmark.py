@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import json
+import math
 import shutil
 import struct
 import threading
@@ -39,7 +40,9 @@ def service(events, *, chunked=False):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}/v1/audio/speech"
@@ -61,11 +64,11 @@ def events(pcm=None, terminal="stop"):
     return result
 
 
-def prepared(tmp_path):
+def prepared(tmp_path, concurrencies=(1,)):
     root = tmp_path / "prepared"
     tts.prepare(
         root,
-        concurrencies=[1],
+        concurrencies=list(concurrencies),
         warmups=1,
         scorer_id="synthetic-fixture-v1",
         gates={
@@ -141,7 +144,9 @@ def test_absolute_deadline_covers_all_response_reads(tmp_path, stream):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     try:
         started = time.perf_counter()
@@ -164,7 +169,11 @@ def test_absolute_deadline_covers_all_response_reads(tmp_path, stream):
 
 @pytest.fixture
 def comparison(tmp_path):
-    plan = prepared(tmp_path)
+    return make_comparison(tmp_path, [1])
+
+
+def make_comparison(tmp_path, concurrencies):
+    plan = prepared(tmp_path, concurrencies)
     before, after = tmp_path / "baseline", tmp_path / "candidate"
     with service(events()) as url:
         tts.collect(plan, before, endpoint=url, model="synthetic-model", timeout=2)
@@ -175,6 +184,9 @@ def comparison(tmp_path):
         for row in cohort["requests"] + cohort["warmups"]:
             row["elapsed_seconds"] *= 0.5
             row["ttfa_seconds"] *= 0.5
+            for chunk in row["chunks"]:
+                chunk["seconds"] *= 0.5
+            tts.write(after / (row["id"] + ".json"), row)
         cohort["wall_seconds"] *= 0.5
         cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
     tts.write(after / "result.json", document)
@@ -256,8 +268,42 @@ def test_prepared_launcher_drift_is_rejected(tmp_path):
     )
 
 
-def test_cli_assess_exit_code_and_packaged_resource(comparison, capsys):
+@pytest.mark.parametrize(
+    "arrival,reported,verdict,code",
+    [(0.08, 0.08, "PASS", 0), (0.20, 0.20, "FAIL", 1), (0.20, 0.08, "INCONCLUSIVE", 2)],
+)
+def test_cli_assess_exit_code_and_packaged_resource(
+    comparison, capsys, arrival, reported, verdict, code
+):
     assert tts.task_resources().joinpath("baseline.py").is_file()
+    _, before, after, _ = comparison
+    trials = [(before, 1.0, 0.1, 0.1), (after, 0.5, arrival, reported)]
+    for directory, elapsed, actual, ttfa in trials:
+        document = tts.read(directory / "result.json")
+        for cohort in document["cohorts"]:
+            for row in cohort["requests"]:
+                row.update(elapsed_seconds=elapsed, ttfa_seconds=ttfa)
+                # Empty deltas at the same time as the first byte do not complete a sample.
+                first, rest = row["chunks"]
+                assert first["bytes"] == 1
+                first["seconds"] = 0.04
+                rest["seconds"] = actual
+                row["chunks"].insert(1, {"bytes": 0, "seconds": 0.04})
+                row["chunks"].append({"bytes": 0, "seconds": elapsed})
+                tts.write(directory / (row["id"] + ".json"), row)
+            cohort["wall_seconds"] = (elapsed + 0.01) * len(cohort["requests"])
+            cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
+        tts.write(directory / "result.json", document)
+    result = tts.assess(*comparison)
+    assert result["verdict"] == verdict
+    assert result["speedup"] == (pytest.approx(2) if verdict == "PASS" else None)
+    if verdict == "INCONCLUSIVE":
+        assert "candidate c1-r0" in result["reasons"][0]
+        assert "ttfa_seconds" in result["reasons"][0]
+    assert_cli_assessment(comparison, capsys, result, code)
+
+
+def assert_cli_assessment(comparison, capsys, result, code):
     plan, before, after, quality = comparison
     assert (
         main(
@@ -273,9 +319,111 @@ def test_cli_assess_exit_code_and_packaged_resource(comparison, capsys):
                 str(quality),
             ]
         )
-        == 0
+        == code
     )
-    assert json.loads(capsys.readouterr().out)["speedup"] == pytest.approx(2)
+    assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("bound", ["request", "capacity"])
+def test_impossible_cohort_timing_prevents_scoring(tmp_path, capsys, side, bound):
+    trials = make_comparison(tmp_path, [1, 2])
+    assert tts.assess(*trials)["verdict"] == "PASS"
+    directory = trials[1] if side == "baseline" else trials[2]
+    document = tts.read(directory / "result.json")
+    cohort = document["cohorts"][1]
+    wall = cohort["wall_seconds"]
+    rows = cohort["requests"]
+    if bound == "request":
+        rows[0]["elapsed_seconds"] = math.nextafter(wall, math.inf)
+        reason = "c2-r0 elapsed_seconds exceeds wall_seconds"
+    else:
+        for row in rows:
+            row["elapsed_seconds"] = wall
+        reason = "sum(elapsed_seconds) exceeds concurrency * wall_seconds"
+    for row in rows:
+        tts.write(directory / (row["id"] + ".json"), row)
+    cohort["metrics"] = tts.summarize(rows, wall)
+    tts.write(directory / "result.json", document)
+    result = tts.assess(*trials)
+    assert (result["verdict"], result["speedup"]) == ("INCONCLUSIVE", None)
+    assert result["reasons"] == [f"{side} concurrency 2: {reason}"]
+    assert_cli_assessment(trials, capsys, result, 2)
+
+
+@pytest.mark.parametrize(
+    "workers,wall,durations",
+    [(1, 0.3, [0.1] * 3), (2, 1, [1, 1]), (2, 1, [0.8, 0.8])],
+)
+def test_cohort_timing_allows_rounding_and_overlap_but_excludes_warmups(workers, wall, durations):
+    tts._verify_cohort_timing({
+        "concurrency": workers,
+        "wall_seconds": wall,
+        "requests": [{"elapsed_seconds": d} for d in durations],
+        "warmups": [{"elapsed_seconds": 2}],
+    }, "candidate")
+
+
+@pytest.mark.parametrize(
+    "workers,wall,durations,reason",
+    [
+        (1, 1, [0.5, 0.5 + 2 * math.ulp(1.0)], "exceeds concurrency"),
+        (1, 1e308, [1e308, 1e308], "sum(elapsed_seconds)"),
+        (2, 1e308, [0.5, 0.5], "concurrency * wall_seconds"),
+        (1, math.inf, [0.5], "wall_seconds"),
+    ],
+)
+def test_cohort_timing_rejects_excess_or_nonfinite_capacity(workers, wall, durations, reason):
+    with pytest.raises(tts._TimingError) as error:
+        tts._verify_cohort_timing({
+            "concurrency": workers,
+            "wall_seconds": wall,
+            "requests": [{"elapsed_seconds": d} for d in durations],
+        }, "baseline")
+    assert f"baseline concurrency {workers}" in str(error.value)
+    assert reason in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("bytes", -1), ("bytes", True), ("bytes", 1.0), ("bytes", None),
+        ("seconds", -1), ("seconds", True), ("seconds", math.nan), ("seconds", math.inf),
+        ("seconds", None),
+    ],
+)
+def test_invalid_warmup_chunk(comparison, field, value):
+    path = comparison[1] / "result.json"
+    document = tts.read(path)
+    chunk = document["cohorts"][0]["warmups"][0]["chunks"][0]
+    if value is None:
+        del chunk[field]
+    else:
+        chunk[field] = value
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = tts.assess(*comparison)
+    assert (result["verdict"], result["speedup"]) == ("INCONCLUSIVE", None)
+    assert "baseline c1-w0" in result["reasons"][0]
+    assert f"chunks[0].{field}" in result["reasons"][0]
+
+
+@pytest.mark.parametrize("change", ["earlier", "late", "ttfa", "missing"])
+def test_check_full_chunk_history_even_for_warmups(comparison, change):
+    path = comparison[2] / "result.json"
+    document = tts.read(path)
+    row = document["cohorts"][0]["warmups"][0]
+    if change == "missing":
+        del row["chunks"]
+    elif change == "ttfa":
+        row["ttfa_seconds"] = math.nextafter(row["ttfa_seconds"], 0.0)
+    else:
+        seconds = 0.0 if change == "earlier" else row["elapsed_seconds"] + 1
+        row["chunks"].append({"bytes": 0, "seconds": seconds})
+    tts.write(path, document)
+    result = tts.assess(*comparison)
+    assert (result["verdict"], result["speedup"]) == ("INCONCLUSIVE", None)
+    field = "ttfa_seconds" if change == "ttfa" else "chunks"
+    assert "candidate c1-w0" in result["reasons"][0] and field in result["reasons"][0]
 
 
 def test_concurrency_cannot_exceed_actual_request_count(tmp_path):

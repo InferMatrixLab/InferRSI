@@ -29,7 +29,9 @@ def dashboard_server(tmp_path):
         json.dumps({"campaign_id": "synthetic-live", "synthetic": True}), encoding="utf-8"
     )
     server = DashboardServer(tmp_path, None, 0)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     worker.start()
     yield server
     server.shutdown()

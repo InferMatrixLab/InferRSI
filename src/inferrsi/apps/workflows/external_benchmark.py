@@ -551,8 +551,110 @@ def list_command(root: Path) -> list[dict]:
     return [task.describe() for task in phibench.list_tasks(root)]
 
 
+def _openrsi_command(args) -> tuple[dict | list, int]:
+    from inferrsi.benchmark.external import openrsi
+
+    tasks = openrsi.list_tasks(args.root)
+    if args.external_action == "list":
+        return tasks, 0
+    if args.task not in {task["task"] for task in tasks}:
+        raise ValueError("Unknown OpenRSI task; use external list --suite openrsi")
+    mode = "oracle" if args.external_action == "selfcheck" else args.mode
+    if mode not in ("agent", "oracle") or args.executor != "docker":
+        raise ValueError("OpenRSI requires docker and mode agent or oracle")
+    for key in (
+        "proot",
+        "python",
+        "python_env",
+        "runner_arg",
+        "candidate_patch",
+        "agent_command",
+        "agent_env",
+        "inferrsi_plugin",
+        "oracle_tolerance",
+    ):
+        if getattr(args, key, None) is not None:
+            raise ValueError(f"--{key.replace('_', '-')} is only supported by Phi-Bench")
+    if not args.gpus or not re.fullmatch(r"[0-9]+", args.gpus):
+        raise ValueError("OpenRSI requires one GPU index via --gpus")
+    options = []
+    if mode == "agent":
+        if not args.agent or args.agent == "oracle":
+            raise ValueError("OpenRSI agent mode requires a non-oracle --agent")
+        agent = args.agent
+        for key in ("model", "reasoning_effort", "agent_auth"):
+            if value := getattr(args, key):
+                options.extend(["--" + key.replace("_", "-"), value])
+    else:
+        if any(
+            getattr(args, k, None) for k in ("agent", "model", "reasoning_effort", "agent_auth")
+        ):
+            raise ValueError("OpenRSI oracle does not accept agent options")
+        agent = "oracle"
+
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    directory = output / mode
+    directory.mkdir(mode=0o700)
+    logs = directory / "logs"
+    argv = [
+        "rsi-harness",
+        "run",
+        str((args.root / "tasks" / args.task).resolve()),
+        "--agent",
+        agent,
+        "--gpus",
+        args.gpus,
+        "--logs-root",
+        str(logs),
+        *options,
+    ]
+    result = {"suite": openrsi.SUITE, "task": args.task, "mode": mode, "agent": agent,
+              "gpus": args.gpus, "model": getattr(args, "model", None)}
+    # Keep the harness's shared data root for GPU leases; only logs are per invocation.
+    try:
+        result["returncode"] = subprocess.run(argv, stdout=sys.stderr, check=False).returncode
+    except OSError as exc:
+        result.update(returncode=None, launch_error=type(exc).__name__)
+    if result["returncode"] != 0:
+        result["status"] = "runner_failed"
+    else:
+        try:
+            result.update(openrsi.read_result(logs, args.task, agent))
+        except OSError:
+            result.update(
+                status="invalid_result",
+                result_error="RSI-Harness result is missing or unreadable",
+            )
+        except UnicodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid UTF-8"
+            )
+        except json.JSONDecodeError:
+            result.update(
+                status="invalid_result", result_error="RSI-Harness result is not valid JSON"
+            )
+        except (ValueError, OverflowError) as exc:
+            result.update(status="invalid_result", result_error=str(exc))
+        else:
+            result["status"] = "graded"
+    if mode == "oracle":
+        result.update(openrsi.assess_oracle(result))
+    ok = result["verdict"] == "PASS" if mode == "oracle" else result["status"] == "graded"
+    text = json.dumps(result, indent=2) + "\n"
+    (directory / "result.json").write_text(text, encoding="utf-8")
+    if args.external_action == "selfcheck":
+        (output / "selfcheck.json").write_text(text, encoding="utf-8")
+    return result, 0 if ok else 1
+
+
 def command(args) -> tuple[dict | list, int]:
     """CLI adapter: returns (printable result, exit status)."""
+    if args.suite == "openrsi":
+        return _openrsi_command(args)
+    for key in ("gpus", "agent", "model", "reasoning_effort", "agent_auth"):
+        if getattr(args, key, None) is not None:
+            raise ValueError(f"--{key.replace('_', '-')} requires --suite openrsi")
     root = Path(args.root)
     if args.external_action == "list":
         return list_command(root), 0

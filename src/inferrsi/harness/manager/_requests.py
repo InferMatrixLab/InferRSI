@@ -39,6 +39,8 @@ class StartBenchmarkSession(_StartSession):
     evaluation_args: str
     round_mode: Literal["exact", "up_to"] = "exact"
     candidate_target_path: str | None = None
+    # An opt-in direction-selection policy, frozen by full value (requires up_to rounds).
+    direction_policy: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -142,6 +144,19 @@ class EvaluateSessionRound(_Retryable):
     continue_after_final: str | None = None
     continuation_reason: str | None = None
     async_round: bool = False
+    # Direction declarations of a session that froze a direction policy.
+    mechanism_id: str | None = None
+    direction_receipt: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExcludeSessionMechanism(_Session):
+    """Spend the outstanding direction decision on a mechanism verified infeasible."""
+
+    action: ClassVar[str] = "exclude-mechanism"
+    mechanism_id: str
+    direction_receipt: str
+    reason: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -205,5 +220,5 @@ SessionRequest = (
     | ReadSessionKnowledge | SelectSessionKnowledge | BaselineSession | EvaluateSessionRound
     | WaitSession
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
-    | ScreenServiceCandidates
+    | ScreenServiceCandidates | ExcludeSessionMechanism
 )

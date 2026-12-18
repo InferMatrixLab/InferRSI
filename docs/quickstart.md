@@ -20,6 +20,9 @@ commands that parse skill frontmatter, including direct reads from a checkout or
 custom skill root, and the read-only [YAML task file](guides/task-input.md) commands
 `inferrsi task validate|preview`. The `skills` extra remains as a compatibility alias.
 
+For offline `find`, use a full checkout or an official release wheel with a knowledge
+snapshot because Git source archives can omit required skill files.
+
 For the maintained model examples, see [Qwen B300](field-notes/qwen-image-2.1-turbo-b300.md)
 and [Qwen Ascend](field-notes/qwen-image-2.1-turbo-ascend.md). Continue below for the generic
 benchmark/quality command contract; set the acceptance threshold from your plan.

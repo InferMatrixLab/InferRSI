@@ -1,0 +1,941 @@
+{
+  "namespace": "inferrsi.campaign-trace.reconstructed_multi_session",
+  "status": "completed",
+  "started_at": "2026-12-03T13:53:46Z",
+  "ended_at": "2026-12-12T01:58:22Z",
+  "completion": "completed",
+  "stop_code": "fixed_round_budget_completed",
+  "session_topology": "concurrent_with_control_plane",
+  "session_topology_note": "4 execution sessions ran sequentially (S1_init -> S4_takeover -> S5_r9_r12 -> S6_pr_npu) while 2 control-plane sessions (S2_ckpt, S3_main) overlapped concurrently for checkpoint audits, dashboard ingestion, and PR drafting.",
+  "sessions": [
+    {
+      "alias": "S1_init",
+      "plane": "execution",
+      "role": "Initial baselines (B0/S0/S1), R1-R15 exploration, TP2+U2 peer path & profiler captures",
+      "round_range": [
+        0,
+        15
+      ],
+      "handoff_type": "initial_goal_checkpoint",
+      "started_at": "2026-12-03T13:53:46.712Z",
+      "ended_at": "2026-12-04T01:04:29.081Z",
+      "user_turns": 21,
+      "assistant_turns": 440,
+      "unattributed_assistant_turns": 1,
+      "models": {
+        "gemini-4-neon": 439
+      },
+      "tool_calls_total": 401,
+      "top_tools": {
+        "Bash": 332,
+        "Write": 29,
+        "Read": 24,
+        "TaskStop": 6,
+        "Monitor": 4,
+        "Glob": 2
+      },
+      "tokens_by_provider": {
+        "google": {
+          "input_tokens": 259868402,
+          "output_tokens": 1066075,
+          "cache_read_input_tokens": 11581483,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "alias": "S2_ckpt",
+      "plane": "control_plane",
+      "role": "Checkpoint audit (Track A sgl_fa3 disqualification) and nightly CI protocol alignment",
+      "round_range": [
+        12,
+        15
+      ],
+      "handoff_type": "checkpoint_audit_doc",
+      "started_at": "2026-12-04T01:05:14.558Z",
+      "ended_at": "2026-12-07T00:56:03.506Z",
+      "user_turns": 56,
+      "assistant_turns": 1364,
+      "unattributed_assistant_turns": 0,
+      "models": {
+        "claude-opus-5-5": 1364
+      },
+      "tool_calls_total": 673,
+      "top_tools": {
+        "Bash": 529,
+        "Edit": 91,
+        "Write": 31,
+        "Read": 18,
+        "Grep": 3,
+        "Agent": 1
+      },
+      "tokens_by_provider": {
+        "anthropic": {
+          "input_tokens": 2766,
+          "output_tokens": 3908490,
+          "cache_read_input_tokens": 396035073,
+          "cache_creation_input_tokens": 32623719
+        }
+      }
+    },
+    {
+      "alias": "S3_main",
+      "plane": "control_plane",
+      "role": "Quality gate rules, campaign dashboard ingestion, PR drafting, and cross-round coordination",
+      "round_range": [
+        1,
+        33
+      ],
+      "handoff_type": "campaign_dashboard_and_decisions",
+      "started_at": "2026-12-04T01:06:40.740Z",
+      "ended_at": "2026-12-09T08:11:53.624Z",
+      "user_turns": 321,
+      "assistant_turns": 4938,
+      "unattributed_assistant_turns": 3,
+      "models": {
+        "claude-opus-5-5": 4443,
+        "gemini-4-neon": 492
+      },
+      "tool_calls_total": 2393,
+      "top_tools": {
+        "Bash": 1828,
+        "Read": 185,
+        "Edit": 157,
+        "Write": 96,
+        "Grep": 46,
+        "PowerShell": 28
+      },
+      "tokens_by_provider": {
+        "anthropic": {
+          "input_tokens": 9558,
+          "output_tokens": 8790097,
+          "cache_read_input_tokens": 1370653534,
+          "cache_creation_input_tokens": 119551868
+        },
+        "google": {
+          "input_tokens": 134618885,
+          "output_tokens": 384535,
+          "cache_read_input_tokens": 1675088,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "alias": "S4_takeover",
+      "plane": "execution",
+      "role": "Track B R2-R4 pure vLLM-Omni rebuild (R15v7, R17v8, R19v9 HUB_FA3_DENSE + 1D QKV-CE + VAE CG)",
+      "round_range": [
+        16,
+        20
+      ],
+      "handoff_type": "track_b_checkpoint_doc",
+      "started_at": "2026-12-04T13:30:20.192Z",
+      "ended_at": "2026-12-06T13:49:33.989Z",
+      "user_turns": 67,
+      "assistant_turns": 810,
+      "unattributed_assistant_turns": 8,
+      "models": {
+        "claude-opus-5-5": 24,
+        "gemini-4-neon": 778
+      },
+      "tool_calls_total": 678,
+      "top_tools": {
+        "Bash": 434,
+        "Read": 114,
+        "Write": 53,
+        "Edit": 28,
+        "Agent": 13,
+        "Grep": 9
+      },
+      "tokens_by_provider": {
+        "anthropic": {
+          "input_tokens": 48,
+          "output_tokens": 34328,
+          "cache_read_input_tokens": 1376114,
+          "cache_creation_input_tokens": 2423583
+        },
+        "google": {
+          "input_tokens": 371638266,
+          "output_tokens": 2115598,
+          "cache_read_input_tokens": 11629115,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "alias": "S5_r9_r12",
+      "plane": "execution",
+      "role": "Track B R5-R11b: cand10 ablations, Pure U4 + AdaLN CPU offload pivot (cand12), cand14 7-item lossless BF16",
+      "round_range": [
+        21,
+        33
+      ],
+      "handoff_type": "track_b_checkpoint_doc_updated",
+      "started_at": "2026-12-06T13:51:15.545Z",
+      "ended_at": "2026-12-09T06:58:55.749Z",
+      "user_turns": 298,
+      "assistant_turns": 2372,
+      "unattributed_assistant_turns": 2,
+      "models": {
+        "claude-opus-5-5": 438,
+        "gemini-4-neon": 1932
+      },
+      "tool_calls_total": 1544,
+      "top_tools": {
+        "Bash": 1059,
+        "Read": 151,
+        "Edit": 136,
+        "Write": 54,
+        "Monitor": 46,
+        "PowerShell": 26
+      },
+      "tokens_by_provider": {
+        "anthropic": {
+          "input_tokens": 892,
+          "output_tokens": 1345743,
+          "cache_read_input_tokens": 97008135,
+          "cache_creation_input_tokens": 5274729
+        },
+        "google": {
+          "input_tokens": 471422342,
+          "output_tokens": 3459520,
+          "cache_read_input_tokens": 48636066,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "alias": "S6_pr_npu",
+      "plane": "execution",
+      "role": "Track B R12 pre-studies (P0a/P0b/P1), cand15 BF16 regression vs FP8 Path A, upstream PR splits",
+      "round_range": [
+        34,
+        42
+      ],
+      "handoff_type": "final_trace_summary_and_pr_handoff",
+      "started_at": "2026-12-09T07:01:55.265Z",
+      "ended_at": "2026-12-12T01:58:22.723Z",
+      "user_turns": 247,
+      "assistant_turns": 3170,
+      "unattributed_assistant_turns": 0,
+      "models": {
+        "MiniMax-M4": 2210,
+        "gemini-4-neon": 960
+      },
+      "tool_calls_total": 1542,
+      "top_tools": {
+        "Bash": 826,
+        "Edit": 199,
+        "Read": 161,
+        "Write": 96,
+        "Monitor": 51,
+        "Agent": 42
+      },
+      "tokens_by_provider": {
+        "google": {
+          "input_tokens": 243857573,
+          "output_tokens": 1358790,
+          "cache_read_input_tokens": 3235980,
+          "cache_creation_input_tokens": 0
+        },
+        "minimax": {
+          "input_tokens": 101805849,
+          "output_tokens": 2592182,
+          "cache_read_input_tokens": 1045397932,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    }
+  ],
+  "session_totals": {
+    "session_count": 6,
+    "execution_sessions": 4,
+    "control_plane_sessions": 2,
+    "user_turns": 1010,
+    "assistant_turns": 13094,
+    "attributed_assistant_turns": 13080,
+    "unattributed_assistant_turns": 14,
+    "tool_calls_total": 7231,
+    "tokens_by_provider": {
+      "anthropic": {
+        "input_tokens": 13264,
+        "output_tokens": 14078658,
+        "cache_read_input_tokens": 1865072856,
+        "cache_creation_input_tokens": 159873899
+      },
+      "google": {
+        "input_tokens": 1481405468,
+        "output_tokens": 8384518,
+        "cache_read_input_tokens": 76757732,
+        "cache_creation_input_tokens": 0
+      },
+      "minimax": {
+        "input_tokens": 101805849,
+        "output_tokens": 2592182,
+        "cache_read_input_tokens": 1045397932,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    "accounting_note": "Anthropic, Google, and MiniMax count prompt caching and uncached input_tokens differently; totals are reported per provider rather than summed across providers."
+  },
+  "total_candidates": 46,
+  "baseline_and_control_count": 10,
+  "attempt_count": 36,
+  "baseline_and_control_runs": [
+    {
+      "candidate_id": "B0_omni_main_hsdp4",
+      "campaign_round": 0,
+      "role": "baseline",
+      "session_alias": "S1_init",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 29.7931,
+          "peak_vram_gib": null
+        }
+      ],
+      "purpose": "Frozen vLLM-Omni main baseline (USP4 + full HSDP4)."
+    },
+    {
+      "candidate_id": "S0_sglang_main_tp2u2",
+      "campaign_round": 0,
+      "role": "competitor_reference",
+      "session_alias": "S1_init",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 28.3432,
+          "peak_vram_gib": null
+        }
+      ],
+      "purpose": "Initial SGLang S0 TP2+U2 reference arm."
+    },
+    {
+      "candidate_id": "S1_sglang_main_u4_h200",
+      "campaign_round": 0,
+      "role": "competitor_reference",
+      "session_alias": "S1_init",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 28.7201,
+          "peak_vram_gib": null
+        }
+      ],
+      "purpose": "SGLang S1 Ulysses4 resident reference (97.57 GiB, exceeds 80 GB gate)."
+    },
+    {
+      "candidate_id": "R19v9_ctrl_r5",
+      "campaign_round": 19,
+      "role": "same_lease_control",
+      "session_alias": "S5_r9_r12",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 28.0853,
+          "peak_vram_gib": 63.4
+        }
+      ],
+      "purpose": "Round 5 same-lease cand9 control isolating ~0.5% cross-lease drift."
+    },
+    {
+      "candidate_id": "R31a_tp2u2_best_r9c",
+      "campaign_round": 26,
+      "role": "same_lease_control",
+      "session_alias": "S5_r9_r12",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 27.3451,
+          "peak_vram_gib": 63.11
+        },
+        {
+          "id": "e2e-50step-124f",
+          "mean_s": 71.8175,
+          "peak_vram_gib": 63.11
+        }
+      ],
+      "purpose": "Round 9c same-lease TP2+U2 cand10_best control anchoring Pure U4 pivot."
+    },
+    {
+      "candidate_id": "R40_cand12_ctrl_r11b",
+      "campaign_round": 31,
+      "role": "same_lease_control",
+      "session_alias": "S5_r9_r12",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 27.1512,
+          "peak_vram_gib": 66.37
+        },
+        {
+          "id": "e2e-50step-124f",
+          "mean_s": 70.6761,
+          "peak_vram_gib": 66.37
+        }
+      ],
+      "purpose": "Round 11b same-lease cand12-u4 control anchoring cand14-u4 gains."
+    },
+    {
+      "candidate_id": "S0_a_8step_r12",
+      "campaign_round": 39,
+      "role": "competitor_reference",
+      "session_alias": "S6_pr_npu",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 28.3139,
+          "peak_vram_gib": 65.69
+        }
+      ],
+      "purpose": "Round 12 first interleaved same-lease S0 8-step reference arm."
+    },
+    {
+      "candidate_id": "S0_b_8step_r12",
+      "campaign_round": 40,
+      "role": "competitor_reference",
+      "session_alias": "S6_pr_npu",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-8step-209f",
+          "mean_s": 28.2874,
+          "peak_vram_gib": 65.69
+        }
+      ],
+      "purpose": "Round 12 second interleaved same-lease S0 8-step reference arm."
+    },
+    {
+      "candidate_id": "S0_a_50step_r12",
+      "campaign_round": 41,
+      "role": "competitor_reference",
+      "session_alias": "S6_pr_npu",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-50step-124f",
+          "mean_s": 73.4907,
+          "peak_vram_gib": 62.98
+        }
+      ],
+      "purpose": "Round 12 first interleaved same-lease S0 50-step reference arm."
+    },
+    {
+      "candidate_id": "S0_b_50step_r12",
+      "campaign_round": 42,
+      "role": "competitor_reference",
+      "session_alias": "S6_pr_npu",
+      "state": "completed",
+      "metrics": [
+        {
+          "id": "e2e-50step-124f",
+          "mean_s": 73.466,
+          "peak_vram_gib": 62.98
+        }
+      ],
+      "purpose": "Round 12 second interleaved same-lease S0 50-step reference arm."
+    }
+  ],
+  "attempts": [
+    {
+      "ordinal": 1,
+      "campaign_round": 1,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "C1_partial_hsdp18",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 2,
+      "campaign_round": 2,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "C2_hsdp18_ce7ms",
+      "status": "completed",
+      "outcome": "rolled_back",
+      "round_decision": "rolled_back",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "FAIL",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 3,
+      "campaign_round": 3,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "C3_hsdp18_ce7ms_fc1_quack_vae",
+      "status": "completed",
+      "outcome": "rolled_back",
+      "round_decision": "rolled_back",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "FAIL",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 4,
+      "campaign_round": 4,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R5_usp4_hsdp26_ce7fix_fc1_vae",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 5,
+      "campaign_round": 5,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R6_usp4_hsdp26_ce7fix_fc1_vae_dfa3",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 6,
+      "campaign_round": 6,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R7_tp2u2_peer_ce7fix_fc1_vae",
+      "status": "failed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "INCONCLUSIVE",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 7,
+      "campaign_round": 7,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R8_tp2u2_peer_ce7fix_fc1_vae_dfa3",
+      "status": "failed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "INCONCLUSIVE",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 8,
+      "campaign_round": 8,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R7v3_tp2u2_peer_ce7_fc1_vaev3",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 9,
+      "campaign_round": 9,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R8v3_tp2u2_peer_ce7_fc1_vaev3_dfa3",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 10,
+      "campaign_round": 10,
+      "phase": "ablation",
+      "session_alias": "S1_init",
+      "candidate_id": "R9v3_tp2u2_peer_ce2_fc1_vaev3_dfa3",
+      "status": "completed",
+      "outcome": "not_retained",
+      "round_decision": "no_gain",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 11,
+      "campaign_round": 11,
+      "phase": "ablation",
+      "session_alias": "S1_init",
+      "candidate_id": "R10v3_usp4_hsdp26_ce7_fc1_vaev3_dfa3",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "FAIL",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 12,
+      "campaign_round": 12,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R11v4_tp2u2_aligned_ce7_fc1_vaev4",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 13,
+      "campaign_round": 13,
+      "phase": "search",
+      "session_alias": "S1_init",
+      "candidate_id": "R12v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 14,
+      "campaign_round": 14,
+      "phase": "search",
+      "session_alias": "S2_ckpt",
+      "candidate_id": "R13v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3_eager",
+      "status": "completed",
+      "outcome": "rolled_back",
+      "round_decision": "rolled_back",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 15,
+      "campaign_round": 15,
+      "phase": "ablation",
+      "session_alias": "S2_ckpt",
+      "candidate_id": "R14v4_tp2u2_aligned_ce2_fc1_vaev4_dfa3_eager",
+      "status": "completed",
+      "outcome": "not_retained",
+      "round_decision": "no_gain",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "NOT_RUN",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 16,
+      "campaign_round": 16,
+      "phase": "search",
+      "session_alias": "S4_takeover",
+      "candidate_id": "R15v7_pure_fa3",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "MARGINAL_BAND",
+      "upstream_prs": [
+        11903
+      ]
+    },
+    {
+      "ordinal": 17,
+      "campaign_round": 17,
+      "phase": "ablation",
+      "session_alias": "S4_takeover",
+      "candidate_id": "R16v7_pure_fa4_160",
+      "status": "completed",
+      "outcome": "not_retained",
+      "round_decision": "no_gain",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 18,
+      "campaign_round": 18,
+      "phase": "search",
+      "session_alias": "S4_takeover",
+      "candidate_id": "R17v8_pure_fa3",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11898
+      ]
+    },
+    {
+      "ordinal": 19,
+      "campaign_round": 19,
+      "phase": "search",
+      "session_alias": "S4_takeover",
+      "candidate_id": "R19v9_hub1d",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11903
+      ]
+    },
+    {
+      "ordinal": 20,
+      "campaign_round": 20,
+      "phase": "ablation",
+      "session_alias": "S4_takeover",
+      "candidate_id": "R20v9_hub1d_s2",
+      "status": "completed",
+      "outcome": "not_retained",
+      "round_decision": "no_gain",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 21,
+      "campaign_round": 21,
+      "phase": "search",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R21v10_hub_numa",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 22,
+      "campaign_round": 22,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R22v10_tp2_2",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 23,
+      "campaign_round": 23,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R26a_cand10_base_r7",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11759
+      ]
+    },
+    {
+      "ordinal": 24,
+      "campaign_round": 24,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R27a_cand10_nonuma_r7",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 25,
+      "campaign_round": 25,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R28a_cand10_best_r7",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11759
+      ]
+    },
+    {
+      "ordinal": 26,
+      "campaign_round": 27,
+      "phase": "search",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R32_cand12_pure_u4_r9c",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11761,
+        11898,
+        11902,
+        11977
+      ]
+    },
+    {
+      "ordinal": 27,
+      "campaign_round": 28,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R35a_cand12_u4_best_r10",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 28,
+      "campaign_round": 29,
+      "phase": "search",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R37_cand13_noaud_r10",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 29,
+      "campaign_round": 30,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R36b_cand13_full_r10",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11759
+      ]
+    },
+    {
+      "ordinal": 30,
+      "campaign_round": 32,
+      "phase": "search",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R41_cand14_yuv_r11b",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11761,
+        11902,
+        11903,
+        11940,
+        11977
+      ]
+    },
+    {
+      "ordinal": 31,
+      "campaign_round": 33,
+      "phase": "ablation",
+      "session_alias": "S5_r9_r12",
+      "candidate_id": "R42_cand14_rgb_r11b",
+      "status": "completed",
+      "outcome": "not_retained",
+      "round_decision": "no_gain",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 32,
+      "campaign_round": 34,
+      "phase": "prestudy",
+      "session_alias": "S6_pr_npu",
+      "candidate_id": "P0a_r12_varchunk_prestudy",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "INCONCLUSIVE",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 33,
+      "campaign_round": 35,
+      "phase": "prestudy",
+      "session_alias": "S6_pr_npu",
+      "candidate_id": "P0b_r12_asym_fa3_prestudy",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "INCONCLUSIVE",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 34,
+      "campaign_round": 36,
+      "phase": "prestudy",
+      "session_alias": "S6_pr_npu",
+      "candidate_id": "P1_r12_scatter_pdl_prestudy",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "INCONCLUSIVE",
+      "quality_verdict": "PASS",
+      "upstream_prs": []
+    },
+    {
+      "ordinal": 35,
+      "campaign_round": 37,
+      "phase": "search",
+      "session_alias": "S6_pr_npu",
+      "candidate_id": "R45_R47_cand15_bf16_r12",
+      "status": "completed",
+      "outcome": "rejected",
+      "round_decision": "rejected",
+      "performance_verdict": "FAIL",
+      "quality_verdict": "PASS",
+      "upstream_prs": [
+        11961
+      ]
+    },
+    {
+      "ordinal": 36,
+      "campaign_round": 38,
+      "phase": "search",
+      "session_alias": "S6_pr_npu",
+      "candidate_id": "R46_R48_cand15_fp8_r12",
+      "status": "completed",
+      "outcome": "retained",
+      "round_decision": "adopted",
+      "performance_verdict": "PASS",
+      "quality_verdict": "LOSSY_CAVEAT",
+      "upstream_prs": []
+    }
+  ]
+}

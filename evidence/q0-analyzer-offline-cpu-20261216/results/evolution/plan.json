@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "kind": "analyzer_evolution_plan",
+  "evolver_mode": "deterministic",
+  "config": {
+    "schema_version": 1,
+    "max_rounds": 16,
+    "total_budget_units": 20.0,
+    "call_reservation_units": 1.0,
+    "context_bytes": 65536,
+    "development_split": "development",
+    "heldout_split": "heldout",
+    "require_zero_regressions": true,
+    "tolerance": 0.0,
+    "h0_control_repeats": 3
+  },
+  "space_document": {
+    "version": 1,
+    "base": {
+      "id": "default",
+      "version": 1,
+      "weights": {
+        "paired_candidate_share": 1.0,
+        "paired_confirmed_regression": 0.0,
+        "paired_uncertain_share": 0.0,
+        "min_share": 0.0
+      }
+    },
+    "fixed": {},
+    "bounds": {
+      "min_share": [
+        0.0,
+        0.1,
+        0.05
+      ],
+      "paired_candidate_share": [
+        0.5,
+        1.5,
+        0.5
+      ],
+      "paired_confirmed_regression": [
+        0.0,
+        3.0,
+        0.5
+      ],
+      "paired_uncertain_share": [
+        0.0,
+        1.0,
+        0.5
+      ]
+    }
+  },
+  "space_sha256": "3c6a0e268c86cf28674f8657a7d6870dcafadd5890c480fe9ea108fe17e8273e",
+  "h0_receipt": {
+    "id": "default",
+    "version": 1,
+    "weights": {
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.0,
+      "paired_uncertain_share": 0.0,
+      "min_share": 0.0
+    },
+    "config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad"
+  },
+  "dev_suite_sha256": "2274c04012d9e4235a7c61b18dc9890410d8d787b14c801de78240f964eecbab",
+  "heldout_suite_sha256": "af0942f695bd5cadaca0bd84a1f168dbcd89f4fac7c348a731039cb453d30a88",
+  "provider_metadata": null
+}

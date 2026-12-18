@@ -1,0 +1,1191 @@
+{
+  "schema_version": 2,
+  "reviewed_by_caller": true,
+  "campaign_id": "h3-inferrsi-20261203",
+  "goal": {
+    "statement": "Optimize MiniMax-H3 4-GPU T2VA end-to-end serving latency on pure vLLM-Omni (zero sgl_fa3) across 8-step (1344x768, 209f, 24 fps) and 50-step (1344x768, 124f, 24 fps) workloads to beat same-lease SGLang S0 by >= 5%.",
+    "metric": "Client HTTP end-to-end latency (1 warmup + 3 measured runs per arm; 6 runs for interleaved pairs, seconds)",
+    "baseline": "B0 vLLM-Omni main USP4+HSDP4: 29.7931 s (8-step); S0 SGLang main TP2+U2: ~28.21-28.36 s (8-step) / ~73.20-73.66 s (50-step)",
+    "target": "<= 0.95 * same-lease SGLang S0 (8-step ~26.80-26.94 s; 50-step ~69.54-69.90 s)",
+    "constraints": [
+      "Deployment memory gate (4x 80 GB envelope): PyTorch peak < 74,000 MB (physical < ~77 GiB per GPU); measured on 4x H200 SM 9.0.",
+      "Lossless quality gate: same-seed determinism PSNR=inf / SSIM=1.0; parity guardrail vs B0 PSNR >= 28 dB and SSIM >= 0.90; final upstream Ref2VA gate SSIM >= 0.97 / PSNR >= 34 dB.",
+      "Pure vLLM-Omni runtime (zero sgl_fa3) with same-lease S0 controls; isolate lossy precision tracks explicitly."
+    ]
+  },
+  "knowledge": [],
+  "search_space": {
+    "state": "complete",
+    "missing_reason": "",
+    "dimensions": [
+      {
+        "id": "parallelism",
+        "name": "Parallelism & Weight Residency",
+        "rationale": "Balance 4-GPU communication overhead against the 80 GB per-card deployment memory gate.",
+        "options": [
+          {
+            "id": "usp4_hsdp",
+            "description": "USP4 + partial HSDP sharding (18/50 or 26/50 layers) to fit within 80 GB VRAM.",
+            "status": "tried",
+            "reason": "Cut B0 29.7931 s down to 28.7561 s, but HSDP all-gather traffic kept it behind S0."
+          },
+          {
+            "id": "tp2_u2",
+            "description": "TP2 + Ulysses2 with peer AllReduce and zero HSDP.",
+            "status": "tried",
+            "reason": "Reached 27.4517 s interleaved in R7 (27.3513 s control in R9c), capped by TP2 AllReduce and barriers."
+          },
+          {
+            "id": "pure_u4_adaln_offload",
+            "description": "Pure Ulysses4 (TP=1, U=4) with AdaLN projections offloaded to host CPU in BF16.",
+            "status": "tried",
+            "reason": "Removed TP2 AllReduce within 66-68 GiB VRAM; lossless BF16 reached 26.9551 s (6-run) / 70.4628 s."
+          },
+          {
+            "id": "pure_u4_fp8_resident",
+            "description": "Pure Ulysses4 (TP=1, U=4) with all AdaLN projections GPU-resident (MINIMAX_H3_ADALN_OFFLOAD=0) enabled by FP8 weight reduction.",
+            "status": "tried",
+            "reason": "FP8 weights cut peak VRAM to 54.81-56.83 GiB, allowing resident AdaLN and clearing -5% on both workloads (lossy track)."
+          },
+          {
+            "id": "u4_no_offload_bf16",
+            "description": "Pure Ulysses4 BF16 with all AdaLN projections GPU-resident (like SGLang S1).",
+            "status": "pruned",
+            "reason": "Exceeds the 4x 80 GB deployment memory gate (S1 measured 97.57 GiB peak per GPU)."
+          }
+        ]
+      },
+      {
+        "id": "attention",
+        "name": "Attention Backend & Scheduling",
+        "rationale": "Eliminate cross-engine sgl_fa3 contamination and minimize Hopper FA3 dispatch and tail stalls.",
+        "options": [
+          {
+            "id": "dense_fa3",
+            "description": "Dense batched FA3 (CGA 2x1x1) on DiT attention.",
+            "status": "tried",
+            "reason": "Improved over default FA3 on early aligned TP2+U2 and initial Pure Omni R15v7."
+          },
+          {
+            "id": "vllm_fa4_160",
+            "description": "Tuned vllm_fa4 CuTe 128x160 DiT kernel (and vllm_fa4 for VAE).",
+            "status": "tried",
+            "reason": "Helped VAE decode, but regressed +44 ms on DiT in R16v7 vs R15v7 FA3."
+          },
+          {
+            "id": "hub_fa3_dense",
+            "description": "Upstream FLASH_ATTN_3_HUB dense attention without sgl_fa3.",
+            "status": "tried",
+            "reason": "Cut DiT layer wall time 65.31 -> 63.88 ms in R19v9 (-489 ms E2E) and stacked onto Pure U4."
+          },
+          {
+            "id": "asym_fa3_tail",
+            "description": "Asymmetric FA3 tail-chunk Q-row offload R2->R0 / R3->R1 (R12 P0b Option A).",
+            "status": "tried",
+            "reason": "Falsified in 4-GPU pre-study P0b (+108.4 to +590.5 ms regression across q_off=2560..6400)."
+          }
+        ]
+      },
+      {
+        "id": "comm_overlap",
+        "name": "Copy-Engine & All-to-All Overlap",
+        "rationale": "Overlap Ulysses all-to-all transfers with compute while maintaining stream safety and bit-exactness.",
+        "options": [
+          {
+            "id": "ce_multistream",
+            "description": "Multi-stream Copy-Engine head-chunk overlap (7, 4, or 2 head chunks) with record_stream fix.",
+            "status": "tried",
+            "reason": "Initial C2 missed out.record_stream() and failed parity; fixed path saved ~200-350 ms safely."
+          },
+          {
+            "id": "ce_1d_fused_qkv",
+            "description": "1D fused QKV-Norm-RoPE-Scatter CE overlap with persistent out_slots and U4 bit-exact Step 0.",
+            "status": "tried",
+            "reason": "Core win in R19v9, cand12-u4, and cand14-u4 (scatter_n cut 815.4 -> 650.6 ms)."
+          },
+          {
+            "id": "varchunk_2444",
+            "description": "Non-uniform head chunking [2,4,4,4] + overlapped gather_own_o (R12 P0a).",
+            "status": "tried",
+            "reason": "Falsified in 4-GPU pre-study P0a (+1431.6 to +2396.1 ms regression on 50-step; +94.8 ms vs k7 control)."
+          },
+          {
+            "id": "scatter_n_pdl",
+            "description": "CUDA C++ half-warp + Hopper PDL scatter_n kernel (R12 P1).",
+            "status": "tried",
+            "reason": "Falsified in 1-GPU pre-study P1: slower than Triton on every shape when paired back-to-back with QuACK qkv_proj."
+          }
+        ]
+      },
+      {
+        "id": "kernels_vae",
+        "name": "GEMM Kernels, VAE Decode & Audio Pipeline",
+        "rationale": "Reduce DiT MLP/projection latency and post-DiT video/audio decode and encoding time.",
+        "options": [
+          {
+            "id": "quack_bf16_gemm",
+            "description": "SM90 QuACK BF16 GEMMs for FC1/FC2/OUT/QKV and VAE projections.",
+            "status": "tried",
+            "reason": "Retained across R15v7 through cand14-u4 with lossless parity."
+          },
+          {
+            "id": "vae_cg_yuv420p",
+            "description": "Video VAE 36-block tile CUDA Graph, 28-tile fused blend, Audio VAE fusion/CG, and GPU YUV420p output.",
+            "status": "tried",
+            "reason": "Cut Audio VAE 92.2 -> 22.8 ms (8-step) and YUV420p saved 73.1 ms vs RGB24 at 48.93 dB / 0.9894 SSIM."
+          },
+          {
+            "id": "audio_overlap",
+            "description": "Overlap audio branch on a secondary CUDA stream with Video VAE (PR #11759).",
+            "status": "tried",
+            "reason": "Proven net regression in Round 7/10 interleaved ablations (-123 ms when disabled, t=3.70); PR #11759 closed."
+          },
+          {
+            "id": "split_c0_lighten",
+            "description": "cand13-u4 Split-C0 + Pillar 2/3a + lighten=6 scheduling.",
+            "status": "tried",
+            "reason": "Regressed in Round 10 (R36b 27.3589 s / R37 27.2098 s vs R35a 27.1411 s); rejected."
+          },
+          {
+            "id": "cand15_bf16_post_dit_bundle",
+            "description": "cand15-u4 BF16 bundle: AdaLN cache 2048 MB, k=7 overlapped gather_own_o, pinned ring pool, GPU patchify.",
+            "status": "tried",
+            "reason": "Regressed +433.9 ms (8-step) / +428.0 ms (50-step) vs cand14-u4, dominated by post-DiT (+349.6 ms / +272.2 ms); rejected."
+          }
+        ]
+      },
+      {
+        "id": "host_precision",
+        "name": "Host Runtime, NUMA & Precision",
+        "rationale": "Eliminate host scheduling overhead and evaluate online dynamic FP8 as a separate lossy precision track.",
+        "options": [
+          {
+            "id": "eager_and_adaln_cache",
+            "description": "Eager dispatch ablation, AdaLN projection cache budget tuning, and fast-miss path.",
+            "status": "tried",
+            "reason": "Cut host stall overhead on offloaded AdaLN paths; shipped upstream via PR #11898 and follow-ups."
+          },
+          {
+            "id": "numa_pinning",
+            "description": "NUMA pinning for worker ranks during AdaLN CPU offload.",
+            "status": "tried",
+            "reason": "Interleaved Round 7 ablation proved NUMA=0 beat NUMA=1 by -144.1 ms (27.4678 vs 27.6119 s); rejected."
+          },
+          {
+            "id": "fp8_dynamic_path_a",
+            "description": "Online dynamic FP8 DiT GEMM (Path A) on Pure U4 resident weights.",
+            "status": "tried",
+            "reason": "Cleared -5% on both 8-step (-10.00%, 25.4706 s) and 50-step (-14.81%, 62.5945 s), VRAM -10.7..-11.6 GiB; lossy T2VA parity caveat recorded."
+          },
+          {
+            "id": "fp8_reverify_upstream",
+            "description": "Re-run official Ref2VA accuracy gate (SSIM >= 0.97, PSNR >= 34 dB) on final upstream FP8 Path A PR.",
+            "status": "untried",
+            "reason": "Carried-over Ref2VA pass exists from commit 36285f03 (38.4842 dB / 0.974766), not re-run in Round 12."
+          }
+        ]
+      }
+    ]
+  },
+  "iterations": [
+    {
+      "round": 1,
+      "hypothesis": "[S1_init] Sharding only 18/50 DiT layers under HSDP will keep peak VRAM under 80 GB while cutting per-step AllGather traffic vs B0.",
+      "rationale": "Frozen B0 baseline (29.7931 s) shards all 50 layers under HSDP4, leaving a +1.45 s gap behind S0 (28.3432 s).",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "C1_partial_hsdp18",
+          "option_ids": [
+            "parallelism.usp4_hsdp"
+          ],
+          "why": "[S1_init] C1 - partial HSDP (18/50 shards, 32 resident)"
+        }
+      ],
+      "observations": [
+        "C1_partial_hsdp18: e2e-8step-209f: 29.4167 s, perf=FAIL, quality=PASS",
+        "DiT partial sharding reduced latency by 376.4 ms with zero quality degradation."
+      ],
+      "decision": {
+        "candidate_id": "C1_partial_hsdp18",
+        "outcome": "adopted",
+        "reason": "8-step latency dropped 29.7931 -> 29.4167 s (-376.4 ms) with bit-exact parity vs B0, confirming sharding overhead is material."
+      },
+      "next_step": "Layer 7-chunk multi-stream Copy-Engine overlap onto partial HSDP18."
+    },
+    {
+      "round": 2,
+      "hypothesis": "[S1_init] 7-chunk multi-stream Copy-Engine overlap will hide Ulysses all-to-all latency behind attention compute.",
+      "rationale": "C1 remained +1.07 s slower than S0, with exposed Ulysses all-to-all transfers visible on the critical path.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "C2_hsdp18_ce7ms",
+          "option_ids": [
+            "parallelism.usp4_hsdp",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S1_init] C2 - C1 + multi-stream CE overlap (7 head chunks)"
+        }
+      ],
+      "observations": [
+        "C2_hsdp18_ce7ms: e2e-8step-209f: 29.2105 s, perf=FAIL, quality=FAIL",
+        "Root cause: caching allocator reclaimed async CE output buffers before consumer stream read."
+      ],
+      "decision": {
+        "candidate_id": "C2_hsdp18_ce7ms",
+        "outcome": "rolled_back",
+        "reason": "Latency fell to 29.2105 s (-206.2 ms vs C1), but parity vs B0 failed due to missing out.record_stream() on secondary-stream outputs; rolled back."
+      },
+      "next_step": "Repair tensor stream lifetime with out.record_stream() before retaining CE overlap."
+    },
+    {
+      "round": 3,
+      "hypothesis": "[S1_init] Stacking SM90 fc1_swiglu, QuACK out_proj, and fast VAE on top of C2 will push latency below 29 s.",
+      "rationale": "Prior to discovering the C2 stream-lifetime bug, MLP and VAE decode kernels were queued as the next compute reductions.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "C3_hsdp18_ce7ms_fc1_quack_vae",
+          "option_ids": [
+            "parallelism.usp4_hsdp",
+            "comm_overlap.ce_multistream",
+            "kernels_vae.quack_bf16_gemm"
+          ],
+          "why": "[S1_init] C3 - C2 + SM90 fc1_swiglu + quack out_proj + fast VAE"
+        }
+      ],
+      "observations": [
+        "C3_hsdp18_ce7ms_fc1_quack_vae: e2e-8step-209f: 28.9496 s, perf=FAIL, quality=FAIL"
+      ],
+      "decision": {
+        "candidate_id": "C3_hsdp18_ce7ms_fc1_quack_vae",
+        "outcome": "rolled_back",
+        "reason": "Reached 28.9496 s (-843.5 ms vs B0), but inherited the C2 missing record_stream() parity failure; rolled back together with C2."
+      },
+      "next_step": "Rebuild the candidate tree cleanly in v2 with out.record_stream() enforced."
+    },
+    {
+      "round": 4,
+      "hypothesis": "[S1_init] Applying the out.record_stream() fix on HSDP 26/50 + CE7 overlap will restore clean determinism on USP4.",
+      "rationale": "After rolling back C2/C3, a verified stream-safe USP4 baseline was needed before testing attention kernels.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R5_usp4_hsdp26_ce7fix_fc1_vae",
+          "option_ids": [
+            "parallelism.usp4_hsdp",
+            "comm_overlap.ce_multistream",
+            "kernels_vae.quack_bf16_gemm"
+          ],
+          "why": "[S1_init] R5 - USP4 + HSDP 26/50 + CE7 stream fix"
+        }
+      ],
+      "observations": [
+        "R5_usp4_hsdp26_ce7fix_fc1_vae: e2e-8step-209f: 29.1377 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R5_usp4_hsdp26_ce7fix_fc1_vae",
+        "outcome": "adopted",
+        "reason": "Measured 29.1377 s cleanly with the stream-lifetime fix in place, establishing a safe USP4 checkpoint."
+      },
+      "next_step": "Ablate dense batched FA3 (CGA 2x1x1) on the fixed USP4 stack."
+    },
+    {
+      "round": 5,
+      "hypothesis": "[S1_init] Dense batched FA3 (CGA 2x1x1) will cut DiT attention latency on the fixed USP4 stack.",
+      "rationale": "R5 remained +794.5 ms behind S0; attention kernel time was the largest remaining single operator on USP4.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R6_usp4_hsdp26_ce7fix_fc1_vae_dfa3",
+          "option_ids": [
+            "parallelism.usp4_hsdp",
+            "attention.dense_fa3"
+          ],
+          "why": "[S1_init] R6 - R5 + dense batched FA3 (CGA 2x1x1)"
+        }
+      ],
+      "observations": [
+        "R6_usp4_hsdp26_ce7fix_fc1_vae_dfa3: e2e-8step-209f: 28.963 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R6_usp4_hsdp26_ce7fix_fc1_vae_dfa3",
+        "outcome": "adopted",
+        "reason": "8-step dropped 29.1377 -> 28.9630 s (-174.7 ms), confirming dense FA3 helps, though USP4+HSDP stayed +619.8 ms behind S0."
+      },
+      "next_step": "Pivot to TP2+U2 topology matching SGLang S0 to remove HSDP weight all-gathers."
+    },
+    {
+      "round": 6,
+      "hypothesis": "[S1_init] Switching from USP4+HSDP to TP2+U2 with peer partials will eliminate HSDP weight fetches while matching S0 memory.",
+      "rationale": "USP4+HSDP plateaued ~620 ms behind S0; SGLang S0 achieves 28.3432 s using TP2+U2 without HSDP.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R7_tp2u2_peer_ce7fix_fc1_vae",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S1_init] R7 - TP2+U2 + TpPeerPartials (failed at warmup)"
+        }
+      ],
+      "observations": [
+        "R7_tp2u2_peer_ce7fix_fc1_vae: perf=INCONCLUSIVE, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R7_tp2u2_peer_ce7fix_fc1_vae",
+        "outcome": "rejected",
+        "reason": "Crashed during warmup with HTTP 500 on the initial peer-partial path; no valid latency sample recorded."
+      },
+      "next_step": "Check whether dense FA3 changes the warmup failure or rebuild the peer-partial path."
+    },
+    {
+      "round": 7,
+      "hypothesis": "[S1_init] Combining dense FA3 with the TP2+U2 peer path will confirm whether the warmup crash is attention-related.",
+      "rationale": "Isolating whether the R7 HTTP 500 originated in attention dispatch or TP peer collectives.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R8_tp2u2_peer_ce7fix_fc1_vae_dfa3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.dense_fa3"
+          ],
+          "why": "[S1_init] R8 - R7 + dense FA3 (failed at warmup)"
+        }
+      ],
+      "observations": [
+        "R8_tp2u2_peer_ce7fix_fc1_vae_dfa3: perf=INCONCLUSIVE, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R8_tp2u2_peer_ce7fix_fc1_vae_dfa3",
+        "outcome": "rejected",
+        "reason": "Hit the identical warmup HTTP 500 failure as R7, confirming the bug was in the TP2+U2 peer AllReduce bring-up."
+      },
+      "next_step": "Debug and rebuild TP2+U2 peer AllReduce + VAE v3 before re-benchmarking."
+    },
+    {
+      "round": 8,
+      "hypothesis": "[S1_init] Repaired TP2+U2 peer AllReduce (v3 tree) will bring up cleanly without HSDP and approach S0 latency.",
+      "rationale": "Fixing the warmup HTTP 500 bug unblocked end-to-end execution of TP2+U2 without HSDP.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R7v3_tp2u2_peer_ce7_fc1_vaev3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "comm_overlap.ce_multistream",
+            "kernels_vae.quack_bf16_gemm"
+          ],
+          "why": "[S1_init] R7v3 - TP2+U2, no HSDP, peer AllReduce, VAE v3"
+        }
+      ],
+      "observations": [
+        "R7v3_tp2u2_peer_ce7_fc1_vaev3: e2e-8step-209f: 32.383 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R7v3_tp2u2_peer_ce7_fc1_vaev3",
+        "outcome": "rejected",
+        "reason": "Completed without crash, but regressed severely to 32.3830 s (+4.04 s vs S0) due to unaligned peer communication."
+      },
+      "next_step": "Add dense FA3 and capture a Torch profiler trace to pinpoint the +4 s regression."
+    },
+    {
+      "round": 9,
+      "hypothesis": "[S1_init] Profiling TP2+U2 v3 with dense FA3 will decompose the +4 s regression between attention and peer synchronization.",
+      "rationale": "R7v3 ran 4.04 s slower than S0; profiler visibility was needed before changing collective layout.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R8v3_tp2u2_peer_ce7_fc1_vaev3_dfa3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.dense_fa3"
+          ],
+          "why": "[S1_init] R8v3 - R7v3 + dense FA3 + Torch profiler capture"
+        }
+      ],
+      "observations": [
+        "R8v3_tp2u2_peer_ce7_fc1_vaev3_dfa3: e2e-8step-209f: 31.7109 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R8v3_tp2u2_peer_ce7_fc1_vaev3_dfa3",
+        "outcome": "rejected",
+        "reason": "Latency improved 32.3830 -> 31.7109 s (-672.1 ms), and profiler traces isolated unaligned TP peer barrier stalls as the primary +3 s overhead."
+      },
+      "next_step": "Check CE chunk count (CE2 vs CE7) before redesigning aligned peer collectives in v4."
+    },
+    {
+      "round": 10,
+      "hypothesis": "[S1_init] Reducing CE overlap from 7 head chunks to 2 (CE2ms) will test whether chunk contention caused the v3 stall.",
+      "rationale": "R8v3 still sat at 31.7109 s; checking chunk count ruled out a quick configuration fix before rewriting peer collectives.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R9v3_tp2u2_peer_ce2_fc1_vaev3_dfa3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S1_init] R9v3 - R8v3 with CE2ms (2 head chunks)"
+        }
+      ],
+      "observations": [
+        "R9v3_tp2u2_peer_ce2_fc1_vaev3_dfa3: e2e-8step-209f: 31.7983 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R9v3_tp2u2_peer_ce2_fc1_vaev3_dfa3",
+        "outcome": "no_gain",
+        "reason": "Measured 31.7983 s (+87.4 ms slower than R8v3), proving CE chunk count was not responsible for the v3 slowdown."
+      },
+      "next_step": "Benchmark USP4 v3 control and then implement aligned TP2+U2 peer collectives in v4."
+    },
+    {
+      "round": 11,
+      "hypothesis": "[S1_init] Running USP4 + HSDP 26/50 on the v3 VAE/kernel tree will separate v3 kernel changes from the TP2+U2 peer regression.",
+      "rationale": "Needed an in-tree USP4 control on v3 to confirm the +3 s stall belonged strictly to TP2+U2 peer collectives.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R10v3_usp4_hsdp26_ce7_fc1_vaev3_dfa3",
+          "option_ids": [
+            "parallelism.usp4_hsdp",
+            "attention.dense_fa3"
+          ],
+          "why": "[S1_init] R10v3 - USP4 + HSDP 26/50 + VAE v3 + dense FA3"
+        }
+      ],
+      "observations": [
+        "R10v3_usp4_hsdp26_ce7_fc1_vaev3_dfa3: e2e-8step-209f: 28.7561 s, perf=FAIL, quality=FAIL"
+      ],
+      "decision": {
+        "candidate_id": "R10v3_usp4_hsdp26_ce7_fc1_vaev3_dfa3",
+        "outcome": "rejected",
+        "reason": "Measured 28.7561 s (~3 s faster than R8v3), confirming the peer regression was TP2+U2-specific, but failed quality parity and was rejected."
+      },
+      "next_step": "Fix TP2+U2 peer alignment in the v4 tree."
+    },
+    {
+      "round": 12,
+      "hypothesis": "[S1_init] Aligning TP2+U2 peer collectives in v4 will eliminate the +3 s synchronization stall seen in v3.",
+      "rationale": "R8v3 profiling and the R10v3 USP4 control isolated unaligned peer barriers as a ~3 s bottleneck.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R11v4_tp2u2_aligned_ce7_fc1_vaev4",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S1_init] R11v4 - TP2+U2 + 256B-aligned peer partials + VAE v4"
+        }
+      ],
+      "observations": [
+        "R11v4_tp2u2_aligned_ce7_fc1_vaev4: e2e-8step-209f: 28.9404 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R11v4_tp2u2_aligned_ce7_fc1_vaev4",
+        "outcome": "adopted",
+        "reason": "8-step plunged 32.3830 -> 28.9404 s (-3.44 s), validating that peer collective alignment fixed the v3 stall."
+      },
+      "next_step": "Layer dense FA3 onto aligned TP2+U2 v4."
+    },
+    {
+      "round": 13,
+      "hypothesis": "[S1_init] Adding dense FA3 to aligned TP2+U2 v4 will close the remaining +600 ms gap to SGLang S0.",
+      "rationale": "R11v4 removed the peer stall (28.9404 s); dense FA3 previously delivered ~175-670 ms gains on H3 attention.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R12v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.dense_fa3"
+          ],
+          "why": "[S1_init] R12v4 - R11v4 + dense FA3 + profiler"
+        }
+      ],
+      "observations": [
+        "R12v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3: e2e-8step-209f: 28.3029 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R12v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3",
+        "outcome": "adopted",
+        "reason": "Reached 28.3029 s (-40.3 ms vs initial S0 28.3432 s), matching S0 for the first time in exploratory Track A."
+      },
+      "next_step": "Test --enforce-eager on R12v4 to measure compile/graph dispatch overhead."
+    },
+    {
+      "round": 14,
+      "hypothesis": "[S2_ckpt] Running R12v4 with --enforce-eager will trim residual dispatch overhead and beat S0 cleanly.",
+      "rationale": "R12v4 reached 28.3029 s; testing eager dispatch checked whether compilation overhead added latency.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R13v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3_eager",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.dense_fa3",
+            "host_precision.eager_and_adaln_cache"
+          ],
+          "why": "[S2_ckpt] R13v4 - R12v4 with --enforce-eager (best)"
+        }
+      ],
+      "observations": [
+        "R13v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3_eager: e2e-8step-209f: 28.2553 s, perf=FAIL, quality=NOT_RUN",
+        "Checkpoint audit enforced two hard rules for Track B: zero sgl_fa3 contamination and mandatory determinism + B0 parity checks."
+      ],
+      "decision": {
+        "candidate_id": "R13v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3_eager",
+        "outcome": "rolled_back",
+        "reason": "Measured 28.2553 s (-0.31% vs S0), but the S2_ckpt audit disqualified the v4 tree for relying on sgl_fa3 and lacking verified B0 parity; rolled back for delivery."
+      },
+      "next_step": "Abandon exploratory Track A and rebuild from scratch on Pure vLLM-Omni (zero sgl_fa3) in Track B."
+    },
+    {
+      "round": 15,
+      "hypothesis": "[S2_ckpt] Ablating CE2ms vs CE7ms on R13v4 eager will check whether fewer chunks help on the aligned path.",
+      "rationale": "Quick final check on the aligned v4 tree before closing exploratory Track A.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R14v4_tp2u2_aligned_ce2_fc1_vaev4_dfa3_eager",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S2_ckpt] R14v4 - R13v4 with CE2ms (2 head chunks)"
+        }
+      ],
+      "observations": [
+        "R14v4_tp2u2_aligned_ce2_fc1_vaev4_dfa3_eager: e2e-8step-209f: 28.3677 s, perf=FAIL, quality=NOT_RUN"
+      ],
+      "decision": {
+        "candidate_id": "R14v4_tp2u2_aligned_ce2_fc1_vaev4_dfa3_eager",
+        "outcome": "no_gain",
+        "reason": "Measured 28.3677 s (+112.4 ms slower than R13v4); closed exploratory Track A and pivoted to Track B."
+      },
+      "next_step": "Launch Track B Round 2 (R15v7) on pure vLLM-Omni kernels."
+    },
+    {
+      "round": 16,
+      "hypothesis": "[S4_takeover] Rebuilding TP2+U2 on pure vLLM-Omni (vllm_fa3 DiT + vllm_fa4 CuTe VAE + interleaved QuACK + 4-chunk CE) will beat S0 without sgl_fa3.",
+      "rationale": "Track A was rolled back due to sgl_fa3 contamination; Track B required a clean, pure vLLM-Omni baseline with full same-lease controls.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R15v7_pure_fa3",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.dense_fa3",
+            "kernels_vae.quack_bf16_gemm",
+            "comm_overlap.ce_multistream"
+          ],
+          "why": "[S4_takeover] R15v7 - Pure Omni (zero sgl_fa3) - TP2+U2 + quack FC1/FC2/OUT/VAE + vllm_fa4 VAE + 4ch CE"
+        }
+      ],
+      "observations": [
+        "R15v7_pure_fa3: e2e-8step-209f: 28.0852 s, perf=FAIL, quality=MARGINAL_BAND",
+        "4-rank profiler localized remaining gap to DiT diffusion (26.28 s vs S0 24.05 s); post-DiT decode+mp4 (1.67 s) already beat S0 (2.00 s)."
+      ],
+      "decision": {
+        "candidate_id": "R15v7_pure_fa3",
+        "outcome": "adopted",
+        "reason": "8-step reached 28.0852 s (-0.67% vs same-lease S0 28.2759 s, 60.42 GiB, determinism PSNR=inf, B0 parity 27.13 dB / 0.893 marginal band). Decode (1.67 s) already beat S0 (2.00 s), while DiT (26.28 s) trailed S0 (24.05 s) by +2.23 s; 50-step hit a quack async_compile daemon-child assertion."
+      },
+      "next_step": "Ablate vllm_fa4 CuTe 128x160 on DiT and fix the quack daemon-child assertion for 50-step."
+    },
+    {
+      "round": 17,
+      "hypothesis": "[S4_takeover] Replacing DiT vllm_fa3 with tuned vllm_fa4 CuTe 128x160 on Pure Omni R15v7 will narrow the +2.23 s DiT gap.",
+      "rationale": "R15v7 profiling showed DiT owned >93% of E2E latency and vllm_fa4 had already accelerated VAE attention.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R16v7_pure_fa4_160",
+          "option_ids": [
+            "parallelism.tp2_u2",
+            "attention.vllm_fa4_160"
+          ],
+          "why": "[S4_takeover] R16v7 - Pure Omni - R15v7 + tuned vllm_fa4 CuTe 128x160 DiT"
+        }
+      ],
+      "observations": [
+        "R16v7_pure_fa4_160: e2e-8step-209f: 28.129 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R16v7_pure_fa4_160",
+        "outcome": "no_gain",
+        "reason": "Measured 28.1290 s (+43.8 ms slower than R15v7 28.0852 s); kept FA3 for DiT and retained vllm_fa4 only for VAE."
+      },
+      "next_step": "Fix the 50-step quack daemon-child bug and layer QuACK QKV + AdaLN cache fast-miss in R17v8."
+    },
+    {
+      "round": 18,
+      "hypothesis": "[S4_takeover] Fixing the quack daemon-child compile bug and adding QuACK QKV + AdaLN 1 GiB cache/fast-miss + VAE fused V/TF32 will beat S0 on both 8-step and 50-step.",
+      "rationale": "R15v7 could not complete 50-step warmup due to quack async_compile daemon-child assertion and still trailed S0 inside DiT.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R17v8_pure_fa3",
+          "option_ids": [
+            "kernels_vae.quack_bf16_gemm",
+            "host_precision.eager_and_adaln_cache",
+            "kernels_vae.audio_overlap"
+          ],
+          "why": "[S4_takeover] R17v8 - Pure Omni (zero sgl_fa3) - R15v7 + quack QKV + AdaLN 1GiB/fast-miss + VAE fused V/TF32 + Audio overlap"
+        }
+      ],
+      "observations": [
+        "R17v8_pure_fa3: e2e-8step-209f: 28.2098 s, e2e-50step-124f: 72.8968 s, perf=FAIL, quality=PASS",
+        "50-step Torch profiler measured 28.55 ms/layer wall time across 2500 DiT layers with 0.565 ms/layer launch/sync idle bubbles."
+      ],
+      "decision": {
+        "candidate_id": "R17v8_pure_fa3",
+        "outcome": "adopted",
+        "reason": "Unblocked 50-step cleanly: 8-step 28.2098 s (vs same-lease S0 median 28.3306 s, B0 parity 28.27 dB / 0.9033 PASS) and 50-step 72.8968 s (-1.03% vs S0 73.6554 s, 60.24 GiB). 50-step profiler exposed 0.565 ms/layer idle gaps (~1.41 s recoverable over 2500 layers)."
+      },
+      "next_step": "Build cand9 targeting upstream HUB_FA3_DENSE, 1D fused QKV-CE, and Video VAE 36-block tile CUDA Graph."
+    },
+    {
+      "round": 19,
+      "hypothesis": "[S4_takeover] Deploying upstream FLASH_ATTN_3_HUB dense attention + 1D fused QKV-Norm-RoPE-Scatter CE + Video VAE tile CUDA Graph (cand9) will eliminate layer idle gaps.",
+      "rationale": "R17v8 50-step profiling showed 0.565 ms/layer idle gaps from separate QKV/RoPE/CE launches and non-graphed VAE tiles.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R19v9_hub1d",
+          "option_ids": [
+            "attention.hub_fa3_dense",
+            "comm_overlap.ce_1d_fused_qkv",
+            "kernels_vae.vae_cg_yuv420p"
+          ],
+          "why": "[S4_takeover] R19v9 - Pure Omni + HUB_FA3_DENSE + 1D Fused QKV-CE + VAE Tile CG"
+        }
+      ],
+      "observations": [
+        "R19v9_hub1d: e2e-8step-209f: 27.5963 s, e2e-50step-124f: 72.1455 s, perf=FAIL, quality=PASS",
+        "Established same-lease control discipline after R19v9_ctrl_r5 demonstrated ~0.5% GPU-lease drift."
+      ],
+      "decision": {
+        "candidate_id": "R19v9_hub1d",
+        "outcome": "adopted",
+        "reason": "Largest TP2+U2 jump: 8-step dropped to 27.5963 s (-2.55% vs S0 28.3191 s, 63.52 GiB, B0 parity 30.81 dB / 0.9249) and 50-step to 72.1455 s (-1.95% vs S0 73.5834 s, 61.38 GiB). DiT layer wall time fell 65.31 -> 63.88 ms; Round 5 same-lease control R19v9_ctrl_r5 (28.0853 s) proved ~0.5% cross-lease drift, establishing mandatory same-lease controls."
+      },
+      "next_step": "Ablate ce_streams=2 and hand off cand9 to S5_r9_r12 for cand10 host/NUMA/chunk ablations."
+    },
+    {
+      "round": 20,
+      "hypothesis": "[S4_takeover] Reducing ce_streams from 7 to 2 on R19v9 will test whether fewer streams lower contention on 8-step.",
+      "rationale": "Needed to confirm stream-count sensitivity on cand9 before stacking cand10 changes.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R20v9_hub1d_s2",
+          "option_ids": [
+            "comm_overlap.ce_1d_fused_qkv"
+          ],
+          "why": "[S4_takeover] R20v9 - R19v9 with ce_streams=2 (8-step ablation)"
+        }
+      ],
+      "observations": [
+        "R20v9_hub1d_s2: e2e-8step-209f: 27.6005 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R20v9_hub1d_s2",
+        "outcome": "no_gain",
+        "reason": "Measured 27.6005 s vs R19v9 27.5963 s (+4.2 ms, within noise); retained ce_streams=2 only where beneficial on 50-step."
+      },
+      "next_step": "Evaluate cand10 host/NUMA/audio and OUT/FC2 chunk knobs in Round 5."
+    },
+    {
+      "round": 21,
+      "hypothesis": "[S5_r9_r12] Adding frame-0 AAC scheduling, NUMA pinning, and OUT/FC2 4/4 chunking (cand10) will improve 50-step and 8-step over cand9.",
+      "rationale": "After R19v9 cut DiT idle gaps, host scheduling variance and chunked GEMM overlap were hypothesized to yield further gains.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R21v10_hub_numa",
+          "option_ids": [
+            "host_precision.numa_pinning",
+            "kernels_vae.audio_overlap"
+          ],
+          "why": "[S5_r9_r12] R21v10 - cand9 + frame-0 AAC + NUMA pin + OUT/FC2 chunk knobs (out=4, fc2=4)"
+        }
+      ],
+      "observations": [
+        "R21v10_hub_numa: e2e-8step-209f: 27.6096 s, e2e-50step-124f: 71.8427 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R21v10_hub_numa",
+        "outcome": "adopted",
+        "reason": "50-step improved 72.1455 -> 71.8427 s (-2.33% vs S0), while 8-step stayed flat at 27.6096 s; kept temporarily for single-factor ablation."
+      },
+      "next_step": "Ablate OUT/FC2 chunking (2/2 vs 4/4) in R22v10."
+    },
+    {
+      "round": 22,
+      "hypothesis": "[S5_r9_r12] Reducing OUT/FC2 chunks from 4/4 to 2/2 on cand10 will trim per-layer launch overhead on 8-step.",
+      "rationale": "R21v10 8-step was flat (27.6096 s) despite 50-step gains, pointing to extra chunk launch overhead.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R22v10_tp2_2",
+          "option_ids": [
+            "kernels_vae.quack_bf16_gemm"
+          ],
+          "why": "[S5_r9_r12] R22v10 - R21v10 with OUT/FC2 chunks = 2/2"
+        }
+      ],
+      "observations": [
+        "R22v10_tp2_2: e2e-8step-209f: 27.5819 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R22v10_tp2_2",
+        "outcome": "adopted",
+        "reason": "8-step improved modestly to 27.5819 s (-2.44% vs S0 28.2725 s), still leaving bundled NUMA and audio_overlap unattributed."
+      },
+      "next_step": "Run interleaved Round 7 single-factor ablations isolating NUMA pinning and audio_overlap."
+    },
+    {
+      "round": 23,
+      "hypothesis": "[S5_r9_r12] Establishing a Round 7 interleaved baseline with NUMA=1 and audio_overlap=1 (R26a) will anchor single-factor ablations.",
+      "rationale": "Bundled cand10 toggles masked individual feature impacts across leases; paired A/B/B/A runs were required.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R26a_cand10_base_r7",
+          "option_ids": [
+            "host_precision.numa_pinning",
+            "kernels_vae.audio_overlap"
+          ],
+          "why": "[S5_r9_r12] R26a - Round 7 interleaved cand10 base (NUMA=1, audio_overlap=1)"
+        }
+      ],
+      "observations": [
+        "R26a_cand10_base_r7: e2e-8step-209f: 27.6119 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R26a_cand10_base_r7",
+        "outcome": "rejected",
+        "reason": "Measured 27.6119 s; subsequent same-lease ablations (R27a/R28a) proved both enabled toggles were net regressions."
+      },
+      "next_step": "Disable NUMA pinning (R27a) in the same lease."
+    },
+    {
+      "round": 24,
+      "hypothesis": "[S5_r9_r12] Disabling NUMA pinning (NUMA=0, audio_overlap=1) in an interleaved same-lease run will test whether CPU pinning hurts offload latency.",
+      "rationale": "R26a (NUMA=1) stalled at 27.6119 s despite earlier cand10 code additions.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R27a_cand10_nonuma_r7",
+          "option_ids": [
+            "host_precision.numa_pinning"
+          ],
+          "why": "[S5_r9_r12] R27a - Round 7 interleaved cand10 (NUMA=0, audio_overlap=1)"
+        }
+      ],
+      "observations": [
+        "R27a_cand10_nonuma_r7: e2e-8step-209f: 27.4678 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R27a_cand10_nonuma_r7",
+        "outcome": "adopted",
+        "reason": "8-step dropped 27.6119 -> 27.4678 s (-144.1 ms), falsifying NUMA pinning benefit and motivating removal."
+      },
+      "next_step": "Disable audio_overlap (R28a/R28b) in the same lease."
+    },
+    {
+      "round": 25,
+      "hypothesis": "[S5_r9_r12] Disabling secondary-stream audio_overlap (NUMA=0, audio_overlap=0) will remove CUDA stream contention with Video VAE.",
+      "rationale": "R27a (NUMA=0, audio=1) cut 144.1 ms; testing audio_overlap=0 completed the Round 7 interleaved factor matrix.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R28a_cand10_best_r7",
+          "option_ids": [
+            "kernels_vae.audio_overlap"
+          ],
+          "why": "[S5_r9_r12] R28a - Round 7 interleaved cand10_best (NUMA=0, audio_overlap=0)"
+        }
+      ],
+      "observations": [
+        "R28a_cand10_best_r7: e2e-8step-209f: 27.4439 s, perf=FAIL, quality=PASS",
+        "Interleaved ablation closed upstream PR #11759 with t=3.70 negative evidence."
+      ],
+      "decision": {
+        "candidate_id": "R28a_cand10_best_r7",
+        "outcome": "adopted",
+        "reason": "Peak TP2+U2 arm: interleaved R28a/R28b 6-run mean 27.4517 s (R28a 27.4439 s, -3.21% vs S0 28.3625 s, 63.11 GiB); audio_overlap proven a -123 ms regression (t=3.70), closing upstream PR #11759."
+      },
+      "next_step": "Break past the TP2 AllReduce floor by pivoting to Pure Ulysses4 (TP=1, U=4) + AdaLN CPU offload."
+    },
+    {
+      "round": 27,
+      "hypothesis": "[S5_r9_r12] Pivoting from TP2+U2 to Pure Ulysses4 (TP=1, U=4) + AdaLN CPU offload (cand12-u4) will remove all TP2 AllReduce and 2/3 per-layer barriers within 80 GB VRAM.",
+      "rationale": "TP2+U2 peaked ~500 ms short of the -5% gate due to unavoidable TP2 AllReduce traffic; offloading AdaLN projections keeps core DiT (37.44 GiB) resident under 80 GB.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R32_cand12_pure_u4_r9c",
+          "option_ids": [
+            "parallelism.pure_u4_adaln_offload",
+            "comm_overlap.ce_1d_fused_qkv"
+          ],
+          "why": "[S5_r9_r12] R32/R34 - cand12-u4 Pure U4 (TP=1, U=4) + AdaLN CPU Offload"
+        }
+      ],
+      "observations": [
+        "R32_cand12_pure_u4_r9c: e2e-8step-209f: 27.1827 s, e2e-50step-124f: 70.9019 s, perf=FAIL, quality=PASS",
+        "Eliminated TP2 AllReduce + 2/3 per-layer barriers and boosted sustained SM clocks +40-90 MHz under 700 W power cap."
+      ],
+      "decision": {
+        "candidate_id": "R32_cand12_pure_u4_r9c",
+        "outcome": "adopted",
+        "reason": "Structural win vs same-lease TP2+U2 control (R31a/R33): 8-step R32a/R32b 6-run mean 27.1897 s (-3.92% vs S0 28.2994 s, -161.6 ms vs R31a/b, 66.36 GiB) and 50-step R34 70.9019 s (-3.56% vs S0 73.5204 s, -915.6 ms vs R33); raised SM clocks +40-90 MHz, Step 0 bit-exact, B0 parity 33.55 dB / 0.9436."
+      },
+      "next_step": "Re-verify cand12-u4 in Round 10 and test cand13-u4 scheduling ideas against it."
+    },
+    {
+      "round": 28,
+      "hypothesis": "[S5_r9_r12] Re-verifying cand12-u4 Pure U4 in Round 10 (R35a/R38) will confirm cross-lease stability and anchor cand13-u4 ablations.",
+      "rationale": "Before stacking cand13-u4 scheduling changes on a fresh GPU lease, a clean same-lease cand12-u4 anchor was required.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R35a_cand12_u4_best_r10",
+          "option_ids": [
+            "parallelism.pure_u4_adaln_offload"
+          ],
+          "why": "[S5_r9_r12] R35a/R38 - cand12-u4 Pure U4 best verified BF16 (8-step & 50-step)"
+        }
+      ],
+      "observations": [
+        "R35a_cand12_u4_best_r10: e2e-8step-209f: 27.1411 s, e2e-50step-124f: 70.8396 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R35a_cand12_u4_best_r10",
+        "outcome": "adopted",
+        "reason": "Reproduced strongly at 27.1411 s (-4.07% vs S0) and 70.8396 s (-3.65% vs S0, 65.56 GiB) with deterministic PASS."
+      },
+      "next_step": "Test cand13-u4 (Split-C0 + Pillar 2/3a) against R35a/R38 in the same lease."
+    },
+    {
+      "round": 29,
+      "hypothesis": "[S5_r9_r12] Adding cand13-u4 Split-C0 + Pillar 2/3a scheduling (with audio_overlap=0) will cut further DiT latency on Pure U4.",
+      "rationale": "R35a sat ~250 ms short of -5% on 8-step; splitting chunk 0 was hypothesized to reduce first-chunk wait time.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R37_cand13_noaud_r10",
+          "option_ids": [
+            "kernels_vae.split_c0_lighten"
+          ],
+          "why": "[S5_r9_r12] R37 - cand13-u4 (Split-C0 + Pillar 2 + Pillar 3a, audio_overlap=0)"
+        }
+      ],
+      "observations": [
+        "R37_cand13_noaud_r10: e2e-8step-209f: 27.2098 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R37_cand13_noaud_r10",
+        "outcome": "rejected",
+        "reason": "Regressed to 27.2098 s (+68.7 ms slower than same-lease control R35a 27.1411 s); rejected."
+      },
+      "next_step": "Profile full cand13-u4 across all 4 ranks to identify genuine remaining bottlenecks."
+    },
+    {
+      "round": 30,
+      "hypothesis": "[S5_r9_r12] Profiling full cand13-u4 (Split-C0 + audio_overlap=1 + lighten=6) across 4 ranks will localize where Pure U4 still loses time.",
+      "rationale": "R37 regressed; needed 4-rank profiling on both 8-step and 50-step to pick high-leverage lossless optimizations for cand14-u4.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R36b_cand13_full_r10",
+          "option_ids": [
+            "kernels_vae.split_c0_lighten",
+            "kernels_vae.audio_overlap"
+          ],
+          "why": "[S5_r9_r12] R36b/R39 - cand13-u4 full (Split-C0 + audio=1 + lighten=6, 4-rank profiled)"
+        }
+      ],
+      "observations": [
+        "R36b_cand13_full_r10: e2e-8step-209f: 27.3589 s, e2e-50step-124f: 70.9711 s, perf=FAIL, quality=PASS",
+        "4-rank profile redirected Round 11 to scatter_n, Audio VAE fusion, 28-tile fused blend, and direct YUV420p export."
+      ],
+      "decision": {
+        "candidate_id": "R36b_cand13_full_r10",
+        "outcome": "rejected",
+        "reason": "Regressed on both 8-step (27.3589 s) and 50-step (70.9711 s), but the 4-rank profile exposed concrete wins in scatter_n (815.4 ms), Audio VAE (92.2 ms), 28-tile blend, and RGB24 encoding."
+      },
+      "next_step": "Build cand14-u4 with 7 profiler-grounded lossless optimizations on Pure U4."
+    },
+    {
+      "round": 32,
+      "hypothesis": "[S5_r9_r12] Combining 7 profiler-grounded lossless BF16 optimizations in cand14-u4 (Audio VAE fusion/CG, 28-tile fused blend, scatter_n opt, direct YUV420p) will approach or clear -5%.",
+      "rationale": "Round 10 4-rank profiling quantified ~200 ms of recoverable lossless overhead across scatter_n, Audio VAE, VAE blend, and RGB24 video export.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R41_cand14_yuv_r11b",
+          "option_ids": [
+            "parallelism.pure_u4_adaln_offload",
+            "comm_overlap.ce_1d_fused_qkv",
+            "kernels_vae.vae_cg_yuv420p"
+          ],
+          "why": "[S5_r9_r12] R41/R44 - cand14-u4 7-item lossless BF16 YUV420p (NEW BEST 8-step & 50-step)"
+        }
+      ],
+      "observations": [
+        "R41_cand14_yuv_r11b: e2e-8step-209f: 26.9407 s, e2e-50step-124f: 70.4628 s, perf=FAIL, quality=PASS",
+        "Fell 154.7 ms (6-run mean) / 140.3 ms (R41b) shy of -5% on 8-step and 921.9 ms shy on 50-step, bumping against the 700 W BF16 power-cap roofline."
+      ],
+      "decision": {
+        "candidate_id": "R41_cand14_yuv_r11b",
+        "outcome": "adopted",
+        "reason": "New best verified lossless BF16: 8-step R41a/R41b interleaved 6-run mean 26.9551 s (R41b single-arm 26.9407 s, -4.45% / -4.50% vs steady S0_b 28.2110 s, -196.1 ms vs R40 control, 68.28 GiB) and 50-step R44 70.4628 s (median 70.3858 s, -3.74% vs S0 73.2010 s, -213.3 ms vs R43, 66.82 GiB). Audio VAE dropped 92.2->22.8 ms, scatter_n 815.4->650.6 ms, Step 0 bit-exact; R44 SM clocks dipped 22-27 MHz under 700 W power cap."
+      },
+      "next_step": "Verify RGB24 export parity arm (R42) and hand off to S6_pr_npu for Round 12 pre-studies and FP8 Path A."
+    },
+    {
+      "round": 33,
+      "hypothesis": "[S5_r9_r12] Running cand14-u4 with RGB24 export (R42) will isolate YUV420p direct-encode speedup and verify visual parity.",
+      "rationale": "Needed controlled attribution for GPU BT.601 YUV420p export before keeping it as the default lossless BF16 arm.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R42_cand14_rgb_r11b",
+          "option_ids": [
+            "kernels_vae.vae_cg_yuv420p"
+          ],
+          "why": "[S5_r9_r12] R42 - cand14-u4 RGB24 parity arm (8-step)"
+        }
+      ],
+      "observations": [
+        "R42_cand14_rgb_r11b: e2e-8step-209f: 27.0282 s, perf=FAIL, quality=PASS"
+      ],
+      "decision": {
+        "candidate_id": "R42_cand14_rgb_r11b",
+        "outcome": "no_gain",
+        "reason": "Measured 27.0282 s (+73.1 ms slower than 6-run YUV420p mean 26.9551 s; +87.5 ms vs R41b) with YUV420p vs RGB24 PSNR 48.93 dB / SSIM 0.9894; confirmed YUV420p is faster and visually lossless."
+      },
+      "next_step": "Run lightweight Round 12 pre-studies (P0a, P0b, P1) before committing a full 4-GPU lease."
+    },
+    {
+      "round": 34,
+      "hypothesis": "[S6_pr_npu] Pre-study P0a: non-uniform head chunking [2,4,4,4] plus overlapped gather_own_o will shorten first-chunk wait and close the 154.7 ms 8-step gap.",
+      "rationale": "Testing speculative chunking in a fast 4-GPU microbench avoids burning a full end-to-end Track B round on an unverified kernel change.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "P0a_r12_varchunk_prestudy",
+          "option_ids": [
+            "comm_overlap.varchunk_2444"
+          ],
+          "why": "[S6_pr_npu] R12 P0a - non-uniform head chunking [2,4,4,4] + overlapped own-O gather — FALSIFIED"
+        }
+      ],
+      "observations": [
+        "P0a_r12_varchunk_prestudy: perf=INCONCLUSIVE, quality=PASS",
+        "Saved a full 4-GPU Track B round by falsifying [2,4,4,4] in pre-study."
+      ],
+      "decision": {
+        "candidate_id": "P0a_r12_varchunk_prestudy",
+        "outcome": "rejected",
+        "reason": "Falsified (bit-exact, 0 B extra VRAM): 50-step regressed +2396.1 ms (plain) / +1431.6 ms (with overlapped own-O) over 2500 layers, and 8-step was contradicted by the independent k7 control (44.809 vs 44.572 ms/L, +94.8 ms); pruned before full lease."
+      },
+      "next_step": "Run companion pre-study P0b on asymmetric FA3 tail offload."
+    },
+    {
+      "round": 35,
+      "hypothesis": "[S6_pr_npu] Pre-study P0b: offloading tail-chunk Q-rows R2->R0 / R3->R1 will reduce the +715.7 ms cross-rank FA3 skew seen in Round 11b.",
+      "rationale": "Round 11b 4-rank profiling revealed 0.40-0.46 ms/layer FA3 skew on slower ranks; microbenching Option A checked whether Q-row offload beats contention.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "P0b_r12_asym_fa3_prestudy",
+          "option_ids": [
+            "attention.asym_fa3_tail"
+          ],
+          "why": "[S6_pr_npu] R12 P0b - asymmetric FA3 tail-chunk Q-row offload (Option A) — FALSIFIED"
+        }
+      ],
+      "observations": [
+        "P0b_r12_asym_fa3_prestudy: perf=INCONCLUSIVE, quality=PASS",
+        "Saved a second full 4-GPU Track B round by falsifying q_off >= 2560 in pre-study."
+      ],
+      "decision": {
+        "candidate_id": "P0b_r12_asym_fa3_prestudy",
+        "outcome": "rejected",
+        "reason": "Falsified (bit-exact on all 4 ranks): every q_off regressed — 50-step +152.8 ms (q_off=2560) / +590.5 ms (q_off=5120), 8-step +108.4 ms (q_off=5120) / +146.7 ms (q_off=6400) due to fast-rank contention; pruned from cand15-u4."
+      },
+      "next_step": "Run companion 1-GPU pre-study P1 on CUDA C++ PDL scatter_n."
+    },
+    {
+      "round": 36,
+      "hypothesis": "[S6_pr_npu] Pre-study P1: a CUDA C++ half-warp + Hopper PDL kernel for scatter_n will beat Triton (650.6 ms on Rank 2) by 120-210 ms.",
+      "rationale": "Triton scatter_n remained a 650.6 ms single-kernel target on Rank 2 in Round 11b; 1-GPU paired benchmarking tests end-to-end viability cheaply.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "P1_r12_scatter_pdl_prestudy",
+          "option_ids": [
+            "comm_overlap.scatter_n_pdl"
+          ],
+          "why": "[S6_pr_npu] R12 P1 - CUDA C++ half-warp + Hopper PDL scatter_n — FALSIFIED under QuACK pairing"
+        }
+      ],
+      "observations": [
+        "P1_r12_scatter_pdl_prestudy: perf=INCONCLUSIVE, quality=PASS",
+        "Saved a third full 4-GPU round and prevented shipping a microbench-only kernel that regresses under GEMM pairing."
+      ],
+      "decision": {
+        "candidate_id": "P1_r12_scatter_pdl_prestudy",
+        "outcome": "rejected",
+        "reason": "Falsified (bit-exact): standalone beat Triton by 24.8-32.9 us, but paired back-to-back with QuACK qkv_proj GEMM (the real DiT schedule) cuda_pdl was slower than Triton on every shape; kept Triton kernel in cand15-u4."
+      },
+      "next_step": "Launch Round 12 full 4-GPU lease evaluating cand15-u4 BF16 and FP8 Path A against interleaved S0."
+    },
+    {
+      "round": 37,
+      "hypothesis": "[S6_pr_npu] cand15-u4 lossless BF16 (AdaLN cache 2048 MB, k=7 overlapped gather_own_o, VAE drop-V-copy, pinned ring pool, GPU patchify) will close the remaining 154.7 ms gap.",
+      "rationale": "With P0a/P0b/P1 pruned, cand15-u4 retained only host/memory/post-DiT improvements expected to shave latency without hurting DiT.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R45_R47_cand15_bf16_r12",
+          "option_ids": [
+            "kernels_vae.cand15_bf16_post_dit_bundle",
+            "parallelism.pure_u4_adaln_offload"
+          ],
+          "why": "[S6_pr_npu] R45/R47 - cand15-u4 lossless BF16 (8-step & 50-step) — REGRESSED vs cand14-u4"
+        }
+      ],
+      "observations": [
+        "R45_R47_cand15_bf16_r12: e2e-8step-209f: 27.389 s, e2e-50step-124f: 70.8908 s, perf=FAIL, quality=PASS",
+        "Open attribution item: post-DiT +349.6 ms (8-step) / +272.2 ms (50-step) regression requires same-GPU-set isolation before upstreaming."
+      ],
+      "decision": {
+        "candidate_id": "R45_R47_cand15_bf16_r12",
+        "outcome": "rejected",
+        "reason": "Regressed on both workloads: 8-step R45 27.3890 s (+433.9 ms vs cand14-u4 6-run mean 26.9551 s, 67.55 GiB) and 50-step R47 70.8908 s (+428.0 ms vs R44 70.4628 s, 66.37 GiB). Server-log phase split placed most regression in post-DiT (+349.6 ms 8-step / +272.2 ms 50-step) vs DiT (+111.7 ms / +218.4 ms), with potential GPU-set co-tenant confounding; rejected and retained cand14-u4 as lossless BF16 best."
+      },
+      "next_step": "Evaluate online dynamic FP8 Path A (R46/R48) in the exact same GPU lease."
+    },
+    {
+      "round": 38,
+      "hypothesis": "[S6_pr_npu] Enabling online dynamic FP8 DiT GEMM with GPU-resident AdaLN (MINIMAX_H3_ADALN_OFFLOAD=0, Path A) will clear -5% on both 8-step and 50-step inside 80 GB VRAM.",
+      "rationale": "Lossless BF16 hit the 700 W power-cap roofline short of -5% on both workloads; FP8 halves DiT GEMM weight bandwidth and frees >10 GiB VRAM to drop AdaLN CPU offload.",
+      "knowledge_refs": [],
+      "candidates": [
+        {
+          "candidate_id": "R46_R48_cand15_fp8_r12",
+          "option_ids": [
+            "parallelism.pure_u4_fp8_resident",
+            "host_precision.fp8_dynamic_path_a"
+          ],
+          "why": "[S6_pr_npu] R46/R48 - cand15-u4 FP8 Path A (8-step & 50-step) — FIRST ARMS TO CLEAR -5%"
+        }
+      ],
+      "observations": [
+        "R46_R48_cand15_fp8_r12: e2e-8step-209f: 25.4706 s, e2e-50step-124f: 62.5945 s, perf=PASS, quality=LOSSY_CAVEAT",
+        "Peak VRAM dropped -10.72 GiB (8-step) and -11.56 GiB (50-step) vs same-lease BF16 R45/R47; speedup localized almost entirely in DiT (-1903.5 ms / -8286.4 ms)."
+      ],
+      "decision": {
+        "candidate_id": "R46_R48_cand15_fp8_r12",
+        "outcome": "adopted",
+        "reason": "First arms clearing -5% on BOTH scenarios: 8-step R46 25.4706 s (-10.00% vs same-lease S0 28.3007 s, 56.83 GiB) and 50-step R48 62.5945 s (-14.81% vs S0 73.4784 s, 54.81 GiB), deterministic (PSNR=inf / SSIM=1.0). Adopted strictly as a lossy precision track: T2VA cross-arm parity vs BF16 is lossy (26.28 dB / 0.8913 on 8-step; 20.27 dB / 0.7666 on 50-step), and Ref2VA gate evidence (38.4842 dB / 0.974766) is carried over from commit 36285f03 and unverified in Round 12."
+      },
+      "next_step": "Deliver verified lossless optimizations via upstream vllm-omni PRs (#11898/#11902/#11903/#11940/#11961/#11977) and backflow knowledge to InferRSI (#1391/#1396)."
+    }
+  ],
+  "summary": {
+    "state": "complete",
+    "missing_reason": "",
+    "successes": [
+      {
+        "text": "Pure Omni HUB_FA3_DENSE + 1D Fused QKV-CE + VAE Tile CUDA Graph (R19v9_hub1d) delivered the largest TP2+U2 jump: 8-step 27.5963 s (-2.55% vs S0, 63.52 GiB, B0 parity 30.81 dB / 0.9249) and 50-step 72.1455 s (-1.95% vs S0, 61.38 GiB).",
+        "evidence": [
+          "candidate:R19v9_hub1d"
+        ]
+      },
+      {
+        "text": "Architectural pivot to Pure Ulysses4 (TP=1, U=4) + AdaLN CPU offload (R32_cand12_pure_u4_r9c) beat same-lease TP2+U2 control (R31a/R33) by -161.6 ms (8-step 6-run mean 27.1897 s) and -915.6 ms (50-step 70.9019 s) while keeping peak VRAM around 65.6-66.4 GiB and B0 parity 33.55 dB / 0.9436.",
+        "evidence": [
+          "candidate:R32_cand12_pure_u4_r9c"
+        ]
+      },
+      {
+        "text": "7-item lossless BF16 stack cand14-u4 YUV420p (R41_cand14_yuv_r11b) achieved the verified lossless BF16 best: 8-step 6-run interleaved mean 26.9551 s (-4.45% vs steady S0_b 28.2110 s; single-arm R41b 26.9407 s / -4.50%, 68.28 GiB) and 50-step R44 70.4628 s (-3.74% vs S0 73.2010 s, 66.82 GiB), with Audio VAE 92.2->22.8 ms, scatter_n 815.4->650.6 ms, Step 0 bit-exact, and 48.93 dB YUV420p parity.",
+        "evidence": [
+          "candidate:R41_cand14_yuv_r11b"
+        ]
+      },
+      {
+        "text": "Online dynamic FP8 Path A on Pure U4 GPU-resident weights (R46_R48_cand15_fp8_r12, MINIMAX_H3_ADALN_OFFLOAD=0) cleared -5% on both 8-step (25.4706 s, -10.00%, 56.83 GiB) and 50-step (62.5945 s, -14.81%, 54.81 GiB), carrying an explicit lossy T2VA parity caveat.",
+        "evidence": [
+          "candidate:R46_R48_cand15_fp8_r12"
+        ]
+      }
+    ],
+    "failures": [
+      {
+        "text": "Early multi-stream CE overlap (C2/C3) corrupted output parity due to missing out.record_stream() and was rolled back.",
+        "evidence": [
+          "candidate:C2_hsdp18_ce7ms",
+          "candidate:C3_hsdp18_ce7ms_fc1_quack_vae"
+        ],
+        "cause_stage": "validation"
+      },
+      {
+        "text": "Initial TP2+U2 peer partial arms (R7/R8) failed warmup with HTTP 500; unaligned v3 peer path regressed +3-4 s before v4 alignment.",
+        "evidence": [
+          "candidate:R7_tp2u2_peer_ce7fix_fc1_vae",
+          "candidate:R8_tp2u2_peer_ce7fix_fc1_vae_dfa3",
+          "candidate:R7v3_tp2u2_peer_ce7_fc1_vaev3"
+        ],
+        "cause_stage": "execution"
+      },
+      {
+        "text": "Track A R13v4 (28.2553 s) was disqualified on checkpoint audit for sgl_fa3 contamination and missing B0 parity, triggering the Pure Omni Track B reset.",
+        "evidence": [
+          "candidate:R13v4_tp2u2_aligned_ce7_fc1_vaev4_dfa3_eager"
+        ],
+        "cause_stage": "review"
+      },
+      {
+        "text": "Interleaved ablations proved NUMA pinning (R26a, +144.1 ms), audio side-stream overlap (R28a/PR #11759, +123 ms, t=3.70), and cand13 Split-C0 (R36b/R37) were regressions; Round 12 pre-studies falsified P0a, P0b, and P1 cheaply.",
+        "evidence": [
+          "candidate:R26a_cand10_base_r7",
+          "candidate:R36b_cand13_full_r10",
+          "candidate:P0a_r12_varchunk_prestudy",
+          "candidate:P0b_r12_asym_fa3_prestudy",
+          "candidate:P1_r12_scatter_pdl_prestudy"
+        ],
+        "cause_stage": "diagnosis"
+      },
+      {
+        "text": "cand15-u4 lossless BF16 (R45/R47) regressed +433.9 ms (8-step) and +428.0 ms (50-step) vs cand14-u4, dominated by post-DiT (+349.6 ms / +272.2 ms), and was rejected.",
+        "evidence": [
+          "candidate:R45_R47_cand15_bf16_r12"
+        ],
+        "cause_stage": "execution"
+      }
+    ],
+    "lessons": [
+      "Pair every candidate with a same-lease control arm: S0 and cand9 drifted ~0.5% across GPU leases.",
+      "Use fast micro-prestudies (P0a, P0b, P1) to falsify speculative kernel and chunking ideas before burning full 4-GPU leases.",
+      "Topology changes (TP2+U2 -> Pure U4 + AdaLN CPU offload) unlock step-function wins (-915.6 ms on 50-step) that micro-tuning cannot match.",
+      "Separate lossless BF16 claims from lossy FP8 precision wins and track determinism, T2VA parity, and official Ref2VA gates independently."
+    ],
+    "limitations": [
+      "Reconstructed post-hoc from 4 sequential GPU execution sessions plus 2 concurrent control-plane sessions, 46 external optimization records, and raw JSON outputs; not produced by a single native InferRSI Harness run.",
+      "No native inferrsi find --session knowledge captures were recorded during the Dec 3-9 run (knowledge list is honestly empty); reusable findings were later backflowed via InferRSI #1391 / #1396.",
+      "FP8 Path A (R46/R48) clears -5% deterministically, but T2VA cross-arm parity vs BF16 is lossy (26.28 dB / 0.8913 on 8-step; 20.27 dB / 0.7666 on 50-step) and the official Ref2VA gate (commit 36285f03) must be re-verified on the final upstream PR.",
+      "cand15-u4 BF16 post-DiT regression (+349.6 ms 8-step / +272.2 ms 50-step) awaits same-GPU-set isolation without co-tenant interference."
+    ]
+  }
+}

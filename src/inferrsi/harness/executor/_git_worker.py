@@ -36,10 +36,27 @@ def await_launch(scratch, deadline):
     return False
 
 
+def _windows_venv_base(argv):
+    if os.name != "nt" or sys.prefix == sys.base_prefix or not argv or argv[0] != sys.executable:
+        return None
+    base = getattr(sys, "_base_executable", None)
+    prefix, executable = Path(sys.prefix), Path(sys.executable)
+    if (base and executable.parent == prefix / "Scripts"
+            and Path(base) == Path(sys.base_prefix) / executable.name
+            and os.path.isfile(prefix / "pyvenv.cfg") and os.path.isfile(base)):
+        return base
+    return None
+
+
 def run(argv, cwd, scratch, deadline, *, cancellation=None):
+    environment = dict(os.environ)
+    if base := _windows_venv_base(argv):
+        # Bypass the venv redirector's extra PID while retaining the child's venv.
+        argv = [base, *argv[1:]]
+        environment["__PYVENV_LAUNCHER__"] = sys.executable
     launch = LaunchRecord(scratch / _LAUNCH, argv)
     return _supervise(
-        argv, cwd, dict(os.environ), scratch / "result.txt", scratch / "stderr.log",
+        argv, cwd, environment, scratch / "result.txt", scratch / "stderr.log",
         time.monotonic() + max(0, deadline - time.time()),
         launch=launch, cancellation=cancellation,
     )

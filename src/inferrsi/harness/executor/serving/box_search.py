@@ -1216,6 +1216,8 @@ class ManagedBoxSearch:
             self._active_witnesses = [
                 {f"{name}:{target}"} for name, targets in observed.items() for target in targets
             ]
+            if not self._active_witnesses:
+                self._rollback_for_cold(evidence, "metadata-only patch has no service witness")
             evidence["runtime_targets"] = observed
         else:
             self._active_witnesses = self._witness_groups(affected, details["bindings"])

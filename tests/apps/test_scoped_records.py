@@ -15,6 +15,7 @@ from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic import knowledge_operations, records
 from inferrsi.knowledge.atomic.json import stable_json
 from inferrsi.knowledge.atomic.library import InstalledKnowledge
+from inferrsi.knowledge.atomic.read_contract import DECISION_PURPOSES
 from tests.knowledge.test_eligibility import END, NOW, TARGET
 from tests.knowledge.test_installed_decisions import prepare
 
@@ -92,12 +93,26 @@ def test_workswarm_native_round_trip_uses_the_shared_parser_and_preserves_visibl
 
     monkeypatch.setitem(module["_find"].__globals__, "_run", launcher)
     find, read = module["InferRSIFindTool"](), module["InferRSIReadTool"]()
-    assert {"purpose", "conditions"} <= find.card.input_params["properties"].keys()
+    properties = find.card.input_params["properties"]
+    assert {"purpose", "conditions"} <= properties.keys()
+    assert properties["purpose"]["enum"] == list(DECISION_PURPOSES)
+    assert "purpose" in properties["conditions"]["description"]
     options = {"query": "cache", "purpose": "action", "conditions": TARGET}
     found = asyncio.run(find.invoke(options))
     assert len(paths) == 1 and not paths[0].exists()
     hit, = found["matches"]
     assert "15.80%" not in find.render_for_llm(found)
+
+    # The facts fit the input budget, but percent-encoding them can overflow a Read target.
+    facts = dict(TARGET, workload="语音视频对话摘要" * 120)
+    assert len(stable_json(facts)) < module["TARGET_LIMIT"]
+    oversized = asyncio.run(find.invoke({**options, "conditions": facts}))
+    assert oversized["matches"] == [] and oversized["no_match"] is True
+    omitted, = oversized["omissions"]
+    assert omitted["reason"] == "read_target_too_long"
+    assert omitted["limit_chars"] == read.card.input_params["properties"]["target"]["maxLength"]
+    assert "conditions" in oversized["next_step"] and not paths[-1].exists()
+
     clock[0] = END
     result = asyncio.run(read.invoke(hit["read"]))
     visible = read.render_for_llm(result).encode()

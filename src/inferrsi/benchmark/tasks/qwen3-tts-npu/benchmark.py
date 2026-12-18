@@ -321,7 +321,66 @@ def collect(prepared, output, *, endpoint, model, timeout):
     return records
 
 
-def _verify_trial(directory, policy, workload, policy_hash):
+class _TimingError(ValueError):
+    """Safe diagnostic using the trial side, cohort, request ID and field names."""
+
+
+def _verify_timing(row, pcm_bytes, side):
+    request = f"{side} {row['id']}"
+    elapsed = row.get("elapsed_seconds")
+    if type(elapsed) not in (int, float) or not 0 < elapsed <= sys.float_info.max:
+        raise _TimingError(f"{request}: invalid elapsed_seconds")
+    chunks = row.get("chunks")
+    if not isinstance(chunks, list) or not chunks:
+        raise _TimingError(f"{request}: missing or invalid chunks")
+    total = 0
+    previous = 0
+    first_sample = None
+    for index, chunk in enumerate(chunks):
+        if not isinstance(chunk, dict):
+            raise _TimingError(f"{request}: invalid chunks[{index}]")
+        size = chunk.get("bytes")
+        seconds = chunk.get("seconds")
+        if type(size) is not int or size < 0:
+            raise _TimingError(f"{request}: invalid chunks[{index}].bytes")
+        if type(seconds) not in (int, float) or not previous <= seconds <= elapsed:
+            raise _TimingError(f"{request}: invalid chunks[{index}].seconds")
+        previous = seconds
+        total += size
+        if first_sample is None and total >= 2:
+            first_sample = seconds
+    if total != pcm_bytes:
+        raise _TimingError(f"{request}: chunks byte total differs from PCM length")
+    # The collector records the same clock reading in both fields, even for split PCM16.
+    ttfa = row.get("ttfa_seconds")
+    if ttfa != first_sample or not positive(ttfa):
+        raise _TimingError(f"{request}: ttfa_seconds inconsistent with first sample in chunks")
+
+
+def _verify_cohort_timing(cohort, side):
+    # The timed pool starts after warmups and runs at most this many requests at once.
+    concurrency = cohort["concurrency"]
+    label = f"{side} concurrency {concurrency}"
+    wall = cohort.get("wall_seconds")
+    if type(wall) not in (int, float) or not 0 < wall <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid wall_seconds")
+    requests = cohort["requests"]
+    for row in requests:
+        if row["elapsed_seconds"] > wall:
+            raise _TimingError(f"{label}: {row['id']} elapsed_seconds exceeds wall_seconds")
+    capacity = concurrency * wall
+    if not 0 < capacity <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid concurrency * wall_seconds")
+    try:
+        total = math.fsum(row["elapsed_seconds"] for row in requests)
+    except OverflowError as error:
+        raise _TimingError(f"{label}: sum(elapsed_seconds) overflow") from error
+    # Allow one ULP at the capacity for independent rounding, e.g. fsum([0.1]*3) vs 0.3.
+    if not math.isfinite(total) or total > math.nextafter(capacity, math.inf):
+        raise _TimingError(f"{label}: sum(elapsed_seconds) exceeds concurrency * wall_seconds")
+
+
+def _verify_trial(directory, policy, workload, policy_hash, *, side):
     document = read(Path(directory) / "result.json")
     if document["policy_sha256"] != policy_hash or document["status"] != "collected":
         raise ValueError("Trial is incomplete or belongs to another prepared evaluation")
@@ -363,9 +422,6 @@ def _verify_trial(directory, policy, workload, policy_hash):
                     or sha(pcm) != row["pcm_sha256"]
                     or len(pcm) != row["pcm_bytes"]
                     or len(pcm) / 48000 != row["audio_seconds"]
-                    or not positive(row["elapsed_seconds"])
-                    or not positive(row["ttfa_seconds"])
-                    or row["ttfa_seconds"] > row["elapsed_seconds"]
                     or not isinstance(row["terminal"], dict)
                     or row["terminal"].get("type") != "speech.audio.done"
                     or row["terminal"].get("finish_reason")
@@ -375,15 +431,12 @@ def _verify_trial(directory, policy, workload, policy_hash):
                 samples = array.array("h", pcm)
                 if sys.byteorder != "little":
                     samples.byteswap()
-                if min(samples) == max(samples) or sum(c["bytes"] for c in row["chunks"]) != len(
-                    pcm
-                ):
-                    raise ValueError("Constant audio or inconsistent chunk evidence")
+                if min(samples) == max(samples):
+                    raise ValueError("Constant audio")
+                _verify_timing(row, len(pcm), side)
                 retained[row["id"]] = row
-        if (
-            not positive(cohort["wall_seconds"])
-            or summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]
-        ):
+        _verify_cohort_timing(cohort, side)
+        if summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]:
             raise ValueError("Metrics do not match retained requests")
     return document, retained
 
@@ -401,8 +454,8 @@ def assess(prepared, baseline, candidate, quality):
     try:
         policy, workload, policy_hash = load_prepared(prepared)
         result["policy_sha256"] = policy_hash
-        before, base_rows = _verify_trial(baseline, policy, workload, policy_hash)
-        after, cand_rows = _verify_trial(candidate, policy, workload, policy_hash)
+        before, base_rows = _verify_trial(baseline, policy, workload, policy_hash, side="baseline")
+        after, cand_rows = _verify_trial(candidate, policy, workload, policy_hash, side="candidate")
         if before["model"] != after["model"]:
             raise ValueError("Served model identities differ")
         scores = read(quality)
@@ -461,6 +514,8 @@ def assess(prepared, baseline, candidate, quality):
             result["speedup"] = math.exp(
                 statistics.mean(math.log(c["observed_speedup"]) for c in result["cases"])
             )
+    except _TimingError as error:
+        result["reasons"].append(str(error))
     except (OSError, ValueError, KeyError, TypeError, wave.Error, ZeroDivisionError) as error:
         result["reasons"].append(type(error).__name__ + ": incomplete or inconsistent evidence")
     return result

@@ -54,7 +54,7 @@ def test_find_filters_real_pairs_before_limit_without_changing_rank(corpus):
     assert filtered["corpus_size"] == baseline["corpus_size"]
     assert filtered["matched"] == len(expected_ids) > len(filtered["items"])
     assert filtered["no_match"] is False
-    source = json.loads((PROJECT / INDEX).read_bytes())["source"]
+    source = json.loads(render_coordinate_index(PROJECT))["source"]
     assert filtered["searchspace_filter"] == {
         "resource": "SSD", "stage": "Configure",
         "source": {
@@ -225,7 +225,7 @@ def test_cli_reports_actionable_index_failures(tmp_path, capsys, case, diagnosti
     index_path = tmp_path / INDEX
     index_path.parent.mkdir()
     if case != "missing":
-        artifact = json.loads((PROJECT / INDEX).read_bytes())
+        artifact = json.loads(render_coordinate_index(PROJECT))
         if case == "foreign":
             artifact["source"]["matrix_path"] = "other/searchspace-matrix.md"
         index_path.write_text("{" if case == "invalid" else json.dumps(artifact), encoding="utf-8")

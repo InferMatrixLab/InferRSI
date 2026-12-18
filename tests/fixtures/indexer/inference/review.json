@@ -1,0 +1,428 @@
+{
+  "additional_cases": [
+    {
+      "id": "C7",
+      "url": "https://github.com/vllm-project/vllm/issues/63505",
+      "backend": "cuda",
+      "modality": "text",
+      "query": "vLLM on CUDA RTX A4500. Qwen3.8-27B with pipeline parallel size 3 hits illegal memory access with prefix caching and generates gibberish with caching off."
+    },
+    {
+      "id": "C8",
+      "url": "https://github.com/vllm-project/vllm/issues/63514",
+      "backend": "cuda",
+      "modality": "text",
+      "query": "vLLM on CUDA L4, INT4 per-token-head KV cache, head dimension 256. hadacore_transform gives corrupt output for odd row counts and sometimes hits illegal memory access."
+    },
+    {
+      "id": "C9",
+      "url": "https://github.com/vllm-project/vllm/issues/60560",
+      "backend": "cuda",
+      "modality": "text",
+      "query": "vLLM on CUDA B300 with NIXL disaggregated prefill and decode. DFlash2 draft acceptance drops with the hybrid KV cache manager and sliding-window attention."
+    },
+    {
+      "id": "A7",
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/21181",
+      "backend": "ascend",
+      "modality": "text",
+      "query": "vLLM-Ascend on Ascend A5. MTP draft decode graph replay shows a roughly 598 microsecond UB_DB_SEND event before execution."
+    },
+    {
+      "id": "A8",
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/16049",
+      "backend": "ascend",
+      "modality": "text",
+      "query": "vLLM-Ascend FULL_DECODE_ONLY on NPU. Large decode batches slow down sharply when max_num_seqs is 12 even though graph mode is enabled."
+    },
+    {
+      "id": "A9",
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/10897",
+      "backend": "ascend",
+      "modality": "text",
+      "query": "vLLM-Ascend on NPU. Qwen3.5 dense LoRA fails in graph mode with tensor parallelism when eager mode is disabled."
+    },
+    {
+      "id": "I7",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/12027",
+      "backend": "cuda",
+      "modality": "image",
+      "query": "vLLM-Omni on a single CUDA GPU. MiniMax-H3-Image 2048x2048 six-step text-to-image benchmark times out waiting for orchestrator readiness after 900 seconds."
+    },
+    {
+      "id": "I8",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/10238",
+      "backend": "cuda",
+      "modality": "image",
+      "query": "vLLM-Omni on CUDA H100. Qwen-Image-Edit-2511 pixelwise accuracy check against Diffusers fails with mean absolute difference around 0.021."
+    },
+    {
+      "id": "I9",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/9707",
+      "backend": "cuda",
+      "modality": "image",
+      "query": "vLLM-Omni on CUDA with tensor parallel size 2. Qwen-Image-2.1 startup LoRA fusion fails after base weight loading with a 6144 versus 12288 size mismatch."
+    },
+    {
+      "id": "V7",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/7523",
+      "backend": "cuda",
+      "modality": "video",
+      "query": "vLLM-Omni on one CUDA L20X. MAGI-2 preview with layerwise offload runs out of GPU memory during worker initialization."
+    },
+    {
+      "id": "V8",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/4247",
+      "backend": "cuda",
+      "modality": "video",
+      "query": "vLLM-Omni on CUDA A100. LTX video generation with CPU offload hits illegal memory access during the dummy run near RMSNorm."
+    },
+    {
+      "id": "V9",
+      "url": "https://github.com/vllm-project/vllm-omni/issues/11013",
+      "backend": "cuda",
+      "modality": "video",
+      "query": "vLLM-Omni on four CUDA H100 GPUs. SeedVR2-3B FP16 video super-resolution intermittently outputs consecutive black frames even though the input contains none."
+    }
+  ],
+  "reviews": {
+    "C1": {
+      "evidence": "both",
+      "pr": "https://github.com/vllm-project/vllm/pull/40946",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/39734#issuecomment-4328095256",
+      "codex": {
+        "diagnose-vllm-admission-pressure": "R"
+      },
+      "fable": {
+        "diagnose-vllm-admission-pressure": "R"
+      }
+    },
+    "C2": {
+      "evidence": "open",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/55434#issuecomment-6144699304",
+      "codex": {
+        "audit-vllm-kv-lifetimes": "R"
+      },
+      "fable": {}
+    },
+    "C3": {
+      "evidence": "report",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/36331#issuecomment-4022094934",
+      "codex": {},
+      "fable": {
+        "weight-loading-optimization": "R"
+      }
+    },
+    "C4": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm/pull/57823",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/56900#issuecomment-5751951314",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "C5": {
+      "evidence": "partial",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/7714#issuecomment-2334214596",
+      "codex": {},
+      "fable": {}
+    },
+    "C6": {
+      "evidence": "partial",
+      "follow_up": "https://github.com/vllm-project/vllm/issues/2418#issuecomment-1887942934",
+      "codex": {},
+      "fable": {}
+    },
+    "A1": {
+      "evidence": "open",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/6446#issuecomment-3827072355",
+      "codex": {
+        "diagnose-vllm-admission-pressure": "R"
+      },
+      "fable": {
+        "diagnose-vllm-admission-pressure": "R"
+      }
+    },
+    "A2": {
+      "evidence": "open",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/10569#issuecomment-4726699997",
+      "codex": {
+        "audit-vllm-kv-lifetimes": "R"
+      },
+      "fable": {
+        "audit-vllm-kv-lifetimes": "R",
+        "vllm-ascend": "R"
+      }
+    },
+    "A3": {
+      "evidence": "open",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/9290#issuecomment-4645330363",
+      "codex": {
+        "budget-speculative-verification": "R"
+      },
+      "fable": {
+        "budget-speculative-verification": "R"
+      }
+    },
+    "A4": {
+      "evidence": "both",
+      "pr": "https://github.com/vllm-project/vllm-ascend/pull/16495",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/15831#issuecomment-5754778139",
+      "codex": {
+        "ascend-aclgraph-capture-replay": "R",
+        "ascend-graph-mode": "R"
+      },
+      "fable": {
+        "ascend-aclgraph-capture-replay": "D",
+        "ascend-graph-mode": "R",
+        "ascend-distributed-parallel": "R"
+      }
+    },
+    "A5": {
+      "evidence": "open",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/8102#issuecomment-4227660144",
+      "codex": {},
+      "fable": {
+        "ascend-model-adaptation": "R"
+      }
+    },
+    "A6": {
+      "evidence": "partial",
+      "follow_up": "https://github.com/vllm-project/vllm-ascend/issues/4013#issuecomment-3495450448",
+      "codex": {
+        "torchnpu-device-memory-lifecycle": "R"
+      },
+      "fable": {
+        "ascend-model-adaptation": "R",
+        "torchnpu-device-memory-lifecycle": "R"
+      }
+    },
+    "I1": {
+      "evidence": "both",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/9272",
+      "follow_up": "https://github.com/vllm-project/vllm-omni/issues/8750#issuecomment-6915785985",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "I2": {
+      "evidence": "report",
+      "follow_up": "https://github.com/huggingface/diffusers/issues/15083#issuecomment-6415038806",
+      "codex": {
+        "video-diffusion-optimization": "R"
+      },
+      "fable": {
+        "video-diffusion-optimization": "R"
+      }
+    },
+    "I3": {
+      "evidence": "partial",
+      "follow_up": "https://github.com/huggingface/diffusers/issues/13079#issuecomment-3857712328",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "I4": {
+      "evidence": "partial",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "I5": {
+      "evidence": "both",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/9248",
+      "follow_up": "https://github.com/vllm-project/vllm-omni/issues/9187#issuecomment-6411681016",
+      "codex": {},
+      "fable": {}
+    },
+    "I6": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/8798",
+      "codex": {},
+      "fable": {
+        "reason-blackwell-kernels": "D",
+        "reason-hopper-kernels": "R"
+      }
+    },
+    "V1": {
+      "evidence": "partial",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/4877",
+      "follow_up": "https://github.com/vllm-project/vllm-omni/issues/3236#issuecomment-4340792031",
+      "codex": {
+        "video-diffusion-optimization": "R"
+      },
+      "fable": {
+        "video-diffusion-optimization": "R"
+      }
+    },
+    "V2": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/3030",
+      "follow_up": "https://github.com/vllm-project/vllm-omni/issues/2992#issuecomment-4294620683",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "V3": {
+      "evidence": "open",
+      "follow_up": "https://github.com/sgl-project/sglang/issues/48196#issuecomment-6611848142",
+      "codex": {
+        "video-diffusion-optimization": "R",
+        "audit-sglang-diffusion-lifetimes": "R"
+      },
+      "fable": {
+        "audit-sglang-diffusion-lifetimes": "R",
+        "host-memory-management": "R",
+        "video-diffusion-optimization": "R"
+      }
+    },
+    "V4": {
+      "evidence": "open",
+      "follow_up": "https://github.com/huggingface/diffusers/issues/11006#issuecomment-2707311458",
+      "codex": {
+        "video-diffusion-optimization": "R"
+      },
+      "fable": {
+        "video-diffusion-optimization": "R"
+      }
+    },
+    "V5": {
+      "evidence": "open",
+      "follow_up": "https://github.com/huggingface/diffusers/issues/12728#issuecomment-3584201672",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "V6": {
+      "evidence": "merged",
+      "pr": "https://github.com/huggingface/diffusers/pull/12523",
+      "follow_up": "https://github.com/huggingface/diffusers/issues/12499#issuecomment-3420430728",
+      "codex": {},
+      "fable": {}
+    },
+    "C7": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm/pull/64165",
+      "codex": {
+        "host-memory-management": "D"
+      },
+      "fable": {
+        "host-memory-management": "D",
+        "pytorch": "R"
+      }
+    },
+    "C8": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm/pull/63614",
+      "codex": {},
+      "fable": {
+        "kernel-writing-guide": "R"
+      }
+    },
+    "C9": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm/pull/60767",
+      "codex": {},
+      "fable": {
+        "audit-vllm-kv-lifetimes": "R"
+      }
+    },
+    "A7": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-ascend/pull/21191",
+      "codex": {
+        "ascend-aclgraph-capture-replay": "R",
+        "torchnpu-pinned-host-memory-lifecycle": "R"
+      },
+      "fable": {
+        "ascend-aclgraph-capture-replay": "D",
+        "cann-attribution-overlap": "R",
+        "ascend-graph-mode": "R"
+      }
+    },
+    "A8": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-ascend/pull/16970",
+      "codex": {
+        "ascend-aclgraph-capture-replay": "D",
+        "ascend-graph-mode": "R"
+      },
+      "fable": {
+        "ascend-aclgraph-capture-replay": "D",
+        "ascend-graph-mode": "R"
+      }
+    },
+    "A9": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-ascend/pull/11940",
+      "codex": {
+        "ascend-aclgraph-capture-replay": "R"
+      },
+      "fable": {
+        "ascend-aclgraph-capture-replay": "D",
+        "ascend-graph-mode": "R"
+      }
+    },
+    "I7": {
+      "evidence": "partial",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/11934",
+      "codex": {
+        "weight-loading-optimization": "R"
+      },
+      "fable": {
+        "weight-loading-optimization": "R"
+      }
+    },
+    "I8": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/10451",
+      "follow_up": "https://github.com/vllm-project/vllm-omni/issues/10238#issuecomment-6911909364",
+      "codex": {},
+      "fable": {
+        "video-diffusion-optimization": "R"
+      }
+    },
+    "I9": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/9708",
+      "codex": {},
+      "fable": {
+        "weight-loading-optimization": "R"
+      }
+    },
+    "V7": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/7540",
+      "codex": {
+        "weight-loading-optimization": "R",
+        "audit-sd-cpp-residency": "R"
+      },
+      "fable": {}
+    },
+    "V8": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/4278",
+      "codex": {},
+      "fable": {
+        "pytorch": "R"
+      }
+    },
+    "V9": {
+      "evidence": "merged",
+      "pr": "https://github.com/vllm-project/vllm-omni/pull/11017",
+      "codex": {
+        "video-diffusion-optimization": "R"
+      },
+      "fable": {
+        "pytorch": "R",
+        "video-diffusion-optimization": "R"
+      }
+    }
+  }
+}

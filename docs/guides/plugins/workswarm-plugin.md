@@ -74,12 +74,29 @@ own dependencies. The host's model connection is still required for chat.
 
 ## Look up knowledge
 
-After selecting InferRSI in your conversation, ask a question such as
-“Use InferRSI to explain how Diffusers group offloading overlaps transfers
-with compute.” WorkSwarm exposes `inferrsi_find` and `inferrsi_read` to its
-model. Find calls the bundled CLI and returns up to three hits with their
-pinned `read.target` values. Read opens a selected hit at that exact revision.
-Both tools use WorkSwarm's Python runtime and the bundle's integrity checks.
+After selecting InferRSI, ask “Use InferRSI to explain how Diffusers group
+offloading overlaps transfers with compute.” You can name a backend if it
+matters. The model uses `inferrsi_find` and `inferrsi_read` directly through
+WorkSwarm's Python runtime and the bundle's integrity checks.
+
+In a sealed Record v2 release, `query` alone discovers Skills and Cases.
+For a mechanism, the model supplies `purpose` and the facts needed to select
+an applicable Record. For example, to explain the CUDA implementation:
+
+```json
+{"query":"Diffusers group offloading", "purpose":"mechanism", "conditions":{"backend":"cuda"}}
+```
+
+A named example is not evidence about the user's deployment. For a target-specific
+question, use known facts or ask for missing ones. Changing only the wording
+of `query` does not set `conditions`. Source builds without a sealed generation
+do not support scoped Record decisions.
+
+Find returns up to three readable hits. `no_match` means no `read.target`
+was returned, not that the mechanism does not exist. Check `scope_hint` and
+`omissions`. If an encoded target exceeds the reported character limit, use
+concise conditions that preserve the same facts. Pass a relevant `read.target`
+unchanged to Read and cite the source at that revision.
 
 ## First task and execution
 
@@ -180,14 +197,28 @@ scratch directory outside either checkout:
 python -X utf8 "<INFERRSI_SOURCE>/tests/apps/check_workswarm_installed.py" --host-source "<HOST_SOURCE>" --archive "<BUILT_ZIP>"
 ```
 
-This check creates its own temporary profile, imports and installs the archive,
+The probe also supports the v0.2.10 packaged backend. On macOS, set
+`<BACKEND>` to the app's `Contents/Resources/backend` directory. Use absolute
+paths and a fresh, disposable `JIUWENSWARM_DATA_DIR` for the outer process:
+the executable initializes its own working directory before the script runs.
+It takes a script directly, without Python interpreter flags.
+
+```text
+"<BACKEND>/workswarm" "<BACKEND>/_internal/jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/plugin-creator/scripts/validate_plugin.py" "<BUILT_PACKAGE>"
+"<BACKEND>/workswarm" "<INFERRSI_SOURCE>/tests/apps/check_workswarm_installed.py" --host-source "<BACKEND>/_internal" --archive "<BUILT_ZIP>"
+```
+
+The check creates its own temporary profile, verifies the host data and local
+plugin roots before changing the registry, imports and installs the archive,
 checks selected/empty conversation metadata and the installed launcher, then
 uninstalls and reinstalls it. It verifies installed runtime hashes, exact reads,
 stale-revision rejection, and preservation of an unrelated registry entry and
 existing evidence. A real `DeepAgent` loads the native package and dispatches
 `skill_tool` followed by `inferrsi_runtime_info` through `AbilityManager.execute`.
-The launcher is parsed only from the resulting model-facing `ToolMessage` and
-then invoked from an external target workspace. Structured path metadata is
+The launcher is parsed only from the resulting model-facing `ToolMessage`.
+With a standard interpreter the probe invokes it from an external target
+workspace using isolated Python. A packaged backend uses its embedded Python
+and may reset the process working directory. Structured path metadata is
 discarded. Extension unload is also checked. The probe runs in a disposable
 subprocess so its SDK log handles close before the parent removes the temporary
 profile. The replay invokes no model and does not change the desktop user's profile.

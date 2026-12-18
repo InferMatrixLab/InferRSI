@@ -47,6 +47,23 @@ write generated files only in generation mode. Use check mode for validation. In
 anchor checks and indexer evaluation inspect private source snapshots, search inputs and selection
 to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`.
 
+To inspect the next catalog, use Git 2.45 or newer and the skills extra. Run
+`python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir <scratch>`
+with a fresh path outside the library. The command writes and verifies the registry
+and both compiled inputs privately, then renames the directory in one step. Repeating
+an identical build does nothing. Use a new path for a new generation. Add `--check`
+to compare without writing. The v2 manifest distinguishes the reviewed registry's Git
+digest from the generated digest.
+The default command reproduces a v1 snapshot only when the existing registry is complete.
+
+For a new local candidate, the CUDA and Ascend platform directories fix the backend.
+Host and playbooks are shared. Elsewhere declare `backend` inside `metadata.inferrsi`.
+Keep provenance files in their owner and all references, including third-party notices,
+inside the library. Use regular tracked files. The build rejects links in the library
+and checks local bytes against Git even when the index hides edits. Nested `sub-skills`
+require a parent skill or dispatcher and remain resources. Staging alone does not
+install a skill or grant access to it.
+
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
 [offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).
 Use full Git revisions and a UTC review time. The command reads committed inputs
@@ -57,6 +74,7 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [knowledge/build_skill_index.py](knowledge/build_skill_index.py) | file | Compile catalog and search inputs or check freshness | `build_skill_index.py` |
+| [knowledge/skill_owners.py](knowledge/skill_owners.py) | support | Validate skill owners for catalog compilation | — |
 | [knowledge/build_skill_coverage.py](knowledge/build_skill_coverage.py) | file | Generate coverage views from skill data | `build_skill_coverage.py` |
 | [knowledge/check_knowledge_lifecycle.py](knowledge/check_knowledge_lifecycle.py) | module | Audit deadlines, changes, capacity and retirement | — |
 | [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
@@ -225,16 +243,30 @@ temporary local stores and processes only. Run `python -m pytest tests/harness/t
 
 ## Experiments
 
+Benchmark maintainers own the read-only Indexer replay until the fixed suite is retired.
+Run `python -m tools.experiments.indexer_replay` in an editable checkout. It prints scores or
+a JSON report to stdout and rejects changed inputs, policy or corpus. Add `--expanded` for
+the [separate development set](../tests/fixtures/indexer/inference/expanded/README.md).
+Use `knowledge/evaluate_indexer.py` to compare worktrees and timings. Check both sets offline
+with `python -m pytest tests/benchmark/test_indexer_replay.py tests/benchmark/test_indexer_expanded.py`.
+
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment
 needs replay. Review it when that protocol changes and retire with a pinned revision. Synthetic
-outputs cannot replace device evidence. Only the Realtime probe needs a designated service and
-explicit permission to use it. Run `python -m pytest tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py`.
+outputs cannot replace device evidence. The Realtime probe requires a designated service and
+explicit permission to use it.
+Benchmark maintainers own the [Qwen HTTP container](../docs/benchmarks/engineering-benchmarks.md#qwen-image-21-turbo-http).
+It provides a disposable Ascend environment for an individual evaluation or a standard
+benchmark session. Results are copied out before cleanup. Run
+`python -m pytest tests/apps/test_direction_alpha_replay.py tests/harness/test_parallel_round.py tests/knowledge/test_external_skill_reproduction.py tests/benchmark/test_qwen_http.py`.
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
+| [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
+| [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
 

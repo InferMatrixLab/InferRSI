@@ -136,7 +136,7 @@ canonical source and regenerate derived files using the steps below.
 | You write | Tools derive |
 | --- | --- |
 | Skill document (including frontmatter), references, cases, registry entry | Runtime catalog views, compiled YAML headers and resource hashes |
-| Matrix rows in `docs/reference-matrix.md` and `docs/searchspace-matrix.md` | `docs/skill-coverage.md` |
+| Matrix rows in `docs/reference-matrix.md` and `docs/searchspace-matrix.md` | [Local coverage and coordinate exports](../../skill-coverage.md) |
 | The PR's knowledge authorship declaration: every material AI author's actual tool, model and effort, or `human_only` | The head SHA and the exact protected, policy and generated path lists |
 
 Tooling never infers authorship, model, effort, human contribution or an exception
@@ -197,15 +197,17 @@ returned by Find. Reviewers can compare its card and original using the
 
    The recorded prefix is `src/inferrsi/knowledge/data/skill_library/`, the same
    path as the current checkout. The index generator writes its two files under
-   `skill_library/_compiled/`.
+   `skill_library/_compiled/`. The coverage command writes a local report in
+   `docs/skill-coverage.generated.md`. Use `--searchspace-index` when you also
+   want a coordinate export. Find can compute it in memory from a checkout.
 
-3. Commit the generated changes. List the declaration paths for the final head:
+3. Commit the compiled inputs. Leave the local reports out of the commit.
+   List the declaration paths for the final head:
 
    ```bash
    python tools/governance/knowledge_declaration_paths.py --base origin/main --head HEAD
    ```
-   The path lists overlap: under the current policy every generated path is also a
-   protected path. Do not add their counts.
+   The generated paths can overlap the other path lists. Do not add their counts.
 
 4. Write the declaration in the PR body with the reported `head_sha`. Update it after
    every new commit.

@@ -15,7 +15,11 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
 POLICY = ".github/knowledge-model-policy.json"
-GENERATED = ("src/inferrsi/knowledge/data/skill_library/_compiled/", "docs/skill-coverage.md")
+GENERATED = (
+    "src/inferrsi/knowledge/data/skill_library/_compiled/**",
+    "docs/skill-coverage.generated.md",
+    "docs/searchspace-index.json",
+)
 GIT = ("git", "--no-replace-objects", "--no-lazy-fetch")
 
 
@@ -53,7 +57,7 @@ def report(project: Path, base: str, head: str) -> dict:
         "head_sha": head_sha,
         "protected_paths": protected,
         "policy_paths": controls,
-        "generated_paths": sorted(p for p in paths if p.startswith(GENERATED)),
+        "generated_paths": matching(GENERATED),
         "other_paths": sorted(paths - set(protected) - set(controls)),
         "declaration_required": bool(protected),
         # An exception, if separately approved, must cover exactly these paths.

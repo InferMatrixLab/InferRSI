@@ -985,3 +985,33 @@ def test_box_ready_keeps_formal_stages_strict(tmp_path: Path, mode: str, tamper:
 
     reason = service_evidence.evaluation_reason(root, plan, record)
     assert reason in ("unverifiable_box_activation", "unverifiable_evaluation_evidence")
+
+
+
+def test_box_ready_checks_metadata_modules_alongside_execution_witness(tmp_path):
+    root, plan, record, execution, ready, receipt = _box_ready_fixture(tmp_path, "native_http")
+    plan["box_round"]["adapter"] = "fixture"
+    plan["evaluation_settings"]["box_adapter"] = {"qualified_registration": "reg-1"}
+    box = execution["box"]
+    runtime_targets = {"model.runner": ["run"], "core@model.types": []}
+    annotations = {"core@model.types": {"Fields.total": ["class", "field"]}}
+    box["runtime_targets"] = runtime_targets
+    box["install"]["details"] = {
+        "runtime_targets": runtime_targets, "annotation_writes": annotations,
+    }
+    box["check"]["details"]["witnesses"] = {"model.runner:run": {"hit": True}}
+    box["evaluation_reset"]["details"] = {"reset_items": ["requests"]}
+    box["measurement_instrumentation"] = [
+        {"rank": worker["rank"], "pid": worker["pid"], "enabled": False,
+         "identity": box["activation"]["identity"], "reset_items": ["requests"]}
+        for worker in box["workers"]
+    ]
+    assert service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+
+    annotations["core@model.types"]["Fields.total"] = ["constructor"]
+    assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+
+    box["install"]["details"]["annotation_writes"] = {
+        "model.types": {"Fields.total": ["class"]},
+    }
+    assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)

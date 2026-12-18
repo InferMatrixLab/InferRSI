@@ -1,0 +1,238 @@
+{
+  "acceptance_issue": "https://github.com/InferMatrixLab/InferRSI/issues/1497",
+  "campaign_id": "q0-analyzer-offline-cpu-20261216",
+  "claim_scope": "offline_cpu_paired_profile_only",
+  "contract_1433_audit": {
+    "dev_insufficient_notes": [
+      "raw.note='At least 6 pairs are needed at this confidence'",
+      "{\"observed\": \"insufficient_pairs\"}"
+    ],
+    "dev_min_dups": [],
+    "dev_rank_dups": [],
+    "heldout_insufficient_notes": [
+      "raw.note='At least 6 pairs are needed at this confidence'",
+      "{\"observed\": \"insufficient_pairs\"}"
+    ],
+    "heldout_min_dups": [],
+    "heldout_rank_dups": []
+  },
+  "default_analysis_policy_changed": false,
+  "dev_only_anti_overfitting": {
+    "improved_zero_reg": 162,
+    "max_margin_weights_dev_only": {
+      "min_share": 0.0,
+      "paired_candidate_share": 1.5,
+      "paired_confirmed_regression": 2.5,
+      "paired_uncertain_share": 0.0
+    },
+    "max_min_hit_margin_on_dev": 0.405457,
+    "perfect_zero_reg": 153,
+    "regressed_points": 0,
+    "total": 189
+  },
+  "development": {
+    "baseline": {
+      "available_cases": 12,
+      "case_count": 16,
+      "empty_available_cases": [],
+      "empty_available_count": 0,
+      "exact_replay_consistent": true,
+      "replay_mismatch_cases": [],
+      "safety_gates_passed": true,
+      "top_k": 1,
+      "top_k_hit_rate": 0.5833333333333334,
+      "top_k_hits": 7,
+      "unavailable_cases": 4,
+      "unavailable_preservation_rate": 1.0,
+      "unavailable_preserved_count": 4,
+      "unavailable_violation_cases": [],
+      "unexpected_unavailable_cases": [],
+      "unexpected_unavailable_count": 0
+    },
+    "candidate": {
+      "available_cases": 12,
+      "case_count": 16,
+      "empty_available_cases": [],
+      "empty_available_count": 0,
+      "exact_replay_consistent": true,
+      "replay_mismatch_cases": [],
+      "safety_gates_passed": true,
+      "top_k": 1,
+      "top_k_hit_rate": 1.0,
+      "top_k_hits": 12,
+      "unavailable_cases": 4,
+      "unavailable_preservation_rate": 1.0,
+      "unavailable_preserved_count": 4,
+      "unavailable_violation_cases": [],
+      "unexpected_unavailable_cases": [],
+      "unexpected_unavailable_count": 0
+    },
+    "case_changes": {
+      "improved": [
+        "dev-d2-01-kv-copy-regression-strong",
+        "dev-d2-02-allreduce-regression-medium",
+        "dev-d2-03-norm-cast-regression-tight",
+        "dev-d2-04-sampler-sync-regression-5stage",
+        "dev-d3-05-dual-regression-larger-delta"
+      ],
+      "regressed": [],
+      "unchanged": [
+        "dev-d1-01-prefill-gemm-dominant",
+        "dev-d1-02-decode-attn-dominant",
+        "dev-d1-03-moe-expert-dominant",
+        "dev-d3-01-micro-stage-regression-trap",
+        "dev-d3-02-mild-regression-vs-giant-hotspot",
+        "dev-d3-03-uncertain-underpowered-stage",
+        "dev-d3-04-unequal-totals-dominant",
+        "dev-d4-01-missing-repetition",
+        "dev-d4-02-binding-mismatch",
+        "dev-d4-03-absent-scopes",
+        "dev-d4-04-missing-bindings-pin"
+      ]
+    },
+    "delta": {
+      "empty_available_count": 0,
+      "top_k_hit_rate": 0.41666666666666663,
+      "top_k_hits": 5,
+      "unavailable_preservation_rate": 0.0,
+      "unexpected_unavailable_count": 0
+    },
+    "top_k": 1
+  },
+  "evolver_mode": "deterministic",
+  "frozen_config": {
+    "call_reservation_units": 1.0,
+    "context_bytes": 65536,
+    "development_split": "development",
+    "h0_control_repeats": 3,
+    "heldout_split": "heldout",
+    "max_rounds": 16,
+    "require_zero_regressions": true,
+    "schema_version": 1,
+    "tolerance": 0.0,
+    "total_budget_units": 20.0
+  },
+  "governing_issues": [
+    1191,
+    1456,
+    1472,
+    460
+  ],
+  "h0_control": {
+    "all_consistent": true,
+    "repeats_completed": 4,
+    "target_repeats": 4
+  },
+  "h0_receipt": {
+    "config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad",
+    "id": "default",
+    "version": 1,
+    "weights": {
+      "min_share": 0.0,
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.0,
+      "paired_uncertain_share": 0.0
+    }
+  },
+  "heldout": {
+    "baseline": {
+      "available_cases": 9,
+      "case_count": 12,
+      "empty_available_cases": [],
+      "empty_available_count": 0,
+      "exact_replay_consistent": true,
+      "replay_mismatch_cases": [],
+      "safety_gates_passed": true,
+      "top_k": 1,
+      "top_k_hit_rate": 0.5555555555555556,
+      "top_k_hits": 5,
+      "unavailable_cases": 3,
+      "unavailable_preservation_rate": 1.0,
+      "unavailable_preserved_count": 3,
+      "unavailable_violation_cases": [],
+      "unexpected_unavailable_cases": [],
+      "unexpected_unavailable_count": 0
+    },
+    "candidate": {
+      "available_cases": 9,
+      "case_count": 12,
+      "empty_available_cases": [],
+      "empty_available_count": 0,
+      "exact_replay_consistent": true,
+      "replay_mismatch_cases": [],
+      "safety_gates_passed": true,
+      "top_k": 1,
+      "top_k_hit_rate": 0.8888888888888888,
+      "top_k_hits": 8,
+      "unavailable_cases": 3,
+      "unavailable_preservation_rate": 1.0,
+      "unavailable_preserved_count": 3,
+      "unavailable_violation_cases": [],
+      "unexpected_unavailable_cases": [],
+      "unexpected_unavailable_count": 0
+    },
+    "case_changes": {
+      "improved": [
+        "hold-h2-01-cond-copy-regression-strong",
+        "hold-h2-02-hccl-allgather-regression-medium",
+        "hold-h2-04-codec-sync-regression-5stage"
+      ],
+      "regressed": [],
+      "unchanged": [
+        "hold-h1-01-vae-decode-dominant",
+        "hold-h1-02-dit-cross-attn-dominant",
+        "hold-h2-03-fp32-norm-cast-regression-tight",
+        "hold-h3-01-micro-metadata-regression-trap",
+        "hold-h3-02-mild-regression-vs-giant-gemm",
+        "hold-h3-03-noisy-uncertain-vs-dominant",
+        "hold-h4-01-missing-rep",
+        "hold-h4-02-binding-mismatch",
+        "hold-h4-03-missing-bindings-pin"
+      ]
+    },
+    "delta": {
+      "empty_available_count": 0,
+      "top_k_hit_rate": 0.33333333333333326,
+      "top_k_hits": 3,
+      "unavailable_preservation_rate": 0.0,
+      "unexpected_unavailable_count": 0
+    },
+    "gate": {
+      "decision": "accept_h1",
+      "inference": "descriptive_only",
+      "is_formal_pass": false,
+      "limitation": "Descriptive offline CPU hotspot-ranking comparison only; does not establish optimization task gains, service PASS, or a P0-complete Analyzer rule slot.",
+      "reason": "holdout_improved",
+      "scope": "offline_cpu_paired_profile_only"
+    },
+    "holdout_claimed": true,
+    "residual_miss_cases": [
+      "hold-h2-03-fp32-norm-cast-regression-tight"
+    ],
+    "top_k": 1
+  },
+  "is_formal_l4_pass": false,
+  "label_author": "fake0fan",
+  "label_source": "synthetic_injected_cause",
+  "limitations": [
+    "Offline CPU paired-Profile ranking evaluation only; establishes no optimization task speedup, no L3/L4 service PASS, and does not change DEFAULT_ANALYSIS_POLICY.",
+    "Labels use synthetic_injected_cause authored by fake0fan (not independent_controlled_ab); this Q0 bundle demonstrates deterministic P2 software contract & ranking behavior and does not substitute for real-device campaign labels or Kineto CPU+CUDA dual-domain capture validation.",
+    "Single-use heldout suite (SHA-256 af0942f695bd5cadaca0bd84a1f168dbcd89f4fac7c348a731039cb453d30a88) is permanently consumed and barred from future Evolver search or Q3 experience ingestion (Invariant I4)."
+  ],
+  "pinned_main_sha": "6f96334a015a513cfa0a988d3a782a8b79bd7622",
+  "schema_version": 1,
+  "selected_rule": {
+    "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03",
+    "id": "det-r4-paired_confirmed_regression-0.5",
+    "version": 1,
+    "weights": {
+      "min_share": 0.0,
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.5,
+      "paired_uncertain_share": 0.0
+    }
+  },
+  "sias_plane": "harness",
+  "verdict": "PASS",
+  "verdict_reason": "offline_cpu_paired_profile_q0_accepted_h1"
+}

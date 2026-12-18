@@ -1,14 +1,17 @@
 # Public benchmark suites
 
 InferRSI can run tasks from a public benchmark suite and score them with that
-suite's own grader. The first suite is
+suite's own grader. Select [OpenRSI-AI-Infra-Bench](#openrsi-ai-infra-bench)
+with `--suite openrsi` or omit `--suite` for the default, Φ-Bench.
+
+## Φ-Bench
+
 [Φ-Bench](https://github.com/one2piece2hello/faibench_Frontier_InfraBench)
 (arXiv:2609.10226, Apache-2.0): 85 LLM-infrastructure tasks, each a Docker build
 context with a starting tree, a grader under `tests/` and reference landings
 under `solution/`.
 
-The adapter keeps four steps separate, so a later suite only needs a new task
-reader:
+The Φ-Bench adapter keeps four steps separate:
 
 1. **Task package**: read the suite index and one task package.
 2. **Change**: land a reference control, a candidate patch or one agent command
@@ -176,3 +179,68 @@ the [InferRSI benchmark design](https://github.com/InferMatrixLab/InferRSI/issue
 (fixed budget, N independent runs, `reach(p)`) is a later slice. The anchor
 procedure above calibrates one task on one host, not the whole suite. Φ-Bench's
 hidden cases are public, so its results count as a public set only.
+
+## OpenRSI-AI-Infra-Bench
+
+[OpenRSI](https://openrsi.foundation/OpenRSI-AI-Infra-Bench/) evaluates SGLang-Omni
+speech pipelines in both streaming and non-streaming modes. Listing requires no
+Docker, credentials or GPU. At [suite revision 608da9a](https://github.com/OpenRSI-Foundation/OpenRSI-AI-Infra-Bench/tree/608da9a1b9e41b1d15c25906854f0f350f2abb67)
+it discovers five TTS and three ASR packages. Apart from `tasks/README.md`, every entry
+under `tasks/` must be a
+`*-dual-mode` directory with a `task.toml` declaring `task.name = "rsi/<dirname>"`
+and `metadata.tags` containing `sglang-omni` and exactly one of `tts` or `asr`.
+An unmatched entry or missing/malformed task yields `Invalid OpenRSI task`.
+Discovery also rejects a missing or inconsistent `manifest.json` `task_count`.
+
+```bash
+git clone https://github.com/OpenRSI-Foundation/OpenRSI-AI-Infra-Bench openrsi
+inferrsi benchmarks external list --suite openrsi --root openrsi
+```
+
+Before executing, follow the [upstream running guide](https://github.com/OpenRSI-Foundation/OpenRSI-AI-Infra-Bench/blob/main/docs/running.md)
+to verify a trusted checkout, install `rsi-harness` on PATH and prepare a Linux
+Docker host with an exclusive GPU. Run from a private working directory; the
+harness uses its default `.rsi-harness` data root. Use a fresh output path each time.
+
+```bash
+inferrsi benchmarks external selfcheck --suite openrsi --root openrsi \
+  --task cosyvoice3-dual-mode --gpus 0 --output runs/cosyvoice-oracle
+```
+
+`selfcheck` invokes the upstream `rsi-harness run --agent oracle`; it requires a
+completed run with reward 1.0. It writes the combined report to
+`<output>/selfcheck.json` as well as the per-mode `oracle/result.json`. This checks
+the evaluator, not a speedup. For other GPU types recalibrate the H100 baseline as
+upstream specifies and export `RSI_BASELINE_JSON` for the selected task. The Oracle
+assesses only whether the reference package obtains reward 1.0. When running
+`run --mode oracle`, reward 1.0 exits 0 and any other graded reward is `FAIL`
+(exit 1); an ungraded result is `INCONCLUSIVE` (exit 1). Configure agent credentials with the
+harness, not command-line secrets. The following starts a potentially billable
+agent run with the task's full time budget:
+
+```bash
+inferrsi benchmarks external run --suite openrsi --root openrsi \
+  --task qwen3-asr-1.7b-dual-mode --gpus 0 --mode agent \
+  --agent codex --model "$MODEL_ID" --agent-auth local --output runs/asr-agent
+```
+
+RSI-Harness owns container isolation, submissions, gates and scoring. InferRSI
+writes `<output>/<mode>/result.json` with the run ID, best score and round, and
+path to the harness summary relative to the mode directory. Inspect the private
+`logs/runs/` tree there for per-round reports. Exactly one run directory is
+required in each fresh output tree; additional directories invalidate the result.
+A completed run retains `timed_out` and a warning if its agent budget expired.
+The summary also records the selected GPU and model. A completed agent score of
+zero is graded; missing or invalid results and runner errors exit nonzero.
+The score is the harness result and carries no separate 24-hour leaderboard audit
+or InferRSI campaign verdict. `--reasoning-effort` is passed to the chosen agent;
+`--agent-auth local` selects its host CLI login. Other credential sources use
+the harness's environment configuration. `--executor docker` is the only accepted
+executor for this suite, with isolation delegated to RSI-Harness. Φ-Bench patch,
+rootless and plugin options do not apply. Upstream submission and telemetry behavior
+has not been independently verified; the adapter makes no separate leaderboard upload.
+
+The adapter's command flags and `final_result.json` schema are based on
+[OpenRSI-Index revision 1223c5f3](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/1223c5f3542bc56bf853547a026d1b85e56bcb42/RSI-Harness).
+The adapter reads the completed run's agent, score, round, total rounds and
+`timed_out` fields.

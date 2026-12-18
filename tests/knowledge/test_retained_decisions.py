@@ -10,6 +10,7 @@ import pytest
 
 from inferrsi.knowledge.atomic import knowledge_find, knowledge_operations, source_catalog
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.atomic.json import stable_json
 from inferrsi.knowledge.atomic.knowledge_operations import (
     KnowledgeReader,
@@ -277,7 +278,7 @@ def test_hit_samples_time_after_renewing_the_last_grant(clock, tmp_path, service
 def test_replay_uses_only_approved_snapshot_even_if_live_sources_disappear(clock, tmp_path):
     row, basis = shared()
     auth, _ = authority(row, basis)
-    root = tmp_path / "snapshot"
+    root = tmp_path / ("a" * 130) / ("b" * 130) / "snapshot"
     hit, = KnowledgeReader(decisions=auth).find("cache", retained_source=root, **OPTIONS)["items"]
     options = dict(decision=QUERY, registered=hit["decision_receipt"],
                    retained_source=root / hit["id"])
@@ -445,7 +446,7 @@ def test_service_publication_retries_only_transient_windows_locks(
     calls = []
 
     def publish(path, destination):
-        if destination != root:
+        if destination != filesystem_root(root):
             return original(path, destination)
         calls.append(path)
         assert not root.exists()

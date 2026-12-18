@@ -24,35 +24,42 @@ from inferrsi.harness.executor.trials.external import execute_trial
 from inferrsi.harness.manager import run_experiment
 from tests.repository._gate_policy_support import ROOT, _scan, _walk
 
-GRAPH = _scan(ROOT, frozenset())
 # Harness reaches no Infra or Model module any more: #498 removed both packages.
 PROCESS_DOMAIN: set[str] = set()
 
 
-def _outside(module: str, *prefixes: str) -> set[str]:
-    return {name for name in GRAPH.edges[module] if name.startswith(prefixes)}
+@pytest.fixture(scope="module")
+def graph():
+    # Every xdist worker collects this module, but only the graph checks need a scan.
+    return _scan(ROOT, frozenset())
 
 
-def _reached(module: str) -> set[str]:
-    return set(_walk(module, GRAPH.edges, lambda node: False)[0])
+def _outside(graph, module: str, *prefixes: str) -> set[str]:
+    return {name for name in graph.edges[module] if name.startswith(prefixes)}
 
 
-def test_moved_harness_modules_are_gone_without_shells():
+def _reached(graph, module: str) -> set[str]:
+    return set(_walk(module, graph.edges, lambda node: False)[0])
+
+
+def test_moved_harness_modules_are_gone_without_shells(graph):
     for name in ("evaluation", "reporting", "runner", "scenarios.media"):
-        assert f"inferrsi.harness.{name}" not in GRAPH.trees
+        assert f"inferrsi.harness.{name}" not in graph.trees
     assert importlib.util.find_spec("inferrsi.harness.runner") is None
 
 
-def test_runner_and_external_lost_their_model_artifact_and_target_edges():
-    assert _outside("inferrsi.harness.manager._runner", "inferrsi.model", "inferrsi.infra") == set()
-    assert _outside("inferrsi.harness.executor.trials.external", "inferrsi.model") == set()
-    assert _outside("inferrsi.harness.executor.trials.external", "inferrsi.infra") <= PROCESS_DOMAIN
-    assert _outside("inferrsi.harness.records.atomic_json", "inferrsi.") == {
+def test_runner_and_external_lost_their_model_artifact_and_target_edges(graph):
+    runner = "inferrsi.harness.manager._runner"
+    external = "inferrsi.harness.executor.trials.external"
+    assert _outside(graph, runner, "inferrsi.model", "inferrsi.infra") == set()
+    assert _outside(graph, external, "inferrsi.model") == set()
+    assert _outside(graph, external, "inferrsi.infra") <= PROCESS_DOMAIN
+    assert _outside(graph, "inferrsi.harness.records.atomic_json", "inferrsi.") == {
         "inferrsi.harness", "inferrsi.harness.records",
     }
     # Transitively the old chain keeps only the process domain, and no new core.
-    for module in ("inferrsi.harness.manager._runner", "inferrsi.harness.executor.trials.external"):
-        reached = _reached(module)
+    for module in (runner, external):
+        reached = _reached(graph, module)
         assert {n for n in reached if n.startswith(("inferrsi.model", "inferrsi.infra"))} <= (
             PROCESS_DOMAIN
         )
@@ -60,12 +67,12 @@ def test_runner_and_external_lost_their_model_artifact_and_target_edges():
             ("inferrsi.benchmark", "inferrsi.apps", "inferrsi.knowledge"))}
 
 
-def test_benchmark_rules_import_only_the_metric_contract():
+def test_benchmark_rules_import_only_the_metric_contract(graph):
     # #498 slice 1 moved the metric contract into Benchmark.
-    assert _outside("inferrsi.benchmark.legacy_run_v0", "inferrsi.") == {
+    assert _outside(graph, "inferrsi.benchmark.legacy_run_v0", "inferrsi.") == {
         "inferrsi.benchmark", "inferrsi.benchmark.metrics",
     }
-    assert _outside("inferrsi.benchmark.sampling", "inferrsi.") == {"inferrsi.benchmark"}
+    assert _outside(graph, "inferrsi.benchmark.sampling", "inferrsi.") == {"inferrsi.benchmark"}
     # The v0 labels are Benchmark's own and equal the legacy vocabulary.
     assert {legacy_run_v0.PASS, legacy_run_v0.FAIL, legacy_run_v0.INCONCLUSIVE} == {
         verdict.value for verdict in claim.Verdict

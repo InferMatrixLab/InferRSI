@@ -1,6 +1,7 @@
 """Frozen capture lifecycle, vendor export replay and session-clock attribution."""
 
 import gzip
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -231,9 +232,9 @@ def test_nsys_sqlite_clock_and_name_resolution(tmp_path):
         decode_bytes(b"invalid", "nsys-sqlite-v1")
 
 
-def test_omni_stage_union_preserves_separate_profile_clocks():
-    summary = decode_bytes(FIXTURE.read_bytes(), "kineto-summary-v1")
-    ledger = {
+@pytest.fixture
+def omni_ledger():
+    return {
         "schema_version": 1,
         "clock": {"source": "CLOCK_MONOTONIC", "unit": "ns", "origin": "session_opened"},
         "dropped_spans": 0,
@@ -256,10 +257,41 @@ def test_omni_stage_union_preserves_separate_profile_clocks():
             }
         ],
     }
-    drafts = suggestions(summary, "capture", "digest", (ledger, "ledger-digest"))
+
+
+def test_omni_stage_union_preserves_separate_profile_clocks(omni_ledger):
+    summary = decode_bytes(FIXTURE.read_bytes(), "kineto-summary-v1")
+    drafts = suggestions(summary, "capture", "digest", (omni_ledger, "ledger-digest"))
     assert drafts[0]["kind"] == "stage" and drafts[0]["observed_us"] == 5
     assert drafts[0]["evidence"]["ledger_sha256"] == "ledger-digest"
     assert drafts[0]["evidence"]["clock"] != drafts[1]["evidence"]["clock"]
+
+
+def test_profile_summarize_chrome_preserves_omni_attribution(tmp_path, capsys, omni_ledger):
+    ledger = tmp_path / "ledger.json"
+    ledger.write_bytes(json.dumps(omni_ledger).encode())
+    args = [
+        "profile", "summarize", "--source", str(FIXTURE),
+        "--decoder-version", "chrome-trace-json-v1", "--capture-id", "capture",
+        "--ledger", str(ledger), "--diagnosis-draft",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["timeline"] == "independent_session_clock"
+    (stage,) = report["suggestions"]
+    assert (stage["kind"], stage["name"], stage["observed_us"]) == ("stage", "thinker", 5)
+    evidence = stage["evidence"]
+    assert evidence["clock"] == "CLOCK_MONOTONIC/session_opened"
+    assert evidence["ledger_sha256"] == hashlib.sha256(ledger.read_bytes()).hexdigest()
+    assert evidence["raw_sha256"] == hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+    assert evidence["capture_id"] == "capture"
+    assert evidence["decoder_version"] == "chrome-trace-json-v1"
+
+    ledger.write_bytes(b"{}")
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    assert "unsupported vLLM-Omni session ledger or clock" in capsys.readouterr().err
 
 
 def test_wrap_is_backfill_only_and_exports_after_cleanup(campaign, monkeypatch, tmp_path):

@@ -202,13 +202,17 @@ def test_measurement_fields_none_for_free_form():
     ids=["empty-template", "one-blank-value", "wrong-prefix", "undocumented-hint",
          "conflicting-outcome", "conflicting-bare-label"],
 )
-def test_unstructured_diagnosis_keeps_only_the_raw_summary(tmp_path: Path, summary: str):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_unstructured_diagnosis_keeps_only_the_raw_summary(
+    tmp_path: Path, summary: str, newline: str,
+):
     evidence = tmp_path / "summary.txt"
-    evidence.write_text(summary, encoding="utf-8")
+    raw = summary.replace("\n", newline)
+    evidence.write_bytes(raw.encode("utf-8"))
     assert diagnosis_draft("decode tail", evidence) == {
         "source": "caller_supplied",
         "bottleneck": "decode tail",
-        "measurement_summary": summary.strip(),
+        "measurement_summary": raw.strip(),
     }
 
 

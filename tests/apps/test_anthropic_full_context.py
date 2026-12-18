@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,7 +81,12 @@ class FullContextTests(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_symlink_is_rejected(self):
-        (self.workspace / "escape").symlink_to(Path(self.temporary.name))
+        try:
+            (self.workspace / "escape").symlink_to(self.temporary.name, target_is_directory=True)
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                self.skipTest("Creating symlinks requires a Windows privilege")
+            raise
         with self.assertRaisesRegex(agent.AgentError, "workspace_symlink"):
             self.run_fixture()
         self.assertFalse(self.requests)

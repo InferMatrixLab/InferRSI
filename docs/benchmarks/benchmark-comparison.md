@@ -164,6 +164,50 @@ campaign's start and end. Do not fill it from campaign timestamps or from the
 time you recorded the receipt. Omit it when the host does not report it; the
 attempt time then stays unknown, with a reason.
 
+### Optional device allocation receipts
+
+When the allocator exports the full session's reservations, the caller can
+include this field in the same terminal observation as `native_session_window`.
+Use the bound host and session, the trial ID and Unix seconds on that window's
+clock. Each alias identifies one device within this attempt. Use opaque aliases
+and keep the underlying receipts private.
+
+```json
+{
+  "benchmark_device_allocations": {
+    "trial_id": "<TRIAL_ID>",
+    "session_id": "<NATIVE_SESSION_ID>",
+    "scope": "trial_agent_session",
+    "unit": "seconds",
+    "complete": true,
+    "intervals": [
+      {"device": "a", "started_at": 100, "ended_at": 103},
+      {"device": "b", "started_at": 100, "ended_at": 104},
+      {"device": "a", "started_at": 102, "ended_at": 104}
+    ]
+  }
+}
+```
+
+These caller-reported reservations total eight device-seconds. The report
+merges overlapping half-open intervals per device, then adds the durations
+across devices. A retry starts a fresh set of aliases. Each interval must have
+positive duration and fit wholly inside the native window. An invalid interval
+or more than 4,096 intervals makes the attempt's allocation time unknown.
+Omit the field when unavailable or when adding it would exceed the existing
+2 MiB observation limit. Never truncate the list or omit the base receipt.
+No in-tree host collects allocations automatically.
+
+**Allocated device-seconds** counts failed attempts too. Only a complete empty
+export means zero. Missing or incomplete exports, unverifiable jobs, invalid
+windows and shared sessions yield unknown with a reason. The JSON report
+stores `attempts[].device_seconds` on each trial. Its `attempt_accounting`
+shows `observed_device_seconds` for attempts with complete exports and
+`device_coverage` (`complete`, `partial` or `unknown`). Only complete coverage
+gives a `device_seconds` total. Aliases and intervals stay out of the report.
+This measures reported allocation time independently of utilization, wall time
+and task outcomes. It has no effect on eligibility or scoring.
+
 ## Isolation and evidence
 
 Every trial has a separate workspace and frozen runtime. Shared code and task

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "bundle_kind": "campaign-trace",
+  "source_format": "inferrsi.campaign-trace",
+  "source_version": 1,
+  "record_id": "20261203T135346Z-bb5499bd8788",
+  "campaign_id": "h3-inferrsi-20261203",
+  "provenance_mode": "reconstructed_multi_session",
+  "captured_at": "2026-12-15T07:12:04Z",
+  "run_started_at": "2026-12-03T13:53:46Z",
+  "run_ended_at": "2026-12-12T01:58:22Z",
+  "timestamp_basis": "run_start",
+  "agent_tool": "claude-code",
+  "agent_version": null,
+  "agent_versions": [
+    "2.1.334",
+    "2.1.337"
+  ],
+  "inferrsi_version": null,
+  "inferrsi_commit": "1a6d34fd9f27d8954e216ef532ce04ed61d7e394",
+  "run_facts_provenance": "user_reported",
+  "execution_status": "completed",
+  "assessment_verdict": "INCONCLUSIVE",
+  "acceptance_issue": null,
+  "related_issue": 1467,
+  "archive": null,
+  "artifacts": [
+    {
+      "role": "model_config",
+      "path": "model-config.json",
+      "sha256": "abc2d12713ad384b5b8d4bfd1db1656d5f831f6f2f7cda0ed43d8f80ce665cbc",
+      "bytes": 1806,
+      "availability": "included"
+    },
+    {
+      "role": "execution",
+      "path": "trace/01-execution.json",
+      "sha256": "2e95ed03b2bef4830b64807236fad762893d06cfbd28bd9b6407f8bab7da6f8c",
+      "bytes": 26171,
+      "availability": "included"
+    },
+    {
+      "role": "result",
+      "path": "trace/02-result.json",
+      "sha256": "b5b93d4ad1e3d7b5203bf13d120ca9726db83d4f49be8399444ae418ed794d7e",
+      "bytes": 32394,
+      "availability": "included"
+    },
+    {
+      "role": "optimization_log",
+      "path": "trace/03-optimization-log.json",
+      "sha256": "f2ebd776feab7cccdde76f3c4fa2ae570d6c11372f2b5afc630d6fe3ee991a72",
+      "bytes": 59792,
+      "availability": "included"
+    }
+  ],
+  "omissions": {
+    "agent_version": "multiple_versions_recorded",
+    "inferrsi_version": "unavailable",
+    "agent_model.id": "multiple_models_used",
+    "agent_model.reasoning": "unavailable",
+    "agent_model.temperature": "unavailable",
+    "agent_model.top_p": "unavailable",
+    "agent_model.top_k": "unavailable",
+    "optimized_model.max_model_len": "unavailable",
+    "prompt": "unavailable",
+    "raw_evidence": "withheld",
+    "raw_transcripts": "withheld",
+    "profiler_traces": "withheld",
+    "knowledge_captures": "unavailable"
+  },
+  "privacy_audit": {
+    "redacted": true,
+    "raw_transcripts_excluded": true,
+    "local_paths_and_hosts_excluded": true,
+    "credentials_excluded": true,
+    "local_session_ids_excluded": true,
+    "local_filenames_excluded": true
+  }
+}

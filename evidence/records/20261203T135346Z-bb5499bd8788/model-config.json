@@ -1,0 +1,66 @@
+{
+  "agent_model": {
+    "id": null,
+    "reasoning": null,
+    "temperature": null,
+    "top_p": null,
+    "top_k": null
+  },
+  "relay_agent_models": [
+    {
+      "id": "claude-opus-5-5",
+      "provider": "anthropic",
+      "execution_turns": 462,
+      "control_plane_turns": 5807,
+      "total_turns": 6269
+    },
+    {
+      "id": "gemini-4-neon",
+      "provider": "google",
+      "execution_turns": 4109,
+      "control_plane_turns": 492,
+      "total_turns": 4601
+    },
+    {
+      "id": "MiniMax-M4",
+      "provider": "minimax",
+      "execution_turns": 2210,
+      "control_plane_turns": 0,
+      "total_turns": 2210
+    }
+  ],
+  "unattributed_assistant_turns": 14,
+  "optimized_model": {
+    "id": "MiniMaxAI/MiniMax-H3",
+    "revision": "0919fb684102ef115126612f3fbb84d1027e7317",
+    "dtype": "bfloat16",
+    "quantization": "none",
+    "backend": "cuda",
+    "tp": 1,
+    "pp": 1,
+    "max_model_len": null
+  },
+  "runtime_stack": {
+    "measured_hardware": "4x NVIDIA H200 SXM (SM 9.0, 143.8 GB/GPU; driver reported 'L20X' in early leases)",
+    "deployment_memory_gate": "4x 80 GB envelope (PyTorch peak < 74,000 MB / physical peak < ~77 GiB per GPU, e.g. 4x H100 80 GB)",
+    "engine": "vllm-omni",
+    "engine_base_commit": "69dc1756fe5a43c1d64493659517985b0ae9698f",
+    "competitor_engine": "sglang",
+    "competitor_base_commit": "21b83e264aa2064ad4110b571a31c4bb376dc569",
+    "precision_tracks": [
+      {
+        "name": "lossless_bf16",
+        "dtype": "bfloat16",
+        "quantization": "none",
+        "topology": "tp1_u4_adaln_offload"
+      },
+      {
+        "name": "lossy_fp8_path_a",
+        "dtype": "bfloat16",
+        "quantization": "fp8_dynamic",
+        "topology": "tp1_u4_fp8_resident",
+        "env_override": "MINIMAX_H3_ADALN_OFFLOAD=0"
+      }
+    ]
+  }
+}

@@ -1,0 +1,293 @@
+{
+  "schema_version": 1,
+  "plan_digest": "11b24e225623f3023d56c8c3b72a5c19cd595edadbdb67c82c515238a86f3bb5",
+  "status": "accepted_h1",
+  "stop_reason": null,
+  "current_round": 4,
+  "selected_rule": {
+    "id": "det-r4-paired_confirmed_regression-0.5",
+    "version": 1,
+    "weights": {
+      "paired_candidate_share": 1.0,
+      "paired_confirmed_regression": 0.5,
+      "paired_uncertain_share": 0.0,
+      "min_share": 0.0
+    },
+    "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+  },
+  "frozen_candidate": {
+    "schema_version": 1,
+    "plan_digest": "11b24e225623f3023d56c8c3b72a5c19cd595edadbdb67c82c515238a86f3bb5",
+    "round": 4,
+    "candidate_receipt": {
+      "id": "det-r4-paired_confirmed_regression-0.5",
+      "version": 1,
+      "weights": {
+        "paired_candidate_share": 1.0,
+        "paired_confirmed_regression": 0.5,
+        "paired_uncertain_share": 0.0,
+        "min_share": 0.0
+      },
+      "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+    },
+    "proposal": {
+      "parent_rule_id": "default",
+      "parent_config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad",
+      "candidate_id": "det-r4-paired_confirmed_regression-0.5",
+      "weight_overrides": {
+        "paired_confirmed_regression": 0.5
+      },
+      "hypothesis": "Deterministic coordinate control: increase paired_confirmed_regression from 0 to 0.5 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "applicability": "Offline CPU paired-Profile coordinate-control candidate scoped to the frozen development suite."
+    },
+    "dev_top_k_hit_rate": 1.0,
+    "dev_report_path": "rounds/round-0004/dev_report.json",
+    "rerun_report_path": "rounds/round-0004/rerun_report.json",
+    "weight_key": "[[\"min_share\",0.0],[\"paired_candidate_share\",1.0],[\"paired_confirmed_regression\",0.5],[\"paired_uncertain_share\",0.0]]",
+    "round_record": {
+      "round": 4,
+      "delivery_context_sha256": "d0f5163f864231acde34521f92292223b162db82f0ab6baeb9fae1413aca0829",
+      "delivered_evidence_count": 1,
+      "omitted_evidence_count": 0,
+      "candidate_id": "det-r4-paired_confirmed_regression-0.5",
+      "candidate_config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03",
+      "weight_overrides": {
+        "paired_confirmed_regression": 0.5
+      },
+      "hypothesis": "Deterministic coordinate control: increase paired_confirmed_regression from 0 to 0.5 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "dev_evaluated": true,
+      "dev_conclusion": "improved",
+      "dev_top_k_hit_rate": 1.0,
+      "dev_delta_top_k_hit_rate": 0.41666666666666663,
+      "dev_selection": {
+        "decision": "advance_to_rerun",
+        "reason": "development_improved",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "rerun_decision": {
+        "decision": "freeze_for_holdout",
+        "reason": "rerun_confirmed",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "outcome": "frozen_for_holdout",
+      "reason": "rerun_confirmed"
+    },
+    "deterministic_charge": {
+      "job_id": "deterministic-r0004",
+      "round": 4,
+      "charged_units": 1.0
+    }
+  },
+  "holdout_claimed": true,
+  "holdout_decision": {
+    "decision": "accept_h1",
+    "reason": "holdout_improved",
+    "scope": "offline_cpu_paired_profile_only",
+    "inference": "descriptive_only",
+    "is_formal_pass": false,
+    "limitation": "Descriptive offline CPU hotspot-ranking comparison only; does not establish optimization task gains, service PASS, or a P0-complete Analyzer rule slot."
+  },
+  "pending_provider_job": null,
+  "tried_weight_keys": [
+    "[[\"min_share\",0.05],[\"paired_candidate_share\",1.0],[\"paired_confirmed_regression\",0.0],[\"paired_uncertain_share\",0.0]]",
+    "[[\"min_share\",0.0],[\"paired_candidate_share\",1.5],[\"paired_confirmed_regression\",0.0],[\"paired_uncertain_share\",0.0]]",
+    "[[\"min_share\",0.0],[\"paired_candidate_share\",0.5],[\"paired_confirmed_regression\",0.0],[\"paired_uncertain_share\",0.0]]",
+    "[[\"min_share\",0.0],[\"paired_candidate_share\",1.0],[\"paired_confirmed_regression\",0.5],[\"paired_uncertain_share\",0.0]]"
+  ],
+  "h0_control": {
+    "target_repeats": 4,
+    "repeats_completed": 4,
+    "all_consistent": true,
+    "repeat_records": [
+      {
+        "repeat": 1,
+        "conclusion_status": "no_change",
+        "top_k_hit_rate": 0.5833333333333334,
+        "exact_replay_consistent": true,
+        "safety_gates_passed": true,
+        "consistent": true,
+        "report_path": "h0_control/repeat-0001.json"
+      },
+      {
+        "repeat": 2,
+        "conclusion_status": "no_change",
+        "top_k_hit_rate": 0.5833333333333334,
+        "exact_replay_consistent": true,
+        "safety_gates_passed": true,
+        "consistent": true,
+        "report_path": "h0_control/repeat-0002.json"
+      },
+      {
+        "repeat": 3,
+        "conclusion_status": "no_change",
+        "top_k_hit_rate": 0.5833333333333334,
+        "exact_replay_consistent": true,
+        "safety_gates_passed": true,
+        "consistent": true,
+        "report_path": "h0_control/repeat-0003.json"
+      },
+      {
+        "repeat": 4,
+        "conclusion_status": "no_change",
+        "top_k_hit_rate": 0.5833333333333334,
+        "exact_replay_consistent": true,
+        "safety_gates_passed": true,
+        "consistent": true,
+        "report_path": "h0_control/repeat-0004.json"
+      }
+    ]
+  },
+  "budget": {
+    "total_units": 20.0,
+    "spent_units": 4.0,
+    "active_reservations": {},
+    "settled_job_ids": [
+      "deterministic-r0001",
+      "deterministic-r0002",
+      "deterministic-r0003",
+      "deterministic-r0004"
+    ],
+    "uncertain_calls": [],
+    "evolver_calls_submitted": 4,
+    "evolver_calls_reconciled": 4,
+    "evolver_calls_not_created": 0,
+    "usage_tokens_known": true,
+    "total_input_tokens": 0,
+    "total_output_tokens": 0
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "delivery_context_sha256": "b70086e88065b8f8c64b31c9234f79518539991db9eb1a079b22a61c1df5597e",
+      "delivered_evidence_count": 1,
+      "omitted_evidence_count": 0,
+      "candidate_id": "det-r1-min_share-0.05",
+      "candidate_config_sha256": "edd054a48de9f0995d52543f0f421bbcc6af062c398d4020e4cd0bb9ab852463",
+      "weight_overrides": {
+        "min_share": 0.05
+      },
+      "hypothesis": "Deterministic coordinate control: increase min_share from 0 to 0.05 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "dev_evaluated": true,
+      "dev_conclusion": "no_change",
+      "dev_top_k_hit_rate": 0.5833333333333334,
+      "dev_delta_top_k_hit_rate": 0.0,
+      "dev_selection": {
+        "decision": "retain_h0",
+        "reason": "development_no_change",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "outcome": "dev_retained_h0",
+      "reason": "development_no_change"
+    },
+    {
+      "round": 2,
+      "delivery_context_sha256": "a103925c08627b0faab413a59f2f92fb837d7187d85908c2444d0c13b59b8697",
+      "delivered_evidence_count": 1,
+      "omitted_evidence_count": 0,
+      "candidate_id": "det-r2-paired_candidate_share-1.5",
+      "candidate_config_sha256": "1795a583168d197ae96f8a30df5a12fc1ccd4596079dfb3ba8739fa49e075186",
+      "weight_overrides": {
+        "paired_candidate_share": 1.5
+      },
+      "hypothesis": "Deterministic coordinate control: increase paired_candidate_share from 1 to 1.5 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "dev_evaluated": true,
+      "dev_conclusion": "no_change",
+      "dev_top_k_hit_rate": 0.5833333333333334,
+      "dev_delta_top_k_hit_rate": 0.0,
+      "dev_selection": {
+        "decision": "retain_h0",
+        "reason": "development_no_change",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "outcome": "dev_retained_h0",
+      "reason": "development_no_change"
+    },
+    {
+      "round": 3,
+      "delivery_context_sha256": "de03cd205a65ab41b1715b170a21afbdea34bfe28e812b45945e2e9b4d20720b",
+      "delivered_evidence_count": 1,
+      "omitted_evidence_count": 0,
+      "candidate_id": "det-r3-paired_candidate_share-0.5",
+      "candidate_config_sha256": "d40e88f3ad2066ab472584e461592e7c52ad30a62378f3858feb701e13f3de0a",
+      "weight_overrides": {
+        "paired_candidate_share": 0.5
+      },
+      "hypothesis": "Deterministic coordinate control: decrease paired_candidate_share from 1 to 0.5 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "dev_evaluated": true,
+      "dev_conclusion": "no_change",
+      "dev_top_k_hit_rate": 0.5833333333333334,
+      "dev_delta_top_k_hit_rate": 0.0,
+      "dev_selection": {
+        "decision": "retain_h0",
+        "reason": "development_no_change",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "outcome": "dev_retained_h0",
+      "reason": "development_no_change"
+    },
+    {
+      "round": 4,
+      "delivery_context_sha256": "d0f5163f864231acde34521f92292223b162db82f0ab6baeb9fae1413aca0829",
+      "delivered_evidence_count": 1,
+      "omitted_evidence_count": 0,
+      "candidate_id": "det-r4-paired_confirmed_regression-0.5",
+      "candidate_config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03",
+      "weight_overrides": {
+        "paired_confirmed_regression": 0.5
+      },
+      "hypothesis": "Deterministic coordinate control: increase paired_confirmed_regression from 0 to 0.5 within frozen bounds.",
+      "cited_evidence": [
+        {
+          "evidence_id": "h0-dev-baseline",
+          "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0"
+        }
+      ],
+      "dev_evaluated": true,
+      "dev_conclusion": "improved",
+      "dev_top_k_hit_rate": 1.0,
+      "dev_delta_top_k_hit_rate": 0.41666666666666663,
+      "dev_selection": {
+        "decision": "advance_to_rerun",
+        "reason": "development_improved",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "rerun_decision": {
+        "decision": "freeze_for_holdout",
+        "reason": "rerun_confirmed",
+        "scope": "offline_cpu_paired_profile_only"
+      },
+      "outcome": "frozen_for_holdout",
+      "reason": "rerun_confirmed"
+    }
+  ]
+}
