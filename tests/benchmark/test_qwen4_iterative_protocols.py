@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main as cli_main
-from inferrsi.apps.cli.arguments import _session_parser
+from inferrsi.apps.cli.arguments import _session_parser, parser
 from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
@@ -31,8 +31,8 @@ TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
 
 
 def _benchmark_start_block(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^(inferrsi session start benchmark .*?)\n```", text, re.M | re.S)
+    text = path.read_bytes().decode("utf-8")
+    match = re.search(r"^(inferrsi session start benchmark .*?)\r?\n```", text, re.M | re.S)
     assert match, path
     return match.group(1)
 
@@ -49,11 +49,20 @@ def test_qwen4_documented_benchmark_start(task_dir, guide):
         block = published
 
     numbers = {"<N>": "2", "<M>": "60", "<T>": "600"}
-    argv = shlex.split(block.replace("\\\n", ""))[1:]
-    args = _session_parser().parse_args([numbers.get(arg, arg) for arg in argv])
-    assert args.task == task_dir.name
-    assert args.condition == "current-agent-with-rsi"
-    assert "--reference-identity" in shlex.split(args.evaluation_args)
+    argv = shlex.split(block.replace("\r\n", "\n").replace("\\\n", ""))[1:]
+    argv = [numbers.get(arg, arg) for arg in argv]
+    expected = (
+        "--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> "
+        "--reference-trial <baseline-dir> --reference-identity <baseline-identity.json>"
+    )
+    if task_dir == PD_TASK_DIR:
+        expected += " --local-ip <host-service-ip> --nic-name <service-network-interface>"
+
+    for build_parser in (parser, _session_parser):
+        args = build_parser().parse_args(argv)
+        assert args.task == task_dir.name
+        assert args.condition == "current-agent-with-rsi"
+        assert args.evaluation_args == expected
 
 
 def _sha256(path: Path) -> str:
