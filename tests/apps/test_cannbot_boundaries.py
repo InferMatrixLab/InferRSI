@@ -262,7 +262,7 @@ def test_read_binds_all_pages_to_search_digest(upstream):
     assert current["card_sha256"] == hashlib.sha256(card.read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize("locator", ["-pages", "--session", "notes-2", "ops/-another"])
+@pytest.mark.parametrize("locator", ["-pages", "--session", "--", "notes-2", "ops/-another"])
 def test_cannbot_find_and_read_arguments_replay(upstream, locator):
     source, script, card = upstream
     (source / "knowledge" / f"{locator}.md").write_bytes(card.read_bytes())
